@@ -39,8 +39,11 @@ import argparse
 import json
 import re
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
+from kicad_tools.core.atomic_write import atomic_write_text
 from kicad_tools.manufacturers import get_all_manufacturer_names
 from kicad_tools.manufacturers.base import load_design_rules_from_yaml
 from kicad_tools.silkscreen.place_refs import (
@@ -51,6 +54,12 @@ from kicad_tools.silkscreen.place_refs import (
     PlaceSilkRefsResult,
     SilkRefPlacer,
     references_over_holes,
+)
+from kicad_tools.silkscreen.reviewed_refs import (
+    RestoreReport,
+    read_positions,
+    record_positions,
+    restore_positions,
 )
 
 
@@ -80,6 +89,7 @@ def _print_json(
     dry_run: bool,
     drc_summary: dict | None,
     render_path: Path | None = None,
+    restore: RestoreReport | None = None,
 ) -> None:
     data = {
         "clearance_mm": result.clearance_mm,
@@ -95,6 +105,10 @@ def _print_json(
         data["drc_verification"] = drc_summary
     if render_path is not None:
         data["render_artifact"] = str(render_path)
+    if restore is not None:
+        data["restore"] = [asdict(entry) for entry in restore.entries]
+        data["suggested_placements"] = data.pop("placements")
+        data["total_suggested_moves"] = data.pop("total_moved")
     print(json.dumps(data, indent=2))
 
 
@@ -187,9 +201,20 @@ def _print_results(
     dry_run: bool,
     drc_summary: dict | None,
     render_path: Path | None = None,
+    restore: RestoreReport | None = None,
 ) -> None:
     if output_format == "json":
-        _print_json(result, dry_run, drc_summary, render_path)
+        _print_json(result, dry_run, drc_summary, render_path, restore)
+    elif restore is not None:
+        print("Reviewed reference positions" + (" (preview)" if dry_run else ""))
+        for entry in restore.entries:
+            detail = entry.reason
+            if entry.possible_renames:
+                detail = "possible rename to " + ", ".join(entry.possible_renames)
+            print(f"  {entry.ref}  {entry.status}" + (f"  {detail}" if detail else ""))
+        if result.placements:
+            print("Suggested placements for unresolved references")
+            _print_text(result, dry_run=True)
     elif output_format == "summary":
         _print_summary(result, dry_run)
     else:
@@ -244,6 +269,12 @@ def _run_verify_drc(pcb_path: Path) -> dict:
     }
 
 
+def _paths_overlap(left: Path, right: Path) -> bool:
+    return left.resolve() == right.resolve() or (
+        left.exists() and right.exists() and left.samefile(right)
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Main entry point for place-silk-refs command."""
     parser = argparse.ArgumentParser(
@@ -252,8 +283,20 @@ def main(argv: list[str] | None = None) -> int:
         epilog=__doc__,
     )
     parser.add_argument("pcb", help="Path to .kicad_pcb file")
+    positions = parser.add_mutually_exclusive_group()
+    positions.add_argument(
+        "--record-positions",
+        metavar="OUT.json",
+        help="Record the reviewed reference text positions",
+    )
+    positions.add_argument(
+        "--restore-positions",
+        metavar="IN.json",
+        help="Restore reviewed positions that clear the current artwork",
+    )
     parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to source solder-mask clearance from (default: built-in 0.05mm)",
@@ -353,6 +396,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error parsing PCB file: {e}", file=sys.stderr)
         return 1
 
+    output_path = Path(args.output) if args.output else pcb_path
+    recorded = None
+    try:
+        filename = (
+            args.record_positions if args.record_positions is not None else args.restore_positions
+        )
+        if filename is not None:
+            if not filename.strip():
+                raise ValueError("Expected a file path for the positions record")
+            position_path = Path(filename)
+            if any(_paths_overlap(position_path, board) for board in (pcb_path, output_path)):
+                raise ValueError("The positions record and PCB must use different files")
+            if args.render and any(
+                _paths_overlap(Path(args.render), path)
+                for path in (position_path, pcb_path, output_path)
+            ):
+                raise ValueError("The rendered preview needs its own file")
+        if args.restore_positions is not None:
+            recorded = read_positions(Path(args.restore_positions))
+    except (OSError, ValueError, OverflowError) as exc:
+        print(f"Error reading positions: {exc}", file=sys.stderr)
+        return 1
+
     only: set[str] | None = None
     if args.refs is not None:
         only = {r.strip() for r in args.refs.split(",") if r.strip()}
@@ -360,6 +426,8 @@ def main(argv: list[str] | None = None) -> int:
             print("Error: --refs requires at least one reference designator", file=sys.stderr)
             return 1
         known = {fp.reference for fp in placer.pcb.footprints}
+        if recorded is not None:
+            known.update(recorded)
         unknown = sorted(only - known)
         if unknown:
             print(f"Error: unknown reference(s) in --refs: {', '.join(unknown)}", file=sys.stderr)
@@ -369,7 +437,32 @@ def main(argv: list[str] | None = None) -> int:
         over = references_over_holes(placer.pcb)
         only = over if only is None else only & over
 
+    restore = None
     try:
+        if args.record_positions is not None:
+            payload = record_positions(placer, only)
+            content = json.dumps(payload, indent=2, allow_nan=False) + "\n"
+            if not args.dry_run:
+                atomic_write_text(Path(args.record_positions), content)
+            if not args.quiet:
+                if args.format == "json":
+                    print(content, end="")
+                else:
+                    print(
+                        f"{len(payload['positions'])} reference positions"
+                        + (" (preview)" if args.dry_run else f" saved to {args.record_positions}")
+                    )
+            return 0
+        if recorded is not None:
+            restore = restore_positions(
+                placer,
+                recorded,
+                only=only,
+                clearance_mm=args.clearance,
+                edge_clearance_mm=args.edge_clearance,
+                mask_clearance_mm=mask_clearance,
+            )
+            only = restore.unresolved_on_board
         result = placer.plan(
             only=only,
             clearance_mm=args.clearance,
@@ -379,15 +472,15 @@ def main(argv: list[str] | None = None) -> int:
             step_mm=args.step,
             allow_rotate=args.allow_rotate,
         )
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
 
     drc_summary: dict | None = None
-    output_path = Path(args.output) if args.output else pcb_path
-
     if not args.dry_run:
-        applied = placer.apply(result)
+        # Unresolved references are suggestions for a fresh review. Only
+        # the placements validated from the record are committed in this mode.
+        applied = restore.changed if restore is not None else placer.apply(result)
         if applied > 0 or args.output:
             try:
                 placer.save(output_path)
@@ -398,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
             drc_summary = _run_verify_drc(output_path)
 
     render_path: Path | None = None
-    if args.render:
+    if args.render and not (restore is not None and args.dry_run):
         render_path = placer.render_svg(result, Path(args.render))
 
     if not args.quiet:
@@ -408,8 +501,10 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             drc_summary=drc_summary,
             render_path=render_path,
+            restore=restore,
         )
-        if not args.dry_run and result.total_moved > 0 and args.format == "text":
+        moved = restore.changed if restore is not None else result.total_moved
+        if not args.dry_run and moved > 0 and args.format == "text":
             print(f"\nSaved to: {output_path}")
         if render_path is not None and args.format == "text":
             print(f"Review artifact: {render_path}")
@@ -420,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
         or drc_summary.get("silk_violations", 0) > 0
     ):
         return 1
-    return 0
+    return int(restore is not None and restore.has_errors)
 
 
 if __name__ == "__main__":

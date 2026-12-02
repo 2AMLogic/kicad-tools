@@ -36,10 +36,16 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Compiler flags
+#
+# ``-ffp-contract=off``: the costs, guards and tie-breaks are ``float``, and a
+# fused multiply-add rounds once where separate instructions round twice.
+# Clang and gcc contract by default on every target with FMA (arm64), and
+# cannot on baseline x86-64, so the same board routed differently per host
+# (Issue #9424: board 05 on Apple silicon was the contracted board).
 if(MSVC)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /std:c++20 /Zc:__cplusplus /O2")
 else()
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2 -ffp-contract=off")
 endif()
 
 # Source files

@@ -34,6 +34,11 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
     from kicad_tools.creepage.engine import CreepagePair, CreepageReport
     from kicad_tools.creepage.open_shunt import FaultCase
+    from kicad_tools.creepage.package_leads import (
+        AssemblyClearanceReport,
+        PackageLeadDeclaration,
+        PinPairClearance,
+    )
 
 # Distinct exit code for "could not classify any HV net on a board that looks
 # like mains" (issue #4354).  Kept separate from 1 ("a measured pair failed its
@@ -50,6 +55,7 @@ def run_creepage_command(args) -> int:
         SELV_WORKING_VOLTAGE_V,
         BoardThicknessError,
         CreepageExceptionError,
+        _project_outline_uncertainty,
         apply_census_waivers,
         board_net_key,
         compute_creepage_census,
@@ -58,6 +64,7 @@ def run_creepage_command(args) -> int:
         pair_bounds_from_dict,
         pair_bounds_unmapped_nets,
         resolve_hv_nets,
+        resolve_outline_uncertainty,
         voltage_map_from_dict,
     )
     from kicad_tools.creepage.standards import (
@@ -177,6 +184,18 @@ def run_creepage_command(args) -> int:
         getattr(args, "overvoltage_category", None) or DEFAULT_OVERVOLTAGE_CATEGORY
     )
     insulation = getattr(args, "insulation", None) or DEFAULT_INSULATION
+    raw_rated_supply = getattr(args, "rated_supply_voltage", None)
+    rated_supply_voltage = float(raw_rated_supply) if raw_rated_supply is not None else None
+    raw_recurring_peak = getattr(args, "recurring_peak_voltage", None)
+    recurring_peak_voltage = float(raw_recurring_peak) if raw_recurring_peak is not None else None
+    if (
+        rated_supply_voltage is not None or recurring_peak_voltage is not None
+    ) and standard_id is None:
+        print(
+            "Error: --rated-supply-voltage and --recurring-peak-voltage require --standard.",
+            file=sys.stderr,
+        )
+        return 1
 
     per_pair_voltage = voltage_map is not None or bool(fault_file)
     if standard_id is not None:
@@ -214,6 +233,8 @@ def run_creepage_command(args) -> int:
                     int(pollution_degree),
                     overvoltage_category,
                     insulation,
+                    rated_supply_rms=rated_supply_voltage,
+                    peak_voltage=recurring_peak_voltage,
                 )
         except StandardLookupError as e:
             # Safety-critical: fail LOUD, never emit a guessed number.
@@ -271,6 +292,59 @@ def run_creepage_command(args) -> int:
             print(f"Error: invalid creepage-exceptions structure: {e}", file=sys.stderr)
             return 1
 
+    # --- Assembly package-lead air clearance (Issue #11438) -------------------
+    # Opt-in: --assembly-clearance, --package-leads PATH, or the board's own
+    # <board>.package-leads.json sidecar (which activates it on its own).  The
+    # declaration is validated structurally here; its selectors (footprint,
+    # pad, STEP solid) are checked against the board and the model below, and
+    # a declaration that cannot be honoured exactly as written fails the run.
+    declarations: list[PackageLeadDeclaration] | None = None
+    assembly_active = bool(getattr(args, "assembly_clearance", False))
+    leads_arg = getattr(args, "package_leads", None)
+    if fault_file and (assembly_active or leads_arg):
+        return _fault_input_error(
+            fmt,
+            "--open-shunt-faults measures copper per fault case and does not evaluate "
+            "--assembly-clearance / --package-leads",
+        )
+    if leads_arg:
+        from kicad_tools.creepage.package_leads import package_leads_from_dict
+
+        leads_path = Path(leads_arg)
+        if not leads_path.exists():
+            print(f"Error: package-leads file not found: {leads_path}", file=sys.stderr)
+            return 1
+        try:
+            _pl_raw = json.loads(leads_path.read_text(), object_pairs_hook=unique_fields)
+            declarations = package_leads_from_dict(_pl_raw, source=leads_path.name)
+        except json.JSONDecodeError as e:
+            print(f"Error: parsing package-leads JSON: {e}", file=sys.stderr)
+            return 1
+        except (TypeError, ValueError) as e:
+            print(f"Error: invalid package-lead declaration: {e}", file=sys.stderr)
+            return 1
+        assembly_active = True
+    else:
+        from kicad_tools.creepage.package_leads import (
+            PackageLeadDeclarationError,
+            read_package_leads_sidecar,
+        )
+
+        try:
+            declarations = read_package_leads_sidecar(pcb_path)
+        except PackageLeadDeclarationError as e:
+            print(f"Error: invalid package-lead declaration: {e}", file=sys.stderr)
+            return 1
+        if declarations is not None:
+            if fault_file:
+                print(
+                    "Warning: package-lead sidecar present, but --open-shunt-faults does "
+                    "not evaluate assembly clearance; the leads were not screened.",
+                    file=sys.stderr,
+                )
+            else:
+                assembly_active = True
+
     # Voltage-derived census membership (issue #4401): when a voltage map is
     # supplied, a high-|V| net whose routing class is not HV must still enter
     # the census.  Gate the union on the map's presence so the no-map path is
@@ -298,6 +372,28 @@ def run_creepage_command(args) -> int:
         from kicad_tools.router.pairwise_clearance import build_attach_zones
 
         attach_zones = build_attach_zones(pcb.footprints)
+    # --- Routed-edge tolerance (Issue #10929) -------------------------------
+    # The contracted-perimeter screen is active only when --outline-process is
+    # passed or project.kct declares an outline process or a registration
+    # guarantee; an artwork-only census is unchanged, and target_fab alone
+    # never activates it.  The fab profile is the explicit --mfr, else the
+    # project's target_fab, else jlcpcb.
+    outline = None
+    process_arg = getattr(args, "outline_process", None)
+    try:
+        project = _project_outline_uncertainty(pcb_path) or {}
+        project_declares_outline = any(
+            project.get(key) is not None
+            for key in ("outline_process", "copper_to_profile_registration_mm")
+        )
+        if process_arg or project_declares_outline:
+            manufacturer = getattr(args, "mfr", None) or project.get("target_fab") or "jlcpcb"
+            outline = resolve_outline_uncertainty(
+                manufacturer, process=process_arg, project=project, default_process="cnc_regular"
+            )
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     try:
         census = partial(
             compute_creepage_census,
@@ -324,10 +420,13 @@ def run_creepage_command(args) -> int:
             edge_voltage=edge_voltage,
             overvoltage_category=overvoltage_category,
             insulation=insulation,
+            rated_supply_voltage=rated_supply_voltage,
+            recurring_peak_voltage=recurring_peak_voltage,
             attach_zones=attach_zones,
             pair_bounds=pair_bounds or None,
             exceptions=exceptions,
             selected_pairs=selected_pairs,
+            outline_uncertainty=outline,
         )
         if fault_file:
             return _run_open_shunt_faults(Path(fault_file), pcb, args, fmt, census)
@@ -360,6 +459,26 @@ def run_creepage_command(args) -> int:
     apply_census_waivers(
         report, waive_same_footprint=bool(getattr(args, "waive_same_footprint", False))
     )
+
+    # Assembly package-lead screen (Issue #11438): a separate result keyed off
+    # the audited net pairs.  It never edits ``pairs``; an assessed pin pair
+    # below its clearance fails ``passed`` and ``gate_passed`` through the
+    # report, while ``board_passed`` keeps the copper verdict on its own.
+    if assembly_active:
+        from kicad_tools.creepage.package_leads import (
+            PackageLeadDeclarationError,
+            evaluate_assembly_clearance,
+        )
+
+        try:
+            report.assembly_clearance = evaluate_assembly_clearance(
+                pcb, pcb_path, report, declarations or []
+            )
+        except PackageLeadDeclarationError as e:
+            # A selector that names no footprint, pad or STEP solid can never
+            # be honoured: fail loud, screen nothing.
+            print(f"Error: invalid package-lead declaration: {e}", file=sys.stderr)
+            return 1
 
     # Scoped exceptions that matched no census row (#10317): their net pair was
     # not audited, so they waived nothing -- surface that loudly so a typo in
@@ -414,6 +533,9 @@ def run_creepage_command(args) -> int:
         if report.board_thickness_declarations_mm:
             cad = report.board_thickness_declarations_mm
             print(f"PCB declarations: header {cad['general']:g} mm, stackup {cad['stackup']:g} mm.")
+
+    if fmt != "json" and report.assembly_clearance is not None:
+        _print_assembly_clearance(report, show_witness=show_witness)
 
     if guard_triggered:
         _warn_hv_unclassified(report, mains_suspects, working_voltage)
@@ -694,6 +816,56 @@ def _witness_cell(p: CreepagePair) -> str:
     return cell
 
 
+def _outline_banner(report: CreepageReport) -> str:
+    """The resolved edge-position uncertainty, named by its three concepts (#10929)."""
+    if report.outline_uncertainty is None:
+        return ""
+    return f"Edge-position uncertainty: {report.outline_uncertainty.describe()}"
+
+
+def _print_outline_banner(report: CreepageReport) -> None:
+    if report.outline_uncertainty is not None:
+        print(_outline_banner(report))
+
+
+def _print_clearance_overrides(report: CreepageReport) -> None:
+    parts: list[str] = []
+    if report.rated_supply_voltage is not None:
+        parts.append(f"rated supply = {report.rated_supply_voltage:g} V RMS")
+    if report.recurring_peak_voltage is not None:
+        parts.append(f"recurring peak = {report.recurring_peak_voltage:g} V peak")
+    if parts:
+        print(f"Clearance voltage basis: {', '.join(parts)}")
+
+
+def _contracted_line(p: CreepagePair) -> str:
+    """The contracted-perimeter verdict printed under a screened edge row (#10929)."""
+    block = p.contracted_perimeter
+    assert block is not None
+    line = (
+        f"    contracted perimeter: {block['creepage_mm']:.3f} mm creepage, "
+        f"{block['clearance_mm']:.3f} mm clearance, margin {block['margin_mm']:+.3f} mm, "
+        f"{'PASS' if block['pass'] else 'FAIL'}; "
+        f"artwork {p.creepage_mm:.3f} mm {'PASS' if p.artwork_passed else 'FAIL'}"
+    )
+    witness = block.get("witness")
+    if witness:
+        ax, ay = witness["point_a_mm"]
+        bx, by = witness["point_b_mm"]
+        line += (
+            f"; witness ({ax:.3f},{ay:.3f}) {witness['item_a']} -> "
+            f"({bx:.3f},{by:.3f}) {witness['item_b']}"
+        )
+    if block.get("note"):
+        line += f" ({block['note']})"
+    return line
+
+
+def _print_contracted_line(p: CreepagePair) -> None:
+    if p.contracted_perimeter is not None:
+        print(_contracted_line(p))
+
+
 def _outer_face_lines(p: CreepagePair) -> list[str]:
     """Indented lines printed under an inner-layer binding row (#10984 AC2/AC3/AC6)."""
     gaps = p.outer_face_copper_gaps
@@ -714,6 +886,93 @@ def _outer_face_lines(p: CreepagePair) -> list[str]:
     return lines
 
 
+def _assembly_detail(row: PinPairClearance, show_witness: bool) -> str:
+    """The per-row tail: the witness solids, or why a termination is unassessed."""
+    if row.status == "unassessed":
+        return f"{row.reason}: {row.detail}" if row.detail else str(row.reason)
+    detail = f"{row.solid_a} -> {row.solid_b}"
+    if show_witness and row.point_a_mm is not None and row.point_b_mm is not None:
+        detail += (
+            f"  [{row.point_a_mm[0]:.3f},{row.point_a_mm[1]:.3f},{row.point_a_mm[2]:.3f}"
+            f" -> {row.point_b_mm[0]:.3f},{row.point_b_mm[1]:.3f},{row.point_b_mm[2]:.3f}]"
+        )
+    return detail
+
+
+def _print_assembly_clearance(report: CreepageReport, *, show_witness: bool = False) -> None:
+    """Print the separate assembly lead-clearance result (Issue #11438).
+
+    The PCB verdict above is the board's; this block is the component
+    terminations'.  An unassessed row is printed as such -- never as a pass.
+    """
+    from kicad_tools.creepage.package_leads import ASSEMBLY_CLEARANCE_NOTICE
+
+    assembly: AssemblyClearanceReport | None = report.assembly_clearance
+    assert assembly is not None
+    print()
+    print("Assembly clearance  (exposed package leads, through-air)")
+    print(f"NOTE: {ASSEMBLY_CLEARANCE_NOTICE}")
+    print(
+        f"Board copper: {'PASS' if report.board_passed else 'FAIL'}  |  "
+        f"Assembly: {assembly.status.upper()}  "
+        f"({assembly.failing_count} failing, {assembly.assessed_count} assessed, "
+        f"{assembly.unassessed_count} unassessed of {len(assembly.pin_pairs)} pin pair(s))"
+    )
+    if not assembly.pin_pairs:
+        print("No component pin pair bridges an audited net pair.")
+        return
+    print()
+    header = (
+        f"{'Footprint':<10} {'Pins':<9} {'Net A':<14} {'Net B':<14} "
+        f"{'ReqClr':>7} {'Air':>7} {'Margin':>8} {'Basis':>10} {'Result':>10}"
+    )
+    header += "  Detail"
+    print(header)
+    print("-" * len(header))
+    for row in assembly.pin_pairs:
+        model = row.model or {}
+        air = f"{row.air_clearance_mm:7.3f}" if row.air_clearance_mm is not None else f"{'-':>7}"
+        margin = f"{row.margin_mm:8.3f}" if row.margin_mm is not None else f"{'-':>8}"
+        print(
+            f"{row.footprint:<10} {'-'.join(row.pin_pair):<9} {row.nets[0]:<14} {row.nets[1]:<14} "
+            f"{row.applicable_clearance_mm:7.3f} {air} {margin} "
+            f"{(model.get('geometry_basis') or '-'):>10} {row.status.upper():>10}"
+            f"  {_assembly_detail(row, show_witness)}"
+        )
+    print()
+    _print_assembly_models(assembly)
+    if assembly.failing_count:
+        print(
+            f"FAIL: {assembly.failing_count} assessed package pin pair(s) fall below their "
+            "clearance (ReqClr); the board copper verdict above stands on its own."
+        )
+    elif assembly.unassessed_count:
+        print(
+            f"UNASSESSED: {assembly.unassessed_count} package pin pair(s) could not be measured "
+            "(see the reason on each row); none failed, but an unassessed termination is not a pass."
+        )
+    else:
+        print(
+            f"PASS: all {assembly.assessed_count} assessed package pin pair(s) clear their clearance."
+        )
+
+
+def _print_assembly_models(assembly: AssemblyClearanceReport) -> None:
+    """One line per distinct model the rows were measured on."""
+    seen: list[tuple[str, str]] = []
+    for row in assembly.pin_pairs:
+        model = row.model or {}
+        key = (str(model.get("path", "")), str(model.get("sha256", "")))
+        if model and key not in seen:
+            seen.append(key)
+            print(
+                f"Model: {model.get('path')}  sha256 {str(model.get('sha256'))[:16]}  "
+                f"{model.get('geometry_basis')}"
+                + (f"  ({model.get('description')})" if model.get("description") else "")
+                + (f"  [{model.get('source')}]" if model.get("source") else "")
+            )
+
+
 def _render_table_selected(report: CreepageReport, *, show_witness: bool = False) -> None:
     """Print the limited selected-pair diagnostic table (#10342)."""
     from kicad_tools.creepage.engine import SELECTED_PAIR_NOTICE
@@ -732,11 +991,13 @@ def _render_table_selected(report: CreepageReport, *, show_witness: bool = False
             print("Voltage source: per-pair |dV| (voltage-map, selected endpoints only)")
         elif report.working_voltage is not None:
             print(f"Working voltage: {report.working_voltage:g} V")
+        _print_clearance_overrides(report)
         print(f"NOTE: {DISCLAIMER}")
     if report.min_mm is not None:
         print(f"Manual minimum creepage (--min): {report.min_mm:.3f} mm")
     requested = ", ".join(f"{a}--{b}" for a, b in (report.selected_pairs or []))
     print(f"Requested pairs ({len(report.selected_pairs or [])}): {requested}")
+    _print_outline_banner(report)
     print()
 
     if report.pairs:
@@ -760,6 +1021,8 @@ def _render_table_selected(report: CreepageReport, *, show_witness: bool = False
                 f"{p.governing_bound:>8} {_rel_token(p):>10} {_result_token(p):>7}"
                 + (f"  {_witness_cell(p)}" if show_witness else "")
             )
+            _print_contracted_line(p)
+
             for _line in _outer_face_lines(p):
                 print(_line)
             rules = [
@@ -813,6 +1076,7 @@ def _render_table(
     print(f"Board: {report.board}")
     print(f"Required minimum creepage (--min): {report.min_mm:.3f} mm")
     print(f"HV nets ({len(report.hv_nets)}): {', '.join(report.hv_nets)}")
+    _print_outline_banner(report)
     print()
 
     if not report.pairs:
@@ -835,6 +1099,8 @@ def _render_table(
             f"{p.margin_mm:>9.3f}  {_rel_token(p):>10}  {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        _print_contracted_line(p)
+
         for _line in _outer_face_lines(p):
             print(_line)
 
@@ -886,6 +1152,7 @@ def _render_table_standard(
             "Derived requirement: per pair (see the ReqCr / ReqCl columns; nets at "
             "equal potential require ~0)."
         )
+        _print_clearance_overrides(report)
     else:
         print(
             f"Working voltage: {report.working_voltage:g} V RMS  "
@@ -893,6 +1160,7 @@ def _render_table_standard(
             f"Pollution degree: {report.pollution_degree}  |  "
             f"Material group: {report.material_group}"
         )
+        _print_clearance_overrides(report)
         if report.required_creepage_mm is not None:
             creep_factor = cp.get("insulation_factor", 1.0)
             creep_note = (
@@ -937,6 +1205,7 @@ def _render_table_standard(
     if report.min_mm is not None:
         print(f"Manual override (--min): {report.min_mm:.3f} mm  (stricter governs)")
     print(f"HV nets ({len(report.hv_nets)}): {', '.join(report.hv_nets)}")
+    _print_outline_banner(report)
     print(f"NOTE: {DISCLAIMER}")
     print()
 
@@ -964,6 +1233,8 @@ def _render_table_standard(
             f"{p.margin_mm:>8.3f} {p.governing_bound:>8} {_rel_token(p):>10} {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        _print_contracted_line(p)
+
         for _line in _outer_face_lines(p):
             print(_line)
 

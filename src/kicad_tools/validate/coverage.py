@@ -68,6 +68,7 @@ BLOCKING_CATEGORIES: frozenset[str] = frozenset(
         "via_zone",
         "copper_sliver",
         "courtyard_overlap",
+        "body_envelope",
         "diffpair_clearance_intra",
         "diffpair_length_skew",
         "diffpair_routing_continuity",
@@ -311,6 +312,10 @@ def precheck(
         unevaluated, total = _unevaluated_courtyards(checker)
         if unevaluated:
             return unknown(category, f"no_courtyard_geometry ({unevaluated} of {total} footprints)")
+    if category == "body_envelope" and not getattr(checker, "body_envelopes", None):
+        # Issue #11232: the body-envelope sidecar is optional, so a board
+        # with none declared was never judged -- nothing to verify, not a pass.
+        return skipped(category, "no_body_envelopes_declared")
     if category in ("mask_negative_expansion", "mask_multi_segment"):
         # Issue #8847: an unsaved board or unmodelled mask feature means the
         # opening geometry is partial, so zero findings is not a pass.
@@ -349,6 +354,16 @@ def precheck(
 
         state = coverage_for(category, pcb_path)
         return None if state.state == CHECKED else state
+    if category == "package_envelope":
+        # Issue #11189: sidecar-gated.  A default run adds no entry at all
+        # without the sidecar (the caller steps over the category); an
+        # explicit ``--only`` records why nothing ran.
+        from .package_envelope import sidecar_declared
+
+        if pcb_path is None:
+            return unknown(category, "needs_input:pcb_path")
+        if not sidecar_declared(pcb_path):
+            return skipped(category, "no_package_envelopes")
     if category == "netclass_agreement":
         # Issue #10139: advisory, sidecar-gated (like match_group_length_skew).
         if ncm is None:

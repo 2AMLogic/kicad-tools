@@ -643,3 +643,90 @@ def test_unknown_insulation_fails_loud():
         std.required_clearance(230, 2, "II", insulation="double")
     with pytest.raises(StandardLookupError, match="insulation"):
         std.required_creepage(230, 2, "I", insulation="")
+
+
+# ---------------------------------------------------------------------------
+# Issue #11439: independent rated-supply RMS and recurring-peak overrides
+# ---------------------------------------------------------------------------
+
+
+def test_clearance_fallback_basis_labels():
+    std = get_standard("iec60664")
+    value, prov = std.required_clearance(307, 2, "II", insulation="basic")
+    assert value == pytest.approx(3.0)
+    assert prov["rated_supply_voltage_v"] == pytest.approx(307.0)
+    assert prov["rated_supply_basis"] == "pair_delta_v_fallback"
+    assert prov["rated_voltage_row_used_v"] == 600.0
+    assert prov["impulse_withstand_voltage_v"] == 4000.0
+    assert prov["peak_voltage_v"] == pytest.approx(307 * RMS_TO_PEAK)
+    assert prov["peak_basis"] == "rms_x_sqrt2_fallback"
+    assert prov["steady_state_row_used_v"] == 500.0
+
+
+def test_clearance_explicit_rated_supply_and_nonconservative_peak():
+    std = get_standard("iec60664")
+    # 307 V snapshot with a known 120 V RMS supply and 307 V recurring peak
+    # (below 307 * sqrt(2) = 434.16 V): accepted and labelled explicit.
+    value, prov = std.required_clearance(
+        307,
+        2,
+        "II",
+        insulation="basic",
+        rated_supply_rms=120.0,
+        peak_voltage=307.0,
+    )
+    assert value == pytest.approx(0.5)
+    assert prov["working_voltage_v"] == pytest.approx(307.0)
+    assert prov["rated_supply_voltage_v"] == pytest.approx(120.0)
+    assert prov["rated_supply_basis"] == "explicit"
+    assert prov["rated_voltage_row_used_v"] == 150.0
+    assert prov["impulse_withstand_voltage_v"] == 1500.0
+    assert prov["impulse_clearance_mm"] == pytest.approx(0.5)
+    assert prov["peak_voltage_v"] == pytest.approx(307.0)
+    assert prov["peak_basis"] == "explicit"
+    assert prov["steady_state_row_used_v"] == 330.0
+    assert prov["steady_state_clearance_mm"] == pytest.approx(0.01)
+    assert prov["governing_component"] == "impulse"
+
+
+def test_clearance_reinforced_steps_up_explicit_rated_supply_and_peak():
+    std = get_standard("iec60664")
+    value, prov = std.required_clearance(
+        307,
+        2,
+        "II",
+        insulation="reinforced",
+        rated_supply_rms=120.0,
+        peak_voltage=307.0,
+    )
+    # 120 V OVC II -> 1500 V -> reinforced step-up 2500 V -> 1.5 mm.
+    assert value == pytest.approx(1.5)
+    assert prov["impulse_withstand_voltage_v"] == 1500.0
+    assert prov["required_impulse_voltage_v"] == 2500.0
+    assert prov["rated_supply_basis"] == "explicit"
+    assert prov["peak_basis"] == "explicit"
+    assert prov["steady_state_voltage_v"] == pytest.approx(307.0 * 1.6)
+    assert prov["steady_state_row_used_v"] == 500.0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"rated_supply_rms": 1000.1},
+        {"rated_supply_rms": 0.0},
+        {"rated_supply_rms": -120.0},
+        {"rated_supply_rms": float("nan")},
+        {"rated_supply_rms": float("inf")},
+        {"peak_voltage": 8000.1},
+        {"peak_voltage": 0.0},
+        {"peak_voltage": -307.0},
+        {"peak_voltage": float("nan")},
+        {"peak_voltage": float("inf")},
+        {"insulation": "reinforced", "peak_voltage": 6000.0},  # 6000 * 1.6 = 9600 > 8000
+        {"overvoltage_category": "IV", "insulation": "reinforced", "rated_supply_rms": 1000.0},
+    ],
+)
+def test_clearance_explicit_overrides_out_of_range_fail_loud(kwargs):
+    std = get_standard("iec60664")
+    with pytest.raises(StandardLookupError):
+        std.required_clearance(230, 2, **kwargs)

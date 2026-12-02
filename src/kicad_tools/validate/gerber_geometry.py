@@ -3,10 +3,11 @@
 Unknown commands reject the complete layer. Geometry is millimetres, board y-down.
 The chord error is a numerical approximation budget, not a manufacturing limit.
 
-Aperture macros are expanded for exactly the subset KiCad 10 emits (%AMRoundRect):
-comment primitives and primitives 1 (circle), 4 (outline) and 20 (vector line),
-with literal, $n and single-binary-`+` field arithmetic; macro lengths scale
-with the units command, and a macro aperture may only be flashed, never drawn.
+Aperture macros are expanded for exactly the subset KiCad 10 emits (%AMRoundRect
+and %AMRotRect): comment primitives and primitives 1 (circle), 4 (outline),
+20 (vector line) and 21 (centre line), with literal, $n and single-binary-`+`
+field arithmetic; macro lengths scale with the units command, and a macro
+aperture may only be flashed, never drawn.
 Any other macro construct rejects the complete layer rather than guessing pad
 geometry.
 """
@@ -77,7 +78,12 @@ def _parse_aperture_macro(name: str, body: str) -> list[_MacroPrimitive]:
         if re.split(r"\s+", token, maxsplit=1)[0] == "0":
             continue  # Comment primitive: carries no geometry.
         fields = token.split(",")
-        if not re.fullmatch(r"[124][0-9]?", fields[0].strip()) or int(fields[0]) not in {1, 4, 20}:
+        if not re.fullmatch(r"[124][0-9]?", fields[0].strip()) or int(fields[0]) not in {
+            1,
+            4,
+            20,
+            21,
+        }:
             raise GerberGeometryError(f"Unsupported macro primitive {fields[0]} in macro {name}")
         code = int(fields[0])
         if len(fields) < 2 or fields[1].strip() not in {"0", "1"}:
@@ -92,7 +98,7 @@ def _parse_aperture_macro(name: str, body: str) -> list[_MacroPrimitive]:
                 )
             base, rotated = 2 * count + 5, 2 * count + 6
         else:
-            base, rotated = (5, 6) if code == 1 else (7, 8)
+            base, rotated = {1: (5, 6), 20: (7, 8), 21: (6, 7)}[code]
         if len(fields) not in {base, rotated}:
             raise GerberGeometryError(
                 f"Unsupported macro primitive {code} parameter count in macro {name}"
@@ -114,6 +120,7 @@ def _expand_aperture_macro(
     Point: Any,
     LineString: Any,
     Polygon: Any,
+    box: Any,
     rotate: Any,
     _buffer: Any,
 ) -> Any:
@@ -124,8 +131,9 @@ def _expand_aperture_macro(
     Shapely callables are passed in by the caller so the module keeps exactly
     one (lazy) import site per shapely module.
 
-    A zero-diameter circle or zero-width vector line contributes no area and is
-    skipped -- KiCad 10 flashes a square-cornered ``roundrect`` land that way
+    A zero-diameter circle, zero-width vector line or zero-width or
+    zero-height centre-line rectangle contributes no area and is skipped --
+    KiCad 10 flashes a square-cornered ``roundrect`` land that way
     (Issue #11060) -- but a negative size still rejects the layer, a skipped
     primitive still has its rotation evaluated, and a macro left with no
     geometry rejects it too.
@@ -154,6 +162,13 @@ def _expand_aperture_macro(
             if len(points) != count + 1 or points[0] != points[-1]:
                 raise GerberGeometryError(f"Open or degenerate macro outline in macro {name}")
             piece = Polygon(points)
+        elif primitive.code == 21:
+            width, height, cx, cy = (length(a) for a in primitive.args)
+            if width < 0 or height < 0:
+                raise GerberGeometryError(f"Nonpositive macro rectangle in macro {name}")
+            if width == 0 or height == 0:
+                continue
+            piece = box(cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2)
         else:
             width, x1, y1, x2, y2 = (length(a) for a in primitive.args)
             if width < 0:
@@ -193,8 +208,11 @@ class GerberFeature:
     ``pad`` the ``%TO.P`` ``(reference, number, function)``; each is ``None``
     until its attribute is set and again after ``%TD`` resets it, so an object
     never inherits the identity of the one plotted before it. ``start`` and
-    ``end`` are a draw's end points. ``index`` numbers plotted objects in file
-    order.
+    ``end`` are a draw's end points. ``flash_point`` is the exact coordinate a
+    flash was plotted at (Issue #11453), in the same frame as ``geometry``: a
+    clear cutout or an asymmetric aperture may shift ``geometry.centroid``, so
+    a caller locating the flash takes it from here. ``index`` numbers plotted
+    objects in file order.
     """
 
     index: int
@@ -205,6 +223,7 @@ class GerberFeature:
     pad: tuple[str, str, str | None] | None = None
     start: tuple[float, float] | None = None
     end: tuple[float, float] | None = None
+    flash_point: tuple[float, float] | None = None
 
 
 @dataclass
@@ -212,6 +231,9 @@ class GerberGeometry:
     geometry: Any
     command_count: int
     features: tuple[GerberFeature, ...] = ()
+    #: Half the coordinate step of the file's format (``0.5 * units / 10**decimals``,
+    #: mm): the quantization uncertainty of every coordinate it plots (Issue #11453).
+    resolution_mm: float = 0.0
 
 
 def _track_object_attribute(command: str, attributes: dict[str, Any]) -> None:
@@ -318,7 +340,7 @@ def _flip_y(shape):
 
 
 def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGeometry:
-    """Read native Gerber with the KiCad %AMRoundRect macro subset; reject the rest.
+    """Read native Gerber with the KiCad %AMRoundRect and %AMRotRect macro subset; reject the rest.
 
     ``with_features`` also retains every plotted object as a
     :class:`GerberFeature` with the X2 object attributes active when it was
@@ -352,7 +374,7 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
     count = 0
 
     pending: list[Any] = []
-    # [shape, attributes, operation, start, end] per plotted object.
+    # [shape, attributes, operation, start, end, flash point] per plotted object.
     retained: list[list[Any]] = []
     attributes: dict[str, Any] = {}
 
@@ -373,12 +395,12 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
                 if feature[0].intersects(batch):
                     feature[0] = feature[0].difference(batch)
 
-    def emit(shape, operation, start=None, end=None):
+    def emit(shape, operation, start=None, end=None, flash=None):
         if not shape.is_valid:
             raise GerberGeometryError("Invalid Gerber polygon")
         pending.append(shape)
         if with_features:
-            retained.append([shape, dict(attributes), operation, start, end])
+            retained.append([shape, dict(attributes), operation, start, end, flash])
 
     def coord(value):
         if decimals is None or units is None:
@@ -463,6 +485,7 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
                             Point=Point,
                             LineString=LineString,
                             Polygon=Polygon,
+                            box=box,
                             rotate=rotate,
                             _buffer=_buffer,
                         ),
@@ -615,7 +638,7 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
             aperture, _, _, _, nonpositive = apertures[selected]
             if nonpositive:
                 raise GerberGeometryError("Nonpositive aperture")
-            emit(translate(aperture, *endpoint), "flash")
+            emit(translate(aperture, *endpoint), "flash", flash=endpoint)
         else:
             raise GerberGeometryError("Coordinates without valid operation")
         position = endpoint
@@ -623,7 +646,7 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
         raise GerberGeometryError("Incomplete Gerber layer")
     flush()
     features = []
-    for index, (shape, attrs, operation, start, end) in enumerate(retained):
+    for index, (shape, attrs, operation, start, end, flash) in enumerate(retained):
         if shape.is_empty or shape.area <= _FEATURE_AREA_EPSILON_MM2:
             continue
         features.append(
@@ -636,6 +659,12 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
                 pad=attrs.get("pad"),
                 start=None if start is None else (start[0], -start[1]),
                 end=None if end is None else (end[0], -end[1]),
+                flash_point=None if flash is None else (flash[0], -flash[1]),
             )
         )
-    return GerberGeometry(scale(geometry, xfact=1, yfact=-1, origin=(0, 0)), count, tuple(features))
+    return GerberGeometry(
+        scale(geometry, xfact=1, yfact=-1, origin=(0, 0)),
+        count,
+        tuple(features),
+        0.5 * units / 10**decimals,
+    )

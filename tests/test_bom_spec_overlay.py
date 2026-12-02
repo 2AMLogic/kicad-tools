@@ -94,6 +94,23 @@ class TestExpandRefRange:
     def test_mixed_spelling_stays_literal(self):
         assert expand_ref_range("Q01A-Q1A") == ["Q01A-Q1A"]
 
+    def test_grouped_refs_expand_each_range_once_in_written_order(self):
+        assert expand_ref_range("R30, Q09A-Q10A, R32, R30, Q10A") == ["R30", "Q09A", "Q10A", "R32"]
+
+    def test_group_members_preserve_spelling_when_requested(self):
+        assert expand_ref_range("R01-R02, R02, R04", preserve_spelling=True) == [
+            "R01",
+            "R02",
+            "R04",
+        ]
+
+    def test_empty_group_members_skipped_unless_all_empty(self):
+        assert expand_ref_range("R1,,R4") == ["R1", "R4"]
+        assert expand_ref_range("R30,R32,") == ["R30", "R32"]
+        assert expand_ref_range(",R1") == ["R1"]
+        assert expand_ref_range(",") == [","]
+        assert expand_ref_range(" , , ") == [", ,"]
+
     def test_whitespace_stripped(self):
         assert expand_ref_range(" R1 - R3 ") == ["R1", "R2", "R3"]
 
@@ -334,6 +351,12 @@ class TestSpecOverlayReport:
 
 class TestFindSpecFile:
     def test_no_kct_files(self, tmp_path: Path):
+        """No .kct within the project -> None.
+
+        The ``.git`` boundary keeps the walk inside *tmp_path*, so a stray
+        ``.kct`` above pytest's basetemp cannot be picked up (Issue #11404).
+        """
+        (tmp_path / ".git").mkdir()
         assert find_spec_file(tmp_path) is None
 
     def test_project_kct_preferred(self, tmp_path: Path):
@@ -382,13 +405,38 @@ class TestFindSpecFile:
         # Should stop at repo_dir (which has .git) and NOT find the .kct above
         assert result is None
 
-    def test_find_spec_file_stops_at_root(self, tmp_path: Path):
-        """No infinite loop when no .kct exists anywhere."""
+    def test_find_spec_file_stops_at_root(self, tmp_path: Path, monkeypatch):
+        """No infinite loop when no .kct exists anywhere: the walk terminates at
+        the filesystem root.
+
+        Deliberately no ``.git`` boundary here (that is
+        ``test_find_spec_file_stops_at_git_boundary``).  The walk is isolated
+        from the real filesystem instead, so neither a stray ``.kct`` above
+        ``tmp_path`` nor an ancestor ``.git`` can end it early: every directory
+        reports no spec and ``.git`` is never seen, leaving the ``parent ==
+        current`` guard as the only way out (Issue #11404).
+        """
         deep_dir = tmp_path / "a" / "b" / "c"
         deep_dir.mkdir(parents=True)
 
+        visited: list[Path] = []
+
+        def record_dir(directory: Path) -> Path | None:
+            visited.append(directory)
+            return None
+
+        real_exists = Path.exists
+
+        def no_git(path: Path) -> bool:
+            return False if path.name == ".git" else real_exists(path)
+
+        monkeypatch.setattr("kicad_tools.export.bom_spec_overlay._find_spec_in_dir", record_dir)
+        monkeypatch.setattr(Path, "exists", no_git)
+
         result = find_spec_file(deep_dir)
+
         assert result is None
+        assert visited[-1] == Path(deep_dir.resolve().anchor)
 
     def test_find_spec_file_prefers_same_dir(self, tmp_path: Path):
         """If .kct exists in both current and parent, use current."""

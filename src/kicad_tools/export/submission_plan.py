@@ -67,6 +67,11 @@ _PURCHASING_TERMINAL_KEYS = (
     frozenset({"terminal", "ref", "pad", "net"}),
     frozenset({"terminal", "unused"}),
 )
+#: The ``kct export`` preflight entry whose recorded ``data`` carries each assigned
+#: LCSC number's catalog order minimum (Issue #11206), read on the exporting host
+#: from its parts cache or offline catalog.  The handoff only ever reads that
+#: record; it never looks a minimum up on the submitting host (Issue #11236).
+_STOCK_CHECK_NAME = "bom_lcsc_stock"
 
 
 class SubmissionError(ValueError):
@@ -582,9 +587,14 @@ def _purchasing_terminals(terminals: Any) -> list[dict[str, Any]]:
     return assignments
 
 
+def export_document_digest(document: dict[str, Any]) -> str:
+    """Bind an export to the document it froze: the purchasing list or the harness wire list."""
+    return _digest(_json(document))
+
+
 def purchasing_export_digest(document: dict[str, Any]) -> str:
     """Bind an export to its original purchasing rows."""
-    return _digest(_json(document))
+    return export_document_digest(document)
 
 
 def parse_purchasing_list(
@@ -644,6 +654,62 @@ def _purchasing_source(purchasing_path: str | None, allowed: Sequence[str]) -> s
     if name not in allowed:
         raise SubmissionError("Purchasing list must be a listed bundle file")
     return name
+
+
+def _recorded_minimums(metadata: dict[str, Any]) -> dict[str, int]:
+    """Catalog order minimums ``kct export`` recorded in the bundle manifest.
+
+    Reads the ``bom_lcsc_stock`` entry's per-part ``data`` (Issue #8807), the same
+    record ``kct readiness --verify`` re-judges, so both paths apply one minimum.
+    A bundle without that record, or one from before #11206 whose parts carry no
+    ``min_order``, yields no minimums.  A recorded minimum that is not a positive
+    integer is refused rather than silently dropped: dropping it would loosen the
+    stock gate back to the fitted demand this record exists to correct.
+    """
+    preflight = metadata.get("preflight")
+    minimums: dict[str, int] = {}
+    for entry in preflight if isinstance(preflight, list) else ():
+        if not isinstance(entry, dict) or entry.get("name") != _STOCK_CHECK_NAME:
+            continue
+        data = entry.get("data")
+        parts = data.get("parts") if isinstance(data, dict) else None
+        for rec in parts if isinstance(parts, list) else ():
+            minimum = rec.get("min_order") if isinstance(rec, dict) else None
+            code = rec.get("lcsc") if isinstance(rec, dict) else None
+            if minimum is None:
+                continue
+            if (
+                not isinstance(code, str)
+                or type(minimum) is not int
+                or minimum < 1
+                or minimums.get(code, minimum) != minimum
+            ):
+                raise SubmissionError("Malformed recorded catalog order minimum")
+            minimums[code] = minimum
+    return minimums
+
+
+def _valid_minimum(entry: dict[str, Any]) -> bool:
+    """A demand row's ``min_order`` is absent, unknown (``None``) or a positive int."""
+    minimum = entry.get("min_order")
+    return minimum is None or (type(minimum) is int and minimum >= 1)
+
+
+def _demand(
+    counts: Counter, board_quantity: int, minimums: Mapping[str, int] | None
+) -> list[dict[str, Any]]:
+    """Demand rows: fitted demand per catalog id, with its recorded order minimum.
+
+    ``required`` stays the fitted quantity (``per_board * board_quantity``); the
+    catalog order minimum rides beside it as ``min_order`` for the stock gate to
+    apply (Issue #11236).  ``minimums=None`` writes the rows of a plan prepared
+    before that field existed, which carry no ``min_order`` at all.
+    """
+    return [
+        {"catalog_id": code, "per_board": counts[code], "required": counts[code] * board_quantity}
+        | ({} if minimums is None else {"min_order": minimums.get(code)})
+        for code in sorted(counts)
+    ]
 
 
 def prepare_submission(
@@ -719,6 +785,7 @@ def prepare_submission(
     _paths(list(metadata["files"]))
     if set(metadata["files"]) != set(allowed):
         raise SubmissionError("Manifest and declared file allowlist differ")
+    minimums = _recorded_minimums(metadata)
     snapshots = {name: _read(bundle, name) for name in allowed}
     for name, snap in snapshots.items():
         _check_record(snap.data, metadata["files"][name])
@@ -762,14 +829,7 @@ def prepare_submission(
             for role, path in artifacts.items()
         },
         "outputs": {name: _record(data) for name, data in outputs.items()},
-        "demand": [
-            {
-                "catalog_id": code,
-                "per_board": counts[code],
-                "required": counts[code] * board_quantity,
-            }
-            for code in sorted(counts)
-        ],
+        "demand": _demand(counts, board_quantity, minimums),
         "states": {
             "preparation": "local-integrity-valid",
             "inventory": "unknown",
@@ -976,21 +1036,47 @@ def _verify_refresh_inputs(plan: SubmissionPlan, bundle: Path, sources: Path) ->
             core["exclusions"],
         )
         counts = Counter(match["catalog_id"] for match in matches)
-        demand = [
-            {"catalog_id": code, "per_board": count, "required": count * core["board_quantity"]}
-            for code, count in sorted(counts.items())
-        ]
-        if demand != core["demand"] or _read(plan.directory, "expected-matches.json").data != _json(
-            matches
-        ):
-            raise SubmissionError("Demand or expected matches disagree with frozen CSVs")
         manifest = core["bundle_manifest"]
         _inventory(bundle, set(core["bundle_files"]) | {manifest["path"]})
-        _check_record(_read(bundle, manifest["path"]).data, manifest)
+        manifest_bytes = _read(bundle, manifest["path"]).data
+        _check_record(manifest_bytes, manifest)
         for name, record in core["bundle_files"].items():
             _check_record(_read(bundle, name).data, record)
         for record in core["sources"].values():
             _check_record(_read(sources, record["path"]).data, record)
+        # A plan prepared before Issue #11236 carries no ``min_order`` on any row
+        # and stays verifiable at its existing digest (the stock gate reads its
+        # minimums from the bound manifest instead, see ``recorded_minimums``);
+        # any other plan must carry exactly the minimums that manifest recorded.
+        legacy = all("min_order" not in entry for entry in core["demand"])
+        minimums = None if legacy else _recorded_minimums(_load_json(manifest_bytes))
+        if _demand(counts, core["board_quantity"], minimums) != core["demand"] or _read(
+            plan.directory, "expected-matches.json"
+        ).data != _json(matches):
+            raise SubmissionError("Demand or expected matches disagree with frozen CSVs")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise SubmissionError("Malformed plan integrity bindings") from exc
+
+
+def recorded_minimums(plan: SubmissionPlan, bundle_root: Path | None = None) -> dict[str, int]:
+    """Catalog order minimums recorded in the manifest a verified plan is bound to.
+
+    The plan's ``bundle_manifest`` digest is frozen under the plan's own digest, so
+    the minimums read here are the ones ``kct export`` recorded for exactly this
+    handoff, whether or not the plan's demand rows repeat them.  A plan prepared
+    before Issue #11236 carries no ``min_order`` on its rows; this is where the
+    stock gate gets that plan's minimums without changing its digest.  A manifest
+    without the ``bom_lcsc_stock`` record yields no minimums.
+    """
+    selected = bundle_root or plan.bundle_root
+    if selected is None:
+        raise SubmissionError("Explicit frozen bundle and source roots required")
+    verify_submission(plan.directory, plan.sha256)
+    try:
+        manifest = _load_json(plan.plan_bytes)["bundle_manifest"]
+        data = _read(_root(selected), manifest["path"]).data
+        _check_record(data, manifest)
+        return _recorded_minimums(_load_json(data))
     except (KeyError, TypeError, AttributeError) as exc:
         raise SubmissionError("Malformed plan integrity bindings") from exc
 
@@ -1037,6 +1123,7 @@ def refresh_inventory(
             or type(entry.get("required")) is not int
             or entry["per_board"] <= 0
             or entry["required"] != entry["per_board"] * core["board_quantity"]
+            or not _valid_minimum(entry)
         ):
             raise SubmissionError("Malformed plan demand entry")
         code = entry["catalog_id"]

@@ -1,0 +1,95 @@
+name: CodeQL
+
+# Issue #11357: CodeQL moved from GitHub's default setup to this advanced-setup
+# workflow. Default setup scanned every push to `main` (303 runs in 2.67 days,
+# about 12 runner-minutes each) and can be neither path-filtered nor scheduled,
+# so the only lever was replacing it with a workflow file.
+#
+# What stays the same: every pull request into `main` is scanned, by jobs with
+# the names default setup published -- `Analyze (python)`,
+# `Analyze (javascript-typescript)`, `Analyze (c-cpp)` and `Analyze (actions)`
+# -- so a required-check or ruleset name, if one exists, does not drift.
+#
+# What changes: `main` is no longer scanned on push. It is scanned once a day
+# on the schedule below, so the code scanning alert baseline on `main` lags the
+# tip by up to a day. There is deliberately no `push` trigger; adding one back
+# restores the cost this issue removed.
+#
+# Fork pull requests are not scanned. A fork PR's GITHUB_TOKEN is read-only
+# whatever this file's `permissions` block says, so the SARIF upload would fail
+# and turn all four jobs red on every fork PR. The job is skipped there
+# instead, and the code is scanned by the next daily run once it merges.
+#
+# The switch has a human-hands step: a repo admin disables default setup
+# (Settings -> Code security) in the same change window. Do not merge this
+# workflow while default setup is still on -- the SARIF upload is rejected in
+# that state.
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    # 02:00 UTC daily: after the 01:17 hourly CI run and before slow-tests
+    # (03:00 UTC). The whole run takes about 12 runner-minutes; the Python job
+    # is the longest at about 8.
+    - cron: "0 2 * * *"
+  workflow_dispatch: {}
+
+# One live run per ref (ci-principles rule 2). A pull request's newer push
+# cancels the run it supersedes; a `main` run (schedule or dispatch) is never
+# cancelled once started.
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # See "Fork pull requests are not scanned" above. `== false` rather than
+    # `!= true`: a scheduled or dispatched run has no `pull_request` object,
+    # and the first disjunct is what admits it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    # A job-level block replaces the workflow-level one, so `contents: read`
+    # is restated for actions/checkout.
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      # One language's failure must not cancel the others.
+      fail-fast: false
+      matrix:
+        include:
+          - language: python
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: c-cpp
+            build-mode: none
+          - language: actions
+            build-mode: none
+    steps:
+      - uses: actions/checkout@v7
+
+      # `build-mode: none` creates the database without building anything,
+      # which is what default setup did. It is stated for every language
+      # because the action's default for a compiled one (`c-cpp`) is
+      # `autobuild`, and the C++ router extension is not built for a scan.
+      # The default query suite is used, as under default setup.
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          # Code scanning matches analyses by category. This is the value the
+          # CodeQL starter workflow uses when it replaces default setup; it is
+          # per-language and never changes, so alerts keep their identity.
+          category: "/language:${{ matrix.language }}"

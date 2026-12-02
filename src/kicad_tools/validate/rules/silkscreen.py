@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     )
 
     from ...manufacturers import DesignRules
+    from .body_envelope import BodyEnvelopes
 
 # A shapely geometry.  shapely is dynamically imported (core dependency, see
 # ``_shapely``) and has no first-class stubs in this project, so geometries are
@@ -2158,8 +2159,10 @@ def _positive_lead_mark(
     outline: FootprintGraphic,
     center: tuple[float, float],
     radius: float,
+    *,
+    require_minus: bool = False,
 ) -> Iterator[tuple[int, int]]:
-    """Find the two strokes of a plus beside pad 1 of a painted radial body."""
+    """Find the two strokes of a plus beside pad 1 of a marked radial body."""
     pads = sorted(footprint.pads, key=lambda pad: pad.number)
     if (
         len(pads) != 2
@@ -2174,15 +2177,27 @@ def _positive_lead_mark(
     if math.dist(midpoint, center) > 1e-5:
         return
 
+    # Some hand-fitted cans reserve more room than the painted body. A sign
+    # may sit just outside the single concentric courtyard on the same face.
+    rims = [radius]
+    courtyard_layer = f"{_silk_side(outline.layer)}.CrtYd"
+    courtyard = [g for g in graphics if g.layer == courtyard_layer]
+    if len(courtyard) == 1:
+        rim = courtyard[0]
+        if (
+            rim.graphic_type == "circle"
+            and rim.center is not None
+            and math.dist(rim.center, center) <= 1e-5
+            and rim.radius is not None
+            and rim.radius > radius
+        ):
+            rims.append(rim.radius)
+
     # The library draws the sign in footprint-local axes. Match only a
     # single horizontal and vertical with the same center and length.
     candidates = defaultdict(list)
     for index, line in enumerate(graphics):
-        if (
-            line.graphic_type != "line"
-            or line.layer != outline.layer
-            or line.stroke_width != outline.stroke_width
-        ):
+        if line.graphic_type != "line" or line.layer != outline.layer or line.stroke_width <= 0:
             continue
         x1, y1 = line.start
         x2, y2 = line.end
@@ -2191,18 +2206,34 @@ def _positive_lead_mark(
             continue
         length = math.dist(line.start, line.end)
         middle = ((x1 + x2) / 2, (y1 + y2) / 2)
-        if (
-            length <= 2 * line.stroke_width
-            or not radius < math.dist(center, middle) <= radius + length
-            or min(math.dist(center, p) for p in (line.start, line.end)) <= radius
-            or math.dist(positive, middle) >= math.dist(negative, middle)
+        center_distance = math.dist(center, middle)
+        nearest_end = min(math.dist(center, p) for p in (line.start, line.end))
+        # The courtyard is a second rim for the painted body's own stroke.
+        # An explicit plus/minus pair is checked against the drawn body.
+        eligible_rims = (
+            rims if not require_minus and line.stroke_width == outline.stroke_width else (radius,)
+        )
+        if length <= 2 * line.stroke_width or not any(
+            rim < center_distance <= rim + length and nearest_end > rim for rim in eligible_rims
         ):
             continue
-        key = tuple(round(n, 6) for n in (*middle, length))
+        key = tuple(round(n, 6) for n in (*middle, length, line.stroke_width))
         candidates[key].append((index, horizontal))
-    for pair in candidates.values():
-        if len(pair) == 2 and pair[0][1] != pair[1][1]:
-            yield pair[0][0], pair[1][0]
+    for (x, y, length, width), pair in candidates.items():
+        if len(pair) != 2 or pair[0][1] == pair[1][1]:
+            continue
+        if math.dist(positive, (x, y)) >= math.dist(negative, (x, y)):
+            continue
+        if require_minus or width != outline.stroke_width:
+            # A bare outline or a different stroke width needs an explicit minus.
+            # Reflect the plus midpoint across the perpendicular pad bisector.
+            dx, dy = negative[0] - positive[0], negative[1] - positive[1]
+            scale = 2 * ((x - center[0]) * dx + (y - center[1]) * dy) / (dx * dx + dy * dy)
+            opposite = (round(x - scale * dx, 6), round(y - scale * dy, 6), length, width)
+            minus = candidates.get(opposite, ())
+            if len(minus) != 1 or not minus[0][1]:
+                continue
+        yield pair[0][0], pair[1][0]
 
 
 # Largest silk-to-pad repair clearance (mm) a clipped round cutout may reflect.
@@ -2319,15 +2350,60 @@ def _radial_polarity_strokes(
                 for offset in run:
                     for index in members[offset]:
                         marks[index].add(mark)
-        if outline_index in marks:
+        painted = outline_index in marks
+        if painted or outline.graphic_type == "circle":
             for first, second in _positive_lead_mark(
-                footprint, footprint.graphics, outline, center, radius
+                footprint, footprint.graphics, outline, center, radius, require_minus=not painted
             ):
                 # Its own mark: the plus can still collide with the body and other ink.
                 mark = object()
                 marks[first].add(mark)
                 marks[second].add(mark)
     return marks
+
+
+def _radial_plus_strokes(
+    footprint: Footprint, mask_margin: Callable[[Any], float] | None = None
+) -> set[int]:
+    """Graphic indices of the ``+`` beside pad 1 that the radial detector marks.
+
+    :func:`_radial_polarity_strokes` marks the polarity *sector* too -- the
+    outline and its hatch chords -- and that is body art a maximum body is
+    allowed to hide; only the sign itself is ink an assembler must see, so
+    this keeps the strokes :func:`_positive_lead_mark` pairs and drops the
+    rest.  The outline selection mirrors the detector's so the two agree on
+    ``painted``, and hence on whether an unhatched can needs an explicit
+    minus (#11234).
+    """
+    from kicad_tools.core.arcs import arc_sweep
+
+    marks = _radial_polarity_strokes(footprint, mask_margin)
+    plus: set[int] = set()
+    for outline_index, outline in enumerate(footprint.graphics):
+        if _silk_side(outline.layer) is None or outline.is_filled or outline.stroke_width <= 0:
+            continue
+        if outline.graphic_type == "circle" and outline.center is not None:
+            center, radius = outline.center, math.dist(outline.center, outline.end)
+        elif outline.graphic_type == "arc" and outline.mid is not None:
+            arc = arc_sweep(outline.start, outline.mid, outline.end)
+            if arc is None:
+                continue
+            center, radius = arc.center, arc.radius
+        else:
+            continue
+        painted = outline_index in marks
+        if not (painted or outline.graphic_type == "circle"):
+            continue
+        for first, second in _positive_lead_mark(
+            footprint,
+            footprint.graphics,
+            outline,
+            center,
+            radius,
+            require_minus=not painted,
+        ):
+            plus.update((first, second))
+    return plus
 
 
 def check_silk_overlap(
@@ -3498,11 +3574,297 @@ def check_silk_under_body(
     return results
 
 
+# Rule ids for the declared-body silk visibility check (Issue #11237).
+# ``silk_body_visibility`` is the error a waiver in ``.kct_waivers.json`` would
+# name (``items=(ink, "<ref> (body)")``).
+SILK_BODY_VISIBILITY_RULE_ID = "silk_body_visibility"
+SILK_BODY_VISIBILITY_UNVERIFIABLE_RULE_ID = "silk_body_visibility_unverifiable"
+SILK_BODY_VISIBILITY_SUMMARY_RULE_ID = "silk_body_visibility_summary"
+
+#: Required-ink kinds, in the words the findings use.
+_INK_KINDS = {
+    "reference": "reference text",
+    "polarity": "polarity mark",
+    "legend": "declared legend",
+}
+
+
+@dataclass(frozen=True)
+class _RequiredInk:
+    """Silk that an assembler must be able to read beside a fitted body."""
+
+    kind: str  # "reference" | "polarity" | "legend"
+    side: str  # "F" | "B"
+    label: str
+    item: str  # finding key: the label, uuid-suffixed when set
+    geom: _Geometry
+    location: tuple[float, float]
+    layer: str
+
+
+def _iter_required_silk(pcb: PCB, legends: frozenset[str]) -> Iterator[_RequiredInk]:
+    """Yield the required ink of :func:`check_silk_body_visibility`.
+
+    Three kinds, and nothing else: reference text on a silk layer; the ``+``
+    beside pad 1 of a radial body that the radial detector marks; and silk
+    text whose content is one of *legends*.  Body outlines, polarity
+    hatching, value / user text and unlisted labels are skipped on purpose --
+    a maximum body is allowed to hide those.  Geometry is the projected ink
+    (stroke-width-inflated, text bounding box) in the board-relative frame of
+    :func:`_iter_silk_elements`, built from the same primitives.
+    """
+    to_board = _board_frame_shift(pcb)
+    for footprint in pcb.footprints:
+        transform = _fp_transform(footprint)
+        for fp_text in footprint.texts:
+            side = _silk_side(fp_text.layer)
+            if side is None or fp_text.hidden:
+                continue
+            if fp_text.text_type == "reference":
+                kind, label = "reference", f"{footprint.reference} (reference)"
+            elif fp_text.text in legends:
+                kind, label = "legend", fp_text.text[:20]
+            else:
+                continue
+            center = transform(fp_text.position)
+            geom = _text_bbox_geometry(
+                fp_text.text,
+                fp_text.font_size,
+                fp_text.font_thickness,
+                center,
+                _footprint_text_drawn_angle(fp_text.rotation, fp_text.keep_upright),
+                fp_text.justify,
+            )
+            if geom is None:
+                continue
+            item = f"{label} {{{fp_text.uuid}}}" if fp_text.uuid else label
+            yield _RequiredInk(kind, side, label, item, geom, center, fp_text.layer)
+        polarity = _radial_plus_strokes(footprint, _pad_margin_for(pcb, footprint))
+        for index in sorted(polarity):
+            graphic = footprint.graphics[index]
+            side = _silk_side(graphic.layer)
+            if side is None:
+                continue
+            geom = _stroke_geometry(graphic, transform)
+            if geom is None:
+                continue
+            middle = (
+                (graphic.start[0] + graphic.end[0]) / 2,
+                (graphic.start[1] + graphic.end[1]) / 2,
+            )
+            yield _RequiredInk(
+                "polarity",
+                side,
+                f"{footprint.reference} (fp_{graphic.graphic_type})",
+                f"{footprint.reference} ({_graphic_descriptor('fp', graphic)})",
+                geom,
+                transform(middle),
+                graphic.layer,
+            )
+    for text in pcb.texts:
+        side = _silk_side(text.layer)
+        if side is None or text.hidden or text.text not in legends:
+            continue
+        center = to_board(text.position)
+        geom = _text_bbox_geometry(
+            text.text,
+            text.font_size,
+            text.font_thickness,
+            center,
+            text.rotation,
+            text.justify,
+        )
+        if geom is None:
+            continue
+        label = text.text[:20]
+        item = f"{label} {{{text.uuid}}}" if text.uuid else label
+        yield _RequiredInk("legend", side, label, item, geom, center, text.layer)
+
+
+def check_silk_body_visibility(
+    pcb: PCB,
+    design_rules: DesignRules | None,
+    *,
+    envelopes: BodyEnvelopes | None = None,
+) -> DRCResults:
+    """Silk hidden under a declared *maximum* body (Issue #11237).
+
+    ``silk_under_body`` and ``silk_ref_obscured`` judge silk against the
+    courtyard the footprint author drew, so a part whose legal maximum is
+    larger than its courtyard -- a 17.00 mm sleeve under a 16.50 mm one, with
+    the ``+`` reaching to 8.35 mm from the lead midpoint -- hides ink without
+    a finding, and a plus only partly covered is never "entirely" under a
+    body at all.  This rule measures the ink an assembler must read against
+    the body the manufacturer may actually ship, which the optional
+    ``.body_envelopes.json`` sidecar declares per ref (Issue #11232); it
+    reuses that loader and its board-frame resolver and declares nothing a
+    second way.
+
+    Required ink, per side: reference text (any footprint's), the ``+`` the
+    radial detector marks beside pad 1, and silk text listed in an entry's
+    ``legends``.  For each declared body every required ink on its side is
+    measured as the distance from the body centre to the projected ink, and
+    the limiting (nearest) ink is reported once per body as the depth by
+    which the body covers it, after the declared ``play_mm`` of hole play --
+    the body may shift that far toward the ink, which lowers the margin by
+    exactly ``play_mm``.  Severity is ``error`` under
+    ``silk_under_body_is_error`` (the profile flag ``silk_under_body`` reads)
+    and ``warning`` elsewhere.
+
+    Rule IDs generated:
+        - silk_body_visibility: the limiting ink is covered;
+          ``actual_value`` is the covered depth in mm (positive).
+        - silk_body_visibility_unverifiable: warning -- declared but not
+          judged (non-circular shape, ref absent from the board, or no
+          required ink on the body's side).  Never a pass.
+        - silk_body_visibility_summary: info -- ``N declared / M evaluated /
+          K required inks checked``, emitted whenever anything is declared.
+
+    With no envelope declared the rule is a no-op: an empty result that does
+    not count as having run, so ``kct check`` output is unchanged.
+
+    Args:
+        pcb: The PCB to check.
+        design_rules: Design rules from the manufacturer profile (read for
+            ``silk_under_body_is_error`` only; ``None`` grades as warning).
+        envelopes: Loaded ``.body_envelopes.json`` declarations.
+
+    Returns:
+        DRCResults containing hidden-ink findings, unverifiable warnings and
+        one summary info finding.  Empty, with ``rules_checked == 0``, when
+        no envelope is declared.
+    """
+    if not envelopes or not envelopes.entries:
+        return DRCResults()
+    require_shapely("silk-body-visibility geometry")
+    from shapely.geometry import Point
+    from shapely.ops import nearest_points  # type: ignore[import-untyped]
+
+    from .body_envelope import SUPPORTED_SHAPES, BodyEnvelope, _body_centre_on_board, _is_back_side
+
+    severity = (
+        "error" if bool(getattr(design_rules, "silk_under_body_is_error", False)) else "warning"
+    )
+    legends = frozenset(text for envelope in envelopes.entries for text in envelope.legends)
+    by_side: dict[str, list[_RequiredInk]] = {"F": [], "B": []}
+    for ink in _iter_required_silk(pcb, legends):
+        by_side[ink.side].append(ink)
+
+    results = DRCResults()
+    footprints = {fp.reference: fp for fp in pcb.footprints}
+    n_visible = n_hidden = n_unverifiable = 0
+    checked: set[int] = set()
+
+    def unverifiable(envelope: BodyEnvelope, message: str, *, fp: Footprint | None = None) -> None:
+        results.add(
+            DRCViolation(
+                rule_id=SILK_BODY_VISIBILITY_UNVERIFIABLE_RULE_ID,
+                severity="warning",
+                message=f"{message}; silk visibility not evaluated; drawing: {envelope.drawing}",
+                location=fp.position if fp is not None else None,
+                layer=fp.layer if fp is not None else None,
+                items=(envelope.ref,),
+            )
+        )
+
+    for envelope in envelopes.entries:
+        footprint = footprints.get(envelope.ref)
+        if footprint is None:
+            unverifiable(
+                envelope,
+                f"{envelope.ref}: body envelope declared but no footprint with that reference "
+                f"is on the board",
+            )
+            n_unverifiable += 1
+            continue
+        if not envelope.supported:
+            unverifiable(
+                envelope,
+                f"{envelope.ref} ({footprint.name}): body envelope shape {envelope.shape!r} is "
+                f"not supported (only {', '.join(sorted(SUPPORTED_SHAPES))})",
+                fp=footprint,
+            )
+            n_unverifiable += 1
+            continue
+        side = "B" if _is_back_side(footprint) else "F"
+        ink_on_side = by_side[side]
+        if not ink_on_side:
+            unverifiable(
+                envelope,
+                f"{envelope.ref} ({footprint.name}): maximum body declared but there is no "
+                f"required silk (reference text, polarity mark or declared legend) on its "
+                f"{side}.Silkscreen side",
+                fp=footprint,
+            )
+            n_unverifiable += 1
+            continue
+
+        body = Point(_body_centre_on_board(envelope, footprint))
+        radius = envelope.diameter_mm / 2.0
+
+        def measure(ink: _RequiredInk) -> tuple[float, _RequiredInk, float]:
+            """``(margin, ink, distance)``; margin < 0 means the body covers the ink."""
+            distance = body.distance(ink.geom)
+            # Hole play: the body may shift ``play_mm`` toward the ink, which
+            # brings it exactly that much closer (never nearer than onto it).
+            margin = max(distance - envelope.play_mm, 0.0) - radius
+            return (margin, ink, distance)
+
+        measured = [measure(ink) for ink in ink_on_side]
+        checked.update(id(ink) for _margin, ink, _distance in measured)
+        margin, ink, distance = min(measured, key=lambda item: item[0])
+
+        if margin < -DRC_TOLERANCE:
+            witness = nearest_points(body, ink.geom)[1]
+            covered = -margin
+            play = f" plus {envelope.play_mm:.2f} mm of hole play" if envelope.play_mm else ""
+            results.add(
+                DRCViolation(
+                    rule_id=SILK_BODY_VISIBILITY_RULE_ID,
+                    severity=severity,
+                    message=(
+                        f"{ink.label} ({_INK_KINDS[ink.kind]}) is hidden under the declared "
+                        f"maximum body of {envelope.ref} ({footprint.name}): the ink reaches "
+                        f"{distance:.3f} mm from the body centre, inside the {radius:.2f} mm "
+                        f"body radius{play} -- covered by {covered:.3f} mm; drawing: "
+                        f"{envelope.drawing}"
+                    ),
+                    location=ink.location,
+                    layer=ink.layer,
+                    actual_value=round(covered, 4),
+                    value_unit="mm",
+                    closest_locations=((witness.x, witness.y),),
+                    items=(ink.item, f"{envelope.ref} (body)"),
+                )
+            )
+            n_hidden += 1
+        else:
+            n_visible += 1
+
+    evaluated = n_visible + n_hidden
+    if evaluated:
+        results.rules_checked = 1
+        results.rules_checked_by_rule[SILK_BODY_VISIBILITY_RULE_ID] = 1
+    results.add(
+        DRCViolation(
+            rule_id=SILK_BODY_VISIBILITY_SUMMARY_RULE_ID,
+            severity="info",
+            message=(
+                f"Silk body visibility: {len(envelopes)} declared / {evaluated} evaluated "
+                f"({n_visible} visible, {n_hidden} hidden, {n_unverifiable} unverifiable); "
+                f"{len(checked)} required inks checked"
+            ),
+        )
+    )
+    return results
+
+
 def check_all_silkscreen(
     pcb: PCB,
     design_rules: DesignRules,
     *,
     suppress_library: bool = False,
+    envelopes: BodyEnvelopes | None = None,
 ) -> DRCResults:
     """Run all silkscreen checks.
 
@@ -3511,6 +3873,10 @@ def check_all_silkscreen(
         design_rules: Design rules from manufacturer profile
         suppress_library: If True, suppress warnings for footprints that
             originate from standard KiCad libraries (name contains ``:``)
+        envelopes: Loaded ``.body_envelopes.json`` declarations.  When given,
+            ``check_silk_body_visibility`` (Issue #11237) judges the required
+            silk against each declared maximum body; with ``None`` it is a
+            no-op and the result is unchanged.
 
     Returns:
         DRCResults containing all silkscreen violations
@@ -3519,6 +3885,7 @@ def check_all_silkscreen(
 
     results.merge(check_silk_in_keepout(pcb, design_rules))
     results.merge(check_silk_under_body(pcb, design_rules))
+    results.merge(check_silk_body_visibility(pcb, design_rules, envelopes=envelopes))
     results.merge(check_silkscreen_line_width(pcb, design_rules, suppress_library=suppress_library))
     results.merge(
         check_silkscreen_text_height(pcb, design_rules, suppress_library=suppress_library)

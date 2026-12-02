@@ -10,11 +10,13 @@ leaves authored silk byte-identical, and route-then-export is idempotent.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -24,6 +26,12 @@ pytestmark = pytest.mark.skipif(not has_shapely(), reason="shapely not installed
 
 from kicad_tools.analysis.net_status import NetStatusAnalyzer  # noqa: E402
 from kicad_tools.cli import main as kct_main  # noqa: E402
+from kicad_tools.cli.runner import find_kicad_cli  # noqa: E402
+from kicad_tools.export.manufacturing import (  # noqa: E402
+    ManufacturingConfig,
+    ManufacturingPackage,
+)
+from kicad_tools.export.preflight import PreflightResult  # noqa: E402
 from kicad_tools.schema.pcb import PCB  # noqa: E402
 
 FIXTURE = Path(__file__).parent / "fixtures" / "projects"
@@ -398,6 +406,236 @@ def test_export_non_default_profile_min_width(tmp_path: Path, monkeypatch, capsy
     # oshpark's 2-layer minimum silk width is 0.127mm (jlcpcb's is 0.15).
     (thin,) = [entry for entry in _silk_lines(board) if entry[2] == pytest.approx(105.0)]
     assert thin[1] == pytest.approx(0.127)
+
+
+# ---------------------------------------------------------------------------
+# kct export: the #8612 mutation notice for Step 0c's own PCB edit (Issue #11427)
+# ---------------------------------------------------------------------------
+
+#: The stock ``BindingStatus.MISMATCH`` wording of ``PreflightChecker`` (#7190).
+_STALE = "(stale: content changed since it was generated)"
+_STOCK_STALE_DETAILS = (
+    "records a pcb_sha256 that differs from the current PCB's; its verdict describes "
+    "an older version -- re-run kct check --output or pass --drc-report"
+)
+_SCRATCH_HEADER = (
+    "The checked-out sources were not modified; these export notes describe "
+    "the scratch copy the package was prepared from:"
+)
+
+
+def _bound_drc_report(board: Path, pcb_sha256: str | None = None) -> Path:
+    """A passing kct-check-style ``drc_report.json`` beside *board*, bound to *pcb_sha256*."""
+    if pcb_sha256 is None:
+        pcb_sha256 = hashlib.sha256(board.read_bytes()).hexdigest()
+    report = board.parent / "drc_report.json"
+    report.write_text(
+        json.dumps(
+            {
+                "file": board.name,
+                "manufacturer": "jlcpcb",
+                "summary": {"errors": 0, "warnings": 0, "passed": True},
+                "violations": [],
+                "pcb_sha256": pcb_sha256,
+            }
+        )
+    )
+    return report
+
+
+def _strict_package(board: Path, **overrides: Any) -> ManufacturingPackage:
+    """A strict export that prepares the board and runs preflight, and nothing else.
+
+    No Gerber plot or project ZIP: the zone refill is never attempted, so the
+    only step that can touch the PCB is the silk pass.
+    """
+    config = ManufacturingConfig(
+        strict_preflight=True,
+        include_gerbers=False,
+        include_project_zip=False,
+        **overrides,
+    )
+    return ManufacturingPackage(board, manufacturer="jlcpcb", config=config)
+
+
+def _pcb_notices(result, board: Path) -> list[str]:
+    """The #8612 mutation notices that name the PCB itself (not its sidecars)."""
+    return [w for w in result.warnings if w.startswith(f"Export modified {board.name}")]
+
+
+def _drc_result(result) -> PreflightResult:
+    (drc,) = [pr for pr in result.preflight_results if pr.name == "drc"]
+    return drc
+
+
+def test_export_silk_edits_are_announced_and_explain_the_stale_drc_binding(tmp_path: Path):
+    board = _defect_board(tmp_path / "run")
+    report = _bound_drc_report(board)  # bound to the authored bytes, before export
+    authored_sha256 = json.loads(report.read_text())["pcb_sha256"]
+
+    result = _strict_package(board).export(tmp_path / "run" / "manufacturing")
+
+    assert not result.success
+    assert result.silk_fix is not None and result.silk_fix["output_sha256"]  # the PCB was rewritten
+    # #8612: the PCB edit is announced beside the sidecar notices, naming the
+    # board, the pass's counts, the consequence for bound DRC reports, and the opt-out.
+    (notice,) = _pcb_notices(result, board)
+    assert board.name in notice and "silk legalisation pass" in notice
+    assert f"{result.silk_fix['total_fixed']} silk edit(s)" in notice
+    assert f"{result.silk_fix['total_moved']} reference(s) moved" in notice
+    assert "stale" in notice and "kct check --output" in notice and "--no-silk-fix" in notice
+    # #7190 intact: strict preflight still refuses the report the pass staled,
+    # and the refusal now names the export step that caused it.
+    drc = _drc_result(result)
+    assert drc.status == "FAIL" and _STALE in drc.message
+    assert _STOCK_STALE_DETAILS in drc.details
+    assert "silk legalisation pass" in drc.details and board.name in drc.details
+    assert "kct check --output" in drc.details and "--no-silk-fix" in drc.details
+    (error,) = [e for e in result.errors if e.startswith("Preflight FAIL [drc]")]
+    assert drc.details in error
+    # The report is designer-owned sign-off evidence: never rebound, never rewritten.
+    assert json.loads(report.read_text())["pcb_sha256"] == authored_sha256
+
+
+def test_export_second_run_makes_zero_edits_and_does_not_blame_the_silk_pass(tmp_path: Path):
+    board = _defect_board(tmp_path / "run")
+    _bound_drc_report(board)
+    package = _strict_package(board)
+
+    first = package.export(tmp_path / "run" / "manufacturing")
+    assert len(_pcb_notices(first, board)) == 1
+    assert "silk legalisation pass" in _drc_result(first).details
+
+    # The board is legal now: this run edits nothing, so the still-stale report
+    # is not this run's doing and keeps its stock wording.
+    second = package.export(tmp_path / "run" / "manufacturing")
+    assert second.silk_fix is not None and second.silk_fix["output_sha256"] is None
+    assert _pcb_notices(second, board) == []
+    drc = _drc_result(second)
+    assert drc.status == "FAIL" and _STALE in drc.message
+    assert drc.details.endswith(_STOCK_STALE_DETAILS)
+    assert "silk" not in drc.details.lower()
+
+
+def test_export_no_silk_fix_emits_no_pcb_notice_and_keeps_stale_drc_wording(tmp_path: Path):
+    board = _defect_board(tmp_path / "run")
+    authored = board.read_bytes()
+    _bound_drc_report(board, pcb_sha256="0" * 64)  # stale before the export starts
+
+    result = _strict_package(board, silk_fix=False).export(tmp_path / "run" / "manufacturing")
+
+    assert result.silk_fix is None
+    assert board.read_bytes() == authored
+    assert _pcb_notices(result, board) == []
+    drc = _drc_result(result)
+    assert drc.status == "FAIL" and _STALE in drc.message
+    assert drc.details.endswith(_STOCK_STALE_DETAILS)
+    assert "silk" not in drc.details.lower()
+
+
+@pytest.mark.parametrize(
+    ("mutations", "present", "absent"),
+    [
+        (["default silk legalisation pass"], ["silk legalisation pass", "--no-silk-fix"], []),
+        (["zone refill"], ["zone refill"], ["--no-silk-fix", "silk legalisation"]),
+        (
+            ["zone refill", "default silk legalisation pass"],
+            ["zone refill", "silk legalisation pass", "--no-silk-fix"],
+            [],
+        ),
+    ],
+)
+def test_stale_drc_details_name_every_export_step_that_touched_the_pcb(
+    tmp_path: Path, mutations: list[str], present: list[str], absent: list[str]
+):
+    package = ManufacturingPackage(tmp_path / "board.kicad_pcb")
+    package._export_pcb_mutations = list(mutations)
+    stale = PreflightResult(
+        name="drc",
+        status="FAIL",
+        message=f"DRC report is not bound to this PCB {_STALE}",
+        details=f"drc_report.json {_STOCK_STALE_DETAILS}",
+        drc_report_source="kct-check",
+    )
+    unbound_ok = PreflightResult(name="drc", status="OK", message="DRC: 0 errors, 0 warnings")
+    stale_erc = PreflightResult(
+        name="erc",
+        status="FAIL",
+        message=f"ERC report is not bound to this schematic {_STALE}",
+        details="schematic_sha256 differs",
+    )
+
+    explained = package._explain_export_pcb_mutations([unbound_ok, stale, stale_erc])
+
+    assert explained[0] is unbound_ok and explained[2] is stale_erc  # nothing else is explained
+    drc = explained[1]
+    assert drc.status == "FAIL" and drc.message == stale.message
+    assert drc.drc_report_source == "kct-check"
+    assert stale.details in drc.details and "kct check --output" in drc.details
+    for fragment in present:
+        assert fragment in drc.details
+    for fragment in absent:
+        assert fragment not in drc.details
+
+
+def test_stale_drc_wording_is_untouched_when_export_touched_nothing(tmp_path: Path):
+    package = ManufacturingPackage(tmp_path / "board.kicad_pcb")
+    package._export_pcb_mutations = []
+    stale = PreflightResult(
+        name="drc",
+        status="FAIL",
+        message=f"DRC report is not bound to this PCB {_STALE}",
+        details="x",
+    )
+
+    explained = package._explain_export_pcb_mutations([stale])
+
+    assert explained == [stale] and explained[0] is stale
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="Native KiCad CLI is not installed")
+def test_reviewed_copper_export_emits_silk_notice_under_the_scratch_header(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """Issue #10492: the checkout stays untouched, so the notice is held back and
+    released under the header that says it describes the scratch copy."""
+    from tests.test_export_reviewed_copper import _EXPORT_ARGS, _four_layer_board
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    board = _four_layer_board(tmp_path / "probe.kicad_pcb")
+    # One authored defect the pass repairs: a sub-minimum silk line.  Silk is not
+    # copper, so the reviewed-copper comparison still publishes the package.
+    board.write_text(
+        board.read_text()[:-2]
+        + "  (gr_line (start 5 15) (end 15 15) (stroke (width 0.08) (type default)) "
+        '(layer "F.SilkS") (uuid "silk-thin"))\n)\n'
+    )
+    saved = board.read_bytes()
+    out = tmp_path / "mfg"
+
+    capsys.readouterr()
+    rc = kct_main(
+        [
+            "export",
+            str(board),
+            *_EXPORT_ARGS,
+            "--verify-reviewed-copper",
+            "-o",
+            str(out),
+            "--format",
+            "json",
+        ]
+    )
+
+    assert rc == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["silk_fix"]["output_sha256"]
+    warnings = doc["warnings"]
+    (notice,) = [w for w in warnings if w.startswith(f"Export modified {board.name}")]
+    assert "silk legalisation pass" in notice
+    assert _SCRATCH_HEADER in warnings
+    assert warnings.index(_SCRATCH_HEADER) < warnings.index(notice)
+    assert board.read_bytes() == saved  # the checked-out board is not modified
 
 
 # ---------------------------------------------------------------------------

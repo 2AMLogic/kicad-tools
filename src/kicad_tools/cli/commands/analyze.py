@@ -9,7 +9,8 @@ def run_analyze_command(args) -> int:
         print("Usage: kicad-tools analyze <command> [options] <file>")
         print(
             "Commands: complexity, congestion, trace-lengths, signal-integrity, "
-            "thermal, current-sense, electrical-rating, component-stress, reference-coverage"
+            "thermal, current-sense, electrical-rating, component-stress, "
+            "adjacent-overlap, reference-coverage, loop-inductance"
         )
         return 1
 
@@ -17,6 +18,11 @@ def run_analyze_command(args) -> int:
         from ..reference_coverage import run
 
         return run(args)
+
+    if args.analyze_command == "loop-inductance":
+        from ..loop_inductance import run as run_loop_inductance
+
+        return run_loop_inductance(args)
 
     if args.analyze_command == "complexity":
         return _run_complexity_command(args)
@@ -41,6 +47,9 @@ def run_analyze_command(args) -> int:
 
     if args.analyze_command == "component-stress":
         return _run_component_stress_command(args)
+
+    if args.analyze_command == "adjacent-overlap":
+        return _run_adjacent_overlap_command(args)
 
     return 1
 
@@ -184,6 +193,30 @@ def _run_component_stress_command(args) -> int:
         sub_argv.append("--allow-unresolved")
     if getattr(args, "analyze_allow_uncited_ratings", False):
         sub_argv.append("--allow-uncited-ratings")
+    if getattr(args, "global_quiet", False):
+        sub_argv.append("--quiet")
+
+    return analyze_main(sub_argv)
+
+
+def _run_adjacent_overlap_command(args) -> int:
+    """Handle analyze adjacent-overlap command (Gerber plots plus the board they came from)."""
+    from ..analyze_cmd import main as analyze_main
+
+    sub_argv = [
+        "adjacent-overlap",
+        args.pcb,
+        args.gerbers,
+        "--net",
+        args.analyze_overlap_net,
+        "--states",
+        args.analyze_states,
+    ]
+
+    if getattr(args, "analyze_overlap_layer", None) is not None:
+        sub_argv.extend(["--layer", args.analyze_overlap_layer])
+    if getattr(args, "analyze_format", "text") != "text":
+        sub_argv.extend(["--format", args.analyze_format])
     if getattr(args, "global_quiet", False):
         sub_argv.append("--quiet")
 

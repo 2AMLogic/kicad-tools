@@ -284,3 +284,38 @@ trace_width_tolerance:
   basis: capability_page
   source: https://jlcpcb.com/capabilities/pcb-capabilities/
   retrieved: '2026-11-29'
+
+# Plated-hole wall copper and finished-bore tolerance (Issue #11476).  Mirrors jlcpcb.yaml: the Capability Plus tier is the same physical fab.
+# JLCPCB's capability page publishes an *average* 18 um hole-wall copper
+# (not a guaranteed local minimum, so path ampacity marks the wall guarantee
+# unknown) and a lower through-hole diameter tolerance of -0.08 mm (a 3.00 mm
+# nominal bore finishes as small as 2.92 mm).  Provenance is mandatory, like
+# ``trace_width_tolerance``.
+barrel_plating:
+  average_wall_um: 18.0
+  bore_minus_mm: 0.08
+  basis: capability_page
+  source: https://jlcpcb.com/capabilities/pcb-capabilities/
+  retrieved: '2026-12-02'
+
+# Routed-outline dimension tolerances (Issue #10929).  Mirrors jlcpcb.yaml:
+# the Capability Plus tier is the same physical fab, whose capability page
+# publishes the same per-process outline dimension tolerances (verified
+# 2026-11-30).  Overall board dimension figures, not a registration spec; see
+# the note in jlcpcb.yaml.
+outline_tolerances:
+  cnc_regular:
+    dimensional_tolerance_mm: 0.2
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-30'
+  cnc_precision:
+    dimensional_tolerance_mm: 0.1
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-30'
+  vcut:
+    dimensional_tolerance_mm: 0.4
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-30'

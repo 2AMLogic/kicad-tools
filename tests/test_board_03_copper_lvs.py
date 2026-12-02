@@ -427,6 +427,10 @@ class TestBoard03PartialRouteFastFail:
         monkeypatch.setattr(
             "kicad_tools.cli.pcb_add_board_info.run_add_board_info", lambda *a, **k: 0
         )
+        # Steps 5.49 / 5.495 (Issue #8900) edit the routed board's silk; the
+        # same stubbed route leaves them nothing to open.
+        monkeypatch.setattr(module, "repair_silk_over_holes", lambda *a, **k: 0)
+        monkeypatch.setattr(module, "finalize_silk", lambda *a, **k: {})
 
         lvs_called: list[bool] = []
 
@@ -539,10 +543,13 @@ class TestBoard03FreshRegenCopperLVSClean:
         # The native saved-byte check must independently see a removed plane
         # stitch. Keep the already-filled islands: this tests actual copper
         # continuity, rather than merely checking the plan contains a via.
-        # Issue #6394: the plan's copper is now router-derived, so the witness
-        # is the router's GND pour-weld via at (146.47, 67.85) -- the old
-        # hand-placed C10.2 stitch at (131.275, 89.5) is gone.  Removing any
-        # one of the 24 GND/VCC plane vias trips this check (measured).
+        # Issue #8900: the reissue joined the front GND pour (49 contacts in
+        # one region), so no single GND via is the only path any more: removing
+        # any one of the five leaves the board connected (measured on pinned
+        # KiCad 10.0.6).  The witness is therefore a VCC plane via; 15 of the
+        # 19 VCC vias trip this check when removed, this one with exactly one
+        # native unconnected item.  (The #6394 witness was the GND pour-weld
+        # via at (146.47, 67.85); before that the hand-placed C10.2 stitch.)
         import shutil
 
         from kicad_tools.sexp import parse_file, serialize_sexp
@@ -556,9 +563,9 @@ class TestBoard03FreshRegenCopperLVSClean:
         removed = []
         for via in doc.find_children("via"):
             at = via.find_child("at")
-            if abs(at.get_float(0) - 146.47) < 0.001 and abs(at.get_float(1) - 67.85) < 0.001:
+            if abs(at.get_float(0) - 128.0) < 0.001 and abs(at.get_float(1) - 104.6) < 0.001:
                 removed.append(via)
-        assert len(removed) == 1, "expected exactly one GND plane stitch at (146.47, 67.85)"
+        assert len(removed) == 1, "expected exactly one VCC plane via at (128.0, 104.6)"
         doc.children.remove(removed[0])
         negative.write_text(serialize_sexp(doc))
         with pytest.raises(RuntimeError, match="native unconnected"):

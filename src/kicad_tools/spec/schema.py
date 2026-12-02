@@ -13,10 +13,11 @@ Defines the schema for PCB project specifications including:
 from __future__ import annotations
 
 import datetime
+import math
 import re
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 try:
     from pydantic import (
@@ -60,6 +61,13 @@ __all__ = [
     "BOMEntry",
     "PurchasingEntry",
     "TerminalAssignment",
+    "ChassisEndpoint",
+    "HarnessNode",
+    "HarnessEndpoint",
+    "HarnessWire",
+    "SeriesPath",
+    "HarnessSpec",
+    "LeadFormProfile",
     "LeadProfile",
     "WireTermination",
     "NoLeadPad",
@@ -69,9 +77,15 @@ __all__ = [
     "SmdLandPattern",
     "SmdPadTarget",
     "SmdPasteAperture",
+    "SmdCompoundPadTarget",
+    "SmdLandOutline",
+    "SmdLandRectangle",
+    "SmdStencilWindow",
     "MountingHoleDeclaration",
     "DimensionLimits",
     "FinishedHoleGuarantee",
+    "FinishedBoardThicknessTolerance",
+    "PinInPastePad",
     "Decision",
     "Progress",
     "PhaseProgress",
@@ -743,11 +757,95 @@ class FinishedSlotTolerance(SpecModel):
     source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
 
 
+class FinishedBoardThicknessTolerance(SpecModel):
+    """Upper deviation of the finished PCB thickness for this order (Issue #11491)."""
+
+    upper_mm: float = Field(ge=0, strict=True, allow_inf_nan=False)
+    source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
+
+
+class HolePositionTolerance(SpecModel):
+    """Source and interpretation of the position limit for each finished PTH centre."""
+
+    geometry: Literal["per_axis", "radial"]
+    maximum_mm: float = Field(ge=0, strict=True, allow_inf_nan=False)
+    source: str = Field(
+        pattern=r"\S", description="Fabricator drawing or published position limit."
+    )
+
+
+class PinInPastePad(SpecModel):
+    """A plated through-hole pad ordered for pin-in-paste reflow (Issue #11275).
+
+    The assembler fills the hole with the paste of the stencil window it sits
+    in and solders the lead during reflow, so the overlap the footprint's own
+    hole shares with that window is intended. ``kct export --via-land-overlap``
+    reports such an overlap as ``pin_in_paste`` instead of ``undeclared``. The
+    designer names the drilled pad by its exact KiCad reference and non-empty
+    pad number, plus a ``source`` recording where the pin-in-paste intent is
+    documented. A pad name or number alone is never a declaration. The
+    declaration records intent only: no hole size, paste volume or
+    manufacturer limit is checked against it.
+    """
+
+    ref: str = Field(
+        ...,
+        description="Exact KiCad reference designator of the drilled footprint (e.g. 'J1').",
+    )
+    pad: str = Field(
+        ..., description="Exact KiCad pad number of the drilled pad (e.g. '1' or 'A1')"
+    )
+    source: str = Field(
+        ...,
+        description=(
+            "Where the pin-in-paste intent is documented (e.g. assembly drawing "
+            "note, order remark)."
+        ),
+    )
+
+    @field_validator("ref")
+    @classmethod
+    def validate_reference(cls, ref: str) -> str:
+        if not ref.strip():
+            raise ValueError("a pin-in-paste pad declaration requires a reference designator")
+        return ref.strip()
+
+    @field_validator("pad", mode="before")
+    @classmethod
+    def normalize_pad(cls, value: Any) -> Any:
+        """Accept the pad number as a string or integer, like ``WireTermination.pad``."""
+        if type(value) is int:
+            value = str(value)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                "a pin-in-paste pad declaration requires a pad number (string or integer)"
+            )
+        return value.strip()
+
+    @field_validator("source")
+    @classmethod
+    def validate_source(cls, source: str) -> str:
+        if not source.strip():
+            raise ValueError(
+                "a pin-in-paste pad declaration requires a non-empty source "
+                "(assembly drawing note, order remark or design record)"
+            )
+        return source
+
+
 class ManufacturingRequirements(SpecModel):
     """Manufacturing requirements and constraints."""
 
+    hole_position_tolerance: HolePositionTolerance | None = Field(
+        default=None,
+        description="Optional independent per-hole position bound for modeling straight-lead pair fit.",
+    )
     finished_slot_tolerance: FinishedSlotTolerance | None = Field(
         default=None, description="Finished plated-slot tolerance on both axes for this order."
+    )
+    finished_thickness_tolerance: FinishedBoardThicknessTolerance | None = Field(
+        default=None,
+        description="Upper finished PCB thickness tolerance for this order (Issue #11491).",
     )
     order_thickness_mm: float | None = Field(
         default=None,
@@ -891,6 +989,56 @@ class ManufacturingRequirements(SpecModel):
             raise ValueError("hole-to-hole pitch tolerance requires a non-empty process source")
         return source
 
+    outline_process: Literal["cnc_regular", "cnc_precision", "vcut"] | None = Field(
+        default=None,
+        description=(
+            "Issue #10929: the ordered board-outline process. Declaring it "
+            "activates contracted-perimeter screening in `kct creepage`: the "
+            "fabricator's published overall-dimension tolerance for that "
+            "process is applied as an inward displacement of the external "
+            "Edge.Cuts profile, and every conductor-to-edge row must clear its "
+            "requirement at both the artwork and the contracted outline. "
+            "Internal slots and cutouts stay at artwork geometry. `kct "
+            "finished-width` applies the screen whenever a `<board edge>` pair "
+            "is requested, defaulting to cnc_regular."
+        ),
+    )
+    copper_to_profile_registration_mm: float | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        allow_inf_nan=False,
+        description=(
+            "Issue #10929: a documented copper-to-profile registration "
+            "guarantee, in millimetres -- the most the routed outside edge may "
+            "lie inward of the artwork copper. Replaces the process tolerance "
+            "as the contracted-perimeter displacement. Requires "
+            "``copper_to_profile_registration_source``."
+        ),
+    )
+    copper_to_profile_registration_source: str | None = Field(
+        default=None,
+        validate_default=True,
+        description=(
+            "Issue #10929: citation for ``copper_to_profile_registration_mm`` "
+            "-- the fabricator document, order or ticket that guarantees it. "
+            "Required (non-empty) whenever the guarantee is set."
+        ),
+    )
+
+    @field_validator("copper_to_profile_registration_source")
+    @classmethod
+    def validate_registration_source(cls, source: str | None, info: ValidationInfo) -> str | None:
+        if (
+            info.data.get("copper_to_profile_registration_mm") is not None
+            and not (source or "").strip()
+        ):
+            raise ValueError(
+                "a declared copper-to-profile registration requires a non-empty "
+                "copper_to_profile_registration_source"
+            )
+        return source
+
     finished_hole_guarantees: list[FinishedHoleGuarantee] | None = Field(
         default=None,
         description=(
@@ -903,6 +1051,18 @@ class ManufacturingRequirements(SpecModel):
             "general tolerance it applies only to the spec's target fab, "
             "and it is read by the ``assembly_mounting_hole_fit`` preflight "
             "check."
+        ),
+    )
+    pin_in_paste_pads: list[PinInPastePad] | None = Field(
+        default=None,
+        description=(
+            "Issue #11275: plated through-hole pads ordered for pin-in-paste "
+            "reflow, each named by its footprint's exact reference and pad "
+            "number. The ``footprint_hole_land_overlap`` result of "
+            "`kct export --via-land-overlap` reports a listed pad's stencil "
+            "overlap as `pin_in_paste` instead of `undeclared`. A listed pad "
+            "that matches nothing is ignored; the declaration checks no hole "
+            "size or paste volume."
         ),
     )
 
@@ -1079,6 +1239,120 @@ class BOMSuggestions(SpecModel):
     cost_target: str | None = Field(default=None, description="Target BOM cost")
 
 
+class LeadFormProfile(SpecModel):
+    """Lead-forming geometry between the component body and the PCB bore (Issue #11491).
+
+    ``kind="straight"`` declares an unformed straight lead (zero extra
+    developed length, straight shank entering the bore).
+    ``kind="two_bend_offset"`` declares a symmetric two-bend S-jog of equal
+    centerline bend radius and bend angle shifting the lower shank laterally
+    by ``transverse_offset_mm``.
+    """
+
+    kind: Literal["straight", "two_bend_offset"] = Field(
+        ..., description="Lead form geometry kind ('straight' or 'two_bend_offset')"
+    )
+    bend_angle_deg: float | None = Field(
+        default=None,
+        gt=0,
+        le=90,
+        strict=True,
+        allow_inf_nan=False,
+        description="Angle of each bend from vertical, in degrees (0, 90].",
+    )
+    bend_radius_mm: float | None = Field(
+        default=None,
+        gt=0,
+        strict=True,
+        allow_inf_nan=False,
+        description="Centerline bend radius of each bend, in millimetres.",
+    )
+    transverse_offset_mm: float | None = Field(
+        default=None,
+        gt=0,
+        strict=True,
+        allow_inf_nan=False,
+        description="Total transverse centerline offset between upper and lower shanks, in millimetres.",
+    )
+    upper_straight_mm: float | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        allow_inf_nan=False,
+        description="Straight length below the body underside before the first bend, in millimetres.",
+    )
+    bend_plane: Literal["thickness", "width"] | None = Field(
+        default=None,
+        description="Cross-section axis lying in the bend plane (required for rectangular formed leads).",
+    )
+    bend_slot_angle_deg: float | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+        strict=True,
+        allow_inf_nan=False,
+        description="Angle between the bend plane and the plated slot long axis for round leads, in degrees.",
+    )
+    source: str | None = Field(
+        default=None,
+        description="Drawing or forming-instruction citation (required for 'two_bend_offset').",
+    )
+
+    @model_validator(mode="after")
+    def _validate_form(self) -> LeadFormProfile:
+        if self.kind == "straight":
+            bend_fields = (
+                "bend_angle_deg",
+                "bend_radius_mm",
+                "transverse_offset_mm",
+                "upper_straight_mm",
+                "bend_plane",
+                "bend_slot_angle_deg",
+            )
+            present = [name for name in bend_fields if getattr(self, name) is not None]
+            if present:
+                raise ValueError(
+                    f"lead form kind 'straight' does not accept bend fields: {', '.join(present)}"
+                )
+            if self.source is not None and not self.source.strip():
+                raise ValueError("lead form source, when provided, must be non-blank")
+            return self
+
+        missing = [
+            name
+            for name in ("bend_angle_deg", "bend_radius_mm", "transverse_offset_mm")
+            if getattr(self, name) is None
+        ]
+        if missing:
+            raise ValueError(f"lead form kind 'two_bend_offset' requires {', '.join(missing)}")
+        if not (self.source and self.source.strip()):
+            raise ValueError(
+                "lead form kind 'two_bend_offset' requires a non-blank source "
+                "(forming drawing or mounting instruction)"
+            )
+        if self.upper_straight_mm is None:
+            self.upper_straight_mm = 0.0
+
+        assert self.bend_angle_deg is not None
+        assert self.bend_radius_mm is not None
+        assert self.transverse_offset_mm is not None
+        cos_theta = (
+            Decimal(0)
+            if self.bend_angle_deg == 90
+            else Decimal(str(math.cos(math.radians(self.bend_angle_deg))))
+        )
+        radius = Decimal(str(self.bend_radius_mm))
+        offset = Decimal(str(self.transverse_offset_mm))
+        min_offset = Decimal(2) * radius * (Decimal(1) - cos_theta)
+        if offset < min_offset - Decimal("1e-12"):
+            raise ValueError(
+                f"transverse_offset_mm ({self.transverse_offset_mm} mm) is smaller than the "
+                f"minimum offset 2*R*(1 - cos(theta)) ({float(min_offset):.4f} mm) "
+                "required by two tangent bends"
+            )
+        return self
+
+
 class LeadProfile(SpecModel):
     """Verified maximum lead dimensions for a part assignment (Issue #10299).
 
@@ -1121,6 +1395,30 @@ class LeadProfile(SpecModel):
         strict=True,
         description="Maximum lead thickness for a rectangular lead, in millimetres.",
     )
+    min_free_length_mm: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        strict=True,
+        description=(
+            "Issue #11491: minimum free lead length from the component body underside, "
+            "in millimetres."
+        ),
+    )
+    standoff_mm: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        strict=True,
+        description=(
+            "Issue #11491: nominal height of the component body underside above front copper, "
+            "in millimetres."
+        ),
+    )
+    form: LeadFormProfile | None = Field(
+        default=None,
+        description="Issue #11491: optional lead-forming profile for reach and swept-bore checks.",
+    )
     source: str = Field(
         ...,
         description=(
@@ -1155,6 +1453,31 @@ class LeadProfile(SpecModel):
             raise ValueError(
                 "lead dimensions require a source (drawing/page reference or measurement record)"
             )
+        if self.form is not None and self.form.kind == "two_bend_offset":
+            if self.shape == "rectangular":
+                if self.form.bend_plane is None:
+                    raise ValueError(
+                        "rectangular formed lead requires form.bend_plane ('thickness' or 'width')"
+                    )
+                if self.form.bend_slot_angle_deg is not None:
+                    raise ValueError(
+                        "form.bend_slot_angle_deg applies to round leads only; "
+                        "rectangular leads use slot_angle_deg and form.bend_plane"
+                    )
+                in_plane_dim = (
+                    self.thickness_mm if self.form.bend_plane == "thickness" else self.width_mm
+                )
+            else:
+                if self.form.bend_plane is not None:
+                    raise ValueError("form.bend_plane applies to rectangular leads only")
+                in_plane_dim = self.diameter_mm
+            assert in_plane_dim is not None and self.form.bend_radius_mm is not None
+            half_dim = Decimal(str(in_plane_dim)) / Decimal(2)
+            if Decimal(str(self.form.bend_radius_mm)) < half_dim:
+                raise ValueError(
+                    f"form.bend_radius_mm ({self.form.bend_radius_mm} mm) must be at least "
+                    f"half the in-plane lead dimension ({float(half_dim):.3f} mm)"
+                )
         return self
 
     def required_diameter_mm(self) -> float:
@@ -1500,6 +1823,58 @@ class SmdPasteAperture(SpecModel):
         return self
 
 
+class SmdLandRectangle(SpecModel):
+    """A rectangle in the front-side footprint frame, centred at (x_mm, y_mm)."""
+
+    x_mm: float = Field(strict=True, allow_inf_nan=False)
+    y_mm: float = Field(strict=True, allow_inf_nan=False)
+    width_mm: float = Field(gt=0, strict=True, allow_inf_nan=False)
+    height_mm: float = Field(gt=0, strict=True, allow_inf_nan=False)
+
+    @property
+    def bounds(self) -> tuple[float, float, float, float]:
+        return (
+            self.x_mm - self.width_mm / 2,
+            self.y_mm - self.height_mm / 2,
+            self.x_mm + self.width_mm / 2,
+            self.y_mm + self.height_mm / 2,
+        )
+
+
+class SmdLandOutline(SpecModel):
+    """Occupied copper is the union of the cited rectangles, including any interior gaps."""
+
+    source: str = Field(pattern=r"\S")
+    rectangles: list[SmdLandRectangle] = Field(min_length=1)
+
+
+class SmdStencilWindow(SmdLandRectangle):
+    """One independently dimensioned opening on a manufacturer's stencil drawing."""
+
+    source: str = Field(pattern=r"\S")
+    shape: Literal["rect", "circle", "oval", "roundrect"] = "rect"
+    corner_radius_mm: float | None = Field(default=None, gt=0, strict=True, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _validate_shape(self) -> SmdStencilWindow:
+        if self.shape == "circle":
+            _require_equal_circle_axes(self.width_mm, self.height_mm, "paste window")
+        if self.shape == "roundrect":
+            if (
+                self.corner_radius_mm is None
+                or self.corner_radius_mm > min(self.width_mm, self.height_mm) / 2
+            ):
+                raise ValueError(
+                    "a roundrect window needs a corner_radius_mm within both half-extents"
+                )
+        elif self.corner_radius_mm is not None:
+            raise ValueError("corner_radius_mm is only valid for a roundrect window")
+        return self
+
+
+SmdPasteTarget = SmdPasteAperture | Annotated[list[SmdStencilWindow], Field(min_length=1)]
+
+
 class SmdPadTarget(SpecModel):
     """One numbered copper land of a multi-pad SMD part, in footprint-local millimetres (Issue #11021).
 
@@ -1540,7 +1915,7 @@ class SmdPadTarget(SpecModel):
         strict=True,
         description="Land extent along the footprint-local Y axis, in millimetres.",
     )
-    paste: SmdPasteAperture | None = Field(
+    paste: SmdPasteTarget | None = Field(
         default=None,
         description=(
             "Separate stencil aperture for this land; omitted when the drawing "
@@ -1552,9 +1927,44 @@ class SmdPadTarget(SpecModel):
     def _validate_target(self) -> SmdPadTarget:
         if self.shape == "circle":
             _require_equal_circle_axes(self.width_mm, self.height_mm, "pad target")
-        if self.paste is not None and self.paste.shape is None and self.shape == "circle":
+        if "outline" in (self.model_extra or {}):
+            raise ValueError("a compound outline supplies its own copper geometry")
+        if (
+            isinstance(self.paste, SmdPasteAperture)
+            and self.paste.shape is None
+            and self.shape == "circle"
+        ):
             _require_equal_circle_axes(self.paste.width_mm, self.paste.height_mm, "paste aperture")
         return self
+
+
+class SmdCompoundPadTarget(SpecModel):
+    """A single numbered land whose copper is described by the source outline."""
+
+    outline: SmdLandOutline
+    paste: SmdPasteTarget | None = None
+
+    @model_validator(mode="after")
+    def _validate_outline(self) -> SmdCompoundPadTarget:
+        if {"shape", "x_mm", "y_mm", "width_mm", "height_mm"}.intersection(self.model_extra or {}):
+            raise ValueError("declare the copper with either an outline or simple pad dimensions")
+        return self
+
+    def bounding_pad(self) -> SmdPadTarget:
+        """Bounding frame for the defaults of a legacy single-aperture declaration."""
+        bounds = [rectangle.bounds for rectangle in self.outline.rectangles]
+        left, top = min(b[0] for b in bounds), min(b[1] for b in bounds)
+        right, bottom = max(b[2] for b in bounds), max(b[3] for b in bounds)
+        return SmdPadTarget(
+            shape="rect",
+            x_mm=(left + right) / 2,
+            y_mm=(top + bottom) / 2,
+            width_mm=right - left,
+            height_mm=bottom - top,
+        )
+
+
+SmdNumberedPad = SmdPadTarget | SmdCompoundPadTarget
 
 
 def _require_equal_circle_axes(width_mm: float, height_mm: float, what: str) -> None:
@@ -1566,7 +1976,9 @@ def _require_equal_circle_axes(width_mm: float, height_mm: float, what: str) -> 
         )
 
 
-def _pad_boxes_overlap(a: SmdPadTarget, b: SmdPadTarget) -> bool:
+def _pad_boxes_overlap(
+    a: SmdPadTarget | SmdLandRectangle, b: SmdPadTarget | SmdLandRectangle
+) -> bool:
     """True when two lands' bounding boxes overlap by more than 0.001 mm on both axes."""
     tol = Decimal("0.001")
     ax0 = Decimal(str(a.x_mm)) - Decimal(str(a.width_mm)) / 2
@@ -1828,7 +2240,7 @@ class SmdLandPattern(SpecModel):
             "Derived as ``pitch_mm + pad_depth_mm`` when omitted."
         ),
     )
-    pads: dict[str, SmdPadTarget] | None = Field(
+    pads: dict[str, SmdNumberedPad] | None = Field(
         default=None,
         description=(
             "Issue #11021: numbered per-pad copper lands keyed by KiCad pad number, "
@@ -1929,8 +2341,8 @@ class SmdLandPattern(SpecModel):
     @field_validator("pads")
     @classmethod
     def _validate_pads_nonempty(
-        cls, pads: dict[str, SmdPadTarget] | None
-    ) -> dict[str, SmdPadTarget] | None:
+        cls, pads: dict[str, SmdNumberedPad] | None
+    ) -> dict[str, SmdNumberedPad] | None:
         if pads is not None and not pads:
             raise ValueError("SMD land pattern pads must declare at least one pad")
         return pads
@@ -2082,7 +2494,15 @@ class SmdLandPattern(SpecModel):
         items = list(pads.items())
         for index, (first_number, first) in enumerate(items):
             for second_number, second in items[index + 1 :]:
-                if _pad_boxes_overlap(first, second):
+                first_boxes = (
+                    first.outline.rectangles if isinstance(first, SmdCompoundPadTarget) else [first]
+                )
+                second_boxes = (
+                    second.outline.rectangles
+                    if isinstance(second, SmdCompoundPadTarget)
+                    else [second]
+                )
+                if any(_pad_boxes_overlap(a, b) for a in first_boxes for b in second_boxes):
                     raise ValueError(
                         f"SMD land pattern pads {first_number} and {second_number} overlap"
                     )
@@ -2092,7 +2512,12 @@ class SmdLandPattern(SpecModel):
         if (
             paste is not None
             and paste.shape is None
-            and any(target.paste is None and target.shape == "circle" for target in pads.values())
+            and any(
+                isinstance(target, SmdPadTarget)
+                and target.paste is None
+                and target.shape == "circle"
+                for target in pads.values()
+            )
         ):
             _require_equal_circle_axes(paste.width_mm, paste.height_mm, "paste aperture")
         return self
@@ -2112,7 +2537,8 @@ class SmdLandPattern(SpecModel):
         widths: list[tuple[str, Decimal]] = []
         lengths: list[tuple[str, Decimal]] = []
         boxes: list[tuple[str, LandBox]] = []
-        for number, target in ordered:
+        for number, member in ordered:
+            target = member if isinstance(member, SmdPadTarget) else member.bounding_pad()
             width, height = Decimal(str(target.width_mm)), Decimal(str(target.height_mm))
             widths.append((f"pad {number}", min(width, height)))
             lengths.append((f"pad {number}", max(width, height)))
@@ -2160,7 +2586,7 @@ class SmdLandPattern(SpecModel):
             target.paste is not None for target in (self.pads or {}).values()
         )
 
-    def effective_paste(self, pad_number: str) -> SmdPasteAperture | None:
+    def effective_paste(self, pad_number: str) -> SmdPasteTarget | None:
         """The stencil target for one numbered pad: its own, else the pattern default."""
         target = (self.pads or {}).get(pad_number)
         if target is not None and target.paste is not None:
@@ -2283,11 +2709,11 @@ class BOMEntry(SpecModel):
     for specific reference designators, overriding whatever the schematic
     symbol properties may (or may not) contain.
 
-    The ``ref`` field accepts single references (``"U1"``) or dash-separated
-    ranges (``"Q1-Q4"``) which are expanded into individual designators.
+    The ``ref`` field accepts comma-separated designators and ranges, such
+    as ``"R30,R32,R36-R38"``.
     """
 
-    ref: str = Field(..., description="Reference designator or range (e.g. 'U1' or 'Q1-Q4')")
+    ref: str = Field(..., description="Reference designators or ranges (e.g. 'R30,R32,R36-R38')")
     part: str = Field(..., description="Manufacturer Part Number (MPN)")
     source: str = Field(default="LCSC", description="Supplier name (e.g. 'LCSC', 'Digikey')")
     lcsc: str | None = Field(default=None, description="Explicit LCSC part number if known")
@@ -2370,14 +2796,16 @@ class BOMEntry(SpecModel):
 
 
 class TerminalAssignment(SpecModel):
-    """One terminal of a purchased part and the board landing it wires to (Issue #10514).
+    """One terminal of a purchased part and where it wires to (Issue #10514).
 
     ``terminal`` is the project's own declaration of the part's terminal
     number, read by hand from the datasheet; nothing derives it from the part
     number. ``ref``, ``pad`` and ``net`` name the landing on the board and the
     net it is expected to carry, which ``kct export`` checks against the PCB. A
     terminal that is deliberately left unconnected sets ``unused`` and names no
-    landing.
+    landing. A terminal wired to another purchased part or to a chassis point
+    rather than to the board sets ``harness`` (Issue #11188); the project's
+    ``harness`` wire list names it, and it names no landing either.
     """
 
     terminal: str = Field(
@@ -2394,6 +2822,10 @@ class TerminalAssignment(SpecModel):
     )
     unused: bool = Field(
         default=False, description="True when the terminal is deliberately left unconnected"
+    )
+    harness: bool = Field(
+        default=False,
+        description="True when a harness wire, not a board landing, ends at this terminal",
     )
 
     @field_validator("terminal", "ref", "pad", "net", mode="before")
@@ -2416,19 +2848,25 @@ class TerminalAssignment(SpecModel):
 
     @model_validator(mode="after")
     def _landing_or_unused(self) -> TerminalAssignment:
-        if self.unused:
-            if self.ref is not None or self.pad is not None or self.net is not None:
-                raise ValueError(
-                    f"terminal '{self.terminal}' is both mapped to a landing and unused"
-                )
-            return self
-        if self.ref is None or self.pad is None or self.net is None:
-            raise ValueError(f"terminal '{self.terminal}' needs ref, pad and net, or unused: true")
+        landed = self.ref is not None or self.pad is not None or self.net is not None
+        named = [label for label, on in (("unused", self.unused), ("harness", self.harness)) if on]
+        if landed and named:
+            raise ValueError(
+                f"terminal '{self.terminal}' is both mapped to a landing and {named[0]}"
+            )
+        if len(named) > 1:
+            raise ValueError(f"terminal '{self.terminal}' is both unused and wired by the harness")
+        if not named and not (
+            self.ref is not None and self.pad is not None and self.net is not None
+        ):
+            raise ValueError(
+                f"terminal '{self.terminal}' needs ref, pad and net, unused: true or harness: true"
+            )
         return self
 
     @property
     def landing(self) -> tuple[str, str, str] | None:
-        """The ``(ref, pad, net)`` this terminal wires to; ``None`` for an unused one."""
+        """The ``(ref, pad, net)`` this terminal wires to; ``None`` for any other terminal."""
         if self.ref is None or self.pad is None or self.net is None:
             return None
         return self.ref, self.pad, self.net
@@ -2445,9 +2883,15 @@ class PurchasingEntry(SpecModel):
     quantity.
 
     A selected row may add ``terminals`` when the part wires to board landings
-    and its terminal numbers differ from the pad numbers (Issue #10514).
+    and its terminal numbers differ from the pad numbers (Issue #10514). A row
+    the project's ``harness`` wire list names (Issue #11188) carries a stable
+    ``id`` for that purpose.
     """
 
+    id: str | None = Field(
+        default=None,
+        description="Stable identifier a harness wire names this row by; omit when none does",
+    )
     description: str = Field(..., description="What to buy")
     quantity: int = Field(
         ...,
@@ -2508,7 +2952,7 @@ class PurchasingEntry(SpecModel):
             refs.append(ref)
         return refs
 
-    @field_validator("manufacturer", "mpn", "pending")
+    @field_validator("id", "manufacturer", "mpn", "pending")
     @classmethod
     def _optional_text_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None:
@@ -2542,11 +2986,12 @@ class PurchasingEntry(SpecModel):
             raise ValueError("terminals must list at least one terminal of the part")
         seen: dict[str, str] = {}
         for assignment in value:
-            landing = (
-                "unused"
-                if assignment.unused
-                else f"{assignment.ref} pad {assignment.pad} ({assignment.net})"
-            )
+            if assignment.harness:
+                landing = "harness"
+            elif assignment.unused:
+                landing = "unused"
+            else:
+                landing = f"{assignment.ref} pad {assignment.pad} ({assignment.net})"
             if assignment.terminal in seen:
                 raise ValueError(
                     f"terminal '{assignment.terminal}' is declared more than once: "
@@ -2586,6 +3031,244 @@ class PurchasingEntry(SpecModel):
                 f"or add {landing[0]} to refs"
             )
         return self
+
+
+class ChassisEndpoint(SpecModel):
+    """A named point on the chassis a harness wire ends at (Issue #11188)."""
+
+    name: str = Field(..., description="Name a harness wire's end refers to")
+    description: str | None = Field(
+        default=None, description="Where on the chassis the point is, for the assembler"
+    )
+
+    @field_validator("name", "description")
+    @classmethod
+    def _text_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{info.field_name} must be non-blank when set")
+        return value
+
+
+class HarnessNode(SpecModel):
+    """One point a harness wire or an ordered series path names (Issue #11188).
+
+    Exactly one of: a copper pad on the board being exported (``ref`` and
+    ``pad``), a purchased part (``item``, the stable ``id`` of a purchasing row)
+    or a declared chassis point (``chassis``). Nothing is inferred: a wire end
+    on the board declares its ``net`` and one on a purchased part its
+    ``terminal`` (:class:`HarnessEndpoint`); a series path point names the place
+    alone.
+    """
+
+    ref: str | None = Field(
+        default=None, description="Board designator of a copper pad on the board being exported"
+    )
+    pad: str | None = Field(default=None, description="Pad number of that landing")
+    item: str | None = Field(
+        default=None, description="Stable id of the purchased part, as its purchasing row declares"
+    )
+    chassis: str | None = Field(
+        default=None, description="Name of a declared chassis point (harness.chassis)"
+    )
+
+    @field_validator("ref", "pad", "item", "chassis", mode="before")
+    @classmethod
+    def _number_as_text(cls, value: Any) -> Any:
+        """Keep a pad number written as a bare YAML integer as text."""
+        if type(value) is int:
+            return str(value)
+        return value
+
+    @field_validator("ref", "pad", "item", "chassis")
+    @classmethod
+    def _text_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{info.field_name} must be non-blank when set")
+        return value
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> HarnessNode:
+        kinds = [
+            label
+            for label, named in (
+                ("a board landing (ref and pad)", self.ref is not None or self.pad is not None),
+                ("a purchased part (item)", self.item is not None),
+                ("a chassis point (chassis)", self.chassis is not None),
+            )
+            if named
+        ]
+        if len(kinds) != 1:
+            raise ValueError(
+                "a harness point names exactly one of a board landing (ref and pad), "
+                "a purchased part (item) or a chassis point (chassis); this names "
+                + ("none of them" if not kinds else " and ".join(kinds))
+            )
+        if (self.ref is None) != (self.pad is None):
+            raise ValueError("a harness point on the board names both ref and pad")
+        details = sorted(key for key in ("net", "terminal") if key in (self.model_extra or {}))
+        if details:
+            raise ValueError(
+                f"a harness point carries no {', '.join(details)}; "
+                "those belong on a wire end (harness.wires)"
+            )
+        return self
+
+
+class HarnessEndpoint(HarnessNode):
+    """One end of a harness wire: a point plus what the wire establishes there (Issue #11188)."""
+
+    net: str | None = Field(
+        default=None,
+        description="Net the board landing is expected to carry; compared with the PCB at export",
+    )
+    terminal: str | None = Field(
+        default=None,
+        description="Terminal of the purchased part, as its row declares it for the harness",
+    )
+
+    @field_validator("net", "terminal", mode="before")
+    @classmethod
+    def _detail_as_text(cls, value: Any) -> Any:
+        if type(value) is int:
+            return str(value)
+        return value
+
+    @field_validator("net", "terminal")
+    @classmethod
+    def _detail_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{info.field_name} must be non-blank when set")
+        return value
+
+    @model_validator(mode="after")
+    def _detail_matches_point(self) -> HarnessEndpoint:
+        if self.ref is not None and self.net is None:
+            raise ValueError("a wire end on the board names its net")
+        if self.item is not None and self.terminal is None:
+            raise ValueError("a wire end on a purchased part names its terminal")
+        if self.ref is None and self.net is not None:
+            raise ValueError("net belongs on a wire end that names ref and pad")
+        if self.item is None and self.terminal is not None:
+            raise ValueError("terminal belongs on a wire end that names item")
+        return self
+
+
+class HarnessWire(SpecModel):
+    """One point-to-point wire of the harness (Issue #11188)."""
+
+    ends: list[HarnessEndpoint] = Field(
+        ...,
+        min_length=2,
+        max_length=2,
+        description="The two ends of the wire, each naming one harness point",
+    )
+
+
+class SeriesPath(SpecModel):
+    """An ordered path the wires must establish through harness points in turn (Issue #11188).
+
+    Consecutive points must be joined by a wire; a purchased part in the middle
+    of the path must be entered and left at different terminals; and no wire may
+    join two of the path's points that are not consecutive, which would bypass
+    what lies between them.
+    """
+
+    name: str = Field(
+        ..., description="The requirement this path establishes; its diagnostics name it"
+    )
+    path: list[HarnessNode] = Field(
+        ..., min_length=2, description="The points in the order the current takes them"
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("a series path needs a non-blank name")
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def _points_distinct(cls, value: list[HarnessNode]) -> list[HarnessNode]:
+        seen: list[HarnessNode] = []
+        for point in value:
+            for earlier in seen:
+                if earlier == point:
+                    raise ValueError(f"series path names {_describe_node(earlier)} twice")
+            seen.append(point)
+        return value
+
+
+class HarnessSpec(SpecModel):
+    """The project's opt-in point-to-point wire list between purchased parts (Issue #11188).
+
+    The terminal map of a purchasing row can only land a terminal on the board
+    or leave it unused. A wire whose both ends are populated off the board --
+    a thermal cutout's tab to a chassis resistor's lug -- is declared here
+    instead: every purchased end names a row by its stable ``id`` and one of
+    the terminals that row declares with ``harness: true``. ``kct export``
+    checks each end against the purchasing rows and each board end against the
+    PCB, validates the ordered ``series`` paths, and writes the list beside
+    ``purchasing.json``.
+    """
+
+    chassis: list[ChassisEndpoint] | None = Field(
+        default=None, description="Named points on the chassis a wire may end at"
+    )
+    wires: list[HarnessWire] = Field(..., description="One entry per wire, each with two ends")
+    series: list[SeriesPath] | None = Field(
+        default=None, description="Ordered paths the wires must establish"
+    )
+
+    @field_validator("wires")
+    @classmethod
+    def _wires_present(cls, value: list[HarnessWire]) -> list[HarnessWire]:
+        if not value:
+            raise ValueError("harness wires must list at least one wire")
+        return value
+
+    @field_validator("chassis")
+    @classmethod
+    def _chassis_distinct(cls, value: list[ChassisEndpoint] | None) -> list[ChassisEndpoint] | None:
+        if value is None:
+            return None
+        seen: set[str] = set()
+        for point in value:
+            if point.name in seen:
+                raise ValueError(f"chassis points must not repeat a name: {point.name}")
+            seen.add(point.name)
+        return value
+
+    @field_validator("series")
+    @classmethod
+    def _series_distinct(cls, value: list[SeriesPath] | None) -> list[SeriesPath] | None:
+        if value is None:
+            return None
+        seen: set[str] = set()
+        for path in value:
+            if path.name in seen:
+                raise ValueError(f"series paths must not repeat a name: {path.name}")
+            seen.add(path.name)
+        return value
+
+
+def _describe_node(node: HarnessNode) -> str:
+    """Name a harness point the way its author wrote it, for diagnostics."""
+    if node.ref is not None:
+        return f"{node.ref} pad {node.pad}"
+    if node.item is not None:
+        return f"item '{node.item}'"
+    return f"chassis point '{node.chassis}'"
 
 
 class Suggestions(SpecModel):
@@ -2681,6 +3364,13 @@ class ProjectSpec(SpecModel):
     purchasing: list[PurchasingEntry] | None = Field(
         default=None,
         description="Supplementary per-board procurement rows for accessories and off-board parts",
+    )
+    harness: HarnessSpec | None = Field(
+        default=None,
+        description=(
+            "Issue #11188: opt-in point-to-point wire list between purchased parts, "
+            "chassis points and verified board landings, with ordered series paths."
+        ),
     )
     decisions: list[Decision] | None = Field(default=None, description="Design decisions")
     wire_terminations: list[WireTermination] | None = Field(

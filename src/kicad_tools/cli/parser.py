@@ -30,13 +30,15 @@ from kicad_tools.cli.export_cmd import (
     EXPOSED_SPACE_SCREEN_HELP,
     EXPOSED_SPACE_TARGET_HELP,
     EXPOSED_SPACE_TARGET_SOURCE_HELP,
+    PAD_PAIR_HELP,
+    PLATED_HOLE_INSPECTION_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
     VERIFY_REVIEWED_COPPER_HELP,
-    export_manufacturer_name,
 )
 from kicad_tools.cli.format_options import add_format_flag
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
@@ -252,7 +254,11 @@ def create_parser() -> argparse.ArgumentParser:
     _add_finished_width_parser(subparsers)
     _add_creepage_export_rules_parser(subparsers)
     _add_creepage_coverage_parser(subparsers)
+    _add_creepage_compare_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
+    _add_transient_rearm_check_parser(subparsers)
+    _add_transient_pair_stress_parser(subparsers)
+    _add_transient_device_stress_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
     _add_lib_parser(subparsers)
@@ -616,6 +622,7 @@ def _add_drc_parser(subparsers) -> None:
     drc_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Check against manufacturer design rules",
     )
@@ -810,6 +817,30 @@ def _add_creepage_parser(subparsers) -> None:
             "energised from the fixed mains installation.  Use I for circuits "
             "with transient protection / not directly mains-connected, III/IV "
             "for fixed-installation / origin-of-installation equipment."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--rated-supply-voltage",
+        dest="rated_supply_voltage",
+        type=float,
+        default=None,
+        help=(
+            "Line-to-neutral rated supply voltage in V RMS for the Table F.1 "
+            "rated impulse withstand lookup (clearance).  When omitted, each "
+            "pair's working voltage (or |dV| in --voltage-map mode) is used "
+            "as a conservative fallback (provenance: pair_delta_v_fallback)."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--recurring-peak-voltage",
+        dest="recurring_peak_voltage",
+        type=float,
+        default=None,
+        help=(
+            "Recurring peak voltage in V peak for the Table F.8 steady-state "
+            "clearance lookup.  When omitted, RMS x sqrt(2) is used as a "
+            "sinusoidal fallback (provenance: rms_x_sqrt2_fallback).  Creepage "
+            "still keys on the RMS working voltage / pair |dV|."
         ),
     )
     creepage_parser.add_argument(
@@ -1008,6 +1039,80 @@ def _add_creepage_parser(subparsers) -> None:
             "exit code follows -- CI consumers should key on 'gate_passed'."
         ),
     )
+    # Routed-edge tolerance (Issue #10929): screen conductor-to-edge rows
+    # against the external profile contracted inward by the fab's published
+    # outline tolerance for the ordered process.
+    creepage_parser.add_argument(
+        "--mfr",
+        dest="mfr",
+        default=None,
+        help=(
+            "Manufacturer profile whose published outline tolerances the "
+            "--outline-process screen reads (e.g. jlcpcb, jlcpcb-tier1). Default: the "
+            "board's project.kct requirements.manufacturing.target_fab, else jlcpcb."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--outline-process",
+        dest="outline_process",
+        choices=["cnc_regular", "cnc_precision", "vcut"],
+        default=None,
+        help=(
+            "Ordered board-outline process to screen against (Issue #10929). The "
+            "fabricator's published overall-dimension tolerance for that process is "
+            "applied as an inward displacement of the external Edge.Cuts profile "
+            "(JLCPCB: cnc_regular 0.2 mm, cnc_precision 0.1 mm, vcut 0.4 mm; a "
+            "screening assumption, not a registration spec), and every "
+            "conductor-to-edge row must clear its requirement at both the artwork "
+            "and the contracted outline. Internal slots and cutouts stay at artwork "
+            "geometry; unclosed linework fails closed. Off by default: also activated "
+            "when project.kct declares requirements.manufacturing.outline_process or "
+            "copper_to_profile_registration_mm (a documented registration guarantee "
+            "that supersedes the published tolerance). JSON reports the artwork "
+            "measurement, artwork_margin_mm / artwork_pass and a contracted_perimeter "
+            "block per edge row, plus the resolved 'outline' provenance."
+        ),
+    )
+    # Assembly package-lead air clearance (Issue #11438): the fitted
+    # component's exposed leads, screened apart from the PCB copper census.
+    creepage_parser.add_argument(
+        "--assembly-clearance",
+        dest="assembly_clearance",
+        action="store_true",
+        help=(
+            "Add a separate assembly_clearance result: the through-air distance "
+            "between the exposed lead solids of every component whose pads bridge "
+            "an audited net pair, next to the unchanged PCB copper census. Pin "
+            "solids come from a reviewed package-lead declaration (--package-leads "
+            "or <board>.package-leads.json, which also activates this on its own); "
+            "a component with no trustworthy pin-to-solid mapping is reported "
+            "'unassessed' with a reason, never as a pass. An assessed pin pair "
+            "below its applicable clearance (the derived required_clearance_mm, "
+            "else --min) fails the run even when every PCB copper row clears and "
+            "even under --waive-same-footprint. JSON gains 'board_passed' and "
+            "'assembly_clearance'; an unassessed component leaves board_passed "
+            "true so a verified board stays distinguishable from an unassessed "
+            "termination. Molded-package surface creepage needs separate evidence."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--package-leads",
+        dest="package_leads",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to a JSON package-lead declaration: "
+            '{"version": 1, "packages": [{"references": ["Q1"], "model": '
+            '"${KIPRJMOD}/to247_leads.step", "geometry_basis": "nominal_step", '
+            '"source": "datasheet citation", "pin_solids": {"1": "pin1", "2": '
+            '["pin2_shoulder", "pin2_shank"]}}]}. Each pin names the STEP solid(s) '
+            "belonging exclusively to it; geometry_basis is nominal_step or "
+            "manufacturer_min. Implies --assembly-clearance. The same file is "
+            "picked up automatically as <board>.package-leads.json beside the "
+            "board. Malformed declarations, and selectors naming a footprint, pad "
+            "or STEP solid that does not exist, fail closed (exit 1)."
+        ),
+    )
 
 
 def _add_creepage_export_rules_parser(subparsers) -> None:
@@ -1192,6 +1297,56 @@ def _add_creepage_coverage_parser(subparsers) -> None:
     )
 
 
+def _add_creepage_compare_parser(subparsers) -> None:
+    """Add creepage-compare parser (before/after diff of two saved reports, #11268).
+
+    A NEW SIBLING top-level command (like ``creepage-coverage``): the flat
+    ``kct creepage <pcb>`` census takes a board as its first positional, so it
+    cannot grow subcommands without breaking its documented invocation.  The
+    command reads two ``kct creepage --format json`` documents and nothing
+    else -- no board, no re-measurement -- and lists the pairs a revision
+    resolved, made fail or pushed further under their requirement.
+    """
+    p = subparsers.add_parser(
+        "creepage-compare",
+        help=(
+            "Compare two saved `kct creepage --format json` reports of a board "
+            "revision: resolved, newly failing and worsened pairs per metric "
+            "(Issue #11268)"
+        ),
+    )
+    p.add_argument(
+        "before",
+        metavar="BEFORE",
+        help="Census report of the board before the revision (kct creepage --format json)",
+    )
+    p.add_argument(
+        "after",
+        metavar="AFTER",
+        help="Census report of the board after the revision (kct creepage --format json)",
+    )
+    p.add_argument(
+        "--fail-on-unavailable",
+        dest="fail_on_unavailable",
+        action="store_true",
+        help=(
+            "Exit 2 when any comparison is unavailable (differing standard, voltage "
+            "map, requirement or scope). Default exits 0 on unavailable comparisons "
+            "alone, so a partial comparison keeps working; the report is identical "
+            "either way."
+        ),
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits one JSON document on stdout "
+            "with comparable, scope, a creepage and a clearance block (resolved, "
+            "newly_failing, worsened, improved, unavailable) and regression "
+            '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
+
+
 def _add_voltage_map_merge_parser(subparsers) -> None:
     """Add voltage-map-merge parser (multi-scenario envelope map, #9582).
 
@@ -1229,6 +1384,221 @@ def _add_voltage_map_merge_parser(subparsers) -> None:
             "Output format (default: text).  json emits one JSON document on "
             "stdout with the merge summary and the route-understated pairs "
             '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
+
+
+def _add_transient_rearm_check_parser(subparsers) -> None:
+    """Add transient-rearm-check parser (per-channel re-arm edge ordering, #11278).
+
+    A read-only check over a time-aligned CSV capture and a JSON rule that
+    declares the fault, the arm (re-arm permit), the gated channels and the
+    timing tolerance, with no defaults. After every fault, each channel whose
+    output goes active must show a low-to-high transition on its *own* command
+    signal after the arm edge: a command that was already high at the arm is
+    ``stale_command``, and an ordering the capture cannot resolve to the
+    tolerance is ``indeterminate``. No electrical judgement is applied.
+    """
+    p = subparsers.add_parser(
+        "transient-rearm-check",
+        help=(
+            "Check a transient capture for a fresh command edge on each channel after "
+            "every fault re-arm (Issue #11278)"
+        ),
+        description=(
+            "Check that every channel enabled after a fault re-arm produced a fresh "
+            "low-to-high transition on its own command signal, from a CSV capture and a "
+            "declared JSON rule (fault, arm, channels[], timing_tolerance_s; no defaults). "
+            "Exit 0 when every enabled channel in every epoch passes, 1 on any fail or "
+            "refused input, 2 when nothing fails but an ordering is indeterminate."
+        ),
+    )
+    p.add_argument(
+        "capture",
+        metavar="CAPTURE.csv",
+        help=(
+            "Time-aligned CSV capture: a strictly increasing time_s column plus one "
+            "named column per signal (unreferenced columns are ignored)"
+        ),
+    )
+    p.add_argument(
+        "rule",
+        metavar="RULE.json",
+        help=(
+            "Re-arm rule declaring fault, arm, channels[] (name, command, output, "
+            "max_propagation_s) and timing_tolerance_s; each edge names a capture "
+            "column with a threshold and an active_high or active_low polarity"
+        ),
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits one JSON document on stdout "
+            "with the per-epoch, per-channel verdicts, crossing times and witness rows "
+            '(refusals surface as {"error": ...})'
+        ),
+    )
+
+
+def _add_transient_pair_stress_parser(subparsers) -> None:
+    """Add transient-pair-stress parser (time-aligned pair stress, #11273).
+
+    A read-only sibling of ``voltage-map-merge``: per net pair, the largest
+    *simultaneous* |dV| over a time-aligned CSV transient capture with its
+    witness row, beside the independent range bound the per-net ``{min, max}``
+    maps of #4411 imply.  The caller labels the capture class; no insulation
+    rule is applied and the ``--voltage-map`` workflow is untouched.
+    """
+    from kicad_tools.creepage.transient_stress import (
+        CAPTURE_CLASSES,
+        DEFAULT_CASE_COLUMNS,
+        DEFAULT_TIME_COLUMN,
+    )
+
+    p = subparsers.add_parser(
+        "transient-pair-stress",
+        help=(
+            "Report the time-aligned max |dV| per net pair from a CSV transient "
+            "capture, with its witness row beside the independent range bound "
+            "(Issue #11273)"
+        ),
+        description=(
+            "For every mapped net pair, the largest simultaneous |V(a) - V(b)| "
+            "over a time-aligned CSV capture with the actual witness row, next to "
+            "the range bound (max(a)-min(b), max(b)-min(a)) that per-net {min, max} "
+            "voltage maps imply.  Descriptive only: the capture class is recorded, "
+            "no insulation rule is applied (Issue #11273)."
+        ),
+    )
+    p.add_argument(
+        "captures",
+        nargs="+",
+        metavar="CAPTURE.csv",
+        help=(
+            "CSV capture: one row per sample, one column per channel, values in "
+            "volts; several captures must carry the same sample set"
+        ),
+    )
+    p.add_argument(
+        "--channel",
+        dest="channels",
+        action="append",
+        required=True,
+        metavar="CHANNEL=NET",
+        help="Map a capture column to a KiCad net (repeatable; each net once)",
+    )
+    reference = p.add_argument_group("reference")
+    group = reference.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "--reference",
+        metavar="NAME",
+        help=(
+            "Common reference every value is measured against: a capture column "
+            "or a mapped net name"
+        ),
+    )
+    group.add_argument(
+        "--reference-note",
+        metavar="TEXT",
+        help="The common reference as a free-form label, recorded verbatim",
+    )
+    p.add_argument(
+        "--class",
+        dest="capture_class",
+        required=True,
+        choices=CAPTURE_CLASSES,
+        help="Caller-supplied capture class; recorded only, no rule is applied",
+    )
+    p.add_argument(
+        "--time-column",
+        default=DEFAULT_TIME_COLUMN,
+        metavar="NAME",
+        help="Shared time column in seconds (default: %(default)s); strictly increasing",
+    )
+    p.add_argument(
+        "--case-column",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Run/case id column: it must hold one value per capture, and captures "
+            "must agree (default: the first column named "
+            f"{' / '.join(DEFAULT_CASE_COLUMNS)} across all captures' headers, if any)"
+        ),
+    )
+    p.add_argument(
+        "--pair",
+        action="append",
+        metavar="A,B",
+        help="Restrict to net pair A,B (repeatable; default: every mapped pair)",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        metavar="PATH",
+        help="Also write the JSON report to PATH (a refusal writes nothing)",
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits the report as one JSON "
+            'document on stdout (refusals surface as {"error": ...}, exit 1)'
+        ),
+    )
+
+
+def _add_transient_device_stress_parser(subparsers) -> None:
+    """Add transient-device-stress parser (simultaneous MOSFET Vds x Id, #11485).
+
+    A read-only sibling of ``transient-pair-stress``: per declared device, the
+    peak forward-quadrant ``Vds x Id`` taken at one capture row, reverse
+    conduction and terminal energy kept apart from channel dissipation, power
+    spans and an optional single-pulse SOA polyline comparison.
+    """
+    p = subparsers.add_parser(
+        "transient-device-stress",
+        help=(
+            "Report simultaneous MOSFET Vds x Id peaks, terminal energy and optional SOA "
+            "witnesses from a CSV transient capture (Issue #11485)"
+        ),
+        description=(
+            "Per device declared in SPEC.json: the peak forward-quadrant Vds x Id taken at "
+            "one capture row (never mixing channels of another device or acquisition), "
+            "reverse conduction and terminal energy kept distinct from channel dissipation, "
+            "time spans above a power level, sample spacing, capture provenance and an "
+            "optional log-log comparison with a single-pulse SOA polyline.  Missing "
+            "temperature or pulse conditions are reported as information gaps (Issue #11485)."
+        ),
+    )
+    p.add_argument(
+        "spec",
+        metavar="SPEC.json",
+        help=(
+            "Device spec: devices[] with drain_voltage_channel, source_voltage_channel, "
+            "drain_current_channel, time_column, time_unit, voltage_unit, current_unit, "
+            "current_sign_convention and case_id; optional power_threshold_w, "
+            "capture_case_temperature_c, model_assumptions and soa"
+        ),
+    )
+    p.add_argument(
+        "--capture",
+        metavar="CAPTURE.csv",
+        default=None,
+        help=(
+            "Default CSV capture for devices that declare none (overrides the spec's "
+            "top-level capture; a device's own capture still wins)"
+        ),
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        metavar="PATH",
+        help="Also write the JSON report to PATH (a refusal writes nothing)",
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits the report as one JSON "
+            'document on stdout (refusals surface as {"error": ...}, exit 1)'
         ),
     )
 
@@ -1329,6 +1699,7 @@ def _add_check_parser(subparsers) -> None:
     check_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -1535,6 +1906,18 @@ def _add_check_parser(subparsers) -> None:
         ),
     )
     check_parser.add_argument(
+        "--body-envelopes",
+        dest="body_envelopes",
+        default=None,
+        help=(
+            "Path to a .body_envelopes.json sidecar declaring each "
+            "component's maximum mechanical body (circle). The body_envelope "
+            "check reports, per ref, how far the authored courtyard falls "
+            "short of containing it. Auto-discovered next to the board when "
+            "this flag is omitted (Issue #11232)."
+        ),
+    )
+    check_parser.add_argument(
         "--waivers",
         dest="waivers",
         default=None,
@@ -1603,6 +1986,21 @@ def _add_check_parser(subparsers) -> None:
             "Maximum distance in mm between a decoupling capacitor's supply "
             "pad and the pad of the supply pin its schematic designates "
             "before bypass_distance warns (default 3.0; issue #10141)."
+        ),
+    )
+    # Issue #11307: largest routed ground return to the designated IC ground
+    # pin.  Declared on BOTH parsers + forwarded by the shim (parser-drift
+    # guard); outer None sentinel, inner None (no limit) -- same default.
+    check_parser.add_argument(
+        "--bypass-max-return-length",
+        dest="bypass_max_return_length",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=(
+            "Maximum length in mm of the routed copper return from a decoupling "
+            "capacitor's ground pad to its IC's designated ground pin before "
+            "bypass_return_length warns (issue #11307)."
         ),
     )
     # Issue #4595: sch_fields schematic field-geometry lint threshold.
@@ -2948,7 +3346,10 @@ def _add_pcb_parser(subparsers) -> None:
         "centres when drilled on the centreline, as kct pcb reinforce places them), "
         'length_mm along it and anchors (the two exact hole centres) -- or "unknown" '
         "(a record with no recovered leg), where centerline, length_mm and anchors "
-        "are null rather than a guessed line.",
+        "are null rather than a guessed line. A declared anchor (#11290) is judged "
+        "against the fallback floor -- 0.25 mm annular ring, 0.5 mm hole-to-hole, no "
+        "profile, since this command takes no --mfr -- so a wire `kct check --mfr` "
+        "credits on a looser ring is reported unknown here (#11341).",
     )
     pcb_reinforce.add_argument(
         "--adopt",
@@ -3819,7 +4220,8 @@ def _add_pcb_parser(subparsers) -> None:
         action="store_true",
         help="Refuse (exit 1, nothing written) if the move adds a violation "
         "on the touched nets: copper clearance (manufacturer rules), plus "
-        "hole_clearance and hole_to_hole for the moved via (board .kicad_pro/.kicad_dru)",
+        "hole_clearance and hole_to_hole for the moved via (board .kicad_pro/.kicad_dru). "
+        "For copper pours, refill both boards in KiCad and check native project clearances.",
     )
     pcb_move_via.add_argument(
         "--mfr", default="jlcpcb", help="Manufacturer rules for --check (default: jlcpcb)"
@@ -5396,6 +5798,7 @@ def _add_reason_parser(subparsers) -> None:
     reason_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -5652,6 +6055,7 @@ def _add_fix_vias_parser(subparsers) -> None:
     )
     fix_vias_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to use for design rules (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -5731,6 +6135,7 @@ def _add_fix_silkscreen_parser(subparsers) -> None:
     fix_silk_parser.add_argument("pcb", help="Path to .kicad_pcb file")
     fix_silk_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to use for design rules (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -5831,8 +6236,20 @@ def _add_place_silk_refs_parser(subparsers) -> None:
         help="Move readable silkscreen reference designators to clear collisions",
     )
     place_refs_parser.add_argument("pcb", help="Path to .kicad_pcb file")
+    positions = place_refs_parser.add_mutually_exclusive_group()
+    positions.add_argument(
+        "--record-positions",
+        metavar="OUT.json",
+        help="Record the reviewed reference text positions",
+    )
+    positions.add_argument(
+        "--restore-positions",
+        metavar="IN.json",
+        help="Restore reviewed positions that clear the current artwork",
+    )
     place_refs_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to source solder-mask clearance from (default: built-in 0.05mm)",
@@ -5921,6 +6338,7 @@ def _add_repair_clearance_parser(subparsers) -> None:
     )
     repair_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Target manufacturer (for context)",
     )
@@ -5984,16 +6402,19 @@ def _add_repair_plane_split_parser(subparsers) -> None:
 
     parser = subparsers.add_parser(
         "repair-plane-split",
-        help="Join a split copper pour by moving a signal span to the other outer layer",
+        help="Join a split copper pour by moving a signal span or a layer-change via to the other outer layer",
         description=(
             "Repair the `plane_split` advisory: a pour that other nets' tracks cut into "
             "several pad-bearing pieces is rejoined by moving the shortest eligible span "
             "of a signal track to the other outer layer between two vias placed on the "
-            "span's own endpoints. Every transfer is checked on the saved, refilled board "
-            "(native DRC and `kct check`'s rule set) and put back if it raises any "
-            "finding. Without kicad-cli nothing is edited. Without -o the input board is "
-            "overwritten, with its zones refilled (exit 0 when every split is repaired, "
-            "2 when splits remain)."
+            "span's own endpoints, or by relocating a via along its track and rerouting "
+            "its back track from its anchor. A run leaving a through-hole pad is anchored "
+            "on the pad, and a differential-pair member's layer-change via may slide along "
+            "its own track when that keeps the net's length exactly (Issue #11306). Every "
+            "edit is checked on the saved, refilled board (native DRC and `kct check`'s "
+            "rule set) and put back if it raises any finding. Without kicad-cli nothing is "
+            "edited. Without -o the input board is overwritten, with its zones refilled "
+            "(exit 0 when every split is repaired, 2 when splits remain)."
         ),
     )
     add_repair_plane_split_args(parser)
@@ -6015,6 +6436,7 @@ def _add_fix_drc_parser(subparsers) -> None:
     fix_drc_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -7257,6 +7679,10 @@ def _add_analyze_parser(subparsers) -> None:
 
     add_reference_coverage_parser(analyze_subparsers)
 
+    from .loop_inductance import add_parser as add_loop_inductance_parser
+
+    add_loop_inductance_parser(analyze_subparsers)
+
     # analyze congestion
     congestion_parser = analyze_subparsers.add_parser(
         "congestion",
@@ -7605,6 +8031,56 @@ def _add_analyze_parser(subparsers) -> None:
         ),
     )
 
+    # analyze adjacent-overlap (the plotted copper and the board it came from)
+    overlap_parser = analyze_subparsers.add_parser(
+        "adjacent-overlap",
+        help="Projected copper overlap and voltage stress across adjacent dielectrics (review)",
+        description=(
+            "Intersect the finished, X2-attributed copper of a selected net on a "
+            "copper layer with foreign-net copper on each adjacent copper layer of "
+            "the Gerber plots. Reports each connected overlap's layer, net, area, "
+            "an interior point and the potential difference in every operating state "
+            "of an explicit manifest, with the dielectric between neighbours read "
+            "from the board stackup. A design input for stackup review, not an "
+            "insulation verdict: missing potentials and unknown stack dimensions "
+            "are reported explicitly."
+        ),
+    )
+    overlap_parser.add_argument(
+        "pcb", help="Board file the plots came from (.kicad_pcb): copper layer order and stackup"
+    )
+    overlap_parser.add_argument(
+        "gerbers", help="Plotted copper: a directory of Gerber files or a ZIP of them"
+    )
+    overlap_parser.add_argument(
+        "--net",
+        dest="analyze_overlap_net",
+        required=True,
+        metavar="NET",
+        help="Net whose finished copper is reviewed",
+    )
+    overlap_parser.add_argument(
+        "--layer",
+        dest="analyze_overlap_layer",
+        metavar="LAYER",
+        help="Copper layer of NET to review (default: every copper layer carrying NET)",
+    )
+    overlap_parser.add_argument(
+        "--states",
+        dest="analyze_states",
+        required=True,
+        metavar="MANIFEST",
+        help="Operating-state manifest (.yaml/.yml/.json) declaring per-net node potentials",
+    )
+    overlap_parser.add_argument(
+        "--format",
+        "-f",
+        dest="analyze_format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
 
 def _add_constraints_parser(subparsers) -> None:
     """Add constraints subcommand parser with its subcommands."""
@@ -7675,6 +8151,7 @@ def _add_estimate_parser(subparsers) -> None:
     estimate_cost.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -7743,6 +8220,7 @@ def _add_audit_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="audit_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -9237,6 +9715,7 @@ def _add_panel_parser(subparsers) -> None:
         "--mfr",
         "--manufacturer",
         dest="panel_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -9355,6 +9834,7 @@ def _add_pipeline_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="pipeline_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -9668,6 +10148,7 @@ def _add_build_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="build_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -10328,6 +10809,7 @@ def _add_bench_parser(subparsers) -> None:
         "--mfr",
         "--manufacturer",
         dest="manufacturer",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default="jlcpcb",
         help="Target manufacturer for the kct check gate (default: jlcpcb)",
@@ -10950,7 +11432,7 @@ def _add_export_parser(subparsers) -> None:
         "-m",
         dest="export_mfr",
         default=None,
-        type=export_manufacturer_name,
+        type=normalize_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
     )
@@ -11128,8 +11610,8 @@ def _add_export_parser(subparsers) -> None:
         metavar="N",
         help=(
             "Boards in the assembly order (>= 1, default 5 = JLCPCB minimum); "
-            "the bom_lcsc_stock preflight check needs placements-per-board x N "
-            "of each LCSC part in stock (Issue #8121)"
+            "the stock preflight checks total fitted demand and the catalog minimum "
+            "order for each LCSC part"
         ),
     )
     export_parser.add_argument(
@@ -11218,10 +11700,11 @@ def _add_export_parser(subparsers) -> None:
         dest="export_via_land_overlap",
         action="store_true",
         help=(
-            "Measure the shipped PCBA archive for plated via drills that overlap the "
-            "solder-mask opening, stencil opening and an SMD land on the same face; adds "
-            "the via_land_overlap preflight result to the JSON output and manifest "
-            "(Issue #10357)"
+            "Measure the shipped PCBA archive for plated drills that overlap the solder-mask "
+            "opening, stencil opening and an SMD land on the same face, routed vias and the "
+            "footprints' own holes alike; adds the via_land_overlap and "
+            "footprint_hole_land_overlap preflight results to the JSON output and manifest "
+            "(Issues #10357, #11271)"
         ),
     )
     export_parser.add_argument(
@@ -11281,6 +11764,20 @@ def _add_export_parser(subparsers) -> None:
         default=None,
         metavar="TEXT",
         help=EXPOSED_SPACE_EDGE_SOURCE_HELP,
+    )
+    export_parser.add_argument(
+        "--pad-pair",
+        dest="export_pad_pair",
+        action="append",
+        default=None,
+        metavar="REF.PIN:REF.PIN[:MIN_MM]",
+        help=PAD_PAIR_HELP,
+    )
+    export_parser.add_argument(
+        "--plated-hole-inspection",
+        dest="export_plated_hole_inspection",
+        action="store_true",
+        help=PLATED_HOLE_INSPECTION_HELP,
     )
     export_parser.add_argument(
         "--format",

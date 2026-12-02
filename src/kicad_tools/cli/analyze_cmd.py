@@ -7,6 +7,7 @@ Provides analysis subcommands:
 - `analyze signal-integrity`: Signal integrity analysis (crosstalk and impedance)
 - `analyze thermal`: Thermal analysis and hotspot detection
 - `analyze component-stress`: MOSFET VDS/VGS stress per declared operating state
+- `analyze adjacent-overlap`: Projected copper overlap across adjacent dielectrics
 
 Usage:
     kicad-tools analyze complexity board.kicad_pcb
@@ -21,6 +22,8 @@ Usage:
     kicad-tools analyze thermal board.kicad_pcb --format json
     kicad-tools analyze component-stress design.kicad_sch --states states.yaml
     kicad-tools analyze component-stress design.kicad_sch --states states.yaml --format json
+    kicad-tools analyze adjacent-overlap board.kicad_pcb gerbers/ --net SENSE --states states.yaml
+    kicad-tools analyze adjacent-overlap board.kicad_pcb gerbers.zip --net SENSE --layer In1.Cu --states states.yaml --format json
 """
 
 from __future__ import annotations
@@ -59,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
     from .reference_coverage import add_parser as add_reference_coverage_parser
 
     add_reference_coverage_parser(subparsers)
+
+    from .loop_inductance import add_parser as add_loop_inductance_parser
+
+    add_loop_inductance_parser(subparsers)
 
     # Congestion subcommand
     congestion_parser = subparsers.add_parser(
@@ -455,6 +462,60 @@ def main(argv: list[str] | None = None) -> int:
         help="Suppress informational output",
     )
 
+    # Adjacent-overlap subcommand (the plotted copper and the board it came from)
+    overlap_parser = subparsers.add_parser(
+        "adjacent-overlap",
+        help="Projected copper overlap and voltage stress across adjacent dielectrics (review)",
+        description=(
+            "Intersect the finished, X2-attributed copper of a selected net on a "
+            "copper layer with foreign-net copper on each adjacent copper layer of "
+            "the Gerber plots. Reports each connected overlap's layer, net, area, "
+            "an interior point and the potential difference in every operating state "
+            "of an explicit manifest, with the dielectric between neighbours read "
+            "from the board stackup. A design input for stackup review, not an "
+            "insulation verdict: missing potentials and unknown stack dimensions "
+            "are reported explicitly."
+        ),
+    )
+    overlap_parser.add_argument(
+        "pcb",
+        help="Board file the plots came from (.kicad_pcb): copper layer order and stackup",
+    )
+    overlap_parser.add_argument(
+        "gerbers",
+        help="Plotted copper: a directory of Gerber files or a ZIP of them",
+    )
+    overlap_parser.add_argument(
+        "--net",
+        required=True,
+        metavar="NET",
+        help="Net whose finished copper is reviewed",
+    )
+    overlap_parser.add_argument(
+        "--layer",
+        metavar="LAYER",
+        help="Copper layer of NET to review (default: every copper layer carrying NET)",
+    )
+    overlap_parser.add_argument(
+        "--states",
+        required=True,
+        metavar="MANIFEST",
+        help="Operating-state manifest (.yaml/.yml/.json) declaring per-net node potentials",
+    )
+    overlap_parser.add_argument(
+        "--format",
+        "-f",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+    overlap_parser.add_argument(
+        "--quiet",
+        "-q",
+        action="store_true",
+        help="Suppress informational output",
+    )
+
     if argv is None:
         argv = sys.argv[1:]
 
@@ -468,6 +529,11 @@ def main(argv: list[str] | None = None) -> int:
         from .reference_coverage import run
 
         return run(args)
+
+    if args.subcommand == "loop-inductance":
+        from .loop_inductance import run as run_loop_inductance
+
+        return run_loop_inductance(args)
 
     if args.subcommand == "congestion":
         return _run_congestion_analysis(args)
@@ -492,6 +558,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.subcommand == "component-stress":
         return _run_component_stress_analysis(args)
+
+    if args.subcommand == "adjacent-overlap":
+        return _run_adjacent_overlap_analysis(args)
 
     return 0
 
@@ -1844,6 +1913,171 @@ def _output_component_stress_text(
         f"unresolved={unresolved_count} (undeclared state / pin role / "
         f"unsourced rating)[/{summary_style}]"
     )
+
+
+def _run_adjacent_overlap_analysis(args: argparse.Namespace) -> int:
+    """Run the adjacent-layer overlap review of a selected net on plotted copper.
+
+    Returns 0 once the review ran -- it reports measurements, never a verdict --
+    and 1 for input it cannot run on: a missing file, a malformed manifest, a
+    layer the board does not have, or no readable copper of the net.
+    """
+    import zipfile
+
+    from kicad_tools.analysis.adjacent_overlap import MEASURED, review_adjacent_overlaps
+    from kicad_tools.analysis.component_stress import OperatingStateManifest
+
+    pcb_path = Path(args.pcb)
+    gerbers_path = Path(args.gerbers)
+
+    if not pcb_path.exists():
+        print(f"Error: File not found: {pcb_path}", file=sys.stderr)
+        return 1
+
+    if pcb_path.suffix != ".kicad_pcb":
+        print(f"Error: Expected .kicad_pcb file, got: {pcb_path.suffix}", file=sys.stderr)
+        return 1
+
+    if not gerbers_path.exists():
+        print(f"Error: File not found: {gerbers_path}", file=sys.stderr)
+        return 1
+
+    try:
+        manifest = OperatingStateManifest.load(args.states)
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"Error: invalid operating-state manifest: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        review = review_adjacent_overlaps(
+            gerbers_path, pcb_path, args.net, manifest, layer=args.layer
+        )
+    except (ValueError, OSError, zipfile.BadZipFile) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if not any(subject.status == MEASURED for subject in review.subjects):
+        unreadable = review.missing()["artwork"]
+        if unreadable:
+            detail = "; ".join(f"{item['layer']}: {item['reason']}" for item in unreadable)
+            print(f"Error: no readable copper of net {args.net!r}: {detail}", file=sys.stderr)
+        else:
+            where = f" on {args.layer}" if args.layer else " on any copper layer of these plots"
+            print(f"Error: net {args.net!r} has no attributed copper{where}", file=sys.stderr)
+        return 1
+
+    if args.format == "json":
+        print(json.dumps(review.to_dict(), indent=2))
+    else:
+        _output_adjacent_overlap_text(review, pcb_path.name, quiet=args.quiet)
+    return 0
+
+
+def _volts(value: float | None) -> str:
+    return "unknown" if value is None else f"{value:g} V"
+
+
+def _dielectric_text(dielectric) -> str:
+    if dielectric.thickness_mm is None:
+        return f"dielectric unknown ({dielectric.detail})"
+    plies = ", ".join(str(ply["name"]) for ply in dielectric.plies)
+    return f"dielectric {dielectric.thickness_mm:.3f} mm ({plies})"
+
+
+def _output_adjacent_overlap_text(review, filename: str, *, quiet: bool = False) -> None:
+    """Output the adjacent-layer overlap review as a table, its missing data and its scope."""
+    from kicad_tools.analysis.adjacent_overlap import MEASURED
+
+    console = Console()
+
+    if not quiet:
+        console.print(f"\n[bold]Adjacent-Layer Copper Overlap: {review.net} ({filename})[/bold]")
+        console.print(
+            "[dim]Finished copper of the net on each subject layer, intersected with "
+            "foreign-net copper on each adjacent copper layer of the plots. A design "
+            "input for stackup review, not an insulation verdict.[/dim]\n"
+        )
+
+    table = Table(show_header=True)
+    table.add_column("subject", style="cyan")
+    table.add_column("neighbor")
+    table.add_column("dielectric (mm)", justify="right")
+    table.add_column("net")
+    table.add_column("kind")
+    table.add_column("area (mm2)", justify="right")
+    table.add_column("point (mm)")
+    for state in review.states:
+        table.add_column(state, justify="right")
+
+    for subject in review.subjects:
+        if subject.status != MEASURED:
+            console.print(
+                f"[yellow]{subject.layer}: not measured ({subject.status}: {subject.problem})[/yellow]"
+            )
+            continue
+        for neighbor in subject.neighbors:
+            dielectric = _dielectric_text(neighbor.dielectric)
+            if not neighbor.overlaps:
+                console.print(
+                    f"[dim]{subject.layer} over {neighbor.layer}: no foreign-net overlap ({dielectric})[/dim]"
+                )
+            thickness = neighbor.dielectric.thickness_mm
+            for overlap in neighbor.overlaps:
+                table.add_row(
+                    subject.layer,
+                    neighbor.layer,
+                    "unknown" if thickness is None else f"{thickness:.3f}",
+                    overlap.net or "(no net)",
+                    overlap.kind,
+                    f"{overlap.area_mm2:.6f}",
+                    f"({overlap.point_mm[0]:g}, {overlap.point_mm[1]:g})",
+                    *(_volts(stress.stress_v) for stress in overlap.states),
+                )
+    console.print(table)
+
+    missing = review.missing()
+    lines = [
+        f"{item['state']}: no declared potential for {', '.join(item['nets']) or '(no net)'} "
+        f"({item['subject']} over {item['layer']} at ({item['point_mm'][0]:g}, {item['point_mm'][1]:g}))"
+        for item in missing["potentials"]
+    ]
+    lines.extend(
+        f"dielectric between {' and '.join(item['between'])} unknown: {item['reason']}"
+        for item in missing["dielectrics"]
+    )
+    lines.extend(f"{item['layer']}: {item['reason']}" for item in missing["artwork"])
+    lines.extend(
+        f"{item['layer']}: {item['overlapping_objects']} copper object(s) under the selected "
+        "copper plotted without an X2 net attribute"
+        for item in missing["unattributed"]
+    )
+    if lines and not quiet:
+        console.print("\n[yellow]Missing data:[/yellow]")
+        for line in lines:
+            console.print(f"[dim]  - {line}[/dim]")
+
+    coverage = review.coverage()
+    summary = review.summary()
+    max_stress = summary["max_stress_v"]
+    style = "green" if coverage["status"] == "complete" else "yellow"
+    console.print(
+        f"\n[{style}]coverage={coverage['status']}  overlaps={summary['overlaps']}  "
+        f"unknown_stress={summary['unknown_stress']}  "
+        f"max_stress={'unknown' if max_stress is None else f'{max_stress:g} V'}[/{style}]"
+    )
+    if coverage["reasons"] and not quiet:
+        console.print(f"[dim]reasons: {', '.join(coverage['reasons'])}[/dim]")
+    if not quiet:
+        console.print(
+            "[dim]Not measured here: same-face conductor spacing (native DRC, kct export "
+            "exposed-space screen). No withstand or creepage threshold is applied: a "
+            "projected overlap is not an insulation verdict, and the CAD stack gives nominal "
+            "dimensions only -- material and process withstand are a qualified "
+            "solid-insulation construction, a separate determination.[/dim]"
+        )
 
 
 if __name__ == "__main__":

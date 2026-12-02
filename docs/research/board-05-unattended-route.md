@@ -1395,3 +1395,390 @@ the leg's far end too, which is the router's own path.
 
 Board 02 (`tests/router/test_board02_manufacturable_baseline.py`) is unchanged
 by it: seeds 42, 43 and 44 still pin (22, 16, 317.94) with the repair on.
+
+### A 45 degree leg beside its own pad's mask opening, 2026-12-01 UTC (issue #9424)
+
+Host `loom-crew-2` (shared, 1-minute load 6 to 12 across the three routes),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 81
+built in the measured checkout, `origin/main` @ `076ba182a` plus the change
+below (the two later commits on main, through `6a93a9df2`, touch only
+`cpl_compare_cmd.py`). The baseline is the entry-stub section's rows, not
+re-routed here.
+
+This is the other arrangement that section left: `45 degrees, axis stub out
+of the pad`. The chain's last leg is an axis-aligned stub whose authored end
+lies strictly inside its own pad's opening, and the 45 degree leg before it
+bends at the stub's end within the rule's reach of that opening -- copper
+beside the opening the stub enters, which the rule reports as an error
+(SENSE_IN at U2/13, PG_DELAY at U3/7, HALL_A at J3/3).
+
+Why the entry stub does not fit it. Backing the joint off lengthens the
+stub and moves the diagonal's start with it; reconnecting that diagonal to
+its far end either leaves it, or the leg it meets, shorter than the track
+width. So the repair moves the far end too. `pad_exit_slides`
+(`optimizer/mask_entry.py`) reads the two legs at each end of a chain and,
+for an end of that shape, offers the first of two rewrites that fits:
+
+* a **slide** -- the joint backs off along the stub by whole grid steps
+  until the diagonal's end keeps the cited policy's warning tier (0.15 mm,
+  plus the construction budget) from the opening, and the diagonal moves
+  onto the parallel line through the new joint. The axis leg beyond the
+  diagonal keeps its line and changes length, or, when that would leave the
+  diagonal shorter than its width, translates with it and the diagonal
+  beyond it meets its translated line.
+* a **swap** -- with no leg beyond the diagonal to slide against (a two-leg
+  chain), the two legs change places: the stub leaves the diagonal's far
+  end and the diagonal, translated, enters the pad at 45 degrees.
+
+Every turn stays a multiple of 45 degrees, the chain's two ends stay where
+they are and no leg ends up shorter than the track width. As with the entry
+stub, only the copper a proposal adds goes through the clearance check, and
+the rewrite is kept only through the optimizer's ordinary gates and only
+when the chain carries strictly fewer defects than it does now.
+`_seat_mask_entries` now chains the two generators and, after a proposal is
+kept, offers the chain once more: SENSE_IN carries one defect at each end
+(the R4/2 entry joint and the U2/13 leaving leg), and one pass now re-seats
+both.
+
+On the seed-42 board the three chains become (363 segments and 120 vias,
+the counts the `61f7670d…` board carried; that board was not re-routed
+here, so the per-segment diff against it is not measured):
+
+* SENSE_IN at U2/13, a slide: (135.6375, 103.575) to (134.55, 103.575),
+  (134.55, 103.575) to (132.92, 105.205), then the vertical leg at x = 132.92
+  from y = 105.205 -- the joint backed off 4 grid steps (0.26 mm), the
+  diagonal translated and the vertical leg grew by the same length.
+* PG_DELAY at U3/7, a slide with the staircase translated: (163.7, 74.675)
+  to (164.725, 74.675), (164.725, 74.675) to (165.03, 74.98), (165.03,
+  74.98) to (165.03, 76.54), then (160.57, 81.0) -- the joint backed off 5
+  steps (0.325 mm), the 0.305 mm diagonal and the vertical leg moved 0.325
+  mm with it and the diagonal beyond grew.
+* HALL_A at J3/3, a swap: (173.4125, 91.0) to (174.42, 91.0), (174.42, 91.0)
+  to (178.5, 95.08) -- the diagonal now enters the circle at 45 degrees
+  instead of ending 0.1575 mm short of it.
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit | Wall (s) | Full JLCPCB err / warn / info |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | --- |
+| `0bc1e923f` + entry stub (PR #11151) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 299.0 | 3 / 1 / 257 |
+| + leaving-leg slide | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 506.0 | 0 / 1 / 257 |
+| + leaving-leg slide | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 465.9 | 0 / 1 / 257 |
+| + leaving-leg slide | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 485.8 | 0 / 1 / 257 |
+
+Whole public-gate runs (`scripts/ci/board_05_unattended.py --seeds 42`, then
+`--seeds 7,1337`); the full JLCPCB column is `kct check --mfr jlcpcb` with the
+mask pass on, run on each of the three prepared boards, which are byte
+for byte the same file (SHA-256 `7dd2c58e…`). No route log carries a
+wall-clock bound. Copper and label LVS are clean on every seed, and the full
+checks all report complete mask coverage and zero waivers. The three track
+errors are gone and none was added; the full check's one remaining finding,
+and the only one on this Linux face, is the `+5V` weld via's `mask_to_copper`
+warning at U2/16 (`same-net pass-through`; the via at (142.6, 103.58), size
+0.6 mm, against the U2/16 opening, `actual_value` 0.150001 against the
+0.09 mm clearance) -- a pour-weld via seat, not trace copper, and not
+addressed here. The skip stays and no allowance was added (operator ruling,
+option a).
+
+Board 02 (`tests/router/test_board02_manufacturable_baseline.py`) moves
+under the swap and is re-pinned: (22, 16, 317.94) to (22, 16, 319.01),
+attributed by routing the test's command at the parent with only
+`mask_entry.py` and `trace.py` reverted (317.94 exactly) and at the final
+tree (319.01), with the one re-seat logged in the route's worker process.
+It is NODE_B's two-leg chain from the (143.1, 86.9) junction to D7 pad 2:
+the 0.9 mm diagonal to (142.2, 86.0) and the 0.7 mm stub into the pad
+become the 0.7 mm leg to (142.4, 86.9) and a 0.9 mm diagonal into the pad.
+That diagonal used to end on the same-net trunk (141.5, 86.0) to
+(147.5, 86.0), whose reconcile squared the acute T-entry into a vertical;
+it now ends in the pad itself, so the copper is 1.073 mm longer (81 to 82
+segments). The 16 via positions and the other 21 routes are identical;
+seeds 42, 43 and 44 agree. On the pinned image, native DRC reports 0
+violations and 0 unconnected items on both boards, and `kct check --mfr
+jlcpcb-tier1` reports `mask_to_copper` 0 errors / 0 warnings before and
+after (one more own-pad-entry info, 52 to 53; 27 warnings overall either
+way). The test's note under `EXPECTED_LENGTH` carries the measurements.
+
+### The reserved site's ring, 2026-12-01 UTC (issue #9424)
+
+Host `loom-crew-7` (shared, 1-minute load 4 to 20 across the runs), pinned
+kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 81 built in
+the measured checkout, `origin/main` @ `2738dc243` plus the changes below.
+
+The one finding the Linux face carried after the leaving-leg slide is the
+`+5V` via at (142.60, 103.58), 0.150001 mm from U2/16's opening. It is not
+the A*'s own seat: a logging wrapper around the route child (the supervised
+process `kct route --timeout` launches; patches in the parent never reach
+it) shows the via is the **plane-via site reserved before signal routing**
+(issue #6401). `reserve_router_plane_via_sites` planned U2.16's site at
+(142.605, 103.58), the pad's clearance-halo edge, and the writer rounded it
+to 142.60. The planner's same-net rule asked only that the via not sit on the
+pad, and the A* via guard that accepted the site measured the cited policy's
+advisory tier alone (0.15 mm): `kct check --mfr` examines every conductor
+within that tier plus the plot's construction budget (0.010004 mm on this
+board) of an opening, so the ring sat 1 um inside the reach.
+
+Two source changes were unit-tested and measured here, and are not kept
+(they re-negotiate the board; the ring is held at the weld instead, "The
+weld's least step" below):
+
+* the ring distance carries the construction budget and the writer's rounding
+  guard (`router.via_clearance.same_net_pad_mask_ring_clearance`, 0.1751 mm
+  on jlcpcb), read by both A* via guards; the trace optimizer's entry
+  re-seat keeps the bare advisory tier (`_resolve_route_mask_advisory`);
+* the reservation planner holds the same ring distance from the opening of
+  every same-net outer-layer SMD pad (`PlaneViaSiteRules.own_pad_mask_clearance`),
+  so the planned site and the A* guard agree.
+
+Board 02 (`tests/router/test_board02_manufacturable_baseline.py`) keeps its
+pin (22, 16, 319.01) under both changes; its seats are not in the moved band
+(VM C1/1, 0.165 mm, is the only other ring inside 0.2 mm of an own-pad
+opening on the base board).
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit | Wall (s) | Full JLCPCB err / warn / info |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `2738dc243` (base) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 347.8 | 0 / 1 / 257 |
+| A* ring distance only | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 1 / 5 | 114 | 1 | 720.2 | 5 / 9 / 263 |
+| ring distance + planner | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 1 | 114 | 1 | 1131.5 | 5 / 1 / 258 |
+
+The base row is byte-identical to the leaving-leg slide's (`7dd2c58e…`). The
+base board's one warning is the `+5V` U2/16 via; the other two rows are the
+boards the **plane-site retry** wrote, and neither is a measurement of the
+change alone: on both, the first attempt routed 46/46 nets and then the
+oracle could not weld `GND` C2.2 (`no valid via location`; nearest obstacle
+the `GND_SENSE` track on B.Cu), the route exited 3 and the retry -- a
+wall-clock-bound chained completion pass, `sweep wall clock: live` --
+produced a different board.
+
+* A* ring distance only (0.1751 mm, and identically 0.1701 mm): the A*
+  refused the site the planner had reserved, so the `+5V` escape and the
+  reserved keep-out disagreed. The first attempt left `V3P3` to the oracle
+  (44 links), and its own DRC carried a `RESET` detour, three `V3P3`
+  fragments and 44-degree four-way junctions on `nFAULT` and `nTRIP` at
+  U2.18 and U2.19. The retry board (`61810b53…`) keeps the `+5V` via at
+  142.60 -- the weld placed it on the planner's reserved site, which the
+  stitcher does not check against the opening -- so the U2/16 warning
+  survives beside four new mask errors (U2/7, U2/13, U2/18, R4/1) and a
+  0.094 mm `RESET` `physical_copper_gap`.
+* Ring distance + planner: U2.16's site moves to (142.67, 103.58), ring
+  0.22 mm from the opening, and the U2/16 warning is gone. The first
+  attempt's oracle counts the base's 43 links, but its DRC strands `VM` U2.11
+  and detours `RESET`; C2.2 fails the same way. The retry board
+  (`19daa8bc…`) reads 0 / 1 nightly (the `RESET` detour) and five mask
+  errors of its own (U3/7, U3/9, C11/2, C3/2, R8/1).
+
+So the `+5V` U2.16 site cannot move the 0.02 mm the checker's reach needs
+without the negotiation landing on a trajectory whose first attempt cannot
+weld `GND` C2.2; that weld is the next increment's first target (the base
+trajectory seats its via at (133.45, 99.07)), then the first attempt's own
+findings. The skip stays and no allowance was added (operator ruling,
+option a).
+
+### The ring's least move, 2026-12-01 UTC (issue #9424)
+
+Host `loom-crew-7` (shared, 1-minute load 4 to 13 across the runs), pinned
+kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 81 built in
+the measured checkout, `feature/issue-9424` at the commits named below.
+
+**The coarse-move first attempt is deterministic, not a load artifact.**
+`d6b946651` re-run twice with the post-negotiation sweep's per-net wall clock
+raised to 180 s (a `sitecustomize` patch in the route child): the sweep ran
+to its iteration cap, no `[deterministic-budget]` bound fired, and the
+partial board was byte-identical to the 10 s run (SHA-256 `1d37c816…`,
+284 segments, 69 vias). `VM` U2.11 stays stranded and `RESET` keeps its
+26.47 mm detour, so both are that trajectory's own findings.
+
+**`GND` C2.2 has no clean seat on that board.** The stitch's three ladders
+refuse all 24 straight candidates, every dog-leg and extended escape and the
+polar sampler (replayed from the exact `run_stitch` arguments captured in the
+route child); the link router fails at the 0.5 mm class width and its
+0.15 mm neck probe masks every landing within 0.35 mm of the pad (its via
+mask buffers every pad, the served one included). An exhaustive 0.05 mm scan
+of via seats east of the pad, judged by the stitch's own checks at 0.5 mm and
+0.15 mm stub widths, leaves two populations:
+
+* annulus-overlap seats at sheet (133.00 to 133.20, 98.95 to 99.25) -- the
+  ring touching or overlapping the pad, the drill 0.1 mm outside it. The
+  checker reads the written via (19.70, 39.00) as a `mask_to_copper`
+  **overlap error** (exposed 0.0113 mm², opening `pad:C2/2`), so no
+  via-search improvement can weld this pad cleanly;
+* one 0.15 mm-ring seat at (133.40, 99.05), which the checker reads as the
+  same `disjoint` warning the `+5V` via carried.
+
+The `GND_SENSE` via (134.35, 99.61) and its track end (133.70, 99.61), with
+`PHASE_A`'s corner at (133.63, 98.38), close the window; on the base
+trajectory `GND_SENSE` approached from the other side and the link router
+welded the pad at (133.45, 99.07). `C2` is a mixed two-terminal part whose
+pour pad the reservation does not serve (#7573), so nothing keeps that
+window for the weld: by design that is the plane-site retry's job.
+
+The round-2 board of that attempt (42 welds and link routes kept) grades
+**5 errors / 4 warnings** on the full check before the gate's prep:
+`VM` connectivity 1, `mask_to_copper` errors at U3/7, U3/9, C11/2 and R8/1,
+and `RESET` detour, `AREF` staircase, `board_id_missing`, `fiducials_missing`
+warnings -- the first attempt's own findings on that trajectory.
+
+**The least move.** `PlaneViaSiteRules.own_pad_mask_clearance` moved the
+`+5V` U2.16 site a whole grid cell (0.065 mm) where the ring was short by
+0.025 mm. `_SitePlanner._refine_own_pad_ring` now steps a candidate whose
+every rule but the own-pad ring holds outward at the writer's 0.01 mm until
+the ring holds (a neighbouring same-net pad keeps the whole-cell walk); the
+refined seat must pass every rule and the escape-corridor guard at its own
+position (`_seat`, `_place_seated`). One test in
+`tests/router/test_plane_via_sites_mask_ring_9424.py`.
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | `kct check` err / warn | Vias | Wall (s) | First attempt |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `2738dc243` (base) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 / 0 | 120 | 347.8 | full JLCPCB 0 / 1 / 257 (the `+5V` U2/16 warning) |
+| `d6b946651` (whole-cell move) | 42 | 3 | 45/46 | 142/143 | 0 / 0 / 1 | -- | -- | ~600 | `VM` U2.11 stranded, `GND` C2.2 open, `RESET` detour, 4 mask errors |
+| least move (this section) | 42 | 3 | 45/46 | 142/143 | 0 / 0 / 1 | 0 / 5 | 134 | 361 to 366 | `+5V` R6.1 open; 0 mask errors |
+
+The whole-cell row is the run above (the gate was not re-run; its board
+never reached the grading step). The least-move row is two whole-gate runs
+(`scripts/ci/board_05_unattended.py --seeds 42`), byte-identical in face:
+`VM` connects, `GND` C2.2 welds and no `mask_to_copper` finding remains,
+but the oracle leaves `+5V` R6.1 open (`no legal 0.5 mm stub`, and the
+necked stub would land beyond its 3.05 mm reach) and the route's own DRC
+carries eight warnings before the gate's prep: a 55.79 mm `RESET` detour on
+B.Cu (ratio 3.5), `GND`, `DRIVER_SLEEP` and `V3P3` staircases and a `V3P3`
+`plane_split`. On that board `nFAULT` loops around R6.1 on three sides
+(F.Cu at y 49.95 above, x 37.945 west, y 52.55 below) where the base went
+diagonally from its via to R6.2; the base's seat (39.09, 52.20) now sits
+0.05 mm from that loop. Board 02 keeps its pin (22, 16, 319.01) under the
+least move (`tests/router/test_board02_manufacturable_baseline.py`).
+
+**Not the repair:** serving the pour pad of every mixed two-terminal part in
+the first reservation (the retry's rule, applied by a hook before the
+route) reserves 47 sites instead of 25 and the negotiation leaves
+`PHASE_A` 0/2 pads; gate exit 1. A union keep-out (the planned cell's disc
+as well as the refined seat's, so no cell the #6401 seat closed opens) was
+measured identical to the least move alone and is not kept.
+
+So the `+5V` U2.16 ring cannot be cleared by moving the keep-out without
+re-negotiating the board: two moves, two different pour pads of mixed
+two-terminal parts left open (`GND` C2.2, then `+5V` R6.1), each boxed in
+by legally routed signal copper. The least move was measured and is not
+kept: the gate reads 0 errors / 5 warnings and 45/46 nets. The A* via
+guard's and the planner's ring distances stay at the stock rule; the ring
+is held at the weld instead ("The weld's least step" below). The skip
+stays and no allowance was added (operator ruling, option a).
+
+### The weld's least step, 2026-12-01 UTC (issue #9424)
+
+Host `loom-crew-2` (shared, 1-minute load 10 to 42 across the runs), pinned
+kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 81 built in
+each measured checkout. The base row is `origin/main` @ `df0c9146f`; since
+`2738dc243` its only router-area change is `current_paths.py`, and its
+seed-42 board is byte-identical to the earlier base (SHA-256 `7dd2c58e…`).
+The weld row is `feature/issue-9424` at the two commits below (`62707dcad`,
+`95b20d1a1`).
+
+**The finding's author is the weld.** `calculate_via_stub` tries the
+reserved site first, as written, against every copper rule and never
+against the served pad's own opening. On the base board the `+5V` U2.16
+weld is the via at (142.60, 103.58) with one 0.15 mm neck stub from the pad
+centre (141.36, 103.58); the opening (margin 0 on this board) ends at
+x = 142.15, so the ring is 0.150 mm against a reach of 0.1601 mm. The only
+copper within 1.3 mm of the stepped seat is the `DRIVER_SLEEP` via at
+(143.58, 103.06), 0.48 mm edge to edge.
+
+**The change.** The weld steps a reserved site whose ring is short outward
+along the pad-to-site ray at the writer's 0.01 mm until the ring holds
+`router.via_clearance.same_net_pad_mask_ring_clearance` of the cited
+policy (0.1751 mm on jlcpcb: the advisory tier, the plot's construction
+budget and the write guard), bounded at 0.1 mm of travel, and runs every
+copper check on that seat; the historical offsets are held to the ring too,
+and a step that blocked copper never falls back to the short seat. The
+served pads' openings come through the checker's own resolver
+(`_weld_pad_openings`) on their own channel, so the wide-entry guard's
+sibling pools are not switched on. Nothing before the weld changes: the
+keep-out the negotiation ran against is the base's.
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | `kct check` err / warn | Vias | Wall (s) | Gate exit | Full JLCPCB err / warn / info |
+| --- | ---: | ---: | --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| `df0c9146f` (base, mask skipped) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 696.7 | 0 | 0 / 1 / 257 (the `+5V` U2/16 warning) |
+| weld's least step (mask skipped) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 598.1 | 0 | **0 / 0 / 257** |
+| weld's least step, skip removed | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | **0 / 0** | 120 | 533.0 | 0 | the gate's own full check (0 / 0 / 257) |
+| weld's least step, skip removed | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | **0 / 0** | 120 | 522.2 | 0 | the gate's own full check |
+| weld's least step, skip removed | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | **0 / 0** | 120 | 509.6 | 0 | the gate's own full check |
+
+Both seed-42 boards carry 120 vias and 363 segments, identical as sets
+except the `+5V` via (142.60 → 142.63, 103.58) and the end of its stub; the
+footprints are unchanged, and the two pours that retreat around that via
+are the only fills that differ. The oracle converged 43 → 0 links on both,
+and every board on the weld rows -- seed 42 twice, then seeds 42, 7 and 1337
+under the skip-free gate -- is byte-identical (SHA-256 `1ba388b3…`), as the
+base's three were. Each route log carries the same four
+`[deterministic-budget]` notice lines as the base's; no bound fired
+otherwise. The mask pass's wall-time cost on this board, measured twice in
+one process at 1-minute load 10 to 16: `kct check --mfr jlcpcb --skip
+mask_to_copper` 16.3 s (0 / 0 / 27), the full check 55.8 s (0 / 0 / 257) --
++39.5 s; at load ~29 the full check took 87 to 91 s.
+
+**The controls.** With the skip removed (`95b20d1a1`), `--grade-only` on
+the base seed-42 board (`7dd2c58e…`) exits 1 -- `kct check --mfr jlcpcb
+warnings: 1`, its report the same `mask_to_copper` disjoint warning at
+`pad:U2/16` (0 / 1 / 257) -- and on the welded board exits 0 (0 / 0 / 257).
+Board 02 keeps its pin (22, 16, 319.01)
+(`tests/router/test_board02_manufacturable_baseline.py`, 7 passed).
+
+### The Apple silicon board is the backend under fused multiply-add, 2026-12-02 UTC (issue #9424)
+
+Host `loom-crew-2` (shared, 1-minute load 7 to 20 across the runs), pinned
+kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`. The contracted row is
+`origin/main` @ `d60b5801b` (`#11405` merged) with only its `router_cpp`
+rebuilt; the contract-off rows are the same tree with the change below.
+
+**The two hosts route different boards because their C++ backends round
+differently.** Apple clang on arm64 contracts multiply-adds by default
+(`-ffp-contract=on`; FMA is baseline on arm64); gcc on baseline x86-64 has no
+FMA to fuse. The backend's costs, guards and tie-breaks are `float`
+(`std::sqrt(dx * dx + dy * dy)`, `c * local_x - s * local_y`), and one
+rounding fewer per fused expression is enough to turn a tie or a threshold in
+the A*. Rebuilding the same source on this host with `clang++-18 -O2 -mfma
+-mavx2` (284 FMA instructions in the module; the gcc build has none) and
+running the public gate gives the Apple silicon board **byte for byte**:
+SHA-256 `63079811…`, the board recorded in #11405's hold comment, 106 vias,
+`kct check` 2 / 3. Everything else the route runs on both hosts -- Python,
+shapely, numpy and the three libm calls the backend makes -- therefore agrees
+on this board; contraction is the whole of the difference (#3822, board 05).
+
+| Build | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | `kct check` err / warn | Vias | Wall (s) | Gate exit | Prepared board |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| gcc 13 `-O2`, x86-64 (the `#11405` row above) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 533.0 | 0 | `1ba388b3…` |
+| clang 18 `-O2 -mfma -mavx2`, contraction on | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | **2 / 3** | 106 | 291.5 | 1 | **`63079811…`** |
+| clang 18 `-O2 -mfma -mavx2 -ffp-contract=off` | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 486.7 | 0 | `1ba388b3…` |
+| same | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 422.3 | 0 | `1ba388b3…` |
+| same | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 402.8 | 0 | `1ba388b3…` |
+
+The contracted board carries exactly the Apple silicon findings:
+`mask_to_copper` errors at `pad:U3/9` and `pad:C3/2` (a `GND` segment
+passing through its own pad's opening, 0.0080 and 0.2169 mm² exposed) and
+`sharp_trace_corner` warnings on `DRIVER_SLEEP` (F.Cu, 45.6 degrees, 4-way
+junction at (142.675, 102.93)), `nFAULT` (F.Cu, 45.0 degrees, 3-way, (153.98,
+104.555)) and `RESET` (F.Cu, 45.0 degrees, 3-way, (160.1, 94.815)). That one
+run had the post-negotiation sweep's wall clock live (the `Post-negotiation
+sweep bound` line of its log); its board still came out byte-identical to the
+Apple silicon one, so no bound moved it. No contract-off row reached a bound,
+and each carries the same four `[deterministic-budget]` notice lines as the
+gcc row.
+
+**The change.** `src/kicad_tools/router/cpp/CMakeLists.txt` compiles the
+module with `-O2 -ffp-contract=off`, and the backend is build 82
+(`types.hpp` and `_REQUIRED_CPP_BUILD_VERSION`): a contraction-built v81
+`.so` is refused as stale and rebuilt, and a route cache keyed on the build
+version does not serve the contracted board. On x86-64 gcc the flag changes
+no instruction -- the v81 and v82 modules disassemble identically but for the
+two immediates that encode the build number -- so the CI and Linux rows above
+stand. On this host's clang, which can fuse, the module drops from 284 FMA
+instructions to none and routes the gcc board byte for byte on all three
+seeds.
+
+**Left as found.** The five findings on the contracted trajectory are rule
+gaps on that board, and `clang++ -mfma -mavx2` without the flag reproduces it
+on x86-64; no supported build produces it now. `--grade-only` on that
+contracted seed-42 board, under the contract-off backend, still exits 1 --
+`kct check --mfr jlcpcb errors: 2`, `warnings: 3` -- so the gate reads the
+board as failing whichever backend grades it. `placement_cpp` and `drc_cpp`
+still compile with their compiler's default contraction.
+
+**Not run.** Apple silicon itself: that the three seeds pass there rests on
+the contracted build reproducing that host's board byte for byte and the flag
+removing every fused instruction from that build, not on a run on the host.

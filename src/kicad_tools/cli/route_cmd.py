@@ -89,12 +89,15 @@ from .route_placement import for_attempt, select_result
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
+    from kicad_tools.manufacturers.base import BarrelPlatingSpec
     from kicad_tools.router import Autorouter, LayerStack
     from kicad_tools.router.checkpoint import BestCheckpointWriter
     from kicad_tools.router.clearance_resolver import DeclaredClearanceRules
     from kicad_tools.router.current_paths import (
         CurrentPathSpec,
+        MeasurementSpec,
         OperatingCase,
+        OperatingLoop,
         TraceWidthToleranceOverrides,
     )
     from kicad_tools.router.io import ClearanceViolation
@@ -6268,6 +6271,9 @@ def _write_current_paths_sidecar(
     input_path: Path | None = None,
     current_path_cases: "Sequence[OperatingCase]" = (),
     trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
+    current_loops: "Sequence[OperatingLoop]" = (),
+    measurements: "Sequence[MeasurementSpec]" = (),
+    barrel_plating: "BarrelPlatingSpec | None" = None,
 ) -> None:
     """Persist the declared current-path intent next to the routed PCB (#4980).
 
@@ -6308,6 +6314,12 @@ def _write_current_paths_sidecar(
         trace_width_tolerances: The sidecar's finished-width tolerance
             section (Issue #10803), re-emitted verbatim so the later
             ``kct check`` screens at the same order-confirmed data.
+        measurements: The sidecar's declared shunt measurements (Issue
+            #11165), re-emitted so the later ``kct check`` judges the same
+            claims the route step did.
+        barrel_plating: The sidecar's plated-barrel wall copper and bore
+            tolerance (Issue #11476), re-emitted verbatim so the later
+            ``kct check`` screens at the same order-confirmed data.
     """
     import json
 
@@ -6316,7 +6328,14 @@ def _write_current_paths_sidecar(
         dump_current_path_specs,
     )
 
-    if not current_path_specs and not current_path_cases and not trace_width_tolerances:
+    if (
+        not current_path_specs
+        and not current_path_cases
+        and not current_loops
+        and not trace_width_tolerances
+        and not measurements
+        and barrel_plating is None
+    ):
         return
 
     sidecar_path = output_path.parent / CURRENT_PATHS_SIDECAR_BASENAME
@@ -6328,7 +6347,12 @@ def _write_current_paths_sidecar(
 
     try:
         payload = dump_current_path_specs(
-            current_path_specs or (), current_path_cases, trace_width_tolerances
+            current_path_specs or (),
+            current_path_cases,
+            trace_width_tolerances,
+            loops=current_loops,
+            measurements=measurements,
+            barrel_plating=barrel_plating,
         )
         sidecar_path.write_text(json.dumps(payload, indent=2))
     except (OSError, TypeError, ValueError) as e:
@@ -6355,9 +6379,8 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
 
     * ``--current-paths FILE`` is **strict** -- a missing file or malformed
       JSON returns exit 1 before any routing work happens.
-    * An **auto-discovered** sidecar degrades to a stderr warning when it
-      is malformed: a board that merely sits next to someone else's broken
-      file must still route.
+    * Invalid measurement declarations return exit 1 even on discovery.
+      Other malformed auto-discovered sidecars produce a stderr warning.
     * ``--no-current-paths`` suppresses discovery entirely, and pairing it
       with an explicit ``--current-paths`` is a usage error.
 
@@ -6376,15 +6399,25 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         reported on stderr).
     """
     from kicad_tools.router.current_paths import (
+        BarrelPlatingDeclarationError,
+        MeasurementDeclarationError,
         discover_current_paths_sidecar,
         load_current_path_sidecar,
     )
 
     args._loaded_current_paths = []
     args._loaded_current_path_cases = []
+    # Issue #11176: the sidecar's operating loops, re-emitted and judged too.
+    args._loaded_current_loops = []
     # Issue #10803: the sidecar's finished-width tolerance section, so the
     # post-route DRC screens at it and the re-emitted sidecar keeps it.
     args._loaded_trace_width_tolerances = None
+    # Issue #11476: the sidecar's plated-barrel wall copper / bore tolerance,
+    # screened by the post-route DRC and kept by the re-emitted sidecar.
+    args._loaded_barrel_plating = None
+    # Issue #11165: the sidecar's declared shunt measurements, judged in the
+    # post-route DRC and kept by the re-emitted sidecar.
+    args._loaded_current_path_measurements = []
     # The file the specs actually came from (explicit OR auto-discovered).
     # Threaded to the sidecar writer so the derived ``current_paths.json``
     # never rewrites the source file in place -- an auto-discovered sidecar
@@ -6436,9 +6469,14 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         sidecar = load_current_path_sidecar(cp_path)
         args._loaded_current_paths = sidecar.specs
         args._loaded_current_path_cases = sidecar.cases
+        args._loaded_current_loops = sidecar.loops
         args._loaded_trace_width_tolerances = sidecar.trace_width_tolerances
+        args._loaded_barrel_plating = sidecar.barrel_plating
+        args._loaded_current_path_measurements = sidecar.measurements
     except (OSError, ValueError) as e:
-        if explicit is not None:
+        if explicit is not None or isinstance(
+            e, (MeasurementDeclarationError, BarrelPlatingDeclarationError)
+        ):
             print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
             return 1
         print(
@@ -6966,6 +7004,9 @@ def run_post_route_drc(
     edge_clearance: float | None = None,
     current_path_cases: "Sequence[OperatingCase]" = (),
     trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
+    current_loops: "Sequence[OperatingLoop]" = (),
+    measurements: "Sequence[MeasurementSpec]" = (),
+    barrel_plating: "BarrelPlatingSpec | None" = None,
 ) -> tuple[int, int]:
     """Run DRC validation on the routed PCB.
 
@@ -7016,6 +7057,12 @@ def run_post_route_drc(
             before.
         trace_width_tolerances: The sidecar's finished-width tolerance
             section (Issue #10803): screened by the post-route
+            ``path_ampacity`` check and re-emitted with the specs.
+        measurements: The sidecar's declared shunt measurements (Issue
+            #11165): judged by the post-route ``path_ampacity`` check and
+            re-emitted with the specs.
+        barrel_plating: The sidecar's plated-barrel wall copper and bore
+            tolerance (Issue #11476): screened by the post-route
             ``path_ampacity`` check and re-emitted with the specs.
         preserve_filled_copper: Judge saved fills without refilling fixed
             placement-excluded copper in memory before checking it.
@@ -7099,6 +7146,9 @@ def run_post_route_drc(
         input_path=current_paths_input_path,
         current_path_cases=current_path_cases,
         trace_width_tolerances=trace_width_tolerances,
+        current_loops=current_loops,
+        measurements=measurements,
+        barrel_plating=barrel_plating,
     )
 
     # Issue #5519 (Epic #5510, Phase 1): persist the report-only
@@ -7208,9 +7258,14 @@ def run_post_route_drc(
             # flag-off route stays byte-identical to the pre-#4980 verdict.
             current_path_specs=current_path_specs,
             current_path_cases=current_path_cases,
+            current_loops=current_loops,
             # Issue #10803: screen the declared paths at the sidecar's
             # finished-width tolerances too.
             trace_width_tolerances=trace_width_tolerances,
+            # Issue #11476: screen plated barrels at the sidecar's wall copper.
+            barrel_plating=barrel_plating,
+            # Issue #11165: judge the sidecar's declared shunt measurements.
+            current_path_measurements=measurements,
         )
         results = checker.check_all()
         # Recorded even with no declared paths (an empty set): the entry is
@@ -9724,6 +9779,18 @@ def _apply_plane_via_reservation(
     if getattr(args, "no_plane_via_reservation", False):
         return
     names = set(getattr(args, "_auto_skipped_net_names", None) or ())
+    # Issue #11375: the LOCAL plane-site retry routes only the nets that
+    # blocked the stranded pads' sites (``--nets``) on a board whose other
+    # pour pads are already stitched, so nothing was auto-skipped there -- a
+    # whole-board replay always has the pour nets in ``names``.  Serve the
+    # stranded pads' own nets, and (``only_stranded``) only those pads: a site
+    # reserved for an already-stitched pad would merely cost the re-routed
+    # nets room.
+    local = bool(requested) and not names
+    if local:
+        from kicad_tools.router.plane_via_sites import _pad_name
+
+        names |= {p.net_name for p in router.grid._pads if p.net_name and _pad_name(p) in requested}
     # Issue #7569 (opt-in ``--reserve-skipped-plane-vias``): a power pour named
     # in an explicit ``--skip-nets`` is not "auto-skipped"
     # (``auto_skip_pour_nets`` reports only nets it added), yet it is
@@ -9778,6 +9845,7 @@ def _apply_plane_via_reservation(
                 2 if getattr(args, "reserve_pour_only_passives", True) else None
             ),
             stranded_pads=requested,
+            only_stranded=local,
         )
     except Exception as exc:
         if requested:
@@ -11507,6 +11575,9 @@ def _run_pour_oracle_stage(output_path: Path, *, args, quiet: bool = False, rout
             mask_entry_clearance=mask_request.policy.clearance_mm
             if mask_request and mask_request.policy
             else 0.0,
+            # Issue #9424: a weld via's ring keeps the checker's reach off its
+            # served pad's opening, by the least written move of the site.
+            own_pad_mask_clearance=_resolve_weld_mask_ring(args),
             refill=refill,
             # Issue #6374: new pour copper keeps each net's class clearance.
             net_class_map=_pour_closer_net_class_map(router, args),
@@ -12581,6 +12652,26 @@ def _resolve_route_mask_via_clearance(manufacturer, mask_guard) -> float | None:
         return None
     policy = request.policy
     return max(policy.clearance_mm, policy.warning_clearance_mm or 0.0)
+
+
+def _resolve_weld_mask_ring(args) -> float:
+    """The distance a weld via's annulus keeps from its served pad's opening.
+
+    Issue #9424.  ``kct check --mfr`` examines every conductor within the
+    cited policy's advisory tier (:func:`_resolve_route_mask_via_clearance`)
+    *plus the plot's construction budget* of an opening, so a weld seated at
+    a reserved site whose ring sits at the bare tier -- board 05's ``+5V``
+    via, 0.150 mm from U2/16's opening -- is a ``mask_to_copper`` warning.
+    The weld steps such a site outward by the least written move
+    (:func:`~kicad_tools.router.via_clearance.own_pad_ring_seats`) instead of
+    moving the reservation, which re-negotiates the whole board.  ``0`` keeps
+    the rule off (no manufacturer, no cited policy, or a board without one
+    margin).
+    """
+    from kicad_tools.router.via_clearance import same_net_pad_mask_ring_clearance
+
+    advisory = getattr(args, "_mfr_mask_via_clearance", None)
+    return 0.0 if advisory is None else same_net_pad_mask_ring_clearance(advisory)
 
 
 def _apply_manufacturer_trace_width_floor(args, pcb_path, *, quiet: bool = False) -> int:
@@ -15556,7 +15647,10 @@ def route_with_layer_escalation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
+            measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -16620,7 +16714,10 @@ def route_with_rule_relaxation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
+            measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -19245,7 +19342,10 @@ def route_with_combined_escalation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
+            measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -24972,40 +25072,10 @@ def _chain_complete_pass(args, argv: list[str] | None, result: int) -> int:
     if not output.is_file():
         return result
 
-    from kicad_tools.router.partial_rescue import partially_connected_signal_nets
-
     from .route_deadline import CONTROL_ENV, DEADLINE_ENV
 
     quiet = bool(getattr(args, "quiet", False))
-    manufacturer = getattr(args, "manufacturer", "jlcpcb") or "jlcpcb"
-    excluded = frozenset(
-        n.strip()
-        for n in (getattr(args, "complete_exclude_nets", "") or "").split(",")
-        if n.strip()
-    )
-    # Issue #7922: a net the outer run's placement check declared invalid
-    # ("Placement-invalid, not attempted") is open by design -- its pads sit
-    # off the board or on an invalid footprint, and the inner --complete pass
-    # runs the same check and does not attempt it.  Counting it as open made
-    # every such board pay a second router build for a pass that can never
-    # close it (exit 1, output discarded).  It is also forwarded to the inner
-    # pass's --complete-exclude-nets so it is never requested there.
-    disposition = getattr(args, "_initial_placement_disposition", None) or getattr(
-        args, "_placement_disposition", None
-    )
-    if disposition is not None:
-        excluded |= frozenset(disposition.invalid_nets)
-
-    def _open_nets(board: Path) -> list[str]:
-        return list(
-            partially_connected_signal_nets(
-                board,
-                manufacturer=manufacturer,
-                excluded_nets=excluded,
-                include_unrouted=True,
-                strict=True,
-            )
-        )
+    excluded = _complete_excluded_nets(args)
 
     deadline = os.environ.get(DEADLINE_ENV)
     if deadline is not None:
@@ -25018,11 +25088,8 @@ def _chain_complete_pass(args, argv: list[str] | None, result: int) -> int:
                 )
             return result
 
-    try:
-        before = _open_nets(output)
-    except Exception:
-        return result
-    if not before:
+    before = _open_signal_nets(args, output)
+    if before is None or not before:
         return result
 
     refusal = _chain_coupled_routing_refusal(args, before)
@@ -25073,13 +25140,7 @@ def _chain_complete_pass(args, argv: list[str] | None, result: int) -> int:
         try:
             chain_rc = _main_impl(chain_argv)
             if staged.is_file():
-                try:
-                    after = _open_nets(staged)
-                except Exception:
-                    # Issue #9620 review: an unreadable connectivity report
-                    # means the open-net count is unknown, never zero -- never
-                    # promote an unassessed board over the negotiated one.
-                    after = None
+                after = _open_signal_nets(args, staged)
         except Exception as exc:
             print(f"  Chained completion pass failed ({exc}); keeping negotiated output")
             chain_rc, after = None, before
@@ -25213,6 +25274,8 @@ def _budget_retry_argv(
     grid_mm: float | None,
     staged: Path,
     report_map: dict[str, Path] | None = None,
+    pcb: Path | None = None,
+    extra: list[str] | None = None,
 ) -> list[str]:
     """Argv for the one-shot coarser-grid retry (Issue #9620).
 
@@ -25227,6 +25290,10 @@ def _budget_retry_argv(
       retry can never chain another retry.
     * ``-o`` / ``--output`` is replaced with the staging path, so the first
       result stays untouched until the retry is judged better.
+    * ``pcb`` (Issue #11375): the positional input is replaced with the given
+      board, so a local retry reads the board the first pass just wrote.
+    * ``extra`` (Issue #11375): further options, inserted before any
+      end-of-options delimiter (``--nets`` for the local plane-site retry).
     * ``--lint-gate`` / ``--lint-gate-waivers`` / ``--lint-gate-strict`` are
       dropped: the OUTER run's gate (which finishes after this pass) judges
       whatever board ends up at ``--output``, promoted or not.
@@ -25248,13 +25315,11 @@ def _budget_retry_argv(
     actions = parser._option_string_actions  # argparse's own option table
     long_opts = [o for o in actions if o.startswith("--")]
 
-    def _resolve(tok: str):
-        """(dest, takes_value, inline_value, short_cluster_rest) for an option token.
+    def _resolve(tok: str) -> tuple[str, bool, str | None, str] | None:
+        """Return the destination, value arity, inline value and option spelling.
 
-        Resolution mirrors argparse: exact match, a unique ``--long`` prefix
-        (``--export-failed`` is ``--export-failed-nets``), ``--opt=value`` and
-        an attached short value (``-oout.kicad_pcb``).  ``None`` for anything
-        that is not a recognised option (positional, value, unknown flag).
+        The spelling includes any leading short flags, or the separator in
+        ``--option=value``, so swapping an inline value preserves the options.
         """
         if tok.startswith("--"):
             name, eq, val = tok.partition("=")
@@ -25264,14 +25329,17 @@ def _budget_retry_argv(
                 action = hits.pop() if len(hits) == 1 else None
             if action is None:
                 return None
-            return action.dest, action.nargs != 0, (val if eq else None), None
-        if tok.startswith("-") and len(tok) > 1:
-            action = actions.get(tok[:2])
-            if action is None:
-                return None
-            if action.nargs == 0:
-                return None if len(tok) > 2 else (action.dest, False, None, None)
-            return action.dest, True, (tok[2:] if len(tok) > 2 else None), None
+            return action.dest, action.nargs != 0, (val if eq else None), name + eq
+        if tok.startswith("-"):
+            # argparse groups flags until the first option that takes a value.
+            # In -qvoPATH, -q and -v are flags and PATH belongs to -o.
+            for end, flag in enumerate(tok[1:], start=2):
+                action = actions.get("-" + flag)
+                if action is None:
+                    return None
+                takes_value = action.nargs != 0
+                if takes_value or end == len(tok):
+                    return action.dest, takes_value, tok[end:] or None, tok[:end]
         return None
 
     delimiter = base.index("--") if "--" in base else len(base)
@@ -25290,15 +25358,24 @@ def _budget_retry_argv(
     out: list[str] = []
     grid_set = False
     output_set = False
+    pcb_set = False
     i = 0
     while i < len(head):
         tok = head[i]
         res = _resolve(tok)
         if res is None:
-            out.append(tok)
+            # ``pcb`` is the parser's only positional, so the first
+            # non-option token is the input board.
+            if pcb is not None and not pcb_set:
+                # Path("./-board") loses the ./ that keeps it positional here.
+                written = str(pcb)
+                out.append(os.path.join(os.curdir, written) if written.startswith("-") else written)
+                pcb_set = True
+            else:
+                out.append(tok)
             i += 1
             continue
-        dest, takes_value, inline, _ = res
+        dest, takes_value, inline, spelling = res
         consumed = 1
         value = inline
         if takes_value and inline is None:
@@ -25309,9 +25386,7 @@ def _budget_retry_argv(
             """The operator's own spelling of this option, value swapped."""
             if inline is None:
                 return [tok, new_value]
-            if tok.startswith("--"):
-                return [f"{tok.partition('=')[0]}={new_value}"]
-            return [f"{tok[:2]}{new_value}"]
+            return [spelling + new_value]
 
         if dest == "grid" and grid_mm is not None:
             out.extend(_respell(f"{grid_mm:g}"))
@@ -25336,9 +25411,11 @@ def _budget_retry_argv(
         out.extend(["--grid", f"{grid_mm:g}"])
     if not output_set:
         out.extend(["-o", str(staged)])
-    # Appended BEFORE any end-of-options delimiter, which (with everything
-    # after it) is preserved verbatim.
-    return out + tail
+    # The single positional PCB may follow ``--``. A local retry reads
+    # the first pass's board there too. Extra options belong before ``--``.
+    if pcb is not None and not pcb_set and len(tail) > 1:
+        tail[1] = str(pcb)
+    return out + list(extra or ()) + tail
 
 
 def _chain_budget_coarser_pass(args, argv: list[str] | None, result: int) -> int:
@@ -25506,6 +25583,65 @@ def _plane_retry_eligible(args) -> bool:
     )
 
 
+def _complete_excluded_nets(args) -> frozenset[str]:
+    """The nets the chained ``--complete`` pass never asks for.
+
+    The operator's ``--complete-exclude-nets`` plus the outer run's
+    placement-invalid nets.  Issue #7922: a net the outer run's placement
+    check declared invalid ("Placement-invalid, not attempted") is open by
+    design -- its pads sit off the board or on an invalid footprint, and the
+    inner --complete pass runs the same check and does not attempt it.
+    Counting it as open made every such board pay a second router build for
+    a pass that can never close it (exit 1, output discarded).  It is also
+    forwarded to the inner pass's --complete-exclude-nets so it is never
+    requested there.
+
+    Shared by :func:`_chain_complete_pass` and :func:`_open_signal_nets`, so
+    the completion pass and the plane-site replay's skip gate judge "open"
+    against one set.  :func:`_chain_budget_coarser_pass` keeps its own
+    narrower set on purpose (Issue #9620 review).
+    """
+    excluded = frozenset(
+        n.strip()
+        for n in (getattr(args, "complete_exclude_nets", "") or "").split(",")
+        if n.strip()
+    )
+    disposition = getattr(args, "_initial_placement_disposition", None) or getattr(
+        args, "_placement_disposition", None
+    )
+    if disposition is not None:
+        excluded |= frozenset(disposition.invalid_nets)
+    return excluded
+
+
+def _open_signal_nets(args, board: Path) -> list[str] | None:
+    """Signal nets still open on ``board``, or ``None`` when that is unknown.
+
+    ``partially_connected_signal_nets``: unrouted nets included; pour-carried
+    power nets and the nets of :func:`_complete_excluded_nets` excluded.  The
+    one probe of :func:`_chain_complete_pass` (before and after its inner
+    pass) and of the plane-site replay's skip gate in
+    :func:`_chain_stranded_plane_pass` (Issue #11375).  ``None`` -- an
+    unreadable connectivity report -- is "unknown, never zero" (Issue #9620
+    review).
+    """
+    from kicad_tools.router.partial_rescue import partially_connected_signal_nets
+
+    excluded = _complete_excluded_nets(args)
+    try:
+        return list(
+            partially_connected_signal_nets(
+                board,
+                manufacturer=getattr(args, "manufacturer", "jlcpcb") or "jlcpcb",
+                excluded_nets=excluded,
+                include_unrouted=True,
+                strict=True,
+            )
+        )
+    except Exception:
+        return None
+
+
 def _chain_stranded_plane_pass(args, argv, result: int, started: float) -> int:
     """Retry a real, exhausted mixed-pad stitch with its site reserved before signals."""
     pads: frozenset[str] = getattr(args, "_exhausted_mixed_plane_pads", frozenset())
@@ -25537,6 +25673,28 @@ def _chain_stranded_plane_pass(args, argv, result: int, started: float) -> int:
         now = time.monotonic()
         if float(deadline) - now < max(_BUDGET_RETRY_MIN_BUDGET_S, now - started):
             return result
+    # Issue #11375: the replay publishes only a fully connected board (exit 0
+    # and nothing left in ``remaining``).  That makes skipping it while signal
+    # nets are open a measured trade, not a proof (Issue #11408): on the grid
+    # engine the replay's own chained ``--complete`` pass could in principle
+    # close an open signal net, so the foregone case is one where the reserved
+    # site closes the pour link AND that inner pass closes every signal net.
+    # No board is known to do so -- on board 03 the replay closed neither --
+    # and it costs a whole second route (longer than the first pass itself),
+    # while the open signal nets are the outer completion pass's job.  On
+    # non-grid engines the inner completion pass is a no-op, so there the skip
+    # is exact.
+    open_signal = _open_signal_nets(args, output)
+    if open_signal:
+        if not getattr(args, "quiet", False):
+            print(
+                f"\n--- Plane-site retry skipped: {len(open_signal)} signal net(s) still "
+                f"open ({', '.join(open_signal)}); the retry would have to close both them "
+                "and the pour link with a whole second route, so they are left to the "
+                "chained completion pass (on non-grid engines that pass is a no-op, so "
+                "the skip is exact there) ---"
+            )
+        return result
 
     def remaining(board: Path) -> list[str]:
         from kicad_tools.analysis.net_status import NetStatusAnalyzer
@@ -25566,11 +25724,61 @@ def _chain_stranded_plane_pass(args, argv, result: int, started: float) -> int:
             *(net.net_name for net in (*checked.incomplete, *checked.unrouted, *checked.stranded)),
         ]
 
+    # Issue #11375: replaying the whole board costs a second full route (board
+    # 03 arm C: as long as the first pass) to move the few tracks that box the
+    # pad in -- there, one 0.8 mm jog on a single net.  Re-route only the nets
+    # whose copper can block a reserved site, on the board just written, with
+    # the site reserved; the replay stays as the fallback.
+    blockers = _stranded_plane_blockers(output, pads, args)
+    refusal = _chain_coupled_routing_refusal(args, sorted(blockers)) if blockers else None
+    if blockers and refusal is None:
+        if not getattr(args, "quiet", False):
+            print(
+                f"\n--- Re-routing the nets blocking the exhausted plane stitch "
+                f"site(s) of {', '.join(sorted(pads))}, site reserved: "
+                f"{', '.join(sorted(blockers))} ---"
+            )
+        local = _stage_route_retry(
+            args, argv, result, output, sorted(pads), remaining, plane_pads=pads, rip_nets=blockers
+        )
+        if local != result:
+            return local
+    elif refusal and not getattr(args, "quiet", False):
+        print(f"\n--- Local plane-site retry skipped ({refusal}); whole-board retry ---")
+
     if not getattr(args, "quiet", False):
         print(
             f"\n--- Reserving exhausted plane stitch sites before retry: {', '.join(sorted(pads))} ---"
         )
     return _stage_route_retry(args, argv, result, output, sorted(pads), remaining, plane_pads=pads)
+
+
+def _stranded_plane_blockers(board: Path, pads: frozenset[str], args) -> frozenset[str]:
+    """Signal nets whose copper can block a reserved site for ``pads`` (#11375).
+
+    :func:`kicad_tools.router.plane_via_sites.plane_site_blockers` over the
+    written board, at the reservation's own via and clearance.  Advisory: an
+    unreadable board names nothing, and the whole-board replay follows.
+    """
+    try:
+        from kicad_tools.cli.stitch_cmd import find_all_plane_nets
+        from kicad_tools.core.sexp_file import load_pcb
+        from kicad_tools.router.plane_via_sites import PlaneViaSiteRules, plane_site_blockers
+        from kicad_tools.schema.pcb import PCB
+
+        return plane_site_blockers(
+            PCB.load(board),
+            pads,
+            plane_nets=find_all_plane_nets(load_pcb(board)),
+            via_diameter=max(
+                float(getattr(args, "via_diameter", None) or 0.0), PlaneViaSiteRules.via_diameter
+            ),
+            clearance=max(
+                float(getattr(args, "clearance", None) or 0.0), PlaneViaSiteRules.clearance
+            ),
+        )
+    except Exception:
+        return frozenset()
 
 
 def _stage_route_retry(
@@ -25583,15 +25791,27 @@ def _stage_route_retry(
     *,
     retry_grid: float | None = None,
     plane_pads: frozenset[str] = frozenset(),
+    rip_nets: frozenset[str] = frozenset(),
 ) -> int:
-    """Run one candidate against fresh input and publish its board and reports atomically."""
+    """Run one candidate against fresh input and publish its board and reports atomically.
+
+    With ``rip_nets`` (Issue #11375) the candidate is LOCAL: the inner run reads
+    the board the first pass just wrote and re-routes only those nets
+    (``--nets``) around the reserved ``plane_pads`` sites, every other net
+    being retained as a fixed obstacle.  Without it the input is the
+    operator's original board.
+    """
     from kicad_tools.router.stuck_classifier import _search_failures_sidecar_path
 
     from .route_deadline import CONTROL_ENV
 
     quiet = bool(getattr(args, "quiet", False))
-    kind = "plane-sites" if plane_pads else "coarser"
-    label = "Plane-site retry" if plane_pads else "Coarser-grid retry"
+    kind = "plane-local" if rip_nets else ("plane-sites" if plane_pads else "coarser")
+    label = (
+        "Local plane-site retry"
+        if rip_nets
+        else ("Plane-site retry" if plane_pads else "Coarser-grid retry")
+    )
     # Issue #9620 review: staging lives in a private per-invocation directory
     # (unique, dot-prefixed) -- a ``<stem>.coarser*`` glob next to -o matched
     # unrelated files (an input named ``board.coarser.kicad_pcb`` was deleted
@@ -25599,7 +25819,22 @@ def _stage_route_retry(
     stage_dir = _fresh_staging_dir(output, kind)
     staged = stage_dir / output.name
     staged_reports: dict[str, Path] = {}
-    retry_argv = _budget_retry_argv(argv, retry_grid, staged, staged_reports)
+    if rip_nets and getattr(args, "_grid_selection", None) == "auto":
+        # The site planner quantizes its candidates to the grid, and the auto
+        # selector -- seeing only the re-routed nets -- picks a coarser pitch
+        # than the one the first pass planned on (board 03: 0.127 mm for two
+        # nets against 0.05 mm for the board), too coarse to seat the via.
+        # Plan on the first pass's own coarse grid.
+        with contextlib.suppress(TypeError, ValueError):
+            retry_grid = float(args.grid)
+    retry_argv = _budget_retry_argv(
+        argv,
+        retry_grid,
+        staged,
+        staged_reports,
+        pcb=output if rip_nets else None,
+        extra=["--nets", ",".join(sorted(rip_nets))] if rip_nets else None,
+    )
     # The effective report stages in its DESTINATION filesystem (Issue #9620
     # review), so the staging directory's removal does not own it.
     staged_report_paths = list(staged_reports.values())
@@ -28873,7 +29108,10 @@ def _run_main_impl(args, parser, argv) -> int:
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
+            measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to

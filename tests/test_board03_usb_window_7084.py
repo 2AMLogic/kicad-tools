@@ -31,10 +31,12 @@ import pytest
 
 from kicad_tools.geometry.copper import pad_size_box
 from kicad_tools.schema.pcb import PCB
+from tests.fixtures import board03_pre8900
 
 BOARD = Path(__file__).resolve().parents[1] / "boards" / "03-usb-joystick"
-# Issue #10561: staged under engineering/ until the producer-run reissue (#8900)
-# ports the geometry into the live recipe and regenerates its archived copy.
+# Issue #10561: still staged under engineering/.  The #8900 reissue replayed
+# the plan the live ``save_plan`` wrote, byte for byte, so it did not port the
+# clipped-window measurement (which changes only ``common_coupled_mm``).
 STAGED_ROUTING_PLAN = BOARD / "engineering" / "routing_plan_10561.py"
 ROUTED = BOARD / "output" / "usb_joystick_routed.kicad_pcb"
 
@@ -119,8 +121,19 @@ def recipe(request):
     return request.getfixturevalue(request.param)
 
 
+@pytest.fixture
+def pre_reissue(tmp_path) -> PCB:
+    """The board the tier-1 corridor below was grafted onto and measured with.
+
+    ``TIER1_CORRIDOR`` joins the connector-side copper (y < 11 mm) of the
+    release it was measured against.  The #8900 reissue re-laid that launch
+    (#11306), so the graft keeps the pre-reissue copper as its base.
+    """
+    return PCB.load(board03_pre8900.extract(tmp_path, (board03_pre8900.ROUTED_NAME,)))
+
+
 def _with_tier1_corridor(pcb: PCB) -> PCB:
-    """Swap the committed board's USB_D launch-to-termination copper for tier-1's."""
+    """Swap the board's USB_D launch-to-termination copper for tier-1's."""
     nets = {pcb.nets[n].name: n for n in pcb.nets}
     corridor = [
         s
@@ -391,15 +404,19 @@ def test_committed_jlcpcb_board_meets_the_common_run_bound(recipe):
     geometry = recipe.usb_geometry(ROUTED)
     # 4.071 mm until #10561 clipped the two tracks that straddle the window
     # edges instead of dropping them.
+    # Re-measured on the #8900 reissue (4.343427 staged before it: the #11306
+    # launch moved the window-edge tracks; the live figure did not move).
     assert geometry["common_coupled_mm"] == pytest.approx(
-        4.343427 if Path(recipe.__file__) == STAGED_ROUTING_PLAN else 4.070927, abs=1e-6
+        4.370721 if Path(recipe.__file__) == STAGED_ROUTING_PLAN else 4.070927, abs=1e-6
     )
-    assert geometry["branch_skew_mm"] == pytest.approx(0.0, abs=0.001)
+    # 0.0 before the reissue; the limit is USB_FS_MAX_SKEW_MM (2.5 mm).
+    assert geometry["branch_skew_mm"] == pytest.approx(0.007652, abs=1e-5)
+    assert geometry["branch_skew_mm"] <= recipe.USB_FS_MAX_SKEW_MM
     assert max(geometry["lengths_mm"].values()) <= 16.0
 
 
-def test_tier1_launch_corridor_meets_the_common_run_bound(recipe, monkeypatch):
-    _load(monkeypatch, recipe, _with_tier1_corridor(PCB.load(ROUTED)))
+def test_tier1_launch_corridor_meets_the_common_run_bound(recipe, monkeypatch, pre_reissue):
+    _load(monkeypatch, recipe, _with_tier1_corridor(pre_reissue))
     geometry = recipe.usb_geometry(ROUTED)
     assert geometry["common_coupled_mm"] >= 4.0
     # 5.131 mm until #10561 counted the clipped window-edge tracks.
@@ -410,9 +427,9 @@ def test_tier1_launch_corridor_meets_the_common_run_bound(recipe, monkeypatch):
     assert geometry["branch_skew_mm"] <= recipe.USB_FS_MAX_SKEW_MM
 
 
-def test_tier1_corridor_without_in_land_vias_still_fails(recipe, monkeypatch):
+def test_tier1_corridor_without_in_land_vias_still_fails(recipe, monkeypatch, pre_reissue):
     """Without the via-in-pad launches the fixed window clips the run: < 4.0 mm."""
-    pcb = _with_tier1_corridor(PCB.load(ROUTED))
+    pcb = _with_tier1_corridor(pre_reissue)
     _move_launch_vias(
         pcb,
         {

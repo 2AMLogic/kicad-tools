@@ -1,0 +1,213 @@
+name: CI image
+
+# Builds and publishes the derived container image for ci.yml's KiCad container
+# jobs (Issue #11383, stage 1 of #11377): docker/ci/Dockerfile is the digest-
+# pinned kicad/kicad image with the per-job apt packages, uv and actionlint
+# baked in. Nothing consumes it yet; stage 2 points ci.yml's `kicad_pin` bridge
+# at the published digest. Publish-then-adopt sequence:
+# docs/contributing/kicad-image-pin.md.
+#
+# Image and tag. ghcr.io/2amlogic/kicad-tools-ci:<base12>-<recipe12>, where
+# base12 and recipe12 are the first 12 hex characters of the base digest and
+# of sha256(docker/ci/Dockerfile). The tag is derived from the content, so the
+# same base + recipe always maps to the same tag, a consumer can compute the
+# tag for a given pin + recipe without listing the registry, and there is no
+# floating tag to drift (the #5682 lesson). The base is never a literal here or
+# in the Dockerfile: ci.yml's `env.KICAD_IMAGE` is the single upstream pin and
+# the `meta` job reads it from that file.
+#
+# Publish versus build-only (tests/test_ci_image_workflow.py pins this split):
+#   - pull_request: the `build` job builds the image and nothing else. It is
+#     the only job on that event, it holds `contents: read` and it never logs
+#     in to GHCR, so a fork PR cannot push.
+#   - push to main, and workflow_dispatch on main: `publish` builds and pushes.
+#     It is the only job granted `packages: write`, and its `if:` excludes
+#     pull_request, so the write token is never minted on a PR run.
+#     pull_request_target is not a trigger (it would hand a fork PR write
+#     permission).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/ci/Dockerfile
+      - .github/workflows/ci-image.yml
+      # The upstream pin (env.KICAD_IMAGE) lives in ci.yml, so a bump must
+      # rebuild. Path filters are per-file, so every ci.yml edit re-runs this
+      # workflow; `publish` skips the build when the content tag already exists.
+      - .github/workflows/ci.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - docker/ci/Dockerfile
+      - .github/workflows/ci-image.yml
+      - .github/workflows/ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/2amlogic/kicad-tools-ci
+
+# One live run per ref (mirrors ci.yml): a new PR push cancels the build it
+# supersedes; a main publish is never cancelled and GitHub keeps only the
+# newest pending run.
+concurrency:
+  group: ci-image-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The inputs both build paths share, computed once: the base digest from
+  # ci.yml's single pin, the recipe hash, and the content tag derived from
+  # them. Runs on every trigger with `contents: read` only.
+  meta:
+    name: Resolve image inputs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.meta.outputs.base }}
+      base_digest: ${{ steps.meta.outputs.base_digest }}
+      recipe: ${{ steps.meta.outputs.recipe }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the KiCad pin and hash the recipe
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          count="$(grep -cE '^[[:space:]]*KICAD_IMAGE:[[:space:]]*kicad/kicad@sha256:[0-9a-f]{64}[[:space:]]*$' .github/workflows/ci.yml)"
+          test "$count" = 1 || { echo "::error::expected exactly one KICAD_IMAGE pin in ci.yml, found $count"; exit 1; }
+          base="$(sed -nE 's|^[[:space:]]*KICAD_IMAGE:[[:space:]]*(kicad/kicad@sha256:[0-9a-f]{64})[[:space:]]*$|\1|p' .github/workflows/ci.yml)"
+          digest="${base#*@}"
+          hex="${digest#sha256:}"
+          recipe="$(sha256sum docker/ci/Dockerfile | cut -d' ' -f1)"
+          test "${#hex}" = 64
+          test "${#recipe}" = 64
+          {
+            echo "base=$base"
+            echo "base_digest=$digest"
+            echo "recipe=$recipe"
+            echo "tag=${hex:0:12}-${recipe:0:12}"
+          } >> "$GITHUB_OUTPUT"
+
+  # Pull requests: prove the recipe builds on a fresh runner, nothing more.
+  build:
+    name: Build (no push)
+    needs: meta
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      # The docker/* actions are pinned exactly: this workflow family is the
+      # one that ever holds `packages: write` (publish below).
+      - uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build the image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: docker/ci
+          platforms: linux/amd64
+          push: false
+          tags: ${{ env.IMAGE }}:${{ needs.meta.outputs.tag }}
+          build-args: |
+            KICAD_IMAGE=${{ needs.meta.outputs.base }}
+            BASE_DIGEST=${{ needs.meta.outputs.base_digest }}
+            RECIPE_SHA256=${{ needs.meta.outputs.recipe }}
+
+  # Main: build, push, then verify what the registry actually holds.
+  publish:
+    name: Build and publish
+    needs: meta
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip the build if this content tag is already published
+        id: existing
+        shell: bash
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect "${IMAGE}:${TAG}" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::${IMAGE}:${TAG} is already published; skipping the build."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v4.4.1
+        if: steps.existing.outputs.exists != 'true'
+
+      # No attestation manifest: a plain image manifest whose digest is the
+      # one a consumer references. Provenance is the LABELs the Dockerfile sets.
+      - name: Build and push
+        if: steps.existing.outputs.exists != 'true'
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: docker/ci
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ env.IMAGE }}:${{ needs.meta.outputs.tag }}
+          build-args: |
+            KICAD_IMAGE=${{ needs.meta.outputs.base }}
+            BASE_DIGEST=${{ needs.meta.outputs.base_digest }}
+            RECIPE_SHA256=${{ needs.meta.outputs.recipe }}
+
+      # Records the in-image tool versions against the published digest (by
+      # tag -> digest, never the local build) in the run's step summary, and
+      # fails the job if the labels do not describe the inputs just built.
+      - name: Verify the published image by digest
+        shell: bash
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          BASE: ${{ needs.meta.outputs.base }}
+          RECIPE: ${{ needs.meta.outputs.recipe }}
+        run: |
+          set -euo pipefail
+          ref="${IMAGE}:${TAG}"
+          digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+          pinned="${IMAGE}@${digest}"
+          docker pull --quiet "$pinned"
+          docker inspect --format '{{json .Config.Labels}}' "$pinned" \
+            | jq -e --arg base "${BASE#*@}" --arg recipe "$RECIPE" \
+                '.["org.opencontainers.image.base.digest"] == $base
+                 and .["io.github.2amlogic.kicad-tools.recipe-sha256"] == $recipe' > /dev/null \
+            || { echo "::error::labels of ${pinned} do not match base ${BASE} / recipe ${RECIPE}"; exit 1; }
+          {
+            echo "### \`${ref}\`"
+            echo ""
+            echo "- digest: \`${digest}\`"
+            echo "- base: \`${BASE}\`"
+            echo "- recipe sha256: \`${RECIPE}\`"
+            echo ""
+            echo '```console'
+            echo "\$ docker run --rm ${pinned} kicad-cli --version"
+            docker run --rm "$pinned" kicad-cli --version
+            echo ""
+            echo "\$ docker run --rm ${pinned} uv --version"
+            docker run --rm "$pinned" uv --version
+            echo ""
+            echo "\$ docker run --rm ${pinned} actionlint -version"
+            docker run --rm "$pinned" actionlint -version
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

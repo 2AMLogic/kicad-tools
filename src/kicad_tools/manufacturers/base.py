@@ -57,10 +57,13 @@ def load_design_rules_from_yaml(manufacturer_id: str) -> dict[str, DesignRules]:
     tolerance = load_trace_width_tolerance(manufacturer_id)
     # DesignRules exposes the lower bound used by ampacity and its receipts.
     lower = tolerance.lower_only() if tolerance is not None else None
+    # Issue #11476: one hole-wall copper / bore tolerance declaration per profile.
+    barrel_plating = load_barrel_plating(manufacturer_id)
 
     for config_name, config_data in data.get("design_rules", {}).items():
         config = dict(config_data)
         config.setdefault("trace_width_tolerance", lower)
+        config.setdefault("barrel_plating", barrel_plating)
         rules[config_name] = DesignRules(**config)
 
     return rules
@@ -474,6 +477,329 @@ def load_trace_width_tolerance(manufacturer_id: str) -> TraceWidthTolerance | No
     return TraceWidthTolerance.from_dict(raw, where=f"{manufacturer_id} trace_width_tolerance")
 
 
+#: Allowed ``basis`` values of a :class:`BarrelPlatingSpec` (Issue #11476).
+#: ``capability_page`` is the fab's published figure (an *average* unless the
+#: page says otherwise); ``order_confirmed`` is a figure the fab confirmed for
+#: a specific order.
+BARREL_PLATING_BASES: tuple[str, ...] = ("capability_page", "order_confirmed")
+
+
+@dataclass(frozen=True)
+class BarrelPlatingSpec:
+    """Plated-hole wall copper and finished-bore tolerance with provenance.
+
+    The path-ampacity screen of a plated barrel (via, plated pad) depends on
+    the copper in the hole wall and on the finished bore. A fabricator's
+    published hole-wall figure is normally an *average*; only an
+    order-confirmed *minimum* bounds the local wall. The model keeps the two
+    apart so an average is never treated as a guaranteed minimum (Issue
+    #11476).
+
+    Attributes:
+        min_wall_um: A confirmed minimum local hole-wall copper in um.
+        average_wall_um: A published average hole-wall copper in um. Exactly
+            one of the two wall fields is set.
+        bore_minus_mm: Lower finished-bore diameter tolerance in mm (``None``
+            when the source does not state one). Never negative.
+        source: Where the figure comes from. Mandatory.
+        basis: One of :data:`BARREL_PLATING_BASES`.
+        retrieved: ISO date the source was read. Mandatory.
+        label: Optional short name of the fabricator or order, for messages.
+    """
+
+    source: str
+    basis: str
+    retrieved: str
+    min_wall_um: float | None = None
+    average_wall_um: float | None = None
+    bore_minus_mm: float | None = None
+    label: str = ""
+
+    def __post_init__(self) -> None:
+        """Reject a malformed or unattributed declaration (fail closed)."""
+        walls = [
+            name for name in ("min_wall_um", "average_wall_um") if getattr(self, name) is not None
+        ]
+        if len(walls) != 1:
+            raise ValueError(
+                "barrel_plating must set exactly one of 'min_wall_um' or "
+                f"'average_wall_um', got {walls or 'none'}"
+            )
+        for name in ("source", "retrieved"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"barrel_plating missing non-empty {name!r}")
+        if self.basis not in BARREL_PLATING_BASES:
+            raise ValueError(
+                f"barrel_plating 'basis' must be one of "
+                f"{', '.join(BARREL_PLATING_BASES)}, got {self.basis!r}"
+            )
+        try:
+            valid_date = date.fromisoformat(self.retrieved).isoformat() == self.retrieved
+        except ValueError:
+            valid_date = False
+        if not valid_date:
+            raise ValueError("barrel_plating 'retrieved' must be a YYYY-MM-DD date")
+
+        def _finite(name: str) -> float:
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"barrel_plating {name!r} must be a finite number")
+            return float(value)
+
+        wall_name = walls[0]
+        if _finite(wall_name) <= 0.0:
+            raise ValueError(
+                f"barrel_plating {wall_name!r} must be positive, got {getattr(self, wall_name)}"
+            )
+        if self.bore_minus_mm is not None and _finite("bore_minus_mm") < 0.0:
+            raise ValueError(
+                f"barrel_plating 'bore_minus_mm' must not be negative, got {self.bore_minus_mm}"
+            )
+
+    @property
+    def wall_kind(self) -> str:
+        """``"minimum"`` for ``min_wall_um``, ``"average"`` for ``average_wall_um``."""
+        return "minimum" if self.min_wall_um is not None else "average"
+
+    @property
+    def wall_um(self) -> float:
+        """The declared hole-wall copper thickness in um."""
+        value = self.min_wall_um if self.min_wall_um is not None else self.average_wall_um
+        assert value is not None  # enforced by __post_init__
+        return float(value)
+
+    @property
+    def plating_mm(self) -> float:
+        """The declared hole-wall copper thickness in mm."""
+        return self.wall_um / 1000.0
+
+    @property
+    def guarantee(self) -> str:
+        """``"confirmed_minimum"`` for a minimum wall, ``"unknown"`` for an average."""
+        return "confirmed_minimum" if self.min_wall_um is not None else "unknown"
+
+    def describe(self) -> str:
+        """The wall figure and its provenance, concisely, for findings and reports."""
+        where = self.label or self.basis.replace("_", " ")
+        return (
+            f"{self.wall_um:g}um {self.wall_kind} hole-wall copper "
+            f"({where}: {self.source}, retrieved {self.retrieved})"
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize the declared figures and their provenance."""
+        data: dict[str, object] = {}
+        if self.min_wall_um is not None:
+            data["min_wall_um"] = self.min_wall_um
+        else:
+            data["average_wall_um"] = self.average_wall_um
+        if self.bore_minus_mm is not None:
+            data["bore_minus_mm"] = self.bore_minus_mm
+        data["source"] = self.source
+        data["basis"] = self.basis
+        data["retrieved"] = self.retrieved
+        if self.label:
+            data["label"] = self.label
+        return data
+
+    @classmethod
+    def from_dict(cls, data: object, *, where: str) -> BarrelPlatingSpec:
+        """Build from a mapping (profile YAML or sidecar JSON), naming ``where`` in errors.
+
+        Unknown keys are rejected so a misspelled field cannot silently drop
+        the declaration.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(f"{where} must be an object, got {data!r}")
+        known = {
+            "min_wall_um",
+            "average_wall_um",
+            "bore_minus_mm",
+            "source",
+            "basis",
+            "retrieved",
+            "label",
+        }
+        unknown = sorted(set(data) - known)
+        if unknown:
+            raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+
+        def _text(name: str) -> str:
+            value = data.get(name)
+            return value if isinstance(value, str) else ""
+
+        try:
+            return cls(
+                source=_text("source"),
+                basis=_text("basis"),
+                retrieved=_text("retrieved"),
+                min_wall_um=data.get("min_wall_um"),
+                average_wall_um=data.get("average_wall_um"),
+                bore_minus_mm=data.get("bore_minus_mm"),
+                label=_text("label"),
+            )
+        except ValueError as e:
+            raise ValueError(f"{where}: {e}") from e
+
+
+def load_barrel_plating(manufacturer_id: str) -> BarrelPlatingSpec | None:
+    """Load the ``barrel_plating:`` block of a fab's YAML (``None`` if absent).
+
+    A profile without verified hole-wall data keeps ``None`` and never
+    inherits another fabricator's figure (Issue #11476). A block that is
+    present but malformed raises ``ValueError``.
+    """
+    yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
+    if not yaml_path.exists():
+        return None
+    raw = _load_yaml(yaml_path).get("barrel_plating")
+    if raw is None:
+        return None
+    return BarrelPlatingSpec.from_dict(raw, where=f"{manufacturer_id} barrel_plating")
+
+
+#: Ordered board-outline processes a fab may publish a dimension tolerance for
+#: (Issue #10929).  ``cnc_regular`` / ``cnc_precision`` are routed profiles at
+#: the fab's regular and high precision; ``vcut`` is a V-scored edge.
+OUTLINE_PROCESSES: tuple[str, ...] = ("cnc_regular", "cnc_precision", "vcut")
+
+#: Allowed ``basis`` values of an :class:`OutlineTolerance` (Issue #10929).
+OUTLINE_TOLERANCE_BASES: tuple[str, ...] = ("capability_page", "order_confirmed")
+
+
+@dataclass(frozen=True)
+class OutlineTolerance:
+    """The outline dimension tolerance published for one ordering process.
+
+    JLCPCB's capability page gives *overall board dimension* tolerances per
+    process -- ``+/-0.2 mm`` regular and ``+/-0.1 mm`` high-precision CNC
+    routing, ``+/-0.4 mm`` V-scoring -- not a copper-to-outline registration
+    spec. The creepage census turns one into an inward edge displacement only
+    through a recorded assumption, so the published figure is kept apart from
+    the displacement it produces (``OutlineUncertainty`` in the creepage
+    engine).
+
+    Attributes:
+        process: One of :data:`OUTLINE_PROCESSES`.
+        dimensional_tolerance_mm: The published ``+/-T`` in mm (``T >= 0``).
+        source: Where the figure comes from (a capability-page URL or an
+            order-confirmation reference). Mandatory.
+        basis: One of :data:`OUTLINE_TOLERANCE_BASES`.
+        retrieved: ISO date the source was read. Mandatory.
+    """
+
+    process: str
+    dimensional_tolerance_mm: float
+    source: str
+    basis: str
+    retrieved: str
+
+    def __post_init__(self) -> None:
+        """Reject a malformed or unattributed tolerance (fail closed)."""
+        if self.process not in OUTLINE_PROCESSES:
+            raise ValueError(
+                f"outline_tolerance process must be one of {', '.join(OUTLINE_PROCESSES)}, "
+                f"got {self.process!r}"
+            )
+        for name in ("source", "retrieved"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"outline_tolerance {self.process!r} missing non-empty {name!r}")
+        if self.basis not in OUTLINE_TOLERANCE_BASES:
+            raise ValueError(
+                f"outline_tolerance 'basis' must be one of "
+                f"{', '.join(OUTLINE_TOLERANCE_BASES)}, got {self.basis!r}"
+            )
+        value = self.dimensional_tolerance_mm
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise ValueError(
+                f"outline_tolerance {self.process!r} 'dimensional_tolerance_mm' must be a "
+                "finite number"
+            )
+        if value < 0.0:
+            raise ValueError(
+                f"outline_tolerance {self.process!r} 'dimensional_tolerance_mm' must not be "
+                f"negative, got {value}"
+            )
+        if date.fromisoformat(self.retrieved).isoformat() != self.retrieved:
+            raise ValueError("retrieved must be a YYYY-MM-DD date")
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize the published figure and its provenance."""
+        return {
+            "process": self.process,
+            "dimensional_tolerance_mm": self.dimensional_tolerance_mm,
+            "basis": self.basis,
+            "source": self.source,
+            "retrieved": self.retrieved,
+        }
+
+    @classmethod
+    def from_dict(cls, process: str, data: object, *, where: str) -> OutlineTolerance:
+        """Build from a mapping (profile YAML), naming ``where`` in errors.
+
+        Unknown keys are rejected so a misspelled field cannot silently drop
+        the tolerance.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(f"{where} must be an object, got {data!r}")
+        known = {"dimensional_tolerance_mm", "basis", "source", "retrieved"}
+        unknown = sorted(set(data) - known)
+        if unknown:
+            raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+
+        def _text(name: str) -> str:
+            value = data.get(name)
+            return value if isinstance(value, str) else ""
+
+        value = data.get("dimensional_tolerance_mm")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{where}: 'dimensional_tolerance_mm' must be a finite number")
+        try:
+            return cls(
+                process=process,
+                dimensional_tolerance_mm=value,
+                basis=_text("basis"),
+                source=_text("source"),
+                retrieved=_text("retrieved"),
+            )
+        except ValueError as e:
+            raise ValueError(f"{where}: {e}") from e
+
+
+def load_outline_tolerances(manufacturer_id: str) -> dict[str, OutlineTolerance] | None:
+    """Load the ``outline_tolerances:`` block of a fab's YAML (``None`` if absent).
+
+    Returns one :class:`OutlineTolerance` per ordered process. A profile
+    without verified outline data keeps ``None`` and never inherits another
+    fabricator's figure. A block that is present but malformed raises
+    ``ValueError``.
+    """
+    yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
+    if not yaml_path.exists():
+        return None
+    raw = _load_yaml(yaml_path).get("outline_tolerances")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{manufacturer_id} outline_tolerances must be a mapping keyed by process")
+    return {
+        process: OutlineTolerance.from_dict(
+            process, entry, where=f"{manufacturer_id} outline_tolerances.{process}"
+        )
+        for process, entry in raw.items()
+    }
+
+
 def load_dfm_thresholds(manufacturer_id: str) -> DfmThresholdTable | None:
     """Load the ``dfm_thresholds:`` section of a fab's YAML (None if absent).
 
@@ -798,6 +1124,12 @@ class DesignRules:
     trace_width_tolerance: TraceWidthTolerance | None = None
     # Overall plated slot length divided by tool diameter. None leaves slots ungraded.
     min_plated_slot_length_width_ratio: float | None = None
+    # Appended last to preserve positional constructor order (Issue #11476).
+    # Plated-hole wall copper and finished-bore tolerance with provenance, read
+    # from the profile YAML's top-level ``barrel_plating`` block. ``None``
+    # means no wall data is recorded for this fab: barrel screening keeps the
+    # explicit 20 um model default and marks the guarantee unknown.
+    barrel_plating: BarrelPlatingSpec | None = None
 
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
@@ -905,6 +1237,9 @@ class DesignRules:
                 self.trace_width_tolerance.to_dict()
                 if self.trace_width_tolerance is not None
                 else None
+            ),
+            "barrel_plating": (
+                self.barrel_plating.to_dict() if self.barrel_plating is not None else None
             ),
         }
 

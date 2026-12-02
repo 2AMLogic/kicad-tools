@@ -8,6 +8,7 @@ import pytest
 from kicad_tools.cli import main as kct_main
 from kicad_tools.cli.export_cmd import _find_pcb_for_export
 from kicad_tools.cli.export_cmd import main as export_main
+from kicad_tools.export.pad_pair_gap import PadPair
 
 
 class TestExportCmdParsing:
@@ -1374,7 +1375,17 @@ _EXPORT_PASS_THROUGH_CASES = {
         "per_edge",
     ),
     "exposed_space_edge_source": (["--exposed-space-edge-source", "APCB matrix"], "APCB matrix"),
+    # Issue #11280: a named pad pair, repeatable; the standalone parser validates it.
+    "pad_pair": (
+        ["--pad-pair", "J2.1:R53.2:3.05", "--pad-pair", "J2.5:R64.2"],
+        [
+            PadPair(("J2", "1"), ("R53", "2"), 3.05),
+            PadPair(("J2", "5"), ("R64", "2")),
+        ],
+    ),
     "output_format": (["--format", "json"], "json"),
+    # Issue #11453: the plated-hole inspection sheet, opt-in.
+    "plated_hole_inspection": (["--plated-hole-inspection"], True),
 }
 
 # Dests with no non-default value reachable from the CLI.  ``--auto-lcsc`` is a
@@ -1807,3 +1818,46 @@ def test_unified_export_rejects_empty_edge_allowance_text(tmp_path, capsys, flag
     assert cli_main(["export", str(board), "-o", str(output), "--dry-run", *flags]) == 1
     assert expected in capsys.readouterr().err
     assert not output.exists()
+
+
+# Issue #11453: the inspection sheet locates its sites on the package's Gerber
+# and drill files, so it is refused with --no-gerbers before any output exists.
+def test_plated_hole_inspection_needs_gerbers(tmp_path, capsys):
+    from kicad_tools.cli import main as cli_main
+    from kicad_tools.cli.export_cmd import main
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    out = tmp_path / "out"
+    assert main([str(pcb), "--plated-hole-inspection", "--no-gerbers", "-o", str(out)]) == 1
+    assert "cannot be combined" in capsys.readouterr().err
+    assert not out.exists()
+    assert (
+        cli_main(["export", str(pcb), "--plated-hole-inspection", "--no-gerbers", "-o", str(out)])
+        == 1
+    )
+    assert "cannot be combined" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_plated_hole_inspection_dry_run_lists_the_sheet_only_when_asked(tmp_path, capsys):
+    from kicad_tools.cli.export_cmd import build_parser, main
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    out = tmp_path / "out"
+    assert main([str(pcb), "--dry-run", "--plated-hole-inspection", "-o", str(out)]) == 0
+    console = capsys.readouterr().out
+    assert "plated_hole_inspection.csv" in console
+    assert not out.exists()
+    assert main([str(pcb), "--dry-run", "-o", str(out)]) == 0
+    assert "plated_hole_inspection.csv" not in capsys.readouterr().out
+    assert build_parser().get_default("plated_hole_inspection") is False
+
+
+def test_plated_hole_inspection_reaches_the_package_config(tmp_path, monkeypatch):
+    from kicad_tools.cli.export_cmd import build_manufacturing_config
+
+    config = build_manufacturing_config(output_dir=tmp_path / "out", plated_hole_inspection=True)
+    assert config.plated_hole_inspection is True
+    assert build_manufacturing_config(output_dir=tmp_path / "out").plated_hole_inspection is False

@@ -79,6 +79,24 @@ hole-to-hole pitch tolerance for the selected fabrication process to assess the
 finished pair. An individual hole's position tolerance needs a separate
 engineering interpretation. Check insertion and solder fill on the physical assembly.
 
+For a radial part with a declared straight-lead pitch, an order can instead
+supply a sourced positional bound for each hole under
+`requirements.manufacturing.hole_position_tolerance`:
+
+```yaml
+hole_position_tolerance:
+  geometry: per_axis
+  maximum_mm: 0.075
+  source: "Selected fabricator's drilling-position specification, page and revision"
+```
+
+Use `per_axis` for an independent ± bound on each board axis, or `radial` for
+maximum displacement in any direction. When only that bound and the minimum
+finished diameter are available, the manifest reports the calculated interval and
+straight-lead fit in `position_model`. A passing model leaves the order's
+verified pair-pitch status unassessed. The export flags a modeled corner that
+cannot fit. A sourced relative-pitch tolerance takes precedence.
+
 ## SMD Land Pattern Drawing Limits and Etch Allowance
 
 A two-terminal `bom_entries[].land_pattern` compares the placed copper with the drawing's nominal land depth, width, pitch and outer span within `+/-0.001 mm`. When the drawing instead gives a permitted interval, declare it in `drawing_limits` and cite the drawing in `source`. Each declared nominal must sit inside its own limit. Preflight then checks both placed lands, the inner gap between them and the outer copper span against the limits, and keeps the nominal comparison for every dimension without one.
@@ -105,6 +123,32 @@ bom_entries:
 The `assembly_smd_land_pattern` result then reports three distinct things per component: the nominal drawing fit (the manufacturer's recommended CAD geometry), the artwork against the drawing limits, and, when `fab_edge_allowance_mm` is set, the finished copper. A limit is compared exactly and inclusively, and each failure names the limiting feature, which bound applies, that drawing limit and the signed margin. For the 1.30 x 2.55 mm lands of the R23 control on 4.90 mm centres the artwork clears the 2.50 mm lower bound by 0.0500 mm while the nominal fit still reports the 0.05 mm width deviation.
 
 `fab_edge_allowance_mm` is the most each copper edge may move, inward or outward, during fabrication. It is the engineer's board-order assumption until the supplier accepts it, so the finished-copper result is labelled conditional and never replaces the artwork result. With 0.0254 mm per edge the R23 width finishes between 2.4992 and 2.6008 mm and misses the 2.50 mm limit by 0.0008 mm; corrected 2.60 mm artwork finishes between 2.5492 and 2.6508 mm with 0.0492 mm to spare. Verify finished copper on the physical boards according to the order's inspection requirements. [UNI-ROYAL 2010 land pattern, section 8](https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf#page=5)
+
+### The derived per-edge budget
+
+Before any tolerance is quoted, the artwork's own margins already say how far each copper edge can move. Every finding that declares limits carries an `edge_budget` record, computed from the artwork result alone: the smallest margin over every limited feature, halved, because a symmetric per-edge allowance moves a measured dimension by twice itself. The record names every feature tied at that minimum with its bound and limit, and is labelled `derived_design_budget`.
+
+Take two 0.625 x 0.800 mm lands on 1.500 mm centres against a 0.85-0.95 mm inner gap, 0.60-0.70 mm land depths, 0.75-0.85 mm widths and a 2.05-2.15 mm outer span. The plotted gap is 0.875 mm and the span 2.125 mm, so each depth minimum, the gap minimum and the span maximum all leave 0.025 mm: the budget is 0.0125 mm per edge, limited jointly by all four, and the width never limits. Declaring `fab_edge_allowance_mm: 0.0125` passes the conditional finished-copper check exactly; `0.025` fails it. The `details` line states the same thing: `edge budget: <= 0.012500 mm per edge (derived design budget, not a fabricator capability) limited by pad 1 depth_mm >= 0.6000 mm, pad 2 depth_mm >= 0.6000 mm, inner_gap_mm >= 0.8500 mm, outer_span_mm <= 2.1500 mm`.
+
+The published figure is an upper limit you can copy straight into `fab_edge_allowance_mm`: it is computed from the exact margins and rounded **down** to six decimals, in the JSON records and in the text alike, so the value you read always passes the inclusive finished-copper check. The exception is a displayed `0.000000`: `fab_edge_allowance_mm` stays positive-only, so a zero cannot be copied back (it is rejected with `Input should be greater than 0` and the finished check is omitted). A zero means the artwork has no room for any per-edge movement (a feature sits exactly on its limit), or that the exact budget is positive but below 0.000001 mm and rounds down to zero at six decimals. Either way, no positive allowance can be quoted until the artwork moves. A 0.800 mm land against a 0.825155 mm width maximum has an exact budget of 0.0125775 mm and is reported as 0.012577 mm, never 0.012578 mm.
+
+`kct export --format text` prints a check's `details` only when it is not `OK`, so a board that passes prints the budget on its own lines under the check: the board budget first, then one line per site that declares limits.
+
+```text
+  [OK]   assembly_smd_land_pattern: SMD land pattern verified: all 1 two-terminal SMD component(s) match declared drawings
+         board edge budget: <= 0.012577 mm per edge (derived design budget, not a fabricator capability) limited by R1
+         R1 [<mpn>]: edge budget: <= 0.012577 mm per edge (derived design budget, not a fabricator capability) limited by pad 1 width_mm <= 0.8252 mm, pad 2 width_mm <= 0.8252 mm
+```
+
+When the check is not `OK` the board line follows the `details`, which already carry each site's budget; an unassessed site says `edge budget unassessed` there too. A board with no declared limits prints nothing extra.
+
+Three concepts stay apart:
+
+- **Derived budget** (`edge_budget`): what the plotted artwork tolerates, from the declared limits. An engineer's figure; it exists whether or not an allowance is declared and never changes when one is.
+- **Proposed order tolerance** (`fab_edge_allowance_mm` and the conditional `finished` result): the allowance you intend to put on the order, checked against the limits until the supplier accepts it.
+- **Supplier-accepted process**: what the fabricator commits to. Nothing in this check models or establishes it, and the budget text says so on every line.
+
+A site whose nominal artwork already lies outside a window has no budget: `edge_budget.status` is `fail`, `max_edge_allowance_mm` is `null` and `failed` names the features. A site whose limits cannot be fully measured, because a declared land is missing or unmeasurable or an `adjacent_gap` has no facing pair, is `unassessed` with the reason; a budget is never reported from the features that were measured. Numbered declarations report the `origin` (`drawing` or `project`) of every limiting or failed feature. At board level `data.edge_budget` gives the smallest budget over every passing site with `limiting_references`, and is `null` whenever any site fails or is unassessed, with `failed_references` and `unassessed_references` saying which. A declaration without limits emits no `edge_budget` at all.
 
 ### Numbered lands and finished copper
 
@@ -138,6 +182,43 @@ bom_entries:
 
 The `assembly_smd_land_pattern` finding reports the pin-by-pin `copper` comparison and the `artwork` results. Adding `fab_edge_allowance_mm` produces a conditional `finished` range for each measurement. Each row names its source, limiting bound and signed margin. The nominal artwork above meets all five bounds. With 0.01 mm per edge the projected width and gap reach the project minima of 0.51 mm and 0.40 mm. At 0.02 mm per edge they fall to 0.49 mm and 0.38 mm. The nominal 1.10 mm length is already at the drawing maximum, so expansion by either allowance also exceeds that separate limit. The allowance remains an assumption until the fabricator confirms it.
 
+
+### Stepped copper lands and separate stencil windows
+
+In a numbered land pattern, use `outline.rectangles` for a stepped copper
+land and a `paste` list for its separate stencil openings. Give the copper
+outline and each window a drawing reference. Coordinates are centres in
+millimetres in the unflipped footprint frame, with positive Y pointing down.
+This example describes a two-step land on pad 2 of an illustrative footprint.
+
+```yaml
+bom_entries:
+  - ref: Q1
+    part: DEMO-3
+    land_pattern:
+      source: "Example assembly drawing, detail B"
+      pads:
+        "2":
+          outline:
+            source: "Example assembly drawing, detail B, copper"
+            rectangles:
+              - {x_mm: 0, y_mm: 0, width_mm: 1.0, height_mm: 1.2}
+              - {x_mm: 0, y_mm: 1, width_mm: 1.8, height_mm: 1.0}
+          paste:
+            - {x_mm: 0, y_mm: 0, width_mm: 0.8, height_mm: 0.9, source: "Detail B, stencil"}
+            - {x_mm: 0, y_mm: 1, width_mm: 1.5, height_mm: 0.7, source: "Detail B, stencil"}
+```
+
+Preflight compares the union of the placed copper with the declared outline,
+including interior holes. It compares the occupied stencil regions on the
+placed side with the windows in any order. A window list accepts rectangles
+by default, circles, ovals and rounded rectangles. A rounded rectangle also
+requires `corner_radius_mm`. The manufacturing manifest records the expected
+and measured window counts, their bounds and the missing and excess area.
+Windows that share an edge are one opening and count as one on both sides. A
+single opening covering several separated declared windows fails. When
+preflight cannot measure a primitive or attribute a window to one pad, the
+record names the reason its geometry is unassessed.
 
 ## The Editable Project: One Basename, One Working Revision
 
@@ -392,6 +473,47 @@ bom_entries:
 ```
 
 For a 2.50 × 1.65 mm slot, this example gives a minimum finished size of 2.37 × 1.52 mm and 0.275 mm from the centred lead to the nearest wall. Preflight measures the corners of a rectangular lead against the rounded ends of the slot. Round leads and prepared wires use their maximum outside diameter. An unspecified slot tolerance leaves the minimum-finish result unassessed. The calculation assumes the declared orientation and a centred lead. [JLCPCB slot tolerances](https://jlcpcb.com/capabilities/pcb-capabilities/)
+
+### Formed through-hole lead reach and bore entry
+
+Transverse shank clearance alone cannot detect a formed lead that ends inside the PCB or whose curved bend intersects the bore entrance. To screen axial reach and swept-bore clearance alongside transverse hole fit in `assembly_lead_fit`, declare the lead's minimum free length below the body (`min_free_length_mm`), the body standoff above front copper (`standoff_mm`), and a `form` profile (`kind: straight` or `kind: two_bend_offset`), plus the fabricator's upper finished board-thickness tolerance (`finished_thickness_tolerance`) when checking maximum finished thickness:
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: jlcpcb
+    order_thickness_mm: 1.60
+    finished_slot_tolerance:
+      lower_mm: -0.13
+      source: "JLCPCB capabilities, plated slot size tolerance"
+    finished_thickness_tolerance:
+      upper_mm: 0.16
+      source: "JLCPCB capabilities, board thickness tolerance (+10%)"
+bom_entries:
+  - ref: Q1A
+    part: STW70N60DM2
+    pad_leads:
+      "1":
+        shape: rectangular
+        width_mm: 1.40
+        thickness_mm: 0.80
+        slot_angle_deg: 0
+        min_free_length_mm: 14.20
+        standoff_mm: 7.30
+        form:
+          kind: two_bend_offset
+          bend_angle_deg: 90
+          bend_radius_mm: 1.30
+          transverse_offset_mm: 6.51
+          upper_straight_mm: 0.0
+          bend_plane: thickness
+          source: "Controller forming drawing, Rev E"
+        source: "STW70N60DM2 datasheet Table 8 and Figure 19"
+```
+
+- **Reach (`reach`)**: computes extra developed length consumed by the bends, vertical reach below front copper, and solder-side projection against nominal board thickness (`order_thickness_mm`, or unambiguous PCB `setup.stackup`/`general_thickness` — never a default) and against `board_thickness_mm + finished_thickness_tolerance.upper_mm`. No arbitrary positive fillet floor is assumed: projection `< 0` (before display rounding) fails reach, while `>= 0` passes and reports the numeric projection.
+- **Swept bore entry (`bore_sweep`)**: evaluates the metal swept through the finished bore (`z` from front copper to the shallower of the lead tip and board thickness) against both nominal and minimum finished holes/slots. For rectangular leads, `form.bend_plane` (`thickness` or `width`) fixes the bend orientation relative to `slot_angle_deg`; for formed round leads in a plated slot, declare `form.bend_slot_angle_deg`.
+- **Missing or partial evidence**: cross-section-only declarations keep existing straight-lead `OK`/`FAIL` behavior while reporting `reach` and `bore_sweep` as `unassessed` (`evidence_declared: false`). Declaring partial axial/form evidence, omitting or conflicting board thickness, or omitting/mismatching `finished_thickness_tolerance` flags the missing piece as `unassessed` and elevates `assembly_lead_fit` to `WARN` when no failure is present.
 
 ## Routing Completeness Preflight
 
@@ -773,6 +895,131 @@ Invalid project spec; the purchasing list cannot be read from project.kct: purch
 The part stays out of the fabricator BOM and CPL, and adding or changing a map
 leaves both byte-identical to the export without it.
 
+### Harness wires: between two purchased parts
+
+A terminal map can only land a terminal on the board or leave it unused. A
+chassis harness also wires purchased parts to each other: a controller's
+`R6.1` goes to a normally closed manual-reset thermal cutout, the cutout's
+other tab to a chassis resistor's lug, the resistor's other lug back to `R6.2`,
+and the heatsink is bonded separately to protective earth. The cutout-to-
+resistor wire has two populated off-board ends, so neither terminal is unused
+and neither lands on a pad; calling it either would give assembly the wrong
+instructions.
+
+Declare such wires in an opt-in `harness` section. Give each purchased part
+the harness wires a stable `id` on its `purchasing` row, mark the terminals the
+harness reaches with `harness: true`, and name the chassis points a wire may
+end at:
+
+```yaml
+purchasing:
+  - id: cutout
+    description: Normally closed manual-reset thermal cutout
+    quantity: 1
+    manufacturer: Example Thermal Co
+    mpn: "SYN-THERMO-1"
+    terminals:
+      - {terminal: "1", harness: true}
+      - {terminal: "2", harness: true}
+  - id: resistor
+    description: Chassis resistor, wire wound
+    quantity: 1
+    manufacturer: Example Resistor Co
+    mpn: "SYN-CHASSIS-R-1"
+    terminals:
+      - {terminal: "1", harness: true}
+      - {terminal: "2", harness: true}
+  - id: heatsink
+    description: Heatsink for the controller
+    quantity: 1
+    manufacturer: Example Thermal Co
+    mpn: "SYN-HS-1"
+    terminals:
+      - {terminal: earth, harness: true}
+
+harness:
+  chassis:
+    - name: protective-earth
+      description: M4 earth stud on the chassis
+  wires:
+    - ends:
+        - {ref: R6, pad: "1", net: FUSED_LINE}
+        - {item: cutout, terminal: "1"}
+    - ends:
+        - {item: cutout, terminal: "2"}
+        - {item: resistor, terminal: "1"}
+    - ends:
+        - {item: resistor, terminal: "2"}
+        - {ref: R6, pad: "2", net: CHG}
+    - ends:
+        - {item: heatsink, terminal: earth}
+        - {chassis: protective-earth}
+  series:
+    - name: Fused line through the cutout and the resistor
+      path:
+        - {ref: R6, pad: "1"}
+        - {item: cutout}
+        - {item: resistor}
+        - {ref: R6, pad: "2"}
+```
+
+Each wire has exactly two `ends`, and each end names one of three things:
+
+- a copper pad on the board being exported, by `ref`, `pad` and the `net` it is
+  expected to carry -- checked against the PCB exactly as a terminal map's
+  landing is;
+- a purchased part, by the `item` id of its purchasing row and the `terminal`
+  that row declares with `harness: true`;
+- a `chassis` point the section declares by name.
+
+A `harness: true` terminal is a third disposition beside a landed and an
+unused one; a terminal cannot be more than one of the three, and every harness
+terminal must have a wire ending at it. A part may land one terminal on the
+board and wire another by the harness: the landed one keeps its board check
+and stays in `purchasing.json`, the harness one travels in the wire list.
+
+`kct export` resolves every end before anything is written and refuses the
+export, naming the wire, when an end names an `item` no purchasing row
+declares, an `id` two rows share, a terminal the row does not declare as
+`harness: true`, or a chassis point the section does not declare:
+
+```text
+Invalid project spec; the harness wire list cannot be read from project.kct: harness wire 2 ends at terminal '3' of item 'cutout' (purchasing row 1, Normally closed manual-reset thermal cutout), which declares no such terminal
+```
+
+A `series` path is a requirement the wires must establish, named so its
+diagnostic can cite it. Consecutive points must be joined by a wire, a
+purchased part in the middle of the path must be entered and left at different
+terminals, and no wire may join two of the path's points that are not
+consecutive. Removing the middle wire, or adding a wire that jumps across the
+cutout, each identifies the broken requirement:
+
+```text
+Invalid project spec; the harness wire list cannot be read from project.kct: series path 'Fused line through the cutout and the resistor' is broken between cutout and resistor: no harness wire joins them; purchasing row 1 (Normally closed manual-reset thermal cutout) terminal '2' is declared for the harness but no wire ends there; …
+Invalid project spec; the harness wire list cannot be read from project.kct: harness wire 5 (R6 pad 1 (FUSED_LINE) to R6 pad 2 (CHG)) bypasses cutout, resistor in series path 'Fused line through the cutout and the resistor'
+```
+
+The protective-earth bond is a separate connection: it is neither part of the
+series path nor a bypass of it, and it may have a two-point path of its own.
+
+The resolved list is written as `harness.json` beside `purchasing.json`, with
+its SHA-256 and size in `manifest.json`. It reads on its own: every purchased
+part a wire ends at is spelled out once with what to buy and the terminals the
+harness wires, and each wire names both of its ends.
+
+```text
+  [ok] Purchasing list: purchasing.json
+  [ok] Harness wire list: harness.json
+  4 wire(s) to assemble by hand
+```
+
+The fabricator BOM and CPL are byte-for-byte what they would be without the
+declaration. As with the purchasing list, removing the `harness` section
+withdraws `harness.json` on the next export, and a hand-edited list is refused
+rather than overwritten. A `harness.json` the exporter did not write is never
+touched: a declared harness that would overwrite it is reported as a conflict
+before anything is written.
+
 ### For the buyer
 
 `kct submit-jlcpcb` reads the frozen list, multiplies each row by the ordered
@@ -1081,6 +1328,99 @@ The result is `OK` when coverage is complete and every intersection is
 declared, and `WARN` otherwise; it never blocks the export. A standard export
 does not run the measurement.
 
+### Footprint Holes Against the Mask, Stencil and Land
+
+The same opt-in appends a second result, `footprint_hole_land_overlap`, for
+the footprints' own plated holes (Issue #11271). `via_land_overlap` only
+observes drills matched to routed vias, so a plated hole the footprint itself
+drills inside an exposed land -- the five thermal holes numbered like pad 19
+on an ESP32-C3-WROOM-02 -- could sit wholly inside a shipped stencil window and
+never be reported. Each hole is paired with its `thru_hole` pad by drill
+position, never by proximity to a land, so the stencil windows may be separate
+unnumbered apertures and the mask opening may be the land's own:
+
+```json
+{
+  "name": "footprint_hole_land_overlap",
+  "status": "OK",
+  "data": {
+    "expected_holes": 12, "matched_holes": 12,
+    "distinct_holes": 5, "overlapping_holes": 5,
+    "dispositions": {"undeclared": 0, "filled_capped": 0, "exposed_thermal": 5, "pin_in_paste": 0},
+    "coverage": {"status": "complete", "reasons": []},
+    "faces": {"F": {"measured": true, "distinct_holes": 5, "overlapping_holes": 5,
+                    "observations": 5, "reasons": []}},
+    "observations": [
+      {"face": "F", "reference": "U1", "pad": "19", "hole_reference": "U1",
+       "hole_pad": "19", "drill_file": "board-PTH.drl",
+       "drill_center_mm": [12.7, -3.4], "drill_diameter_mm": 0.3,
+       "overlap_area_mm2": 0.070014, "stencil_clearance_mm": 0.0,
+       "process_disposition": "exposed_thermal",
+       "declarations": [{"source": "pad_property", "name": "pad_prop_heatsink"}]}
+    ]
+  }
+}
+```
+
+- `reference` and `pad` name the SMD land the hole sits in; `hole_reference`
+  and `hole_pad` the drilled pad. `drill_center_mm` is the coordinate as
+  printed in `drill_file`.
+- Every hole in a same-face SMD land is one observation per face and land, with
+  zero area included. `overlap_area_mm2` is what the drill shares with the
+  mask opening, the stencil opening and the land together;
+  `stencil_clearance_mm` is the distance from the drill edge to the nearest
+  stencil window: `0` once the drill meets one, `null` when the face has no
+  window at all. A hole centred in one aperture reads its full disk area and a
+  zero clearance; the same hole between four windows reads `0.0` and the gap to
+  the nearest corner.
+- `process_disposition` follows `via_land_overlap` (`filled_capped`,
+  `exposed_thermal` on a land or hole pad carrying `pad_prop_heatsink`,
+  `undeclared`) and adds `pin_in_paste` for a hole the project spec lists for
+  pin-in-paste reflow (Issue #11275, below). The explicit pad selection
+  outranks the other declarations for the reported disposition; they stay
+  listed beside it in `declarations`, whose first entry is the one reported.
+- `expected_holes` counts the board's plated round `thru_hole` pads and
+  `matched_holes` those paired with exactly one plated drill hit. Routed vias,
+  non-plated holes and holes with no same-face SMD land around them are never
+  in this population, and the `via_land_overlap` counts are unchanged.
+- `coverage.status` is `complete` only when every hole matched and no declared
+  component hit was left over, every tool of a plated drill member is
+  classified, and the mask and paste plots of every reached face were read and
+  line up with the board. Otherwise `reasons` names `registration_unknown`,
+  `classification_unknown`, `unmatched_hole`, `unmatched_hit`, `ambiguous_hit`,
+  a plot's `<Layer>:missing` / `:unsupported` / `:duplicate` / `:unregistered`,
+  or `ambiguous_land`; the observations of measured faces are kept, and a zero
+  is not a complete one.
+
+#### Declaring a Pin-in-Paste Pad
+
+A hole the assembler fills with paste from the stencil window it sits in and
+solders during reflow is an intended overlap. Listing its pad in the project's
+`.kct` spec turns the `undeclared` reading into a declared one (Issue #11275).
+Each entry names the drilled pad by its footprint's exact reference and pad
+number -- the row's `hole_reference` and `hole_pad` -- and says where the
+intent is documented:
+
+```yaml
+requirements:
+  manufacturing:
+    pin_in_paste_pads:
+      - ref: J1
+        pad: "1"
+        source: assembly drawing note 4, pin-in-paste reflow
+```
+
+The row's `declarations` then lead with a `project_spec` entry carrying the
+matched `ref` and `pad` and the `declaration_source` you wrote, so the bundle
+explains the disposition by itself.
+
+The spec is the one the export already selects for the BOM overlay: `--spec`
+names it, `--no-spec` disables it, and otherwise the `.kct` beside the board is
+discovered. The declaration records intent only -- no hole size, paste volume
+or manufacturer limit is checked against it. A listed pad that matches no
+observed hole changes nothing, and a malformed entry is dropped alone, so its
+pad keeps reading `undeclared`.
+
 ## Exposed Copper Spacing at a Sourced Conductor Tolerance (`--exposed-space-*`)
 
 Native DRC measures the nominal artwork, so a gap that a fabrication
@@ -1234,6 +1574,204 @@ output is unchanged.
 The result is `OK` only with complete coverage and no finding, and `WARN`
 otherwise; it never blocks the export. A standard export does not run the
 screen.
+
+## Named Pad Pair Gaps on the Shipped Gerbers (`--pad-pair`)
+
+The board-wide `tht_smd_spacing` rule reports only the pairs *below* the
+profile's warning band, and it measures the board file. Once a layout clears
+the band those pairs disappear from the report, and there is no way to confirm
+the copper the package will actually ship without writing a Gerber parser.
+The opt-in `pad_pair_gap` result measures *named* physical lands on the
+exported Gerbers and reports them whether they pass or fail (Issue #11280):
+
+```bash
+kct export board.kicad_pcb --mfr jlcpcb --format json \
+  --pad-pair J2.1:R53.2 --pad-pair J2.1:R64.2:3.2
+```
+
+- `--pad-pair REF.PIN:REF.PIN[:MIN_MM]` is repeatable. Each land is selected
+  strictly by its X2 `%TO.P` reference and pin -- never by net -- so two
+  earth pins of one connector on the same net are measured independently and
+  the nearer one is never substituted for the one you named.
+- `MIN_MM` is the limit that pair is held to. Without it the limit is the
+  manufacturer profile's `tht_smd_warning_mm` (the band `kct check` grades
+  `tht_smd_spacing` against; JLCPCB's is 3.05 mm), or the rule's calibrated
+  3.05 mm where the profile sets none. Every pair records its limit and what
+  supplied it.
+- A land is measured on each copper face that plots both lands: a
+  through-hole land is on every face, an SMD land on one. A face that plots
+  only one of them is where the pair does not meet, not a finding.
+- A land that is missing from every face, or that matches more than one
+  plotted object on a face, is never guessed at: that pair is `unmeasured`
+  with a reason naming the requested pair and the side (`J9.1 not_found`,
+  `R53.2 ambiguous:2`), and `coverage.status` is `incomplete`. An unmeasured
+  pair is never reported as a pass.
+- A malformed pair, or a limit that is not positive and finite, is a usage
+  error (exit 2) before any output is written, never a silent default.
+
+```json
+{
+  "name": "pad_pair_gap",
+  "status": "WARN",
+  "data": {
+    "schema_version": 1,
+    "archive": "gerbers/gerbers.zip", "archive_sha256": "...",
+    "plot_origin_mm": [0.0, 0.0],
+    "default_limit_mm": 3.05, "default_limit_source": "jlcpcb profile tht_smd_warning_mm",
+    "pairs": [
+      {"request": "J2.1:R53.2",
+       "a": {"component": "J2", "pad": "1"}, "b": {"component": "R53", "pad": "2"},
+       "limit_mm": 3.05, "limit_source": "jlcpcb profile tht_smd_warning_mm",
+       "status": "pass", "reason": null,
+       "measurements": [
+         {"face": "F", "layer": "F.Cu", "member": "board-F_Cu.gtl", "sha256": "...",
+          "status": "pass", "reason": null,
+          "distance_mm": 3.275, "margin_mm": 0.225,
+          "closest_points_mm": [[110.0, 60.85], [110.0, 64.125]]}
+       ]}
+    ],
+    "summary": {"requested": 1, "pass": 1, "fail": 0, "unmeasured": 0},
+    "coverage": {"status": "complete", "reasons": []}
+  }
+}
+```
+
+- Each measurement records the face, the layer, the archive member and its
+  SHA-256, the edge-to-edge `distance_mm`, the signed `margin_mm`
+  (`distance_mm − limit_mm`; negative is below) and the closest points of
+  the two copper boundaries in the board's sheet frame. A margin within a
+  nanometre of zero is at the limit, the reading `tht_smd_spacing` gives
+  exactly 3.05 mm.
+- A pair's `status` is `fail` when any face fails, `unmeasured` when a face
+  could not be measured or none plots both lands, else `pass`. A failing pair
+  is measured, not incomplete.
+- The limit is a fabrication spacing band: not creepage, insulation
+  certification or order acceptance, and no voltage-based threshold is
+  applied.
+
+The result is `OK` only with complete coverage and no failing pair, and
+`WARN` otherwise; it never blocks the export. A standard export does not run
+it, and its output is unchanged. Pair files and config keys are deliberately
+out of scope: the flag is the whole interface.
+
+## Plated-Hole Inspection Sheet (`--plated-hole-inspection`)
+
+A first-article inspector measures each checked hole pair on the exact
+artwork that was submitted for quotation. Neither the CPL nor a sheet copied
+from the previous revision can locate those holes: the CPL omits
+hand-installed parts and reports footprint centroids rather than individual
+bores, and a copied sheet keeps the right nominal pitch while pointing at
+where the holes *were*. On a board translated by 5 mm between revisions, a
+Rev A sheet sends the inspector 5 mm away from every hole.
+
+`--plated-hole-inspection` writes `plated_hole_inspection.csv` beside the
+BOM and CPL, with every through-hole pair the project spec already declares
+(Issue #11453):
+
+```bash
+kct export board.kicad_pcb --mfr jlcpcb --plated-hole-inspection
+```
+
+- **What is declared is what is listed.** A pair is a
+  `bom_entries[].mounting_holes` entry *with* a `pitch` (its two pads), or a
+  `bom_entries[].lead_pitch`. Hand-soldered (`exempt: hand_solder`) and
+  consigned parts are included even though the CPL omits them; a footprint
+  marked DNP on the board is skipped. A `mounting_holes` pattern without a
+  `pitch` is a per-hole diameter declaration, not a pair. A malformed
+  declaration the spec loader dropped is kept as a `review` row rather than
+  silently lost.
+- **Coordinates come from the submitted files, never the board file.** Each
+  pad is the flash plotted on `F.Cu` / `B.Cu` with exactly its X2 `%TO.P`
+  reference and pad number -- never matched by net or by component centre --
+  and both faces must agree where both plot it. That position is joined to
+  the round hits of the Excellon drill files within their own coordinate
+  step, and only a plated `ComponentDrill` / `MechanicalDrill` satisfies the
+  match: an unplated `-NPTH.drl` hit or a `NonPlated` tool never does. The
+  reported XY and diameter are the drill file's values, so an artwork or
+  drill shift, a missing X2 attribute or a stale archive shows up instead of
+  being papered over by `.kicad_pcb` positions.
+- **Frame.** `units` is always `mm`, `view` is `front_y_up` (the front of the
+  board, Y up, exactly as the Gerber and drill files are plotted), and
+  `origin` is `aux_axis_origin` or `absolute` as the export's plot options
+  resolved them (`--use-drill-file-origin` moves the artwork origin to the
+  board's aux origin).
+- **Hash binding.** Every row carries the SHA-256 of the Gerber archive, of
+  the drill member and of both outer copper members it was read from, and the
+  `plated_hole_inspection.csv` is itself hashed into `manifest.json`. A sheet
+  whose hashes do not match the files being quoted describes a stale
+  drawing; do not measure from it.
+- **Inspector fields.** `actual_pad_1_diameter_mm`, `actual_pad_2_diameter_mm`,
+  `actual_pitch_mm` and `inspector_notes` are written blank for the inspector
+  to fill in. Finished-hole and finished-pitch pass/fail is reported
+  separately by `assembly_mounting_hole_fit` and `assembly_lead_pitch`; this
+  sheet locates sites and does not judge them.
+
+```csv
+board_revision,designator,declaration,pad_1,pad_2,units,view,origin,pad_1_x_mm,pad_1_y_mm,pad_1_drill_diameter_mm,pad_2_x_mm,pad_2_y_mm,pad_2_drill_diameter_mm,nominal_pitch_mm,status,review_reason,gerber_archive_sha256,drill_file,drill_sha256,f_cu_sha256,b_cu_sha256,actual_pad_1_diameter_mm,actual_pad_2_diameter_mm,actual_pitch_mm,inspector_notes
+B,C1,mounting_holes,1,2,mm,front_y_up,aux_axis_origin,80.7500,-35.5000,1.6500,73.2500,-35.5000,1.6500,7.5000,ok,,9d3f…,board-PTH.drl,41ab…,c07e…,5e21…,,,,
+B,C2,lead_pitch,1,2,mm,front_y_up,aux_axis_origin,42.1000,18.3000,0.9000,39.6000,18.3000,0.9000,,review,unplated_hit_only,9d3f…,board-PTH.drl,41ab…,c07e…,5e21…,,,,
+```
+
+- A row is `ok` only when both pads are uniquely matched and the whole
+  archive was read; its `nominal_pitch_mm` is the centre distance of the two
+  matched drill hits. Anything else is `review`, with a specific
+  `review_reason` and the unresolved fields left blank so that nothing from
+  the board file or an unplated hole is silently substituted:
+
+  | `review_reason` | Why the site could not be located |
+  |---|---|
+  | `copper_flash_not_found` | No outer copper layer plots a flash with that `%TO.P` |
+  | `F.Cu:ambiguous_copper_flash:2` | More than one flash on a face carries the pad's attribute |
+  | `copper_face_mismatch` | `F.Cu` and `B.Cu` plot the pad at different places |
+  | `unplated_hit_only` | Only an unplated (NPTH) hit sits at the flash |
+  | `via_drill_only` | Only a plated `ViaDrill` sits at the flash |
+  | `classification_unknown` | A plated tool the drill writer never labelled |
+  | `no_plated_hit` | No plated hit within the join window (shifted or offset drill file, a routed slot) |
+  | `ambiguous_drill_hit:2` | More than one plated component hit at the flash |
+  | `shared_drill_hit` | Two distinct declared pads resolve to the one bore |
+  | `F.Cu:missing_artwork`, `board-NPTH.drl:format_unknown` | An outer copper layer or drill member could not be read; every site is then held for review |
+  | `invalid_declaration:…` | The spec loader dropped this declaration as malformed |
+
+- The `plated_hole_inspection` preflight result is `OK` only when every
+  declared pair is `ok` and the archive was read completely, `WARN`
+  otherwise, and never `FAIL`: an inspection sheet does not block an export.
+  With no declared pair the sheet is header-only and the result `OK`.
+- A sheet this exporter wrote is replaced by the next opt-in export and
+  withdrawn by the next export without the flag, so no stale sheet travels
+  with a package. A `plated_hole_inspection.csv` the previous manifest did
+  not record is the inspector's and is never touched; one the manifest
+  records but no longer matches was filled in by hand, and the export refuses
+  to overwrite it (move it aside first).
+- The flag is refused with `--no-gerbers`, before anything is written: there
+  is no artwork to locate the holes on. Through the Python API, a missing or
+  unreadable archive records an unmeasured `WARN` and writes no sheet.
+
+```json
+{
+  "name": "plated_hole_inspection",
+  "status": "WARN",
+  "message": "Plated-hole inspection sheet: 2 declared pairs, 1 ok, 1 review",
+  "data": {
+    "schema_version": 1,
+    "archive": "gerbers/gerbers.zip", "archive_sha256": "…",
+    "board_revision": "B",
+    "frame": {"units": "mm", "view": "front_y_up", "origin": "aux_axis_origin"},
+    "columns": ["…"],
+    "rows": [{"designator": "C1", "declaration": "mounting_holes", "pad_1": "1", "pad_2": "2",
+              "pad_1_x_mm": "80.7500", "pad_1_y_mm": "-35.5000",
+              "pad_1_drill_diameter_mm": "1.6500", "pad_2_x_mm": "73.2500",
+              "pad_2_y_mm": "-35.5000", "pad_2_drill_diameter_mm": "1.6500",
+              "nominal_pitch_mm": "7.5000", "status": "ok", "review_reason": ""}],
+    "summary": {"declared": 2, "ok": 1, "review": 1},
+    "coverage": {"status": "complete", "reasons": []}
+  }
+}
+```
+
+Gerber-format drill files (`-drl.gbr`), routed or canned slots, and
+slotted holes are not located: the row says so and the site is reviewed by
+hand. Without the flag a standard export writes no sheet and its output is
+unchanged.
 
 ## Publish Only Reviewed Copper (`--verify-reviewed-copper`)
 

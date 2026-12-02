@@ -1,7 +1,9 @@
 """Independent native-export comparisons and fail-closed Gerber controls."""
 
+import hashlib
 import math
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -20,9 +22,10 @@ HEADER = "%FSLAX46Y46*%\n%MOMM*%\n%LPD*%\n"
 @pytest.mark.parametrize(
     "command",
     [
-        # Primitive 21 (centre line) is outside the supported macro subset
-        # (0/1/4/20, issue #8959); 1,1,1,0,0 alone now parses by design.
-        "%AMBad*21,1,1,1,0,0,0*%",
+        # Primitive 22 (lower left line) is outside the supported macro subset
+        # (comment/1/4/20/21, issues #8959 and #11454); 21,1,1,1,0,0,0 now
+        # parses by design.
+        "%AMBad*22,1,1,1,0,0,0*%",
         "%SRX2Y2I1J1*%",
         "%LMX*%",
         "%LR30*%",
@@ -300,7 +303,9 @@ INSTANCE_LOCK_WARNING = (
 )
 
 
-def _export_with_native_stderr(tmp_path, monkeypatch, *, stderr, returncode=0, command=None):
+def _export_with_native_stderr(
+    tmp_path, monkeypatch, *, stderr, returncode=0, command=None, films=None, **export_options
+):
     """Run a full export against a synthetic kicad-cli with a chosen stderr."""
     import subprocess
 
@@ -315,12 +320,52 @@ def _export_with_native_stderr(tmp_path, monkeypatch, *, stderr, returncode=0, c
         destination.mkdir()
         for layer in module.LAYERS:
             (destination / f"input-{layer.replace('.', '_')}.gbr").write_text(
-                HEADER + "%ADD10C,1*%D10*X0Y0D03*M02*"
+                films[layer] if films is not None else HEADER + "%ADD10C,1*%D10*X0Y0D03*M02*"
             )
         return subprocess.CompletedProcess(command, returncode, "", stderr)
 
     monkeypatch.setattr(module.subprocess, "run", run)
-    return module.inspect_exported_mask_geometry(path, native_command=command or ["fake-kicad-cli"])
+    return module.inspect_exported_mask_geometry(
+        path, native_command=command or ["fake-kicad-cli"], **export_options
+    )
+
+
+def test_receipt_hashes_bind_the_retained_films_across_plot_times(tmp_path, monkeypatch):
+    from kicad_tools.validate.mask_export_geometry import LAYERS
+
+    epoch = datetime(1980, 1, 1, tzinfo=timezone.utc)
+
+    def plot(second, *, receipt_epoch=epoch, front_diameter=1):
+        stamp = f"2026-12-01T12:34:{second:02d}+00:00"
+        films = {}
+        for layer in LAYERS:
+            diameter = front_diameter if layer == "F.Cu" else 1
+            films[layer] = (
+                HEADER + f"%TF.CreationDate,{stamp}*%\n%ADD10C,{diameter}*%D10*X0Y0D03*M02*"
+            )
+        saved = tmp_path / "retained"
+        result = _export_with_native_stderr(
+            tmp_path,
+            monkeypatch,
+            stderr="",
+            films=films,
+            options=MaskExportOptions(standalone_sources=False),
+            artifact_dir=saved,
+            gerber_source_date_epoch=receipt_epoch,
+        )
+        assert result.complete
+        for layer in LAYERS:
+            film = (saved / f"input-{layer.replace('.', '_')}.gbr").read_bytes()
+            assert hashlib.sha256(film).hexdigest() == result.gerber_sha256[layer]
+            if receipt_epoch is None:
+                assert film == films[layer].encode()
+        return result.gerber_sha256
+
+    original = plot(10)
+    assert plot(11) == original
+    changed = plot(12, front_diameter=2)
+    assert {layer for layer in LAYERS if changed[layer] != original[layer]} == {"F.Cu"}
+    assert plot(10, receipt_epoch=None) != plot(11, receipt_epoch=None)
 
 
 DOCKER_PLATFORM_NOTICE = (

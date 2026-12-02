@@ -9,6 +9,7 @@ exact decimal arithmetic, so routing / 45-degree copper / DRC are preserved.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from kicad_tools.pcb.center_sheet import (
     translate_pcb_text,
     usable_area,
 )
+from kicad_tools.schema.pcb import PCB
 
 # --------------------------------------------------------------------------
 # Fixtures
@@ -418,6 +420,118 @@ class TestTranslatePcbText:
 
 
 # --------------------------------------------------------------------------
+# Drill/place origin follows the artwork (Issue #11411)
+# --------------------------------------------------------------------------
+
+
+def make_origin_pcb(
+    setup: str = "(setup (pad_to_mask_clearance 0) (aux_axis_origin 20 30))",
+) -> str:
+    """The issue's repro board: 40x20 outline at (20, 30), U1 at (27, 39)."""
+    return f"""(kicad_pcb (version 20241229) (generator pcbnew)
+  (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (37 "F.SilkS" user "F.Silkscreen") (5 "F.Paste" user "F.Paste") (1 "F.Mask" user "F.Mask") (25 "Edge.Cuts" user))
+  {setup}
+  (gr_rect (start 20 30) (end 60 50) (stroke (width 0.05) (type default)) (fill none) (layer "Edge.Cuts"))
+  (footprint "Test:Mark" (layer "F.Cu") (at 27 39) (attr smd)
+    (property "Reference" "U1" (at 0 -1) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask")))
+)
+"""
+
+
+def cpl_with_drill_origin(board: Path) -> str:
+    """CPL in the frame of ``kicad-cli pcb export pos --use-drill-file-origin``."""
+    from kicad_tools.export.pnp import export_pnp
+    from kicad_tools.schema.pcb import PCB
+
+    pcb = PCB.load(board)
+    return export_pnp(pcb.footprints, pcb_path=board)
+
+
+class TestDrillPlaceOrigin:
+    def test_explicit_origin_shifts_by_the_artwork_delta(self):
+        new_text, report = center_pcb_text(make_origin_pcb(), paper="keep")
+        assert (report.dx_mm, report.dy_mm) == (108.5, 47.5)
+        assert "(aux_axis_origin 128.5 77.5)" in new_text
+        assert "(at 135.5 86.5)" in new_text
+
+    def test_translate_pcb_text_shifts_origin_by_explicit_delta(self):
+        moved = translate_pcb_text(make_origin_pcb(), -7.25, 3.5)
+        assert "(aux_axis_origin 12.75 33.5)" in moved
+        assert "(at 19.75 42.5)" in moved
+
+    def test_only_the_origin_node_changes_inside_setup(self):
+        setup = (
+            "(setup (pad_to_mask_clearance 0.05) (grid_origin 1 2)\n"
+            '  (pcbplotparams (plotframeref no) (gerberprecision 6) (outputdirectory ""))\n'
+            "  (aux_axis_origin 20 30))"
+        )
+        new_text, _ = center_pcb_text(make_origin_pcb(setup=setup), paper="keep")
+        assert "(pad_to_mask_clearance 0.05) (grid_origin 1 2)" in new_text
+        assert (
+            '(pcbplotparams (plotframeref no) (gerberprecision 6) (outputdirectory ""))' in new_text
+        )
+        assert "(aux_axis_origin 128.5 77.5)" in new_text
+
+    @pytest.mark.parametrize(
+        "origin, expected",
+        [
+            ("(aux_axis_origin -3.75 1.2)", "(aux_axis_origin 104.75 48.7)"),
+            ("(aux_axis_origin 0 0)", "(aux_axis_origin 108.5 47.5)"),
+            ("(aux_axis_origin 20 30.0)", "(aux_axis_origin 128.5 77.5)"),
+        ],
+    )
+    def test_negative_and_fractional_origins(self, origin, expected):
+        new_text, _ = center_pcb_text(make_origin_pcb(setup=f"(setup {origin})"), paper="keep")
+        assert expected in new_text
+
+    def test_no_origin_leaves_setup_byte_identical(self):
+        setup = "(setup (pad_to_mask_clearance 0) (grid_origin 1 2))"
+        new_text, _ = center_pcb_text(make_origin_pcb(setup=setup), paper="keep")
+        assert setup in new_text
+        assert "aux_axis_origin" not in new_text
+
+    def test_legacy_module_board_origin_shifts(self):
+        text = make_origin_pcb().replace('(footprint "Test:Mark"', '(module "Test:Mark"')
+        new_text, _ = center_pcb_text(text, paper="keep")
+        assert "(aux_axis_origin 128.5 77.5)" in new_text
+        assert "(at 135.5 86.5)" in new_text
+
+    def test_second_run_is_noop_with_origin(self):
+        first, r1 = center_pcb_text(make_origin_pcb(), paper="keep")
+        second, r2 = center_pcb_text(first, paper="keep")
+        assert r1.changed
+        assert not r2.changed
+        assert second == first
+
+    def test_round_trip_with_origin_is_byte_exact(self):
+        text = make_origin_pcb()
+        there = translate_pcb_text(text, 108.5, 47.5)
+        assert translate_pcb_text(there, -108.5, -47.5) == text
+        centered, report = center_pcb_text(text, paper="keep")
+        assert translate_pcb_text(centered, -report.dx_mm, -report.dy_mm) == text
+
+    def test_in_place_centering_keeps_drill_origin_cpl(self, tmp_path: Path):
+        board = tmp_path / "origin.kicad_pcb"
+        board.write_text(make_origin_pcb())
+        before = cpl_with_drill_origin(board)
+        assert "U1,,Test:Mark,7.0000,-9.0000" in before
+        report = center_on_sheet(board, paper="keep")
+        assert report.changed
+        assert cpl_with_drill_origin(board) == before
+
+    def test_output_copy_centering_keeps_drill_origin_cpl(self, tmp_path: Path):
+        src = tmp_path / "origin.kicad_pcb"
+        dst = tmp_path / "centered.kicad_pcb"
+        src.write_text(make_origin_pcb())
+        before = cpl_with_drill_origin(src)
+        center_on_sheet(src, paper="keep", output_path=dst)
+        assert src.read_text() == make_origin_pcb()
+        assert cpl_with_drill_origin(dst) == before
+
+
+# --------------------------------------------------------------------------
 # Reinforcement sidecar follows the board (Issue #10250)
 # --------------------------------------------------------------------------
 
@@ -653,6 +767,31 @@ class TestReinforcementSidecar:
         assert par["copy_segments"][0]["end"] == _pt(135.5, 79.5)
         assert par["copy_segments"][0]["width_mm"] == 0.3
         assert par["stitch_vias"] == [_pt(135.0, 79.5)]
+
+    def test_declared_solder_land_coordinates_translate(self):
+        """A ``lands`` entry's contact and tail move with the record (Issue #11294)."""
+        wires = _wires()
+        plain = next(w for w in wires if "strategy" not in w)
+        plain["lands"] = [
+            {
+                "ref": "J1",
+                "pad": "2",
+                "contact": [{"x": 97.7945, "y": 105.0}, {"x": 102.2055, "y": 107.0}],
+                "tail": {
+                    "points": [{"x": 100.0, "y": 106.0}, {"x": 106.0, "y": 106.0}],
+                    "width_mm": 1.291,
+                },
+            },
+            {"ref": "J1", "pad": "3", "contact": ["not-a-point"]},
+            "not an object",
+        ]
+        (moved,) = [w for w in translate_sidecar_wires(wires, 33.5, -22.5) if "lands" in w]
+        land, unreadable, raw = moved["lands"]
+        assert land["ref"] == "J1" and land["pad"] == "2"
+        assert land["contact"] == [_pt(131.2945, 82.5), _pt(135.7055, 84.5)]
+        assert land["tail"] == {"points": [_pt(133.5, 83.5), _pt(139.5, 83.5)], "width_mm": 1.291}
+        assert unreadable == {"ref": "J1", "pad": "3", "contact": ["not-a-point"]}
+        assert raw == "not an object"
 
     def test_translate_is_pure_and_handles_empty(self):
         wires = _wires()
@@ -1105,3 +1244,218 @@ def test_recordless_move_in_read_only_directory(tmp_path):
         assert center_on_sheet(pcb).changed
     finally:
         tmp_path.chmod(0o755)
+
+
+# --------------------------------------------------------------------------
+# Footprint-owned zones move with their footprint (Issue #11412)
+# --------------------------------------------------------------------------
+# KiCad stores a ``(zone ...)`` nested in a footprint -- an antenna keepout, a
+# footprint copper pour -- in board coordinates, unlike every other footprint
+# child (pads, ``fp_*`` graphics, text, ``model``), which are
+# footprint-relative.  The translation used to move only the footprint's
+# ``(at ...)``, so the zone stayed behind at its old board position and native
+# DRC silently lost the rule it encoded.
+
+#: The issue's reproducer: a footprint keepout at (29, 38)-(31, 40) in board
+#: coordinates around its owner at (27, 39), with a track running through it.
+KEEPOUT_REPRO = """(kicad_pcb (version 20241229) (generator pcbnew)
+  (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (37 "F.SilkS" user "F.Silkscreen") (5 "F.Paste" user "F.Paste") (1 "F.Mask" user "F.Mask") (25 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0) )
+  (gr_rect (start 20 30) (end 60 50) (stroke (width 0.05) (type default)) (fill none) (layer "Edge.Cuts"))
+  (footprint "Test:Mark" (layer "F.Cu") (at 27 39) (attr smd)
+    (property "Reference" "U1" (at 0 -1) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+    (zone (net "") (layers "F.Cu" "B.Cu") (hatch edge 0.5)
+      (connect_pads (clearance 0)) (min_thickness 0.25)
+      (keepout (tracks not_allowed) (vias not_allowed) (pads not_allowed) (copperpour not_allowed) (footprints not_allowed))
+      (polygon (pts (xy 29 38) (xy 31 38) (xy 31 40) (xy 29 40))))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask")))
+  (segment (start 29.4 39) (end 30.6 39) (width 0.25) (layer "F.Cu") (net 0))
+)
+"""
+
+#: The reproducer with two zones in the footprint -- the keepout and a copper
+#: pour carrying its saved fill in both spellings -- beside footprint-relative
+#: children whose numbers deliberately repeat the keepout's offset from the
+#: footprint, so an edit that shifted them too would be caught.
+KEEPOUT_MULTI = """(kicad_pcb (version 20241229) (generator pcbnew)
+  (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (37 "F.SilkS" user "F.Silkscreen") (5 "F.Paste" user "F.Paste") (1 "F.Mask" user "F.Mask") (25 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0) )
+  (gr_rect (start 20 30) (end 60 50) (stroke (width 0.05) (type default)) (fill none) (layer "Edge.Cuts"))
+  (footprint "Test:Mark" (layer "F.Cu") (at 27 39) (attr smd)
+    (zone (net "") (layers "F.Cu" "B.Cu") (hatch edge 0.5)
+      (connect_pads (clearance 0)) (min_thickness 0.25)
+      (keepout (tracks not_allowed) (vias not_allowed) (pads not_allowed) (copperpour not_allowed) (footprints not_allowed))
+      (polygon (pts (xy 29 38) (xy 31 38) (xy 31 40) (xy 29 40))))
+    (zone (net 1) (net_name "GND") (layer "F.Cu") (hatch edge 0.5)
+      (connect_pads (clearance 0.25)) (min_thickness 0.25)
+      (polygon (pts (xy 26 37) (xy 33 37) (xy 33 41) (xy 26 41)))
+      (filled_polygon (layer "F.Cu") (pts (xy 26.25 37.25) (xy 32.75 37.25) (xy 32.75 40.75) (xy 26.25 40.75)))
+      (fill_segments (pts (xy 26.5 38) (xy 32.5 38))))
+    (fp_line (start 2 -1) (end 4 -1) (stroke (width 0.1) (type default)) (layer "F.SilkS"))
+    (property "Reference" "U1" (at 2 -1 180) (layer "F.SilkS"))
+    (pad "1" smd rect (at 2 -1) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask"))
+    (model "/models/mark.wrl" (at 2 -1 0) (scale 1 1 1) (rotate 0 0 0)))
+  (segment (start 29.4 39) (end 30.6 39) (width 0.25) (layer "F.Cu") (net 0))
+)
+"""
+
+#: The keepout outline and the track once the reproducer is centered: every
+#: board coordinate moved by the report's (+108.5, +47.5) exactly.
+_KEEPOUT_CENTERED = (
+    "(at 135.5 86.5)",
+    "(polygon (pts (xy 137.5 85.5) (xy 139.5 85.5) (xy 139.5 87.5) (xy 137.5 87.5))))",
+    "(segment (start 137.9 86.5) (end 139.1 86.5)",
+)
+
+
+def _keepout_offsets(text: str, tmp_path: Path) -> list[tuple[float, float]]:
+    """Keepout vertices relative to the owning footprint, via the schema parser."""
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(text)
+    pcb = PCB.load(str(board))
+    (fp,) = pcb.footprints
+    return [
+        (x - fp.position[0], y - fp.position[1]) for x, y in pcb.footprint_rule_areas[0].polygon
+    ]
+
+
+class TestFootprintZoneTranslates:
+    def test_reproducer_keepout_keeps_its_offset_to_footprint_and_track(self, tmp_path: Path):
+        before = _keepout_offsets(KEEPOUT_REPRO, tmp_path)
+        assert before == [(2.0, -1.0), (4.0, -1.0), (4.0, 1.0), (2.0, 1.0)]
+        new_text, report = center_pcb_text(KEEPOUT_REPRO, paper="keep")
+        assert (report.dx_mm, report.dy_mm) == (108.5, 47.5)
+        assert _keepout_offsets(new_text, tmp_path) == before
+        for fragment in _KEEPOUT_CENTERED:
+            assert fragment in new_text
+
+    def test_legacy_module_tag(self):
+        legacy = KEEPOUT_REPRO.replace('(footprint "Test:Mark"', '(module "Test:Mark"')
+        new_text, _ = center_pcb_text(legacy, paper="keep")
+        assert '(module "Test:Mark" (layer "F.Cu") (at 135.5 86.5)' in new_text
+        for fragment in _KEEPOUT_CENTERED[1:]:
+            assert fragment in new_text
+
+    def test_rotated_footprint_shifts_by_the_same_delta(self):
+        rotated = KEEPOUT_REPRO.replace("(at 27 39)", "(at 27 39 90)")
+        new_text, _ = center_pcb_text(rotated, paper="keep")
+        assert "(at 135.5 86.5 90)" in new_text  # the angle is not a coordinate
+        for fragment in _KEEPOUT_CENTERED[1:]:
+            assert fragment in new_text
+
+    def test_every_nested_zone_moves_including_saved_fill(self):
+        new_text, _ = center_pcb_text(KEEPOUT_MULTI, paper="keep")
+        assert (
+            "(polygon (pts (xy 137.5 85.5) (xy 139.5 85.5) (xy 139.5 87.5) (xy 137.5 87.5))))"
+            in new_text
+        )
+        assert (
+            "(polygon (pts (xy 134.5 84.5) (xy 141.5 84.5) (xy 141.5 88.5) (xy 134.5 88.5)))"
+            in new_text
+        )
+        assert (
+            "(pts (xy 134.75 84.75) (xy 141.25 84.75) (xy 141.25 88.25) (xy 134.75 88.25)))"
+            in new_text
+        )
+        assert "(fill_segments (pts (xy 135 85.5) (xy 141 85.5))))" in new_text
+
+    def test_footprint_relative_children_stay_put(self):
+        new_text, _ = center_pcb_text(KEEPOUT_MULTI, paper="keep")
+        assert "(fp_line (start 2 -1) (end 4 -1)" in new_text
+        assert '(property "Reference" "U1" (at 2 -1 180)' in new_text
+        assert '(pad "1" smd rect (at 2 -1)' in new_text
+        assert '(model "/models/mark.wrl" (at 2 -1 0)' in new_text
+
+    def test_only_coordinate_atoms_change(self):
+        new_text, _ = center_pcb_text(KEEPOUT_MULTI, paper="keep")
+        skel = re.compile(r"-?\d+(?:\.\d+)?")
+        assert skel.sub("#", KEEPOUT_MULTI) == skel.sub("#", new_text)
+
+    def test_second_run_is_noop(self):
+        first, r1 = center_pcb_text(KEEPOUT_MULTI, paper="keep")
+        second, r2 = center_pcb_text(first, paper="keep")
+        assert r1.changed and not r2.changed
+        assert second == first
+
+    def test_explicit_delta_round_trip_is_byte_exact(self):
+        there = translate_pcb_text(KEEPOUT_MULTI, -6.5, -60.0)
+        assert "(at 20.5 -21)" in there
+        assert "(xy 22.5 -22)" in there  # keepout vertex (29, 38)
+        assert "(start 2 -1) (end 4 -1)" in there  # fp_line is still footprint-relative
+        assert translate_pcb_text(there, 6.5, 60.0) == KEEPOUT_MULTI
+
+
+def _items_not_allowed(board: Path, report: Path) -> list[str]:
+    """Descriptions of the items native DRC reports inside a rule area."""
+    from kicad_tools.cli.runner import run_drc
+
+    run_drc(board, output_path=report, format="json", schematic_parity=False)
+    return [
+        item["description"]
+        for violation in json.loads(report.read_text())["violations"]
+        if violation["type"] == "items_not_allowed"
+        for item in violation["items"]
+    ]
+
+
+@pytest.mark.parametrize(
+    "board_text",
+    [KEEPOUT_REPRO, KEEPOUT_REPRO.replace("(at 27 39)", "(at 27 39 90)")],
+    ids=["upright", "rotated"],
+)
+def test_native_drc_keeps_the_keepout_finding_across_centering(tmp_path: Path, board_text: str):
+    """The issue's three commands: centering must not change what the keepout prohibits."""
+    # The session fixture puts the pinned Docker shim on PATH after collection.
+    if shutil.which("kicad-cli") is None:
+        pytest.skip("native DRC requires kicad-cli")
+
+    before = tmp_path / "before.kicad_pcb"
+    before.write_text(board_text)
+    after = tmp_path / "after.kicad_pcb"
+    after.write_text(center_pcb_text(board_text, paper="keep")[0])
+    findings = _items_not_allowed(before, tmp_path / "before.json")
+    assert len(findings) == 1 and "Track" in findings[0]
+    assert _items_not_allowed(after, tmp_path / "after.json") == findings
+
+
+class TestSurfaceStripsSurviveCentering:
+    """Issue #11472: ``surface_strips`` name pads and a graphic, never a point."""
+
+    STRIPS = [
+        {
+            "layer": "B.Mask",
+            "graphic_uuid": "72aa04a6-05d0-4a28-beef-27e9b3a63731",
+            "pads": [{"ref": "Q2B", "pad": "3"}, {"ref": "Q2A", "pad": "3"}],
+        }
+    ]
+
+    def test_centering_a_board_keeps_the_strips_and_moves_only_the_wires(self, tmp_path: Path):
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(make_pcb())
+        record = sidecar_path(pcb)
+        record.write_text(render_sidecar(_wires(), self.STRIPS))
+
+        report = center_on_sheet(pcb)
+
+        assert report.dx_mm or report.dy_mm
+        data = json.loads(record.read_text())
+        assert data["surface_strips"] == self.STRIPS
+        assert data["wires"] == translate_sidecar_wires(_wires(), report.dx_mm, report.dy_mm)
+
+    def test_a_sidecar_without_strips_gains_none(self, tmp_path: Path):
+        pcb = _write_reinforced(tmp_path)
+        center_on_sheet(pcb)
+        assert "surface_strips" not in json.loads(sidecar_path(pcb).read_text())
+
+    def test_strip_only_sidecar_with_no_wires_is_carried(self, tmp_path: Path):
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(make_pcb())
+        sidecar_path(pcb).write_text(render_sidecar([], self.STRIPS))
+        center_on_sheet(pcb)
+        assert json.loads(sidecar_path(pcb).read_text()) == {
+            "version": 1,
+            "wires": [],
+            "surface_strips": self.STRIPS,
+        }

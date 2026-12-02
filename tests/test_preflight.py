@@ -2,6 +2,7 @@
 
 import csv
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,8 @@ from kicad_tools.export.preflight import (
     PreflightChecker,
     PreflightConfig,
     PreflightResult,
+    _smd_edge_budget,
+    smd_edge_budget_report_lines,
 )
 
 # ---------------------------------------------------------------------------
@@ -1884,6 +1887,25 @@ class TestPreflightLeadFit:
                 f"{bad_ref} pad 1: no matching plated through-hole pad on PCB"
             ]
 
+    def test_no_lead_does_not_expand_a_comma_separated_bom_selector(self, tmp_path):
+        selector = "TP01-TP02,TP01"
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {ref: [_tht_pad("1", 1.00)] for ref in ("TP1", "TP2", "TP01", "TP02")},
+        )
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=f"  - ref: '{selector}'\n    pad: 1\n    source: published test plan\n",
+        )
+        result = _run_lead_fit(pcb)
+        assert result.data["summary"]["no_lead"] == 0
+        assert result.data["summary"]["unassessed"] == 4
+        assert result.data["no_lead_pads_not_applied"] == [
+            f"{selector} pad 1: no matching plated through-hole pad on PCB"
+        ]
+
     def test_no_lead_range_preserves_literal_zero_padded_spelling(self, tmp_path):
         """TP01-TP02 covers TP01/TP02 only; a board with TP1/TP2 reports the declaration missing."""
         source = "test plan section 3"
@@ -3612,6 +3634,34 @@ def _round_pad_pair(*, pad2_height: float = 1.50) -> list[str]:
     ]
 
 
+_SOT23_LIB_ID = "Package_TO_SOT_SMD:SOT-23"
+
+
+def _sot23_pads() -> list[str]:
+    """Three copper SMD pads of a SOT-23 (a multi-pad part no drawing covers)."""
+    return [
+        _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
+        _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
+        _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
+    ]
+
+
+def _hybrid_tht_footprint(ref: str) -> dict:
+    """A through-hole connector with two numbered pins beside three SMD shield pads."""
+    return {
+        "ref": ref,
+        "lib_id": "Connector:USB_A",
+        "attr": "through_hole",
+        "pads": [
+            _tht_pad_at("1", 1.0, 0.0),
+            _tht_pad_at("2", 1.0, 2.5),
+            _smd_chip_pad("S1", -4.0, 0.0, 1.2, 1.8),
+            _smd_chip_pad("S2", 4.0, 0.0, 1.2, 1.8),
+            _smd_chip_pad("S3", 0.0, 5.0, 1.2, 1.8),
+        ],
+    }
+
+
 def _create_pcb_with_smd_footprints(
     directory: Path,
     footprints: list[dict],
@@ -3701,6 +3751,20 @@ def _run_smd_land_pattern(pcb_path: Path, *, manufacturer: str = "jlcpcb"):
 
 class TestPreflightSmdLandPattern:
     """MPN-specific two-terminal SMD land-pattern checks (Issue #10505)."""
+
+    @pytest.mark.parametrize("selector", ["R40,R42", "R40,R42,"])
+    def test_discrete_reference_group_assigns_only_the_listed_lands(self, tmp_path, selector):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [{"ref": ref, "pads": _stackpole_rhc2512_pads()} for ref in ("R40", "R41", "R42")],
+        )
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML.replace("R40-R41", selector))
+        result = _run_smd_land_pattern(pcb)
+        assert {c["reference"]: c["status"] for c in result.data["components"]} == {
+            "R40": "pass",
+            "R41": "unassessed",
+            "R42": "pass",
+        }
 
     def test_stock_2512_fails_and_is_invariant_to_rotation_and_back_flip(self, tmp_path):
         """Stock KiCad R_2512_6332Metric fails Stackpole RHC2512FT4K70 at 0, 90 and B.Cu."""
@@ -3996,19 +4060,28 @@ class TestPreflightSmdLandPattern:
         assert "axis-aligned" in by_ref["R41"]["reason"]
 
     def test_dnp_tht_and_multi_terminal_footprints_excluded(self, tmp_path):
-        """DNP, through-hole and >2-terminal SMD parts do not create chip findings."""
+        """DNP, through-hole and >2-terminal SMD parts do not create chip findings.
+
+        Excluded multi-pad parts also stay out of the land-coverage list: it
+        names the undeclared multi-pad SMD part and nothing else (Issue #11242).
+        """
         pcb = _create_pcb_with_smd_footprints(
             tmp_path,
             [
                 {"ref": "R40", "attr": "smd dnp", "pads": _stock_2512_pads()},
+                {"ref": "Q1", "lib_id": _SOT23_LIB_ID, "pads": _sot23_pads()},
+                {"ref": "Q2", "lib_id": _SOT23_LIB_ID, "attr": "smd dnp", "pads": _sot23_pads()},
                 {
-                    "ref": "Q1",
-                    "lib_id": "Package_TO_SOT_SMD:SOT-23",
-                    "pads": [
-                        _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
-                        _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
-                        _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
-                    ],
+                    "ref": "Q3",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd board_only",
+                    "pads": _sot23_pads(),
+                },
+                {
+                    "ref": "Q4",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd exclude_from_bom",
+                    "pads": _sot23_pads(),
                 },
                 {
                     "ref": "J1",
@@ -4016,6 +4089,7 @@ class TestPreflightSmdLandPattern:
                     "attr": "through_hole",
                     "pads": [_tht_pad("1", 1.0), _tht_pad("2", 1.0)],
                 },
+                _hybrid_tht_footprint("J2"),
             ],
         )
         _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
@@ -4024,6 +4098,54 @@ class TestPreflightSmdLandPattern:
 
         assert result.status == "OK"
         assert result.data["components"] == []
+        assert result.data["undeclared_multi_pad_references"] == ["Q1"]
+        assert (
+            result.message == "No SMD land patterns assessed. "
+            "1 multi-pad SMD component(s) had no applicable land-pattern declaration"
+        )
+
+    @pytest.mark.parametrize(
+        "footprint",
+        [
+            pytest.param(
+                {"ref": "Q1", "lib_id": _SOT23_LIB_ID, "attr": "smd dnp", "pads": _sot23_pads()},
+                id="dnp",
+            ),
+            pytest.param(
+                {
+                    "ref": "Q2",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd board_only",
+                    "pads": _sot23_pads(),
+                },
+                id="board_only",
+            ),
+            pytest.param(
+                {
+                    "ref": "Q3",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd exclude_from_bom",
+                    "pads": _sot23_pads(),
+                },
+                id="exclude_from_bom",
+            ),
+            pytest.param(_hybrid_tht_footprint("J1"), id="through_hole"),
+        ],
+    )
+    def test_excluded_multi_pad_footprint_adds_no_land_coverage_entry(self, tmp_path, footprint):
+        """An excluded multi-pad part on its own leaves the coverage list key absent."""
+        pcb = _create_pcb_with_smd_footprints(tmp_path, [footprint])
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        assert result.data["components"] == []
+        assert "undeclared_multi_pad_references" not in result.data
+        assert (
+            result.message
+            == "No populated two-terminal SMD chips; SMD land-pattern check not applicable"
+        )
 
     @pytest.mark.parametrize(("delta", "expected_status"), [(0.001, "pass"), (0.002, "fail")])
     def test_numerical_comparison_precision_boundary(self, tmp_path, delta, expected_status):
@@ -5493,6 +5615,651 @@ class TestPreflightSmdDrawingLimits:
 
 
 # ---------------------------------------------------------------------------
+# PreflightChecker -- the derived finished-copper edge budget (Issue #11274)
+# ---------------------------------------------------------------------------
+
+# The issue's reproducible pair: two 0.625 x 0.800 mm rect lands on 1.500 mm
+# centres give a 0.875 mm inner gap and a 2.125 mm outer span.  Every binding
+# window edge is 0.025 mm from the plotted artwork (depth and gap minima, span
+# maximum), so the artwork tolerates 0.0125 mm per edge; the 0.800 mm width
+# sits 0.050 mm inside its window and never limits.
+_BOUNDARY_MPN = "0603-boundary-fixture"
+_BOUNDARY_SOURCE = "UNI-ROYAL 0603 land pattern, section 8"
+_BOUNDARY_LIMITS = {
+    "pad_depth": (0.60, 0.70),
+    "pad_width": (0.75, 0.85),
+    "inner_gap": (0.85, 0.95),
+    "outer_span": (2.05, 2.15),
+}
+_BOUNDARY_ENTRY = {
+    "basis": "derived_design_budget",
+    "status": "pass",
+    "max_edge_allowance_mm": 0.0125,
+    "limiting": [
+        {"feature": "pad 1 depth_mm", "bound": "min", "limit_mm": 0.60},
+        {"feature": "pad 2 depth_mm", "bound": "min", "limit_mm": 0.60},
+        {"feature": "inner_gap_mm", "bound": "min", "limit_mm": 0.85},
+        {"feature": "outer_span_mm", "bound": "max", "limit_mm": 2.15},
+    ],
+    "failed": [],
+    "reason": None,
+}
+_BOUNDARY_SEGMENT = (
+    "edge budget: <= 0.012500 mm per edge (derived design budget, not a fabricator "
+    "capability) limited by pad 1 depth_mm >= 0.6000 mm, pad 2 depth_mm >= 0.6000 mm, "
+    "inner_gap_mm >= 0.8500 mm, outer_span_mm <= 2.1500 mm"
+)
+
+
+def _boundary_yaml(ref: str, *, allowance: tuple[float, str] | None = None, limits=None) -> str:
+    """One ``bom_entries`` row declaring the boundary pair, with or without an allowance."""
+    return _limited_land_pattern_yaml(
+        ref,
+        _BOUNDARY_MPN,
+        depth=0.625,
+        width=0.800,
+        pitch=1.500,
+        source=_BOUNDARY_SOURCE,
+        limits=_BOUNDARY_LIMITS if limits is None else limits,
+        allowance=allowance,
+    )
+
+
+class TestPreflightSmdEdgeBudget:
+    """The per-edge budget the artwork's own margins support, before any allowance is declared (Issue #11274)."""
+
+    def test_boundary_artwork_derives_the_budget_with_no_allowance_declared(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "pass"
+        assert finding["artwork"]["status"] == "pass"
+        assert "finished" not in finding
+        assert "fab_edge_allowance_mm" not in finding["expected"]
+        assert finding["edge_budget"] == _BOUNDARY_ENTRY
+        assert "width_mm" not in {entry["feature"] for entry in finding["edge_budget"]["limiting"]}
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": 0.0125,
+            "limiting_references": ["R1"],
+            "failed_references": [],
+            "unassessed_references": [],
+        }
+        (line,) = result.details.splitlines()[:1]
+        assert line == (
+            f"R1 [{_BOUNDARY_MPN}]: pass per '{_BOUNDARY_SOURCE}'; "
+            "expected rect 0.625 x 0.800 mm, pitch 1.500 mm, outer span 2.125 mm; "
+            "measured pad 1 rect 0.625 x 0.800 mm, pad 2 rect 0.625 x 0.800 mm, "
+            "pitch 1.500 mm, outer span 2.125 mm; "
+            f"{_BOUNDARY_SEGMENT}; "
+            "nominal drawing fit: pass; "
+            "artwork within drawing limits: pass "
+            "(worst pad 1 depth_mm 0.6250 mm vs >= 0.6000 mm, margin +0.0250 mm)"
+        )
+        assert "finished copper" not in line
+
+    @pytest.mark.parametrize(
+        ("allowance", "finding_status", "result_status"),
+        [(0.0125, "pass", "OK"), (0.025, "fail", "FAIL")],
+    )
+    def test_the_derived_budget_is_the_boundary_of_the_conditional_finished_check(
+        self, tmp_path, allowance, finding_status, result_status
+    ):
+        """+/-0.0125 mm per edge lands exactly on the inclusive limits; +/-0.025 mm breaches all four."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1", allowance=(allowance, "Assumption")))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == result_status
+        (finding,) = result.data["components"]
+        assert finding["status"] == finding_status
+        assert finding["finished"]["status"] == finding_status
+        # The budget is a property of the artwork: the declared allowance never changes it.
+        assert finding["edge_budget"] == _BOUNDARY_ENTRY
+        assert result.data["edge_budget"]["max_edge_allowance_mm"] == 0.0125
+        assert _BOUNDARY_SEGMENT in result.details.splitlines()[0]
+        if finding_status == "pass":
+            for feature in ("pad 1 depth_mm", "pad 2 depth_mm", "inner_gap_mm", "outer_span_mm"):
+                assert self._feature(finding["finished"], feature)["margin_mm"] == 0.0
+        else:
+            assert finding["mismatched_fields"] == [
+                "pad 1 depth_mm (finished)",
+                "pad 2 depth_mm (finished)",
+                "inner_gap_mm (finished)",
+                "outer_span_mm (finished)",
+            ]
+
+    @staticmethod
+    def _feature(check: dict, feature: str) -> dict:
+        (record,) = [r for r in check["features"] if r["feature"] == feature]
+        return record
+
+    def test_unequal_lands_name_the_one_depth_that_limits(self, tmp_path):
+        """A 0.650 mm pad 2 clears both depth bounds by 0.050 mm; only pad 1's 0.025 mm remains."""
+        limits = {
+            "pad_depth": (0.60, 0.70),
+            "pad_width": (0.75, 0.85),
+            "inner_gap": (0.80, 0.95),
+            "outer_span": (2.05, 2.20),
+        }
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500, pad2_size=(0.650, 0.800))}],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1", limits=limits))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "pass"
+        # gap 0.8625 and span 2.1375 come from the two actual lands and clear by 0.0625 mm.
+        assert self._feature(finding["artwork"], "inner_gap_mm")["margin_mm"] == 0.0625
+        assert self._feature(finding["artwork"], "outer_span_mm")["margin_mm"] == 0.0625
+        assert self._feature(finding["artwork"], "pad 2 depth_mm")["margin_mm"] == 0.05
+        budget = finding["edge_budget"]
+        assert budget["status"] == "pass" and budget["max_edge_allowance_mm"] == 0.0125
+        assert budget["limiting"] == [
+            {"feature": "pad 1 depth_mm", "bound": "min", "limit_mm": 0.60}
+        ]
+        assert "limited by pad 1 depth_mm >= 0.6000 mm;" in result.details
+
+    def test_a_nominal_out_of_window_site_has_no_budget_and_withholds_the_board_budget(
+        self, tmp_path
+    ):
+        """R2's 0.59 mm lands sit under the 0.60 mm depth minimum: no negative budget, no board budget."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R2", "pads": _chip_pads(0.59, 0.800, 1.500)},
+                {"ref": "R3", "pads": _chip_pads(0.625, 0.800, 1.500)},
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1-R3"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "FAIL"
+        assert result.message == "SMD land pattern mismatch on 1 component(s): R2"
+        by_ref = _by_reference(result)
+        assert by_ref["R1"]["edge_budget"] == _BOUNDARY_ENTRY
+        assert by_ref["R3"]["edge_budget"] == _BOUNDARY_ENTRY
+        r2 = by_ref["R2"]
+        assert r2["status"] == "fail"
+        assert r2["mismatched_fields"] == ["pad 1 depth_mm (artwork)", "pad 2 depth_mm (artwork)"]
+        assert r2["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "status": "fail",
+            "max_edge_allowance_mm": None,
+            "limiting": [],
+            "failed": [
+                {"feature": "pad 1 depth_mm", "bound": "min", "limit_mm": 0.60},
+                {"feature": "pad 2 depth_mm", "bound": "min", "limit_mm": 0.60},
+            ],
+            "reason": "nominal artwork lies outside its declared limits: pad 1 depth_mm, pad 2 depth_mm",
+        }
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": None,
+            "limiting_references": [],
+            "failed_references": ["R2"],
+            "unassessed_references": [],
+        }
+        (r2_line,) = [line for line in result.details.splitlines() if line.startswith("R2 ")]
+        assert (
+            "edge budget: none (nominal artwork outside its declared limits: "
+            "pad 1 depth_mm >= 0.6000 mm, pad 2 depth_mm >= 0.6000 mm); "
+            "nominal drawing fit: fail (pad 1 depth_mm, pad 2 depth_mm, outer_span_mm); "
+            "artwork within drawing limits: fail (pad 1 depth_mm 0.5900 mm vs >= 0.6000 mm, "
+            "margin -0.0100 mm; pad 2 depth_mm 0.5900 mm vs >= 0.6000 mm, margin -0.0100 mm)"
+        ) in r2_line
+        (r1_line,) = [line for line in result.details.splitlines() if line.startswith("R1 ")]
+        assert _BOUNDARY_SEGMENT in r1_line
+
+    def test_unmeasurable_artwork_leaves_the_budget_unassessed(self, tmp_path):
+        """A 45-degree land has no depth to margin: the budget is unassessed with the finding's reason."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R1",
+                    "pads": [
+                        _smd_chip_pad("1", -0.75, 0.0, 0.625, 0.800, rotation=45.0),
+                        _smd_chip_pad("2", 0.75, 0.0, 0.625, 0.800),
+                    ],
+                }
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "unassessed"
+        assert "artwork" not in finding
+        assert finding["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "status": "unassessed",
+            "max_edge_allowance_mm": None,
+            "limiting": [],
+            "failed": [],
+            "reason": finding["reason"],
+        }
+        assert "not axis-aligned" in finding["edge_budget"]["reason"]
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": None,
+            "limiting_references": [],
+            "failed_references": [],
+            "unassessed_references": ["R1"],
+        }
+
+    def test_board_budget_takes_the_tightest_placement_and_names_every_reference_tied(
+        self, tmp_path
+    ):
+        """R3 and R4 plot 0.760 mm widths, 0.010 mm inside the window: they set the board budget."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R2", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R3", "pads": _chip_pads(0.625, 0.760, 1.500)},
+                {"ref": "R4", "pads": _chip_pads(0.625, 0.760, 1.500)},
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1-R4"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        by_ref = _by_reference(result)
+        for ref in ("R3", "R4"):
+            assert by_ref[ref]["status"] == "pass"
+            # The nominal 0.800 mm width still mismatches, but the dimension is limited.
+            assert by_ref[ref]["nominal"]["mismatched_fields"] == [
+                "pad 1 width_mm",
+                "pad 2 width_mm",
+            ]
+            assert by_ref[ref]["edge_budget"]["max_edge_allowance_mm"] == 0.005
+            assert by_ref[ref]["edge_budget"]["limiting"] == [
+                {"feature": "pad 1 width_mm", "bound": "min", "limit_mm": 0.75},
+                {"feature": "pad 2 width_mm", "bound": "min", "limit_mm": 0.75},
+            ]
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": 0.005,
+            "limiting_references": ["R3", "R4"],
+            "failed_references": [],
+            "unassessed_references": [],
+        }
+
+    def test_a_feature_exactly_on_its_bound_leaves_a_zero_budget(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R1", "pads": _chip_pads(0.625, 0.750, 1.500)}]
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert self._feature(finding["artwork"], "pad 1 width_mm")["margin_mm"] == 0.0
+        budget = finding["edge_budget"]
+        assert budget["status"] == "pass" and budget["max_edge_allowance_mm"] == 0.0
+        assert budget["limiting"] == [
+            {"feature": "pad 1 width_mm", "bound": "min", "limit_mm": 0.75},
+            {"feature": "pad 2 width_mm", "bound": "min", "limit_mm": 0.75},
+        ]
+        assert result.data["edge_budget"]["max_edge_allowance_mm"] == 0.0
+        assert "edge budget: <= 0.000000 mm per edge (derived design budget" in result.details
+
+    @pytest.mark.parametrize(
+        ("layer", "rotation"), [("F.Cu", 0), ("F.Cu", 90), ("B.Cu", 0), ("B.Cu", 90)]
+    )
+    def test_edge_budget_is_invariant_to_rotation_and_back_flip(self, tmp_path, layer, rotation):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R1",
+                    "layer": layer,
+                    "rotation": rotation,
+                    "pads": _chip_pads(0.625, 0.800, 1.500, rotation=rotation, side=layer[0]),
+                },
+                {"ref": "R2", "pads": _chip_pads(0.625, 0.800, 1.500)},
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1-R2"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        by_ref = _by_reference(result)
+        assert by_ref["R1"]["edge_budget"] == _BOUNDARY_ENTRY
+        assert by_ref["R2"]["edge_budget"] == _BOUNDARY_ENTRY
+        assert result.data["edge_budget"]["limiting_references"] == ["R1", "R2"]
+
+    def test_a_nominal_only_pattern_emits_no_edge_budget(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(
+            tmp_path,
+            _limited_land_pattern_yaml(
+                "R1",
+                _BOUNDARY_MPN,
+                depth=0.625,
+                width=0.800,
+                pitch=1.500,
+                source=_BOUNDARY_SOURCE,
+                limits=None,
+            ),
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "pass"
+        assert "edge_budget" not in finding
+        assert "edge_budget" not in result.data
+        assert "edge budget" not in result.details
+
+    # A width-only window whose exact budget, (0.825155 - 0.800) / 2 = 0.0125775 mm,
+    # is not representable in the record's six decimals: rounding to nearest
+    # publishes 0.012578 mm (and four decimals 0.0126 mm), both of which the
+    # inclusive finished check rejects.
+    @staticmethod
+    def _width_window_yaml(allowance: float | None = None) -> str:
+        return _boundary_yaml(
+            "R1",
+            limits={"pad_width": (0.75, 0.8252)},
+            allowance=None if allowance is None else (allowance, "Assumption"),
+        ).replace("max_mm: 0.8252", "max_mm: 0.825155")
+
+    def _width_window_result(self, root: Path, allowance: float | None = None):
+        root.mkdir()
+        pcb = _create_pcb_with_smd_footprints(
+            root, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(root, self._width_window_yaml(allowance))
+        return _run_smd_land_pattern(pcb)
+
+    def test_every_published_budget_passes_the_finished_check_when_supplied_back(self, tmp_path):
+        """Site JSON, board JSON and the text figure are each a usable ``fab_edge_allowance_mm``."""
+        result = self._width_window_result(tmp_path / "derive")
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        site = finding["edge_budget"]["max_edge_allowance_mm"]
+        board = result.data["edge_budget"]["max_edge_allowance_mm"]
+        # Rounded down from 0.0125775, never to the nearest 0.012578.
+        assert site == board == 0.012577
+        assert finding["edge_budget"]["limiting"] == [
+            {"feature": "pad 1 width_mm", "bound": "max", "limit_mm": 0.825155},
+            {"feature": "pad 2 width_mm", "bound": "max", "limit_mm": 0.825155},
+        ]
+        (text,) = re.findall(r"edge budget: <= (\d+\.\d+) mm per edge", result.details)
+        assert text == "0.012577"
+        report = smd_edge_budget_report_lines(result.data)
+        (board_text,) = re.findall(r"board edge budget: <= (\d+\.\d+) mm", report[0])
+        assert board_text == "0.012577"
+
+        for name, copied in (
+            ("site", site),
+            ("board", board),
+            ("text", float(text)),
+            ("report", float(board_text)),
+        ):
+            supplied = self._width_window_result(tmp_path / name, copied)
+            (again,) = supplied.data["components"]
+            assert supplied.status == "OK", name
+            assert again["finished"]["status"] == "pass", name
+            assert all(r["margin_mm"] >= 0 for r in again["finished"]["features"]), name
+            assert again["edge_budget"] == finding["edge_budget"]
+
+        # The budget is tight: the next representable step is already outside the window.
+        beyond = self._width_window_result(tmp_path / "beyond", 0.012578)
+        (over,) = beyond.data["components"]
+        assert beyond.status == "FAIL"
+        assert over["mismatched_fields"] == [
+            "pad 1 width_mm (finished)",
+            "pad 2 width_mm (finished)",
+        ]
+
+    def test_the_budget_is_derived_from_exact_margins_not_the_display_rounded_ones(self):
+        """Display margins of 0.025155 mm hide an exact 0.0251546 mm: the budget rounds down from the latter."""
+        from decimal import Decimal
+
+        from kicad_tools.export.preflight import _SmdLimitCheck
+
+        artwork = _SmdLimitCheck(
+            {
+                "status": "pass",
+                "features": [
+                    {
+                        "feature": "pad 1 width_mm",
+                        "status": "pass",
+                        "bound": "max",
+                        "limit_mm": 0.825155,
+                        "margin_mm": 0.025155,
+                    }
+                ],
+            }
+        )
+        artwork.exact_margins = [Decimal("0.0251546")]
+
+        assert _smd_edge_budget(artwork)["max_edge_allowance_mm"] == 0.012577
+        # A hand-built record without exact margins still never rounds up.
+        assert _smd_edge_budget(dict(artwork))["max_edge_allowance_mm"] == 0.012577
+
+    def test_text_report_lines_carry_the_budget_of_a_passing_board(self, tmp_path):
+        """``kct export`` prints no ``details`` for an OK check; these lines are what it prints instead."""
+        result = self._width_window_result(tmp_path / "pass")
+
+        assert result.status == "OK"
+        assert smd_edge_budget_report_lines(result.data) == [
+            "board edge budget: <= 0.012577 mm per edge (derived design budget, not a "
+            "fabricator capability) limited by R1",
+            f"R1 [{_BOUNDARY_MPN}]: edge budget: <= 0.012577 mm per edge (derived design "
+            "budget, not a fabricator capability) limited by pad 1 width_mm <= 0.8252 mm, "
+            "pad 2 width_mm <= 0.8252 mm",
+        ]
+        assert smd_edge_budget_report_lines(result.data, sites=False) == [
+            "board edge budget: <= 0.012577 mm per edge (derived design budget, not a "
+            "fabricator capability) limited by R1"
+        ]
+
+    def test_text_report_lines_are_empty_without_design_limits(self):
+        assert smd_edge_budget_report_lines(None) == []
+        assert smd_edge_budget_report_lines({"components": [{"reference": "R1"}]}) == []
+
+    def test_an_unassessed_site_states_its_budget_status_in_details_and_the_report(self, tmp_path):
+        """A 45-degree land: the detail line and the report both say the budget is unassessed."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R1",
+                    "pads": [
+                        _smd_chip_pad("1", -0.75, 0.0, 0.625, 0.800, rotation=45.0),
+                        _smd_chip_pad("2", 0.75, 0.0, 0.625, 0.800),
+                    ],
+                }
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        (finding,) = result.data["components"]
+        line = result.details.splitlines()[0]
+        assert line.startswith(f"R1 [{_BOUNDARY_MPN}]: unassessed: {finding['reason']}")
+        assert line.endswith("; edge budget unassessed: same reason")
+        report = smd_edge_budget_report_lines(result.data)
+        assert report[0] == "board edge budget: none (unassessed: R1)"
+        assert report[1] == f"R1 [{_BOUNDARY_MPN}]: edge budget unassessed: {finding['reason']}"
+
+    def test_a_failing_site_withholds_the_board_budget_in_the_report(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R2", "pads": _chip_pads(0.590, 0.800, 1.500)},
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1") + _boundary_yaml("R2"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert smd_edge_budget_report_lines(result.data, sites=False) == [
+            "board edge budget: none (nominal artwork outside its declared limits: R2)"
+        ]
+
+    def test_a_site_whose_limited_pattern_was_dropped_withholds_the_board_budget(self, tmp_path):
+        """R2 declares limits but its drawing source is missing: unassessed, never an overstated board budget."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R2", "pads": _chip_pads(0.625, 0.800, 1.500)},
+            ],
+        )
+        r2 = _boundary_yaml("R2").replace(f'      source: "{_BOUNDARY_SOURCE}"\n', "")
+        assert r2 != _boundary_yaml("R2")
+        _write_lead_spec(tmp_path, _boundary_yaml("R1") + r2)
+
+        result = _run_smd_land_pattern(pcb)
+
+        by_ref = _by_reference(result)
+        assert by_ref["R2"]["status"] == "unassessed"
+        assert by_ref["R2"]["edge_budget"]["status"] == "unassessed"
+        assert result.data["edge_budget"]["max_edge_allowance_mm"] is None
+        assert result.data["edge_budget"]["unassessed_references"] == ["R2"]
+
+    def test_abbreviated_site_lines_keep_the_governing_site_visible(self):
+        """With more sites than the line cap, the site that sets the board budget is still listed."""
+
+        def site(ref, budget):
+            return {
+                "reference": ref,
+                "mpn": "M",
+                "status": "pass",
+                "edge_budget": {
+                    "basis": "derived_design_budget",
+                    "status": "pass",
+                    "max_edge_allowance_mm": budget,
+                    "limiting": [{"feature": "pad 1 width_mm", "bound": "max", "limit_mm": 0.8}],
+                    "failed": [],
+                    "reason": None,
+                },
+            }
+
+        components = [site(f"R{n}", 0.01) for n in range(1, 41)] + [site("R41", 0.005)]
+        data = {
+            "components": components,
+            "edge_budget": {
+                "basis": "derived_design_budget",
+                "max_edge_allowance_mm": 0.005,
+                "limiting_references": ["R41"],
+                "failed_references": [],
+                "unassessed_references": [],
+            },
+        }
+
+        report = smd_edge_budget_report_lines(data)
+
+        assert any(line.startswith("R41 ") for line in report)
+        assert report[-1] == "(and 1 more sites in data.components)"
+
+    @pytest.mark.parametrize("limited", [True, False])
+    def test_kct_export_text_prints_the_budget_on_a_passing_board(
+        self, tmp_path, monkeypatch, capsys, limited
+    ):
+        """The public text report shows the budget when the check is OK, and nothing new without limits."""
+        from kicad_tools.cli.export_cmd import main as export_main
+        from kicad_tools.export import manufacturing
+
+        root = tmp_path / "board"
+        root.mkdir()
+        pcb = _create_pcb_with_smd_footprints(
+            root, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(
+            root,
+            self._width_window_yaml()
+            if limited
+            else _limited_land_pattern_yaml(
+                "R1",
+                _BOUNDARY_MPN,
+                depth=0.625,
+                width=0.800,
+                pitch=1.500,
+                source=_BOUNDARY_SOURCE,
+                limits=None,
+            ),
+        )
+        result = _run_smd_land_pattern(pcb)
+        assert result.status == "OK"
+
+        def fake_export(self, output_dir=None):
+            return manufacturing.ManufacturingResult(
+                output_dir=Path(output_dir), preflight_results=[result]
+            )
+
+        monkeypatch.setattr(manufacturing.ManufacturingPackage, "export", fake_export)
+
+        rc = export_main([str(pcb), "--mfr", "jlcpcb", "-o", str(tmp_path / "out"), "--no-report"])
+
+        console = capsys.readouterr().out
+        assert rc == 0
+        assert f"[OK]   assembly_smd_land_pattern: {result.message}" in console
+        budget_lines = [line.strip() for line in console.splitlines() if "edge budget" in line]
+        assert budget_lines == (smd_edge_budget_report_lines(result.data) if limited else [])
+        assert bool(budget_lines) is limited
+
+    def test_a_min_bound_at_or_below_zero_cannot_bind(self):
+        """The span is floored at zero, so a ``min`` bound of 0 mm never constrains an edge."""
+        artwork = {
+            "status": "pass",
+            "features": [
+                {
+                    "feature": "gap 1-2",
+                    "status": "pass",
+                    "bound": "min",
+                    "limit_mm": 0.0,
+                    "margin_mm": 0.5,
+                },
+                {
+                    "feature": "pad 1 width",
+                    "status": "pass",
+                    "bound": "max",
+                    "limit_mm": 0.60,
+                    "margin_mm": 0.02,
+                },
+            ],
+        }
+        budget = _smd_edge_budget(artwork)
+        assert budget["status"] == "pass" and budget["max_edge_allowance_mm"] == 0.01
+        assert budget["limiting"] == [{"feature": "pad 1 width", "bound": "max", "limit_mm": 0.60}]
+
+        only_unbindable = {"status": "pass", "features": [artwork["features"][0]]}
+        budget = _smd_edge_budget(only_unbindable)
+        assert budget["status"] == "unassessed" and budget["max_edge_allowance_mm"] is None
+        assert budget["reason"] == "no declared limit can constrain a copper edge"
+
+
+# ---------------------------------------------------------------------------
 # PreflightChecker -- numbered multi-pad SMD land patterns (Issue #11021)
 # ---------------------------------------------------------------------------
 
@@ -6045,10 +6812,13 @@ class TestPreflightSmdLandPatternNumberedPads:
         assert result.status == "OK"
         assert (
             result.message
-            == "SMD land pattern verified: all 2 SMD component(s) match declared drawings"
+            == "SMD land pattern verified: 2 assessed SMD component(s) match declared drawings. "
+            "2 multi-pad SMD component(s) had no applicable land-pattern declaration"
         )
 
-    def test_undeclared_multi_pad_footprints_keep_existing_manifests(self, tmp_path):
+        assert result.data["undeclared_multi_pad_references"] == ["J14", "Q1"]
+
+    def test_undeclared_multi_pad_footprints_report_coverage(self, tmp_path):
         """Without any drawing for its MPN a six-land connector creates no finding, as before."""
         pcb = _create_pcb_with_smd_footprints(
             tmp_path,
@@ -6064,9 +6834,51 @@ class TestPreflightSmdLandPatternNumberedPads:
         assert result.status == "OK"
         assert result.data["components"] == []
         assert (
-            result.message
-            == "No populated two-terminal SMD chips; SMD land-pattern check not applicable"
+            result.message == "No SMD land patterns assessed. "
+            "2 multi-pad SMD component(s) had no applicable land-pattern declaration"
         )
+
+        assert result.data["undeclared_multi_pad_references"] == ["J12", "J13"]
+
+    def test_undeclared_multi_pad_references_are_in_natural_reference_order(self, tmp_path):
+        """The coverage list reads Q1, Q3, Q10 like the sibling ``components`` list (Issue #11241)."""
+        pads = [
+            _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
+            _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
+            _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
+        ]
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": ref, "lib_id": "Package_TO_SOT_SMD:SOT-23", "pads": pads}
+                for ref in ("Q10", "Q1", "Q3")
+            ],
+        )
+        _write_lead_spec(tmp_path)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.data["undeclared_multi_pad_references"] == ["Q1", "Q3", "Q10"]
+
+    def test_undeclared_multi_pad_references_sort_mixed_prefixes_before_numbers(self, tmp_path):
+        """A different prefix sorts ahead of the Q parts instead of interleaving by string."""
+        pads = [
+            _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
+            _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
+            _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
+        ]
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": ref, "lib_id": "Package_TO_SOT_SMD:SOT-23", "pads": pads}
+                for ref in ("Q10", "C2", "Q3")
+            ],
+        )
+        _write_lead_spec(tmp_path)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.data["undeclared_multi_pad_references"] == ["C2", "Q3", "Q10"]
 
     def test_two_terminal_declaration_on_a_six_land_footprint_stays_unassessed(self, tmp_path):
         """A scalar two-terminal drawing never verifies a six-land part."""
@@ -6778,6 +7590,34 @@ class TestPreflightERC:
         )
         assert checker._check_erc().status == "OK"
 
+    # -- Issue #11225: exclusions in a text report -------------------------------
+
+    @pytest.mark.parametrize(
+        ("severity_line", "status", "message"),
+        [
+            ("    ; error (excluded)", "OK", "ERC: 0 errors, 0 warnings"),
+            ("    ; warning (excluded)", "OK", "ERC: 0 errors, 0 warnings"),
+            ("    ; error", "FAIL", "ERC has 1 error(s)"),
+            ("    ; warning", "WARN", "ERC passed with 1 warning(s)"),
+        ],
+    )
+    def test_text_report_exclusions(self, tmp_path, severity_line, status, message):
+        """kicad-cli marks an excluded entry by suffixing its severity line."""
+        report = tmp_path / "erc_report.rpt"
+        report.write_text(
+            "ERC report (2026-12-01T02:53:33, Encoding UTF8)\n"
+            "Report includes: Errors, Warnings, Exclusions\n"
+            "\n"
+            "***** Sheet /\n"
+            "[footprint_link_issues]: Footprint link issue\n"
+            f"{severity_line}\n"
+            "    @(25.40 mm, 160.02 mm): Symbol J1 [Conn_01x02]\n"
+        )
+
+        result = self._erc(tmp_path, "board.kicad_sch", report)
+
+        assert (result.status, result.message) == (status, message), result
+
 
 # ---------------------------------------------------------------------------
 # PreflightChecker -- BOM/PCB match severity
@@ -7077,8 +7917,10 @@ class TestPreflightBomFieldsSpecOverlay:
         assert "U1" not in refs
 
     def test_spec_lcsc_refs_no_spec_returns_empty(self, monkeypatch, tmp_path):
-        """No .kct file present -> empty set, preserving legacy warn behaviour."""
-        # tmp_path has no .kct and no .git; find_spec_file walks up harmlessly.
+        """No .kct within the project -> empty set, preserving legacy warn behaviour."""
+        # No .kct in tmp_path; the .git boundary stops find_spec_file there
+        # rather than letting it walk up past pytest's basetemp (Issue #11404).
+        (tmp_path / ".git").mkdir()
         checker = PreflightChecker(pcb_path=tmp_path / "board.kicad_pcb")
 
         assert checker._spec_lcsc_refs() == set()
@@ -8237,6 +9079,89 @@ class TestPairedLeadPitch:
         assert r.status == "WARN" and "distinct" in r.details
         assert {p["reference"] for p in r.data["pairs"]} == {"C1", "C2"}
 
+    @pytest.mark.parametrize(
+        ("geometry", "hole", "expected_status", "low", "high"),
+        [
+            ("per_axis", 1.65, "WARN", 7.35, (7.65**2 + 0.15**2) ** 0.5),
+            ("radial", 1.65, "WARN", 7.35, 7.65),
+            ("per_axis", 1.57, "FAIL", 7.35, (7.65**2 + 0.15**2) ** 0.5),
+        ],
+    )
+    def test_per_hole_position_model(self, tmp_path, geometry, hole, expected_status, low, high):
+        order = _snap_in_order_yaml(pitch_mm=None) + (
+            f"    hole_position_tolerance: {{geometry: {geometry}, maximum_mm: 0.075, source: drill drawing}}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", hole, 0), _tht_pad_at("2", hole, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == expected_status
+        assert row["fabricated"]["status"] == "unassessed"
+        screen = row["position_model"]
+        assert screen["bound"]["source"] == "drill drawing"
+        assert screen["hole_pitch_interval_mm"] == pytest.approx([low, high])
+        assert screen["pitch_margin_mm"] == pytest.approx(hole - 0.08 - 0.85 - (high - 7))
+        assert screen["status"] == ("fail" if expected_status == "FAIL" else "pass")
+
+    def test_rotated_per_axis_model(self, tmp_path):
+        from math import sqrt
+
+        order = _snap_in_order_yaml(pitch_mm=None) + (
+            "    hole_position_tolerance: {geometry: per_axis, maximum_mm: 0.075, source: drill drawing}\n"
+        )
+        self.check(tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], order=order)
+        pcb = tmp_path / "board.kicad_pcb"
+        original = pcb.read_text()
+        assert "(at 10.0 25)" in original
+        pcb.write_text(original.replace("(at 10.0 25)", "(at 10.0 25 45)"))
+        checker = PreflightChecker(
+            pcb_path=pcb, config=PreflightConfig(skip_drc=True, skip_erc=True)
+        )
+        row = _find_result(checker.run_all(), "assembly_lead_pitch").data["pairs"][0]
+        assert row["position_model"]["hole_pitch_interval_mm"] == pytest.approx(
+            [7.5 - sqrt(2) * 0.15, 7.5 + sqrt(2) * 0.15]
+        )
+
+    def test_malformed_position_model_keeps_existing_hole_findings(self, tmp_path):
+        order = _snap_in_order_yaml(pitch_mm=None) + (
+            "    hole_position_tolerance: {geometry: ambiguous, maximum_mm: 0.075, source: drill drawing}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.2, 0), _tht_pad_at("2", 1.2, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == "FAIL" and row["nominal"]["status"] == "fail"
+        assert row["position_model"]["status"] == "unassessed"
+        assert "invalid hole_position_tolerance" in row["position_model"]["reason"]
+
+    @pytest.mark.parametrize(
+        "order",
+        [
+            _snap_in_order_yaml(pitch_mm=None).replace("target_fab: jlcpcb", "target_fab: pcbway"),
+            _snap_in_order_yaml(pitch_mm=None).replace("    target_fab: jlcpcb\n", ""),
+            "    target_fab: jlcpcb\n",
+        ],
+    )
+    def test_position_model_requires_applicable_order_and_diameter(self, tmp_path, order):
+        order += "    hole_position_tolerance: {geometry: radial, maximum_mm: 0.075, source: drill drawing}\n"
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert row["position_model"]["status"] == "unassessed"
+        assert row["nominal"]["status"] == "pass"
+
+    def test_position_model_does_not_supersede_direct_pitch(self, tmp_path):
+        order = _snap_in_order_yaml(pitch_mm="0.05") + (
+            "    hole_position_tolerance: {geometry: radial, maximum_mm: 0.5, source: drill drawing}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == "OK" and row["fabricated"]["status"] == "pass"
+        assert "position_model" not in row
+
     def test_tight_pitch_fails_even_without_finished_diameter(self, tmp_path):
         order = (
             "    target_fab: jlcpcb\n    hole_to_hole_pitch_tolerance_mm: 0.20\n"
@@ -8261,3 +9186,711 @@ class TestPairedLeadPitch:
         assert len(r.data["pairs"]) == 2 and all(
             p["status"] == "unassessed" for p in r.data["pairs"]
         )
+
+
+def _create_pcb_with_thickness_config(
+    directory: Path,
+    ref_pads: dict[str, list[str]],
+    *,
+    general_thickness: float | None = 1.6,
+    stackup_thicknesses: list[float] | None = None,
+    filename: str = "board.kicad_pcb",
+) -> Path:
+    """Create a PCB with explicit general/stackup thickness control (Issue #11491)."""
+    pcb_path = _create_pcb_with_lead_pads(directory, ref_pads, filename=filename)
+    text = pcb_path.read_text()
+    if general_thickness is None:
+        text = text.replace("    (thickness 1.6)\n", "")
+    elif general_thickness != 1.6:
+        text = text.replace("    (thickness 1.6)\n", f"    (thickness {general_thickness})\n")
+    if stackup_thicknesses is not None:
+        layer_lines = "\n".join(
+            f'      (layer "dielectric {i + 1}" (type "core") (thickness {t}))'
+            for i, t in enumerate(stackup_thicknesses)
+        )
+        setup_block = f"  (setup\n    (stackup\n{layer_lines}\n    )\n  )\n"
+        text = text.replace('  (paper "A4")\n', f'  (paper "A4")\n{setup_block}')
+    pcb_path.write_text(text)
+    return pcb_path
+
+
+class TestPreflightFormedLeadReachAndBoreSweep:
+    """Formed through-hole lead reach and swept-bore slot entry (Issue #11491)."""
+
+    _SLOT_ORDER_YAML = (
+        "    target_fab: jlcpcb\n"
+        "    order_thickness_mm: 1.60\n"
+        "    finished_slot_tolerance:\n"
+        "      lower_mm: -0.13\n"
+        '      source: "JLCPCB capabilities, plated slot size tolerance"\n'
+        "    finished_thickness_tolerance:\n"
+        "      upper_mm: 0.16\n"
+        '      source: "JLCPCB capabilities, board thickness tolerance (+10%)"\n'
+    )
+
+    @staticmethod
+    def _stw70_entry(
+        *,
+        min_free_length_mm: float = 14.20,
+        standoff_mm: float = 7.30,
+        bend_angle_deg: float = 90,
+        bend_radius_mm: float = 1.30,
+        transverse_offset_mm: float = 6.51,
+        upper_straight_mm: float | None = None,
+        bend_plane: str = "thickness",
+        slot_angle_deg: float = 0,
+    ) -> str:
+        up_line = (
+            f"        upper_straight_mm: {upper_straight_mm}\n"
+            if upper_straight_mm is not None
+            else ""
+        )
+        return (
+            "  - ref: Q1\n"
+            "    part: STW70N60DM2\n"
+            "    lead:\n"
+            "      shape: rectangular\n"
+            "      width_mm: 1.40\n"
+            "      thickness_mm: 0.80\n"
+            f"      slot_angle_deg: {slot_angle_deg}\n"
+            f"      min_free_length_mm: {min_free_length_mm}\n"
+            f"      standoff_mm: {standoff_mm}\n"
+            "      form:\n"
+            "        kind: two_bend_offset\n"
+            f"        bend_angle_deg: {bend_angle_deg}\n"
+            f"        bend_radius_mm: {bend_radius_mm}\n"
+            f"        transverse_offset_mm: {transverse_offset_mm}\n"
+            f"{up_line}"
+            f"        bend_plane: {bend_plane}\n"
+            '        source: "Softstart Rev E forming drawing"\n'
+            '      source: "STW70N60DM2 datasheet Table 8 and Figure 19"\n'
+        )
+
+    def test_stw70_90deg_reach_deficit_fails_while_transverse_slot_fit_passes(self, tmp_path):
+        """STW70N60DM2 90 deg jog: +0.255 mm slot clearance passes, -0.094/-0.254 mm reach fails."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(tmp_path, self._stw70_entry(), self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["nominal_wall_clearance_mm"] == pytest.approx(0.320)
+        assert pad["tolerance"]["wall_clearance_mm"] == pytest.approx(0.255)
+        assert pad["tolerance"]["status"] == "pass"
+
+        reach = pad["reach"]
+        assert reach["evidence_declared"] is True
+        assert reach["min_free_length_mm"] == pytest.approx(14.20)
+        assert reach["standoff_mm"] == pytest.approx(7.30)
+        assert reach["board_thickness_mm"] == pytest.approx(1.60)
+        assert reach["board_thickness_source"] == "order"
+        assert reach["extra_developed_length_mm"] == pytest.approx(5.394)
+        assert reach["vertical_reach_below_front_copper_mm"] == pytest.approx(1.506)
+        assert reach["nominal_projection_mm"] == pytest.approx(-0.094)
+        assert reach["nominal_status"] == "fail"
+        assert reach["tolerance"]["status"] == "fail"
+        assert reach["tolerance"]["max_board_thickness_mm"] == pytest.approx(1.76)
+        assert reach["tolerance"]["projection_mm"] == pytest.approx(-0.254)
+        assert reach["status"] == "fail"
+
+        sweep = pad["bore_sweep"]
+        assert sweep["bend_ends_at_z_mm"] == pytest.approx(-4.700)
+        assert sweep["curved_metal_in_bore"] is False
+        assert sweep["nominal_wall_clearance_mm"] == pytest.approx(0.320)
+        assert sweep["tolerance"]["wall_clearance_mm"] == pytest.approx(0.255)
+        assert sweep["status"] == "pass"
+
+        assert pad["status"] == "fail"
+        assert result.data["summary"]["reach_failed"] == 1
+        assert result.data["summary"]["bore_sweep_failed"] == 0
+        assert "+0.255 mm" in result.details
+        assert "-0.094 mm" in result.details
+        assert "-0.254 mm" in result.details
+
+    def test_14_35mm_lead_passes_nominal_1_60mm_but_fails_1_76mm_tolerance(self, tmp_path):
+        """Nominal 1.60 mm passes (+0.056 mm), upper board thickness 1.76 mm fails (-0.104 mm)."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(
+            tmp_path,
+            self._stw70_entry(min_free_length_mm=14.35),
+            self._SLOT_ORDER_YAML,
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["reach"]["nominal_projection_mm"] == pytest.approx(0.056)
+        assert pad["reach"]["nominal_status"] == "pass"
+        assert pad["reach"]["tolerance"]["projection_mm"] == pytest.approx(-0.104)
+        assert pad["reach"]["tolerance"]["status"] == "fail"
+        assert pad["reach"]["status"] == "fail"
+        assert pad["bore_sweep"]["status"] == "pass"
+        assert pad["status"] == "fail"
+
+    @pytest.mark.parametrize(
+        ("angle_deg", "upper_straight", "expected_extra", "expected_proj", "expected_z_end"),
+        [
+            (40, None, 2.292, 3.008, 1.405),
+            (45, 0.5, 2.585, 2.715, 0.787),
+        ],
+    )
+    def test_shallower_bend_regains_reach_but_fails_swept_bore_slot_entry(
+        self, tmp_path, angle_deg, upper_straight, expected_extra, expected_proj, expected_z_end
+    ):
+        """Centered tip fits (+0.255 mm) and reach passes, yet curved metal hits slot entrance."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(
+            tmp_path,
+            self._stw70_entry(bend_angle_deg=angle_deg, upper_straight_mm=upper_straight),
+            self._SLOT_ORDER_YAML,
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["tolerance"]["wall_clearance_mm"] == pytest.approx(0.255)
+        assert pad["reach"]["extra_developed_length_mm"] == pytest.approx(expected_extra)
+        assert pad["reach"]["nominal_projection_mm"] == pytest.approx(expected_proj)
+        assert pad["reach"]["status"] == "pass"
+
+        sweep = pad["bore_sweep"]
+        assert sweep["bend_ends_at_z_mm"] == pytest.approx(expected_z_end)
+        assert sweep["curved_metal_in_bore"] is True
+        assert sweep["nominal_wall_clearance_mm"] < 0
+        assert sweep["nominal_status"] == "fail"
+        assert sweep["tolerance"]["wall_clearance_mm"] < 0
+        assert sweep["tolerance"]["status"] == "fail"
+        assert sweep["status"] == "fail"
+        assert pad["status"] == "fail"
+        assert result.data["summary"]["reach_failed"] == 0
+        assert result.data["summary"]["bore_sweep_failed"] == 1
+
+    def test_bend_plane_width_clears_slot_where_thickness_fails(self, tmp_path):
+        """Bending along the slot long axis (bend_plane: width) clears at 45 deg, upper 0.5 mm."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(
+            tmp_path,
+            self._stw70_entry(bend_angle_deg=45, upper_straight_mm=0.5, bend_plane="width"),
+            self._SLOT_ORDER_YAML,
+        )
+
+        result = _run_lead_fit(pcb)
+
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["reach"]["status"] == "pass"
+        assert pad["bore_sweep"]["curved_metal_in_bore"] is True
+        assert pad["bore_sweep"]["nominal_wall_clearance_mm"] > 0
+        assert pad["bore_sweep"]["tolerance"]["wall_clearance_mm"] > 0
+        assert pad["bore_sweep"]["status"] == "pass"
+        assert pad["status"] == "pass"
+        assert result.status == "OK"
+
+    def test_straight_cross_section_only_leads_stay_compatible(self, tmp_path):
+        """Cross-section-only round and slot leads stay OK with unassessed reach/bore_sweep."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"Q1": [_slot_pad("1", 2.90, 1.44), _tht_pad("2", 2.20)]},
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: STW70N60DM2\n"
+            "    lead:\n"
+            "      shape: rectangular\n"
+            "      width_mm: 1.40\n"
+            "      thickness_mm: 0.80\n"
+            "      slot_angle_deg: 0\n"
+            '      source: "datasheet"\n'
+        )
+        order = (
+            _LEAD_FIT_TOLERANCE_YAML
+            + "    target_fab: jlcpcb\n"
+            + "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n"
+        )
+        _write_lead_spec(tmp_path, entries, order)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "OK"
+        for pad in result.data["pads"]:
+            assert pad["transverse_status"] == "pass"
+            assert pad["status"] == "pass"
+            assert pad["reach"]["status"] == "unassessed"
+            assert pad["reach"]["evidence_declared"] is False
+            assert pad["bore_sweep"]["status"] == "unassessed"
+            assert pad["bore_sweep"]["evidence_declared"] is False
+        assert result.data["summary"]["reach_unassessed"] == 0
+        assert result.data["summary"]["bore_sweep_unassessed"] == 0
+
+    def test_explicit_straight_form_zero_projection_passes_and_sub_micron_deficit_fails(
+        self, tmp_path
+    ):
+        """Zero projection (flush) passes with no assumed floor; -0.0004 mm fails before rounding."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"Q1": [_tht_pad("1", 2.20), _tht_pad("2", 2.20)]},
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: STRAIGHT-1\n"
+            "    pad_leads:\n"
+            "      '1':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 8.90\n"
+            "        standoff_mm: 7.30\n"
+            "        form: {kind: straight}\n"
+            '        source: "datasheet"\n'
+            "      '2':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 8.8996\n"
+            "        standoff_mm: 7.30\n"
+            "        form: {kind: straight}\n"
+            '        source: "datasheet"\n'
+        )
+        order = (
+            _LEAD_FIT_TOLERANCE_YAML
+            + "    target_fab: jlcpcb\n"
+            + "    order_thickness_mm: 1.60\n"
+            + "    finished_thickness_tolerance: {upper_mm: 0.0, source: exact}\n"
+        )
+        _write_lead_spec(tmp_path, entries, order)
+
+        result = _run_lead_fit(pcb)
+
+        by_pad = {p["pad"]: p for p in result.data["pads"]}
+        assert by_pad["1"]["reach"]["extra_developed_length_mm"] == 0.0
+        assert by_pad["1"]["reach"]["nominal_projection_mm"] == 0.0
+        assert by_pad["1"]["reach"]["nominal_status"] == "pass"
+        assert by_pad["1"]["reach"]["status"] == "pass"
+        assert by_pad["1"]["bore_sweep"]["curved_metal_in_bore"] is False
+        assert by_pad["1"]["bore_sweep"]["status"] == "pass"
+        assert by_pad["1"]["status"] == "pass"
+
+        assert by_pad["2"]["reach"]["nominal_status"] == "fail"
+        assert by_pad["2"]["reach"]["status"] == "fail"
+        assert by_pad["2"]["status"] == "fail"
+        assert result.status == "FAIL"
+
+    def test_incomplete_jog_fails_reach_explicitly(self, tmp_path):
+        """A lead shorter than upper_straight + ds_jog fails reach cleanly."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(
+            tmp_path,
+            self._stw70_entry(min_free_length_mm=5.00),
+            self._SLOT_ORDER_YAML,
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["reach"]["status"] == "fail"
+        assert pad["reach"]["jog_complete"] is False
+        assert "shorter than" in pad["reach"]["reason"]
+        assert pad["status"] == "fail"
+
+    def test_partial_axial_and_form_evidence_warns(self, tmp_path):
+        """Partial declarations (form without length, or length+standoff without form) warn."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44), _slot_pad("2", 2.90, 1.44)]}
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: STW70N60DM2\n"
+            "    pad_leads:\n"
+            "      '1':\n"
+            "        shape: rectangular\n"
+            "        width_mm: 1.40\n"
+            "        thickness_mm: 0.80\n"
+            "        slot_angle_deg: 0\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 90\n"
+            "          bend_radius_mm: 1.30\n"
+            "          transverse_offset_mm: 6.51\n"
+            "          bend_plane: thickness\n"
+            '          source: "forming"\n'
+            '        source: "datasheet"\n'
+            "      '2':\n"
+            "        shape: rectangular\n"
+            "        width_mm: 1.40\n"
+            "        thickness_mm: 0.80\n"
+            "        slot_angle_deg: 0\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            '        source: "datasheet"\n'
+        )
+        _write_lead_spec(tmp_path, entries, self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        by_pad = {p["pad"]: p for p in result.data["pads"]}
+        assert by_pad["1"]["transverse_status"] == "pass"
+        assert by_pad["1"]["reach"]["status"] == "unassessed"
+        assert by_pad["1"]["reach"]["evidence_declared"] is True
+        assert "min_free_length_mm" in by_pad["1"]["reach"]["reason"]
+        assert by_pad["2"]["reach"]["status"] == "unassessed"
+        assert "form" in by_pad["2"]["reach"]["reason"]
+        assert by_pad["2"]["bore_sweep"]["status"] == "unassessed"
+        assert result.data["summary"]["reach_unassessed"] == 2
+
+    def test_board_thickness_missing_conflicting_and_stackup_sources(self, tmp_path):
+        """Missing or conflicting PCB thickness stays unassessed; never defaults to 1.60 mm."""
+        entry = self._stw70_entry(min_free_length_mm=16.00)
+        order_no_thick = (
+            "    target_fab: jlcpcb\n"
+            "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n"
+            "    finished_thickness_tolerance: {upper_mm: 0.16, source: thickness table}\n"
+        )
+
+        # Missing thickness entirely
+        pcb_none = _create_pcb_with_thickness_config(
+            tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]}, general_thickness=None
+        )
+        _write_lead_spec(tmp_path, entry, order_no_thick)
+        res_none = _run_lead_fit(pcb_none)
+        assert res_none.status == "WARN"
+        assert res_none.data["pads"][0]["reach"]["status"] == "unassessed"
+
+        # Conflicting general (1.6) vs stackup (2.0)
+        pcb_conflict = _create_pcb_with_thickness_config(
+            tmp_path,
+            {"Q1": [_slot_pad("1", 2.90, 1.44)]},
+            general_thickness=1.6,
+            stackup_thicknesses=[1.0, 1.0],
+        )
+        res_conflict = _run_lead_fit(pcb_conflict)
+        assert res_conflict.status == "WARN"
+        assert res_conflict.data["pads"][0]["reach"]["status"] == "unassessed"
+        assert "conflicting" in res_conflict.data["pads"][0]["reach"]["reason"]
+
+        # Unambiguous stackup (general=None, stackup=1.6)
+        pcb_stackup = _create_pcb_with_thickness_config(
+            tmp_path,
+            {"Q1": [_slot_pad("1", 2.90, 1.44)]},
+            general_thickness=None,
+            stackup_thicknesses=[0.8, 0.8],
+        )
+        res_stackup = _run_lead_fit(pcb_stackup)
+        assert res_stackup.status == "OK"
+        assert res_stackup.data["pads"][0]["reach"]["board_thickness_source"] == "stackup"
+
+        # Unambiguous general (general=1.6, no stackup)
+        pcb_general = _create_pcb_with_thickness_config(
+            tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]}, general_thickness=1.6
+        )
+        res_general = _run_lead_fit(pcb_general)
+        assert res_general.status == "OK"
+        assert res_general.data["pads"][0]["reach"]["board_thickness_source"] == "general"
+
+    def test_thickness_tolerance_missing_wrong_fab_and_malformed_isolated(self, tmp_path):
+        """Missing, wrong-fab, or malformed finished_thickness_tolerance leaves tolerance unassessed."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        entry = self._stw70_entry(min_free_length_mm=16.00)
+
+        for label, order in [
+            (
+                "missing",
+                "    target_fab: jlcpcb\n"
+                "    order_thickness_mm: 1.60\n"
+                "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n",
+            ),
+            (
+                "wrong_fab",
+                "    target_fab: pcbway\n"
+                "    order_thickness_mm: 1.60\n"
+                "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n"
+                "    finished_thickness_tolerance: {upper_mm: 0.16, source: pcbway table}\n",
+            ),
+            (
+                "malformed",
+                "    target_fab: jlcpcb\n"
+                "    order_thickness_mm: 1.60\n"
+                "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n"
+                "    finished_thickness_tolerance: {upper_mm: -0.10, source: bad}\n",
+            ),
+        ]:
+            _write_lead_spec(tmp_path, entry, order)
+            result = _run_lead_fit(pcb)
+            (pad,) = result.data["pads"]
+            assert result.status == "WARN", label
+            assert pad["transverse_status"] == "pass", label
+            assert pad["reach"]["nominal_status"] == "pass", label
+            assert pad["reach"]["tolerance"]["status"] == "unassessed", label
+            assert result.data["summary"]["reach_tolerance_unassessed"] == 1, label
+
+    def test_malformed_axial_and_form_fields_isolated_from_transverse_fit(self, tmp_path):
+        """Malformed form/axial fields keep valid cross-section transverse fit passing."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44), _slot_pad("2", 2.90, 1.44)]}
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: STW70N60DM2\n"
+            "    pad_leads:\n"
+            "      '1':\n"
+            "        shape: rectangular\n"
+            "        width_mm: 1.40\n"
+            "        thickness_mm: 0.80\n"
+            "        slot_angle_deg: 0\n"
+            "        min_free_length_mm: -5.0\n"
+            "        standoff_mm: 7.30\n"
+            '        source: "datasheet"\n'
+            "      '2':\n"
+            "        shape: rectangular\n"
+            "        width_mm: 1.40\n"
+            "        thickness_mm: 0.80\n"
+            "        slot_angle_deg: 0\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 90\n"
+            "          bend_radius_mm: 0.20\n"
+            "          transverse_offset_mm: 6.51\n"
+            "          bend_plane: thickness\n"
+            '          source: "impossible inner radius"\n'
+            '        source: "datasheet"\n'
+        )
+        _write_lead_spec(tmp_path, entries, self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        by_pad = {p["pad"]: p for p in result.data["pads"]}
+        for pad_no in ("1", "2"):
+            assert by_pad[pad_no]["transverse_status"] == "pass"
+            assert by_pad[pad_no]["tolerance"]["wall_clearance_mm"] == pytest.approx(0.255)
+            assert by_pad[pad_no]["reach"]["status"] == "unassessed"
+            assert by_pad[pad_no]["reach"]["evidence_declared"] is True
+            assert by_pad[pad_no]["bore_sweep"]["status"] == "unassessed"
+
+    def test_formed_round_lead_in_slot_and_round_hole(self, tmp_path):
+        """Formed round lead in a slot needs bend_slot_angle_deg; round hole sweeps radially."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"Q1": [_slot_pad("1", 2.90, 1.44), _slot_pad("2", 2.90, 1.44), _tht_pad("3", 1.60)]},
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: ROUND-FORM\n"
+            "    pad_leads:\n"
+            "      '1':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 40\n"
+            "          bend_radius_mm: 1.30\n"
+            "          transverse_offset_mm: 6.51\n"
+            '          source: "forming"\n'
+            '        source: "datasheet"\n'
+            "      '2':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 40\n"
+            "          bend_radius_mm: 1.30\n"
+            "          transverse_offset_mm: 6.51\n"
+            "          bend_slot_angle_deg: 0\n"
+            '          source: "forming"\n'
+            '        source: "datasheet"\n'
+            "      '3':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 40\n"
+            "          bend_radius_mm: 1.30\n"
+            "          transverse_offset_mm: 6.51\n"
+            '          source: "forming"\n'
+            '        source: "datasheet"\n'
+        )
+        order = self._SLOT_ORDER_YAML + _LEAD_FIT_TOLERANCE_YAML
+        _write_lead_spec(tmp_path, entries, order)
+
+        result = _run_lead_fit(pcb)
+
+        by_pad = {p["pad"]: p for p in result.data["pads"]}
+        # Pad 1: round formed lead in slot without bend_slot_angle_deg -> bore_sweep unassessed
+        assert by_pad["1"]["transverse_status"] == "pass"
+        assert by_pad["1"]["reach"]["status"] == "pass"
+        assert by_pad["1"]["bore_sweep"]["status"] == "unassessed"
+        assert "bend_slot_angle_deg" in by_pad["1"]["bore_sweep"]["reason"]
+
+        # Pad 2: round formed lead in slot bent along major axis (0 deg) -> clears nominal, fails min
+        assert by_pad["2"]["bore_sweep"]["curved_metal_in_bore"] is True
+        assert by_pad["2"]["bore_sweep"]["nominal_wall_clearance_mm"] == pytest.approx(0.016)
+        assert by_pad["2"]["bore_sweep"]["nominal_status"] == "pass"
+        assert by_pad["2"]["bore_sweep"]["tolerance"]["status"] == "fail"
+
+        # Pad 3: round formed lead in 1.60 mm round hole -> centered shank passes, swept bend fails
+        assert by_pad["3"]["transverse_status"] == "pass"
+        assert by_pad["3"]["reach"]["status"] == "pass"
+        assert by_pad["3"]["bore_sweep"]["curved_metal_in_bore"] is True
+        assert by_pad["3"]["bore_sweep"]["nominal_wall_clearance_mm"] < 0
+        assert by_pad["3"]["bore_sweep"]["status"] == "fail"
+        assert result.status == "FAIL"
+
+    def test_schema_validators_reject_invalid_lead_form_and_thickness_tolerance(self):
+        """Schema rejects impossible bends, mismatched planes, and invalid thickness tolerance."""
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import (
+            FinishedBoardThicknessTolerance,
+            LeadFormProfile,
+            LeadProfile,
+        )
+
+        # Negative middle straight length: 2 * 1.30 * (1 - cos(90)) = 2.60 > 2.50
+        with pytest.raises(ValidationError):
+            LeadFormProfile(
+                kind="two_bend_offset",
+                bend_angle_deg=90,
+                bend_radius_mm=1.30,
+                transverse_offset_mm=2.50,
+                bend_plane="thickness",
+                source="forming",
+            )
+
+        # Bend fields rejected on kind="straight"
+        with pytest.raises(ValidationError):
+            LeadFormProfile(kind="straight", bend_angle_deg=45)
+
+        # Inner radius < half in-plane dimension (0.30 < 0.80 / 2)
+        with pytest.raises(ValidationError):
+            LeadProfile(
+                shape="rectangular",
+                width_mm=1.40,
+                thickness_mm=0.80,
+                source="ds",
+                form=LeadFormProfile(
+                    kind="two_bend_offset",
+                    bend_angle_deg=90,
+                    bend_radius_mm=0.30,
+                    transverse_offset_mm=6.51,
+                    bend_plane="thickness",
+                    source="forming",
+                ),
+            )
+
+        # Rectangular formed lead requires bend_plane and rejects bend_slot_angle_deg
+        with pytest.raises(ValidationError):
+            LeadProfile(
+                shape="rectangular",
+                width_mm=1.40,
+                thickness_mm=0.80,
+                source="ds",
+                form=LeadFormProfile(
+                    kind="two_bend_offset",
+                    bend_angle_deg=90,
+                    bend_radius_mm=1.30,
+                    transverse_offset_mm=6.51,
+                    source="forming",
+                ),
+            )
+        with pytest.raises(ValidationError):
+            LeadProfile(
+                shape="rectangular",
+                width_mm=1.40,
+                thickness_mm=0.80,
+                source="ds",
+                form=LeadFormProfile(
+                    kind="two_bend_offset",
+                    bend_angle_deg=90,
+                    bend_radius_mm=1.30,
+                    transverse_offset_mm=6.51,
+                    bend_plane="thickness",
+                    bend_slot_angle_deg=0,
+                    source="forming",
+                ),
+            )
+
+        # Round lead rejects bend_plane
+        with pytest.raises(ValidationError):
+            LeadProfile(
+                shape="round",
+                diameter_mm=1.00,
+                source="ds",
+                form=LeadFormProfile(
+                    kind="two_bend_offset",
+                    bend_angle_deg=90,
+                    bend_radius_mm=1.30,
+                    transverse_offset_mm=6.51,
+                    bend_plane="thickness",
+                    source="forming",
+                ),
+            )
+
+        # Negative upper_mm or blank source rejected on FinishedBoardThicknessTolerance
+        with pytest.raises(ValidationError):
+            FinishedBoardThicknessTolerance(upper_mm=-0.1, source="fab")
+        with pytest.raises(ValidationError):
+            FinishedBoardThicknessTolerance(upper_mm=0.16, source="   ")
+
+    def test_unassessed_slot_orientation_does_not_hide_reach_failure(self, tmp_path):
+        """Missing slot_angle_deg leaves transverse/bore_sweep unassessed but still fails reach."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        entry = self._stw70_entry().replace("      slot_angle_deg: 0\n", "")
+        _write_lead_spec(tmp_path, entry, self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "unassessed"
+        assert pad["reach"]["status"] == "fail"
+        assert pad["reach"]["nominal_projection_mm"] == pytest.approx(-0.094)
+        assert pad["bore_sweep"]["status"] == "unassessed"
+        assert pad["status"] == "fail"
+        assert "-0.094 mm" in result.details
+
+    def test_round_lead_angled_bend_plane_in_slot(self, tmp_path):
+        """Non-cardinal bend_slot_angle_deg (45 deg) evaluates the elliptical swept boundary."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        entry = (
+            "  - ref: Q1\n"
+            "    part: ROUND-45\n"
+            "    lead:\n"
+            "      shape: round\n"
+            "      diameter_mm: 1.00\n"
+            "      min_free_length_mm: 14.20\n"
+            "      standoff_mm: 7.30\n"
+            "      form:\n"
+            "        kind: two_bend_offset\n"
+            "        bend_angle_deg: 40\n"
+            "        bend_radius_mm: 1.30\n"
+            "        transverse_offset_mm: 6.51\n"
+            "        bend_slot_angle_deg: 45\n"
+            '        source: "forming"\n'
+            '      source: "datasheet"\n'
+        )
+        _write_lead_spec(tmp_path, entry, self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["reach"]["status"] == "pass"
+        assert pad["bore_sweep"]["curved_metal_in_bore"] is True
+        assert pad["bore_sweep"]["nominal_wall_clearance_mm"] == pytest.approx(-0.414)
+        assert pad["bore_sweep"]["status"] == "fail"

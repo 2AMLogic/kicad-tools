@@ -198,7 +198,9 @@ def _populated_board(mod, root: Path, reports: dict[str, bytes]) -> Path:
     (mfg / "check-report.json").write_text(json.dumps(CHECK_REPORT, indent=2) + "\n")
     (board / "README.md").write_text("Board 03.\n")
     (board / "generate_design.py").write_text("# recipe\n")
-    for name in ("README.md", "generate_design.py"):
+    # Issue #8900: the recipe imports this module, so the producer archives it.
+    (board / "usb_project_rules.py").write_text("# USB project rules\n")
+    for name in ("README.md", "generate_design.py", "usb_project_rules.py"):
         (mfg / "design-source" / name).write_bytes((board / name).read_bytes())
     for name, data in reports.items():
         (mfg / name).write_bytes(data)

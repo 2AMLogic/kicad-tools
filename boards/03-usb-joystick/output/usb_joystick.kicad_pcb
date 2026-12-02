@@ -2873,7 +2873,7 @@
 		(uuid "6ca49748-d067-51e6-848e-c2cb5275bf8f")
 	)
 	(footprint "Resistor_SMD:R_0402_1005Metric"
-		(at 149.05 75.5 270)
+		(at 149.0 75.5 270)
 		(layer "F.Cu")
 		(descr "Resistor SMD 0402 (1005 Metric), square (rectangular) end terminal, IPC-7351 nominal, (Body size source: IPC-SM-782 page 72, https://www.pcb-3d.com/wordpress/wp-content/uploads/ipc-sm-782a_amendment_1_and_2.pdf)")
 		(tags "resistor")
@@ -2980,7 +2980,7 @@
 		(uuid "8f2a887f-6ae0-5b20-adc3-258389a47883")
 	)
 	(footprint "Resistor_SMD:R_0402_1005Metric"
-		(at 147.95 75.5 270)
+		(at 148.0 75.5 270)
 		(layer "F.Cu")
 		(descr "Resistor SMD 0402 (1005 Metric), square (rectangular) end terminal, IPC-7351 nominal, (Body size source: IPC-SM-782 page 72, https://www.pcb-3d.com/wordpress/wp-content/uploads/ipc-sm-782a_amendment_1_and_2.pdf)")
 		(tags "resistor")

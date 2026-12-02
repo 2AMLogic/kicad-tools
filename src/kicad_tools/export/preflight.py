@@ -28,7 +28,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -36,6 +36,8 @@ from .bom_spec_overlay import AssemblySpecErrors, expand_ref_range
 from .pnp import _ref_sort_key, is_through_hole_footprint
 
 if TYPE_CHECKING:
+    from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
+
     from ..drc.violation import DRCViolation
     from ..manufacturers.base import AssemblyCapabilities, ManufacturerProfile
     from ..parts.cache import PartsCache
@@ -44,9 +46,12 @@ if TYPE_CHECKING:
     from ..spec.schema import (
         BOMEntry,
         DimensionLimits,
+        FinishedBoardThicknessTolerance,
         FinishedHoleGuarantee,
         FinishedSlotTolerance,
+        HolePositionTolerance,
         LandBox,
+        LeadFormProfile,
         LeadProfile,
         MountingHoleDeclaration,
         NoLeadPad,
@@ -55,8 +60,11 @@ if TYPE_CHECKING:
         SmdLandDimensionLimit,
         SmdLandPattern,
         SmdNumberedLimits,
+        SmdNumberedPad,
         SmdPadTarget,
         SmdPasteAperture,
+        SmdPasteTarget,
+        SmdStencilWindow,
         StraightLeadPitch,
         WireTermination,
     )
@@ -317,6 +325,26 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
 # Reported margins are rounded to 3 decimals for display; pass/fail verdicts
 # use the unrounded values so a -0.0004 mm interference still fails.
 _LEAD_MARGIN_DECIMALS = 3
+_DECIMAL_PI = Decimal("3.141592653589793238462643383")
+
+
+def _lead_form_record(form: LeadFormProfile) -> dict:
+    """Serialized form of a declared lead-forming profile (Issue #11491)."""
+    rec: dict = {"kind": form.kind}
+    if form.kind == "two_bend_offset":
+        rec["bend_angle_deg"] = form.bend_angle_deg
+        rec["bend_radius_mm"] = form.bend_radius_mm
+        rec["transverse_offset_mm"] = form.transverse_offset_mm
+        rec["upper_straight_mm"] = (
+            form.upper_straight_mm if form.upper_straight_mm is not None else 0.0
+        )
+        if form.bend_plane is not None:
+            rec["bend_plane"] = form.bend_plane
+        if form.bend_slot_angle_deg is not None:
+            rec["bend_slot_angle_deg"] = form.bend_slot_angle_deg
+    if form.source is not None:
+        rec["source"] = form.source
+    return rec
 
 
 def _lead_record(profile: LeadProfile) -> dict:
@@ -329,7 +357,841 @@ def _lead_record(profile: LeadProfile) -> dict:
         rec["thickness_mm"] = profile.thickness_mm
         if profile.slot_angle_deg is not None:
             rec["slot_angle_deg"] = profile.slot_angle_deg
+    if profile.min_free_length_mm is not None:
+        rec["min_free_length_mm"] = profile.min_free_length_mm
+    if profile.standoff_mm is not None:
+        rec["standoff_mm"] = profile.standoff_mm
+    if profile.form is not None:
+        rec["form"] = _lead_form_record(profile.form)
     return rec
+
+
+def _cos_sin_deg_decimal(angle_deg: float) -> tuple[Decimal, Decimal]:
+    """Return ``(cos, sin)`` in ``Decimal``, exact at cardinal angles."""
+    if angle_deg in (0, 180):
+        return (Decimal(1) if angle_deg == 0 else Decimal(-1)), Decimal(0)
+    if angle_deg == 90:
+        return Decimal(0), Decimal(1)
+    radians = math.radians(angle_deg)
+    return Decimal(str(math.cos(radians))), Decimal(str(math.sin(radians)))
+
+
+def _cos_sin_deg_float(angle_deg: float) -> tuple[float, float]:
+    """Return ``(cos, sin)`` as floats, exact at cardinal angles."""
+    if angle_deg == 0:
+        return 1.0, 0.0
+    if angle_deg == 180:
+        return -1.0, 0.0
+    if angle_deg == 90:
+        return 0.0, 1.0
+    radians = math.radians(angle_deg)
+    return math.cos(radians), math.sin(radians)
+
+
+def _resolve_board_thickness_mm(
+    pcb: PCB, order_thickness_mm: float | None
+) -> tuple[Decimal | None, str | None, str | None]:
+    """Resolve nominal finished PCB thickness without fabricating a default (Issue #11491).
+
+    Precedence mirrors ``creepage.engine._board_thickness_mm``:
+    ``order_thickness_mm`` > unambiguous PCB ``setup.stackup`` / ``general_thickness``.
+    Returns ``(thickness_mm, source, reason_if_unavailable)``.
+    """
+    stackup = getattr(getattr(pcb, "setup", None), "stackup", None) or []
+    total = Decimal(0)
+    for stratum in stackup:
+        raw_t = getattr(stratum, "thickness", None)
+        if raw_t is not None and math.isfinite(float(raw_t)):
+            total += Decimal(str(raw_t))
+    has_stackup = total > 0
+    general_raw = getattr(pcb, "general_thickness", None)
+    general: Decimal | None = None
+    if general_raw is not None and math.isfinite(float(general_raw)) and float(general_raw) > 0:
+        general = Decimal(str(general_raw))
+
+    if order_thickness_mm is not None:
+        return Decimal(str(order_thickness_mm)), "order", None
+
+    if general is not None and has_stackup and abs(total - general) > Decimal("1e-9"):
+        return (
+            None,
+            None,
+            (
+                f"conflicting PCB board thickness declarations "
+                f"(general_thickness {float(general):.3f} mm vs "
+                f"setup.stackup {float(total):.3f} mm); "
+                "declare requirements.manufacturing.order_thickness_mm to disambiguate"
+            ),
+        )
+    if has_stackup:
+        return total, "stackup", None
+    if general is not None:
+        return general, "general", None
+    return (
+        None,
+        None,
+        "no board thickness declared (neither order_thickness_mm nor PCB general/stackup thickness)",
+    )
+
+
+@dataclass(frozen=True)
+class _TwoBendKinematics:
+    """Exact S-jog centerline geometry for ``LeadFormProfile(kind='two_bend_offset')``."""
+
+    theta_rad: Decimal
+    cos_t: Decimal
+    sin_t: Decimal
+    radius: Decimal
+    offset: Decimal
+    standoff: Decimal
+    upper_straight: Decimal
+    l_mid: Decimal
+    dz_jog: Decimal
+    ds_jog: Decimal
+    extra_developed_length: Decimal
+    z_bend2_end: Decimal
+
+
+def _two_bend_kinematics(form: LeadFormProfile, standoff_mm: float) -> _TwoBendKinematics:
+    assert form.bend_angle_deg is not None
+    assert form.bend_radius_mm is not None
+    assert form.transverse_offset_mm is not None
+    cos_t, sin_t = _cos_sin_deg_decimal(form.bend_angle_deg)
+    theta_rad = Decimal(str(form.bend_angle_deg)) * _DECIMAL_PI / Decimal(180)
+    radius = Decimal(str(form.bend_radius_mm))
+    offset = Decimal(str(form.transverse_offset_mm))
+    standoff = Decimal(str(standoff_mm))
+    upper_straight = Decimal(str(form.upper_straight_mm or 0.0))
+    l_mid_raw = (offset - Decimal(2) * radius * (Decimal(1) - cos_t)) / sin_t
+    l_mid = max(Decimal(0), l_mid_raw)
+    dz_jog = Decimal(2) * radius * sin_t + l_mid * cos_t
+    ds_jog = Decimal(2) * radius * theta_rad + l_mid
+    extra_dev = ds_jog - dz_jog
+    z_bend2_end = -standoff + upper_straight + dz_jog
+    return _TwoBendKinematics(
+        theta_rad=theta_rad,
+        cos_t=cos_t,
+        sin_t=sin_t,
+        radius=radius,
+        offset=offset,
+        standoff=standoff,
+        upper_straight=upper_straight,
+        l_mid=l_mid,
+        dz_jog=dz_jog,
+        ds_jog=ds_jog,
+        extra_developed_length=extra_dev,
+        z_bend2_end=z_bend2_end,
+    )
+
+
+def _two_bend_tip_state(
+    kin: _TwoBendKinematics, free_length: Decimal
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Return ``(u_tip, z_tip, sin_alpha, cos_alpha)`` at arc-length ``free_length``."""
+    z0 = -kin.standoff
+    z1 = z0 + kin.upper_straight
+    s1 = kin.upper_straight
+    s2 = s1 + kin.radius * kin.theta_rad
+    s3 = s2 + kin.l_mid
+    s4 = s3 + kin.radius * kin.theta_rad
+    if free_length <= s1:
+        return -kin.offset, z0 + free_length, Decimal(0), Decimal(1)
+    if free_length <= s2:
+        alpha = float((free_length - s1) / kin.radius)
+        ca, sa = Decimal(str(math.cos(alpha))), Decimal(str(math.sin(alpha)))
+        return -kin.offset + kin.radius * (Decimal(1) - ca), z1 + kin.radius * sa, sa, ca
+    u2 = -kin.offset + kin.radius * (Decimal(1) - kin.cos_t)
+    z2 = z1 + kin.radius * kin.sin_t
+    if free_length <= s3:
+        t = free_length - s2
+        return u2 + t * kin.sin_t, z2 + t * kin.cos_t, kin.sin_t, kin.cos_t
+    if free_length < s4:
+        alpha = float(kin.theta_rad - (free_length - s3) / kin.radius)
+        ca, sa = Decimal(str(math.cos(alpha))), Decimal(str(math.sin(alpha)))
+        return -kin.radius + kin.radius * ca, kin.z_bend2_end - kin.radius * sa, sa, ca
+    return Decimal(0), kin.z_bend2_end + (free_length - s4), Decimal(0), Decimal(1)
+
+
+def _fiber_u_bounds(
+    rho: float,
+    kin: _TwoBendKinematics,
+    free_length: float,
+    z_lo: float,
+    z_hi: float,
+) -> tuple[float, float] | None:
+    """Exact ``(u_min, u_max)`` of the offset fiber ``rho`` within ``z in [z_lo, z_hi]``."""
+    theta = float(kin.theta_rad)
+    cos_t = float(kin.cos_t)
+    sin_t = float(kin.sin_t)
+    r_bend = float(kin.radius)
+    offset = float(kin.offset)
+    standoff = float(kin.standoff)
+    l_up = float(kin.upper_straight)
+    l_mid = float(kin.l_mid)
+
+    z0 = -standoff
+    z1 = z0 + l_up
+    z2 = z1 + r_bend * sin_t
+    z4 = float(kin.z_bend2_end)
+    u_c1, z_c1 = -offset + r_bend, z1
+    u2 = -offset + r_bend * (1.0 - cos_t)
+    u_c2, z_c2 = -r_bend, z4
+
+    s1 = l_up
+    s2 = s1 + r_bend * theta
+    s3 = s2 + l_mid
+    s4 = s3 + r_bend * theta
+
+    us: list[float] = []
+    eps = 1e-12
+
+    def add_if_in_z(u: float, z: float) -> None:
+        if z_lo - eps <= z <= z_hi + eps:
+            us.append(u)
+
+    def clip_line(u_a: float, z_a: float, u_b: float, z_b: float) -> None:
+        add_if_in_z(u_a, z_a)
+        add_if_in_z(u_b, z_b)
+        dz = z_b - z_a
+        if abs(dz) > eps:
+            for zc in (z_lo, z_hi):
+                frac = (zc - z_a) / dz
+                if -eps <= frac <= 1.0 + eps:
+                    f = min(1.0, max(0.0, frac))
+                    us.append(u_a + f * (u_b - u_a))
+
+    if free_length > 0.0 and s1 > 0.0:
+        s_end = min(free_length, s1)
+        clip_line(-offset + rho, z0, -offset + rho, z0 + s_end)
+
+    if free_length > s1:
+        a_max = min(theta, (free_length - s1) / r_bend)
+        r1 = r_bend - rho
+        for a in (0.0, a_max):
+            add_if_in_z(u_c1 - r1 * math.cos(a), z_c1 + r1 * math.sin(a))
+        if r1 > eps:
+            sin_amax = math.sin(a_max)
+            for zc in (z_lo, z_hi):
+                s_val = (zc - z_c1) / r1
+                if -eps <= s_val <= sin_amax + eps:
+                    a = math.asin(min(1.0, max(0.0, s_val)))
+                    if a <= a_max + eps:
+                        us.append(u_c1 - r1 * math.cos(min(a, a_max)))
+
+    if free_length > s2 and l_mid > 0.0:
+        t_max = min(l_mid, free_length - s2)
+        clip_line(
+            u2 + rho * cos_t,
+            z2 - rho * sin_t,
+            u2 + t_max * sin_t + rho * cos_t,
+            z2 + t_max * cos_t - rho * sin_t,
+        )
+
+    if free_length > s3:
+        a_min = max(0.0, theta - (free_length - s3) / r_bend)
+        r2 = r_bend + rho
+        for a in (a_min, theta):
+            add_if_in_z(u_c2 + r2 * math.cos(a), z_c2 - r2 * math.sin(a))
+        if r2 > eps:
+            sin_amin = math.sin(a_min)
+            for zc in (z_lo, z_hi):
+                s_val = (z_c2 - zc) / r2
+                if sin_amin - eps <= s_val <= sin_t + eps:
+                    a = math.asin(min(1.0, max(0.0, s_val)))
+                    if a_min - eps <= a <= theta + eps:
+                        us.append(u_c2 + r2 * math.cos(min(theta, max(a_min, a))))
+
+    if free_length > s4:
+        clip_line(rho, z4, rho, z4 + (free_length - s4))
+
+    if not us:
+        return None
+    return min(us), max(us)
+
+
+def _rectangular_swept_u_bounds(
+    half_u: float,
+    kin: _TwoBendKinematics,
+    free_length: Decimal,
+    z_lo: float,
+    z_hi: float,
+) -> tuple[float, float] | None:
+    """Exact ``(u_min, u_max)`` of the 2D swept rectangular lead strip in ``z in [z_lo, z_hi]``."""
+    free_f = float(free_length)
+    us: list[float] = []
+    eps = 1e-12
+
+    for rho in (-half_u, half_u):
+        bounds = _fiber_u_bounds(rho, kin, free_f, z_lo, z_hi)
+        if bounds is not None:
+            us.extend(bounds)
+
+    # Clip both end caps (start cap at s=0 and tip cap at s=free_length).
+    def clip_cap(u_a: float, z_a: float, u_b: float, z_b: float) -> None:
+        if z_lo - eps <= z_a <= z_hi + eps:
+            us.append(u_a)
+        if z_lo - eps <= z_b <= z_hi + eps:
+            us.append(u_b)
+        dz = z_b - z_a
+        if abs(dz) > eps:
+            for zc in (z_lo, z_hi):
+                frac = (zc - z_a) / dz
+                if -eps <= frac <= 1.0 + eps:
+                    f = min(1.0, max(0.0, frac))
+                    us.append(u_a + f * (u_b - u_a))
+
+    z0 = -float(kin.standoff)
+    offset = float(kin.offset)
+    clip_cap(-offset - half_u, z0, -offset + half_u, z0)
+
+    u_tip, z_tip, sin_a, cos_a = _two_bend_tip_state(kin, free_length)
+    u_tf, z_tf, sa_f, ca_f = float(u_tip), float(z_tip), float(sin_a), float(cos_a)
+    clip_cap(
+        u_tf - half_u * ca_f,
+        z_tf + half_u * sa_f,
+        u_tf + half_u * ca_f,
+        z_tf - half_u * sa_f,
+    )
+
+    if not us:
+        return None
+    return min(us), max(us)
+
+
+def _point_slot_wall_clearance(x: float, y: float, minor: float, major: float) -> float:
+    """Signed distance from point ``(x, y)`` in slot frame to capsule wall."""
+    radius = minor / 2.0
+    half_segment = (major - minor) / 2.0
+    cap_dx = max(0.0, abs(x) - half_segment)
+    return radius - math.hypot(cap_dx, y)
+
+
+def _swept_rectangular_clearance(
+    u_min: float,
+    u_max: float,
+    half_v: float,
+    hole_shape: str,
+    *,
+    hole_diameter: float | None = None,
+    slot_axes: tuple[float, float] | None = None,
+    slot_angle_deg: float | None = None,
+    bend_plane: str | None = None,
+) -> float:
+    """Minimum wall clearance of swept rectangle ``[u_min, u_max] x [-half_v, +half_v]``."""
+    if hole_shape == "round":
+        assert hole_diameter is not None
+        max_u = max(abs(u_min), abs(u_max))
+        return hole_diameter / 2.0 - math.hypot(max_u, half_v)
+    assert slot_axes is not None and slot_angle_deg is not None and bend_plane is not None
+    minor, major = sorted(slot_axes)
+    cos_p, sin_p = _cos_sin_deg_float(slot_angle_deg)
+    best = float("inf")
+    for u in (u_min, u_max):
+        for v in (-half_v, half_v):
+            if bend_plane == "thickness":
+                x = v * cos_p - u * sin_p
+                y = v * sin_p + u * cos_p
+            else:
+                x = u * cos_p - v * sin_p
+                y = u * sin_p + v * cos_p
+            c = _point_slot_wall_clearance(x, y, minor, major)
+            if c < best:
+                best = c
+    return best
+
+
+def _swept_round_clearance(
+    lead_radius: float,
+    kin: _TwoBendKinematics,
+    free_length: float,
+    z_lo: float,
+    z_hi: float,
+    hole_shape: str,
+    *,
+    hole_diameter: float | None = None,
+    slot_axes: tuple[float, float] | None = None,
+    bend_slot_angle_deg: float | None = None,
+) -> float | None:
+    """Minimum wall clearance of a swept round lead in ``z in [z_lo, z_hi]``."""
+    if hole_shape == "slot":
+        assert slot_axes is not None and bend_slot_angle_deg is not None
+        minor, major = sorted(slot_axes)
+        cos_b, sin_b = _cos_sin_deg_float(bend_slot_angle_deg)
+    else:
+        assert hole_diameter is not None
+        hole_radius = hole_diameter / 2.0
+
+    def eval_rho(rho: float) -> float | None:
+        bounds = _fiber_u_bounds(rho, kin, free_length, z_lo, z_hi)
+        if bounds is None:
+            return None
+        v = math.sqrt(max(0.0, lead_radius * lead_radius - rho * rho))
+        best = float("inf")
+        for u in bounds:
+            if hole_shape == "round":
+                c = hole_radius - math.hypot(u, v)
+                if c < best:
+                    best = c
+            else:
+                for sv in (v, -v):
+                    x = u * cos_b - sv * sin_b
+                    y = u * sin_b + sv * cos_b
+                    c = _point_slot_wall_clearance(x, y, minor, major)
+                    if c < best:
+                        best = c
+        return best
+
+    # Cosine-spaced samples in psi in [0, pi] cover rho in [-r, +r] densely near the poles.
+    steps = 90
+    psis = [math.pi * i / steps for i in range(steps + 1)]
+    samples: list[tuple[float, int]] = []
+    for idx, psi in enumerate(psis):
+        val = eval_rho(-lead_radius * math.cos(psi))
+        if val is not None:
+            samples.append((val, idx))
+    if not samples:
+        return None
+    best_val, best_idx = min(samples)
+    lo = psis[max(0, best_idx - 1)]
+    hi = psis[min(steps, best_idx + 1)]
+    gr = (math.sqrt(5.0) - 1.0) / 2.0
+    for _ in range(36):
+        m1 = hi - gr * (hi - lo)
+        m2 = lo + gr * (hi - lo)
+        v1 = eval_rho(-lead_radius * math.cos(m1))
+        v2 = eval_rho(-lead_radius * math.cos(m2))
+        if v1 is None and v2 is None:
+            break
+        if v1 is not None and (v2 is None or v1 <= v2):
+            hi = m2
+            if v1 < best_val:
+                best_val = v1
+        else:
+            assert v2 is not None
+            lo = m1
+            if v2 < best_val:
+                best_val = v2
+    return best_val
+
+
+def _straight_shank_bore_sweep(
+    profile: LeadProfile,
+    hole: dict,
+    *,
+    bend_ends_at_z_mm: float | None,
+    tolerance_mm: float | None,
+    tolerance_source: str | None,
+    tolerance_reason: str,
+    slot_tolerance: FinishedSlotTolerance | None,
+    slot_tolerance_reason: str,
+) -> dict:
+    """Swept-bore record when only the centered straight shank enters ``z > 0``."""
+    if hole["shape"] == "slot":
+        first, second = hole["size_mm"]
+        axes = Decimal(str(first)), Decimal(str(second))
+        nom_gap = _slot_wall_clearance(axes, profile)
+        nom_status = "fail" if nom_gap < 0 else "pass"
+        if slot_tolerance is None:
+            tol: dict = {"status": "unassessed", "reason": slot_tolerance_reason}
+        else:
+            lower = Decimal(str(slot_tolerance.lower_mm))
+            smallest = axes[0] + lower, axes[1] + lower
+            if min(smallest) <= 0:
+                tol = {
+                    "status": "unassessed",
+                    "reason": "finished slot tolerance leaves a nonpositive axis",
+                }
+            else:
+                tol_gap = _slot_wall_clearance(smallest, profile)
+                tol = {
+                    "status": "fail" if tol_gap < 0 else "pass",
+                    "source": slot_tolerance.source,
+                    "tolerance_mm": slot_tolerance.lower_mm,
+                    "minimum_size_mm": [float(d) for d in smallest],
+                    "wall_clearance_mm": round(float(tol_gap), _LEAD_MARGIN_DECIMALS),
+                }
+    else:
+        diameter = Decimal(str(hole["diameter_mm"]))
+        required = profile.required_diameter_decimal_mm()
+        nom_gap = (diameter - required) / Decimal(2)
+        nom_status = "fail" if nom_gap < 0 else "pass"
+        if tolerance_mm is None:
+            tol = {"status": "unassessed", "reason": tolerance_reason}
+        else:
+            min_hole = diameter + Decimal(str(tolerance_mm))
+            if min_hole <= 0:
+                tol = {
+                    "status": "unassessed",
+                    "reason": "finished hole tolerance leaves a nonpositive diameter",
+                }
+            else:
+                tol_gap = (min_hole - required) / Decimal(2)
+                tol = {
+                    "status": "fail" if tol_gap < 0 else "pass",
+                    "source": tolerance_source,
+                    "tolerance_mm": tolerance_mm,
+                    "minimum_hole_mm": round(float(min_hole), _LEAD_MARGIN_DECIMALS),
+                    "wall_clearance_mm": round(float(tol_gap), _LEAD_MARGIN_DECIMALS),
+                }
+    overall = "fail" if (nom_status == "fail" or tol["status"] == "fail") else "pass"
+    return {
+        "status": overall,
+        "evidence_declared": True,
+        "bend_ends_at_z_mm": bend_ends_at_z_mm,
+        "curved_metal_in_bore": False,
+        "nominal_wall_clearance_mm": round(float(nom_gap), _LEAD_MARGIN_DECIMALS),
+        "nominal_status": nom_status,
+        "tolerance": tol,
+    }
+
+
+def _assess_lead_reach_and_bore_sweep(
+    profile: LeadProfile | None,
+    hole: dict,
+    *,
+    transverse_status: str,
+    transverse_reason: str | None,
+    axial_error: str | None,
+    board_thickness_mm: Decimal | None,
+    board_thickness_source: str | None,
+    board_thickness_reason: str | None,
+    thickness_tolerance: FinishedBoardThicknessTolerance | None,
+    thickness_tolerance_reason: str,
+    tolerance_mm: float | None,
+    tolerance_source: str | None,
+    tolerance_reason: str,
+    slot_tolerance: FinishedSlotTolerance | None,
+    slot_tolerance_reason: str,
+) -> tuple[dict, dict]:
+    """Assess axial solder-side reach and swept-bore clearance independently of shank fit."""
+    if profile is None:
+        reason = axial_error or "no verified lead profile declared"
+        unassessed = {
+            "status": "unassessed",
+            "evidence_declared": False,
+            "missing": ["min_free_length_mm", "standoff_mm", "form"],
+            "reason": reason,
+        }
+        return dict(unassessed), dict(unassessed)
+
+    evidence_declared = (
+        axial_error is not None
+        or profile.min_free_length_mm is not None
+        or profile.standoff_mm is not None
+        or profile.form is not None
+    )
+    if not evidence_declared:
+        unassessed = {
+            "status": "unassessed",
+            "evidence_declared": False,
+            "missing": ["min_free_length_mm", "standoff_mm", "form"],
+            "reason": (
+                "no axial reach or lead-form evidence declared "
+                "(missing min_free_length_mm, standoff_mm, form)"
+            ),
+        }
+        return dict(unassessed), dict(unassessed)
+
+    if axial_error is not None:
+        err_record = {
+            "status": "unassessed",
+            "evidence_declared": True,
+            "reason": axial_error,
+        }
+        return dict(err_record), dict(err_record)
+
+    # --- Reach assessment ---
+    missing_reach: list[str] = []
+    reason_parts: list[str] = []
+    if profile.min_free_length_mm is None:
+        missing_reach.append("min_free_length_mm")
+    if profile.standoff_mm is None:
+        missing_reach.append("standoff_mm")
+    if profile.form is None:
+        missing_reach.append("form")
+    if missing_reach:
+        reason_parts.append(f"missing {', '.join(missing_reach)}")
+    if board_thickness_mm is None:
+        missing_reach.append("board_thickness_mm")
+        reason_parts.append(board_thickness_reason or "no board thickness declared")
+
+    kin: _TwoBendKinematics | None = None
+    if missing_reach:
+        reach: dict = {
+            "status": "unassessed",
+            "evidence_declared": True,
+            "missing": missing_reach,
+            "reason": "; ".join(reason_parts),
+        }
+    else:
+        assert profile.min_free_length_mm is not None
+        assert profile.standoff_mm is not None
+        assert profile.form is not None
+        assert board_thickness_mm is not None
+        free_len = Decimal(str(profile.min_free_length_mm))
+        standoff = Decimal(str(profile.standoff_mm))
+        form = profile.form
+        jog_complete = True
+        required_jog_len: Decimal | None = None
+
+        if form.kind == "straight":
+            extra_dev = Decimal(0)
+            z_tip = -standoff + free_len
+        else:
+            kin = _two_bend_kinematics(form, profile.standoff_mm)
+            extra_dev = kin.extra_developed_length
+            required_jog_len = kin.upper_straight + kin.ds_jog
+            if free_len < required_jog_len:
+                jog_complete = False
+                _, z_tip, _, _ = _two_bend_tip_state(kin, free_len)
+            else:
+                z_tip = -standoff + free_len - extra_dev
+
+        nom_proj = z_tip - board_thickness_mm
+        nom_status = "fail" if (not jog_complete or nom_proj < 0) else "pass"
+        if thickness_tolerance is None:
+            reach_tol: dict = {
+                "status": "unassessed",
+                "reason": thickness_tolerance_reason,
+            }
+        else:
+            upper = Decimal(str(thickness_tolerance.upper_mm))
+            max_thickness = board_thickness_mm + upper
+            tol_proj = z_tip - max_thickness
+            tol_status = "fail" if (not jog_complete or tol_proj < 0) else "pass"
+            reach_tol = {
+                "status": tol_status,
+                "source": thickness_tolerance.source,
+                "upper_mm": thickness_tolerance.upper_mm,
+                "max_board_thickness_mm": round(float(max_thickness), _LEAD_MARGIN_DECIMALS),
+                "projection_mm": round(float(tol_proj), _LEAD_MARGIN_DECIMALS),
+            }
+        reach_status = "fail" if (nom_status == "fail" or reach_tol["status"] == "fail") else "pass"
+        reach = {
+            "status": reach_status,
+            "evidence_declared": True,
+            "min_free_length_mm": profile.min_free_length_mm,
+            "standoff_mm": profile.standoff_mm,
+            "board_thickness_mm": round(float(board_thickness_mm), _LEAD_MARGIN_DECIMALS),
+            "board_thickness_source": board_thickness_source,
+            "form": _lead_form_record(form),
+            "extra_developed_length_mm": round(float(extra_dev), _LEAD_MARGIN_DECIMALS),
+            "vertical_reach_below_front_copper_mm": round(float(z_tip), _LEAD_MARGIN_DECIMALS),
+            "nominal_projection_mm": round(float(nom_proj), _LEAD_MARGIN_DECIMALS),
+            "nominal_status": nom_status,
+            "tolerance": reach_tol,
+        }
+        if not jog_complete and required_jog_len is not None:
+            reach["jog_complete"] = False
+            reach["required_jog_length_mm"] = round(float(required_jog_len), _LEAD_MARGIN_DECIMALS)
+            reach["reason"] = (
+                f"min_free_length_mm ({profile.min_free_length_mm:.3f} mm) is shorter than "
+                f"the declared jog developed length ({float(required_jog_len):.3f} mm)"
+            )
+
+    # --- Swept-bore assessment ---
+    if transverse_status == "unassessed":
+        bore_sweep: dict = {
+            "status": "unassessed",
+            "evidence_declared": True,
+            "reason": transverse_reason or "transverse hole geometry is unassessed",
+        }
+        return reach, bore_sweep
+
+    if profile.form is None:
+        bore_sweep = {
+            "status": "unassessed",
+            "evidence_declared": True,
+            "missing": ["form"],
+            "reason": "no lead-form profile declared (missing form)",
+        }
+        return reach, bore_sweep
+
+    if profile.form.kind == "straight":
+        bore_sweep = _straight_shank_bore_sweep(
+            profile,
+            hole,
+            bend_ends_at_z_mm=None,
+            tolerance_mm=tolerance_mm,
+            tolerance_source=tolerance_source,
+            tolerance_reason=tolerance_reason,
+            slot_tolerance=slot_tolerance,
+            slot_tolerance_reason=slot_tolerance_reason,
+        )
+        return reach, bore_sweep
+
+    if missing_reach:
+        bore_sweep = {
+            "status": "unassessed",
+            "evidence_declared": True,
+            "missing": missing_reach,
+            "reason": "; ".join(reason_parts),
+        }
+        return reach, bore_sweep
+
+    assert profile.min_free_length_mm is not None
+    assert profile.standoff_mm is not None
+    assert board_thickness_mm is not None
+    assert kin is not None
+    form = profile.form
+    z_bend2_end_rounded = round(float(kin.z_bend2_end), _LEAD_MARGIN_DECIMALS)
+
+    if profile.shape == "round" and hole["shape"] == "slot" and form.bend_slot_angle_deg is None:
+        bore_sweep = {
+            "status": "unassessed",
+            "evidence_declared": True,
+            "bend_ends_at_z_mm": z_bend2_end_rounded,
+            "curved_metal_in_bore": bool(kin.z_bend2_end > 0),
+            "missing": ["form.bend_slot_angle_deg"],
+            "reason": "formed round lead in a plated slot requires form.bend_slot_angle_deg",
+        }
+        return reach, bore_sweep
+
+    if kin.z_bend2_end <= 0:
+        bore_sweep = _straight_shank_bore_sweep(
+            profile,
+            hole,
+            bend_ends_at_z_mm=z_bend2_end_rounded,
+            tolerance_mm=tolerance_mm,
+            tolerance_source=tolerance_source,
+            tolerance_reason=tolerance_reason,
+            slot_tolerance=slot_tolerance,
+            slot_tolerance_reason=slot_tolerance_reason,
+        )
+        return reach, bore_sweep
+
+    # Curved metal may enter z in [0, t_eval]; compute exact swept wall clearance.
+    free_len = Decimal(str(profile.min_free_length_mm))
+    t_nom_f = float(board_thickness_mm)
+    t_tol_f = (
+        float(board_thickness_mm + Decimal(str(thickness_tolerance.upper_mm)))
+        if thickness_tolerance is not None
+        else t_nom_f
+    )
+
+    def _compute_swept_clearance(
+        z_hi: float,
+        *,
+        hole_diameter: float | None = None,
+        slot_axes: tuple[float, float] | None = None,
+    ) -> float | None:
+        if profile.shape == "rectangular":
+            assert profile.width_mm is not None and profile.thickness_mm is not None
+            assert form.bend_plane is not None
+            if form.bend_plane == "thickness":
+                half_u = profile.thickness_mm / 2.0
+                half_v = profile.width_mm / 2.0
+            else:
+                half_u = profile.width_mm / 2.0
+                half_v = profile.thickness_mm / 2.0
+            u_bounds = _rectangular_swept_u_bounds(half_u, kin, free_len, 0.0, z_hi)
+            if u_bounds is None:
+                return None
+            return _swept_rectangular_clearance(
+                u_bounds[0],
+                u_bounds[1],
+                half_v,
+                hole["shape"],
+                hole_diameter=hole_diameter,
+                slot_axes=slot_axes,
+                slot_angle_deg=profile.slot_angle_deg,
+                bend_plane=form.bend_plane,
+            )
+        assert profile.diameter_mm is not None
+        return _swept_round_clearance(
+            profile.diameter_mm / 2.0,
+            kin,
+            float(free_len),
+            0.0,
+            z_hi,
+            hole["shape"],
+            hole_diameter=hole_diameter,
+            slot_axes=slot_axes,
+            bend_slot_angle_deg=form.bend_slot_angle_deg,
+        )
+
+    if hole["shape"] == "slot":
+        first, second = hole["size_mm"]
+        nom_axes = (float(first), float(second))
+        nom_clear = _compute_swept_clearance(t_nom_f, slot_axes=nom_axes)
+        if nom_clear is None:
+            bore_sweep = {
+                "status": "unassessed",
+                "evidence_declared": True,
+                "bend_ends_at_z_mm": z_bend2_end_rounded,
+                "curved_metal_in_bore": False,
+                "reason": "lead terminates above front copper and does not enter the bore",
+            }
+            return reach, bore_sweep
+        nom_sweep_status = "fail" if nom_clear < 0 else "pass"
+        if slot_tolerance is None:
+            sweep_tol: dict = {"status": "unassessed", "reason": slot_tolerance_reason}
+        else:
+            lower = Decimal(str(slot_tolerance.lower_mm))
+            smallest = (Decimal(str(first)) + lower, Decimal(str(second)) + lower)
+            if min(smallest) <= 0:
+                sweep_tol = {
+                    "status": "unassessed",
+                    "reason": "finished slot tolerance leaves a nonpositive axis",
+                }
+            else:
+                tol_clear = _compute_swept_clearance(
+                    t_tol_f, slot_axes=(float(smallest[0]), float(smallest[1]))
+                )
+                assert tol_clear is not None
+                sweep_tol = {
+                    "status": "fail" if tol_clear < 0 else "pass",
+                    "source": slot_tolerance.source,
+                    "tolerance_mm": slot_tolerance.lower_mm,
+                    "minimum_size_mm": [float(d) for d in smallest],
+                    "wall_clearance_mm": round(tol_clear, _LEAD_MARGIN_DECIMALS),
+                }
+    else:
+        hole_dia = float(hole["diameter_mm"])
+        nom_clear = _compute_swept_clearance(t_nom_f, hole_diameter=hole_dia)
+        if nom_clear is None:
+            bore_sweep = {
+                "status": "unassessed",
+                "evidence_declared": True,
+                "bend_ends_at_z_mm": z_bend2_end_rounded,
+                "curved_metal_in_bore": False,
+                "reason": "lead terminates above front copper and does not enter the bore",
+            }
+            return reach, bore_sweep
+        nom_sweep_status = "fail" if nom_clear < 0 else "pass"
+        if tolerance_mm is None:
+            sweep_tol = {"status": "unassessed", "reason": tolerance_reason}
+        else:
+            min_hole = Decimal(str(hole_dia)) + Decimal(str(tolerance_mm))
+            if min_hole <= 0:
+                sweep_tol = {
+                    "status": "unassessed",
+                    "reason": "finished hole tolerance leaves a nonpositive diameter",
+                }
+            else:
+                tol_clear = _compute_swept_clearance(t_tol_f, hole_diameter=float(min_hole))
+                assert tol_clear is not None
+                sweep_tol = {
+                    "status": "fail" if tol_clear < 0 else "pass",
+                    "source": tolerance_source,
+                    "tolerance_mm": tolerance_mm,
+                    "minimum_hole_mm": round(float(min_hole), _LEAD_MARGIN_DECIMALS),
+                    "wall_clearance_mm": round(tol_clear, _LEAD_MARGIN_DECIMALS),
+                }
+
+    sweep_status = (
+        "fail" if (nom_sweep_status == "fail" or sweep_tol["status"] == "fail") else "pass"
+    )
+    bore_sweep = {
+        "status": sweep_status,
+        "evidence_declared": True,
+        "bend_ends_at_z_mm": z_bend2_end_rounded,
+        "curved_metal_in_bore": True,
+        "nominal_wall_clearance_mm": round(nom_clear, _LEAD_MARGIN_DECIMALS),
+        "nominal_status": nom_sweep_status,
+        "tolerance": sweep_tol,
+    }
+    return reach, bore_sweep
 
 
 def _wire_record(wire: WireTermination) -> dict:
@@ -422,8 +1284,14 @@ def _lead_fit_finding(
     slot_tolerance: FinishedSlotTolerance | None = None,
     slot_tolerance_reason: str = "no finished plated-slot tolerance declared",
     no_lead: NoLeadPad | None = None,
+    axial_error: str | None = None,
+    board_thickness_mm: Decimal | None = None,
+    board_thickness_source: str | None = None,
+    board_thickness_reason: str | None = None,
+    thickness_tolerance: FinishedBoardThicknessTolerance | None = None,
+    thickness_tolerance_reason: str = "no finished board-thickness tolerance declared",
 ) -> dict:
-    """Build one per-pad lead-fit record (Issue #10299).
+    """Build one per-pad lead-fit record (Issue #10299, #11491).
 
     The drill geometry is read independently of the copper pad outline:
     ``pad.drill`` is the round finished-hole diameter and
@@ -442,6 +1310,10 @@ def _lead_fit_finding(
 
     A declared no-lead pad (Issue #10812) reports ``status: "no_lead"``
     with its auditable ``source`` and is never folded into ``unassessed``.
+
+    Component-lead pads also carry ``transverse_status``, ``reach``, and
+    ``bore_sweep`` (Issue #11491) so transverse shank fit is reported
+    independently of axial solder-side reach and swept-bore slot entry.
     """
     mpn = entry.part if entry is not None else None
     lead_record = _lead_record(profile) if profile is not None and wire is None else None
@@ -468,6 +1340,44 @@ def _lead_fit_finding(
             "reason": f"no inserted lead declared: {no_lead.source}",
         }
 
+    def _finalize_component_pad(finding: dict) -> dict:
+        if wire is not None:
+            return finding
+        transverse_status = finding["status"]
+        reach, bore_sweep = _assess_lead_reach_and_bore_sweep(
+            profile,
+            hole,
+            transverse_status=transverse_status,
+            transverse_reason=finding.get("reason"),
+            axial_error=axial_error,
+            board_thickness_mm=board_thickness_mm,
+            board_thickness_source=board_thickness_source,
+            board_thickness_reason=board_thickness_reason,
+            thickness_tolerance=thickness_tolerance,
+            thickness_tolerance_reason=thickness_tolerance_reason,
+            tolerance_mm=tolerance_mm,
+            tolerance_source=tolerance_source,
+            tolerance_reason=tolerance_reason,
+            slot_tolerance=slot_tolerance,
+            slot_tolerance_reason=slot_tolerance_reason,
+        )
+        overall_status = (
+            "fail"
+            if (
+                transverse_status == "fail"
+                or reach["status"] == "fail"
+                or bore_sweep["status"] == "fail"
+            )
+            else transverse_status
+        )
+        return {
+            **finding,
+            "transverse_status": transverse_status,
+            "reach": reach,
+            "bore_sweep": bore_sweep,
+            "status": overall_status,
+        }
+
     if pad.drill_size is not None:
         x, y = pad.drill_size
         record = {
@@ -486,25 +1396,31 @@ def _lead_fit_finding(
         elif profile.shape == "rectangular" and profile.slot_angle_deg is None:
             reason = "rectangular lead orientation to the slot long axis is unknown"
         else:
-            return _slot_lead_fit(record, profile, slot_tolerance, slot_tolerance_reason)
-        return {
-            **record,
-            "status": "unassessed",
-            "reason": f"slot hole {x:.3f} x {y:.3f} mm: {reason}",
-        }
+            return _finalize_component_pad(
+                _slot_lead_fit(record, profile, slot_tolerance, slot_tolerance_reason)
+            )
+        return _finalize_component_pad(
+            {
+                **record,
+                "status": "unassessed",
+                "reason": f"slot hole {x:.3f} x {y:.3f} mm: {reason}",
+            }
+        )
 
     if hole_mm <= 0:
-        return {
-            "reference": reference,
-            "pad": pad.number,
-            "mpn": mpn,
-            "hole": hole,
-            "lead": lead_record,
-            "wire": wire_record,
-            "no_lead": None,
-            "status": "unassessed",
-            "reason": "through-hole pad has no drill diameter",
-        }
+        return _finalize_component_pad(
+            {
+                "reference": reference,
+                "pad": pad.number,
+                "mpn": mpn,
+                "hole": hole,
+                "lead": lead_record,
+                "wire": wire_record,
+                "no_lead": None,
+                "status": "unassessed",
+                "reason": "through-hole pad has no drill diameter",
+            }
+        )
 
     if profile is None:
         if profile_error:
@@ -521,17 +1437,19 @@ def _lead_fit_finding(
             )
         else:
             reason = f"no verified lead dimensions declared for pad {pad.number} of {mpn}"
-        return {
-            "reference": reference,
-            "pad": pad.number,
-            "mpn": mpn,
-            "hole": hole,
-            "lead": None,
-            "wire": wire_record,
-            "no_lead": None,
-            "status": "unassessed",
-            "reason": reason,
-        }
+        return _finalize_component_pad(
+            {
+                "reference": reference,
+                "pad": pad.number,
+                "mpn": mpn,
+                "hole": hole,
+                "lead": None,
+                "wire": wire_record,
+                "no_lead": None,
+                "status": "unassessed",
+                "reason": reason,
+            }
+        )
 
     # Preserve decimal fabrication dimensions through the tolerance addition.
     diameter = Decimal(str(hole_mm))
@@ -558,7 +1476,7 @@ def _lead_fit_finding(
             "reason": tolerance_reason,
         }
         finding["status"] = "fail" if nominal_margin < 0 else "pass"
-        return finding
+        return _finalize_component_pad(finding)
 
     minimum_hole_mm = diameter + Decimal(str(tolerance_mm))
     minimum_margin = minimum_hole_mm - required_mm
@@ -570,7 +1488,7 @@ def _lead_fit_finding(
         "minimum_margin_mm": round(float(minimum_margin), _LEAD_MARGIN_DECIMALS),
     }
     finding["status"] = "fail" if (nominal_margin < 0 or minimum_margin < 0) else "pass"
-    return finding
+    return _finalize_component_pad(finding)
 
 
 def _format_lead_finding(f: dict) -> str:
@@ -578,64 +1496,120 @@ def _format_lead_finding(f: dict) -> str:
     mpn = f.get("mpn")
     tag = f"{f['reference']} pad {f['pad']}" + (f" [{mpn}]" if mpn else "")
 
-    if f["status"] == "unassessed":
-        return f"{tag}: unassessed: {f['reason']}"
-
     if f["status"] == "no_lead":
         return f"{tag}: {f['reason']}"
 
-    hole = f["hole"]
-    hole_desc = (
-        f"hole {hole['diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm round"
-        if hole["shape"] == "round"
-        else (
-            f"slot {hole['size_mm'][0]:.{_LEAD_MARGIN_DECIMALS}f} x "
-            f"{hole['size_mm'][1]:.{_LEAD_MARGIN_DECIMALS}f} mm"
-        )
-    )
-    wire = f.get("wire")
-    lead = f["lead"] or {}
-    if wire is not None:
-        lead_desc = f"wire termination dia {wire['diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm"
-        source = wire.get("source")
-    elif lead.get("shape") == "round":
-        lead_desc = f"round lead dia {lead['diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm"
-        source = lead.get("source")
+    transverse_status = f.get("transverse_status", f["status"])
+    if transverse_status == "unassessed":
+        base = f"{tag}: unassessed: {f['reason']}"
     else:
-        lead_desc = (
-            f"rectangular lead {lead['width_mm']:.{_LEAD_MARGIN_DECIMALS}f} x "
-            f"{lead['thickness_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm"
+        hole = f["hole"]
+        hole_desc = (
+            f"hole {hole['diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm round"
+            if hole["shape"] == "round"
+            else (
+                f"slot {hole['size_mm'][0]:.{_LEAD_MARGIN_DECIMALS}f} x "
+                f"{hole['size_mm'][1]:.{_LEAD_MARGIN_DECIMALS}f} mm"
+            )
         )
-        source = lead.get("source")
-    src = f" per '{source}'" if source else ""
-    if hole["shape"] == "slot":
-        angle = (
-            f" at {lead['slot_angle_deg']:g} deg to long axis" if "slot_angle_deg" in lead else ""
-        )
-        text = f"{tag}: {hole_desc} vs {lead_desc}{angle}{src}; nominal wall clearance {f['nominal_wall_clearance_mm']:+.3f} mm ({f['nominal_status']})"
-        tol = f["tolerance"]
-        if tol["status"] == "unassessed":
-            return f"{text}; tolerance unassessed: {tol['reason']}"
-        x, y = tol["minimum_size_mm"]
-        return f"{text}; minimum slot {x:.3f} x {y:.3f} mm per '{tol['source']}', wall clearance {tol['wall_clearance_mm']:+.3f} mm ({tol['status']})"
-    head = (
-        f"{tag}: {hole_desc} vs {lead_desc} "
-        f"(needs {f['required_diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm dia){src}"
-    )
+        wire = f.get("wire")
+        lead = f["lead"] or {}
+        if wire is not None:
+            lead_desc = f"wire termination dia {wire['diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm"
+            source = wire.get("source")
+        elif lead.get("shape") == "round":
+            lead_desc = f"round lead dia {lead['diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm"
+            source = lead.get("source")
+        else:
+            lead_desc = (
+                f"rectangular lead {lead['width_mm']:.{_LEAD_MARGIN_DECIMALS}f} x "
+                f"{lead['thickness_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm"
+            )
+            source = lead.get("source")
+        src = f" per '{source}'" if source else ""
+        if hole["shape"] == "slot":
+            angle = (
+                f" at {lead['slot_angle_deg']:g} deg to long axis"
+                if "slot_angle_deg" in lead
+                else ""
+            )
+            text = f"{tag}: {hole_desc} vs {lead_desc}{angle}{src}; nominal wall clearance {f['nominal_wall_clearance_mm']:+.3f} mm ({f['nominal_status']})"
+            tol = f["tolerance"]
+            if tol["status"] == "unassessed":
+                base = f"{text}; tolerance unassessed: {tol['reason']}"
+            else:
+                x, y = tol["minimum_size_mm"]
+                base = f"{text}; minimum slot {x:.3f} x {y:.3f} mm per '{tol['source']}', wall clearance {tol['wall_clearance_mm']:+.3f} mm ({tol['status']})"
+        else:
+            head = (
+                f"{tag}: {hole_desc} vs {lead_desc} "
+                f"(needs {f['required_diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm dia){src}"
+            )
+            margin_fmt = f".{_LEAD_MARGIN_DECIMALS}f"
+            seg = (
+                f"nominal margin {f['nominal_margin_mm']:+{margin_fmt}} mm ({f['nominal_status']})"
+            )
+            tol = f["tolerance"]
+            if tol["status"] == "unassessed":
+                seg += f"; tolerance unassessed: {tol['reason']}"
+            else:
+                seg += (
+                    f"; tolerance {tol['tolerance_mm']:+{margin_fmt}} mm"
+                    + (f" per '{tol['source']}'" if tol.get("source") else "")
+                    + f" -> min hole {tol['minimum_hole_mm']:{margin_fmt}} mm, "
+                    f"min margin {tol['minimum_margin_mm']:+{margin_fmt}} mm ({tol['status']})"
+                )
+            base = f"{head}; {seg}"
 
-    margin_fmt = f".{_LEAD_MARGIN_DECIMALS}f"
-    seg = f"nominal margin {f['nominal_margin_mm']:+{margin_fmt}} mm ({f['nominal_status']})"
-    tol = f["tolerance"]
-    if tol["status"] == "unassessed":
-        seg += f"; tolerance unassessed: {tol['reason']}"
-    else:
-        seg += (
-            f"; tolerance {tol['tolerance_mm']:+{margin_fmt}} mm"
-            + (f" per '{tol['source']}'" if tol.get("source") else "")
-            + f" -> min hole {tol['minimum_hole_mm']:{margin_fmt}} mm, "
-            f"min margin {tol['minimum_margin_mm']:+{margin_fmt}} mm ({tol['status']})"
-        )
-    return f"{head}; {seg}"
+    extras: list[str] = []
+    reach = f.get("reach")
+    if isinstance(reach, dict) and reach.get("evidence_declared"):
+        if reach["status"] == "unassessed":
+            extras.append(f"reach unassessed: {reach['reason']}")
+        else:
+            r_text = (
+                f"reach projection {reach['nominal_projection_mm']:+.3f} mm on "
+                f"{reach['board_thickness_mm']:.3f} mm board "
+                f"({reach['board_thickness_source']}, {reach['nominal_status']})"
+            )
+            if reach.get("jog_complete") is False:
+                r_text += f" [{reach['reason']}]"
+            rtol = reach["tolerance"]
+            if rtol["status"] == "unassessed":
+                r_text += f", max-thickness unassessed: {rtol['reason']}"
+            else:
+                r_text += (
+                    f", max-thickness {rtol['max_board_thickness_mm']:.3f} mm "
+                    f"per '{rtol['source']}' projection {rtol['projection_mm']:+.3f} mm "
+                    f"({rtol['status']})"
+                )
+            extras.append(r_text)
+
+    sweep = f.get("bore_sweep")
+    if isinstance(sweep, dict) and sweep.get("evidence_declared"):
+        if sweep["status"] == "unassessed":
+            extras.append(f"bore sweep unassessed: {sweep['reason']}")
+        else:
+            if sweep["curved_metal_in_bore"]:
+                curved_note = (
+                    f"curved metal in bore (bend ends z={sweep['bend_ends_at_z_mm']:+.3f} mm)"
+                )
+            else:
+                curved_note = "straight shank in bore"
+            s_text = (
+                f"bore sweep {curved_note}, nominal wall clearance "
+                f"{sweep['nominal_wall_clearance_mm']:+.3f} mm ({sweep['nominal_status']})"
+            )
+            stol = sweep["tolerance"]
+            if stol["status"] == "unassessed":
+                s_text += f", min-hole unassessed: {stol['reason']}"
+            else:
+                s_text += f", min-hole wall clearance {stol['wall_clearance_mm']:+.3f} mm ({stol['status']})"
+            extras.append(s_text)
+
+    if extras:
+        return f"{base}; " + "; ".join(extras)
+    return base
 
 
 def _lead_finding_sort_key(f: dict) -> tuple[int, tuple, tuple[int, int, str]]:
@@ -670,6 +1644,9 @@ class _FinishedHoleOrder:
     pitch_source: str | None = None
     pitch_scope_error: str | None = None
     slot_tolerance: FinishedSlotTolerance | None = None
+    thickness_tolerance: FinishedBoardThicknessTolerance | None = None
+    position: HolePositionTolerance | None = None
+    position_scope_error: str | None = None
 
     @property
     def applicable(self) -> bool:
@@ -848,6 +1825,12 @@ def _lead_pair_margin(
     # can turn freely, so only the distance between centres constrains the pair.
     low = max(Decimal(0), hole_pitch - delta)
     high = hole_pitch + delta
+    return _lead_fit_interval(diametral_gaps, low, high, limits)
+
+
+def _lead_fit_interval(
+    diametral_gaps: list[Decimal], low: Decimal, high: Decimal, limits: DimensionLimits
+) -> dict:
     mismatch = max(high - _decimal_mm(limits.min_mm), _decimal_mm(limits.max_mm) - low)
     margin = sum(diametral_gaps, Decimal(0)) / 2 - mismatch
     return {
@@ -856,6 +1839,27 @@ def _lead_pair_margin(
         "hole_pitch_interval_mm": [float(low), float(high)],
         "pitch_margin_mm": float(margin),
     }
+
+
+def _hole_position_interval(
+    dx: Decimal, dy: Decimal, rotation: float, bound: HolePositionTolerance
+) -> tuple[Decimal, Decimal]:
+    """Attainable distances when two hole centres can move independently."""
+    shift = 2 * _decimal_mm(bound.maximum_mm)
+    if bound.geometry == "radial":
+        pitch = (dx**2 + dy**2).sqrt()
+        return max(Decimal(0), pitch - shift), pitch + shift
+
+    # The positional tolerance is specified on board axes. Parsed pad positions
+    # already contain the mirror of a back-side footprint, before its rotation.
+    from ..core.geometry import rotate_pad_offset
+
+    ax, ay = abs(dx), abs(dy)
+    if rotation % 90:
+        x, y = rotate_pad_offset(float(dx), float(dy), rotation)
+        ax, ay = _decimal_mm(abs(x)), _decimal_mm(abs(y))
+    near_x, near_y = max(Decimal(0), ax - shift), max(Decimal(0), ay - shift)
+    return (near_x**2 + near_y**2).sqrt(), ((ax + shift) ** 2 + (ay + shift) ** 2).sqrt()
 
 
 def _straight_lead_pair(
@@ -909,6 +1913,25 @@ def _straight_lead_pair(
             declaration.pitch,
         )
     finding["fabricated"] = fabricated
+    if order.pitch_tolerance is None and (order.position is not None or errors.hole_position):
+        position = order.position
+        reason = (
+            errors.hole_position
+            or order.fab_mismatch
+            or order.position_scope_error
+            or errors.tolerance
+        )
+        if position is None or reason or order.lower_mm is None:
+            screen = {
+                "status": "unassessed",
+                "reason": reason or "minimum finished diameter is required",
+            }
+        else:
+            low, high = _hole_position_interval(x2 - x1, y2 - y1, fp.rotation, position)
+            screen = _lead_fit_interval(
+                [gap + _decimal_mm(order.lower_mm) for gap in gaps], low, high, declaration.pitch
+            )
+        finding["position_model"] = {**screen, "bound": position.model_dump() if position else None}
     # A smaller hole can already fail at nominal centres when the order pitch
     # is unknown. Report that evidence independently of the full tolerance case.
     assessed = [nominal, fabricated]
@@ -924,6 +1947,8 @@ def _straight_lead_pair(
         )
         finding["nominal_holes_at_finished_pitch"] = at_nominal_diameter
         assessed.append(at_nominal_diameter)
+    if finding.get("position_model", {}).get("status") == "fail":
+        assessed.append(finding["position_model"])
     finding["status"] = _combined_status(assessed)
     return finding
 
@@ -1167,7 +2192,7 @@ def _smd_paste_record(aperture: SmdPasteAperture, pad: SmdPadTarget) -> dict:
     }
 
 
-def _smd_numbered_pads_in_order(pattern: SmdLandPattern) -> list[tuple[str, SmdPadTarget]]:
+def _smd_numbered_pads_in_order(pattern: SmdLandPattern) -> list[tuple[str, SmdNumberedPad]]:
     """A numbered declaration's ``(pad number, target)`` pairs in numeric pad order."""
     assert pattern.pads is not None
     return sorted(pattern.pads.items(), key=lambda item: _pad_number_sort_key(item[0]))
@@ -1175,23 +2200,33 @@ def _smd_numbered_pads_in_order(pattern: SmdLandPattern) -> list[tuple[str, SmdP
 
 def _smd_expected_record(pattern: SmdLandPattern) -> dict:
     """Serialized form of a declared SMD land pattern, in either declaration form."""
-    from ..spec.schema import SMD_LIMITED_DIMENSIONS
+    from ..spec.schema import SMD_LIMITED_DIMENSIONS, SmdCompoundPadTarget
 
     if pattern.pads is not None:
         pads = []
         for number, target in _smd_numbered_pads_in_order(pattern):
             paste = pattern.effective_paste(number)
-            pads.append(
-                {
-                    "pad": number,
-                    "shape": target.shape,
-                    "x_mm": round(float(target.x_mm), _SMD_DIM_DECIMALS),
-                    "y_mm": round(float(target.y_mm), _SMD_DIM_DECIMALS),
-                    "width_mm": round(float(target.width_mm), _SMD_DIM_DECIMALS),
-                    "height_mm": round(float(target.height_mm), _SMD_DIM_DECIMALS),
-                    "paste": _smd_paste_record(paste, target) if paste is not None else None,
-                }
-            )
+            row: dict = {"pad": number}
+            if isinstance(target, SmdCompoundPadTarget):
+                row["outline"] = target.outline.model_dump()
+                frame = target.bounding_pad()
+            else:
+                frame = target
+                row.update(
+                    shape=target.shape,
+                    x_mm=round(float(target.x_mm), _SMD_DIM_DECIMALS),
+                    y_mm=round(float(target.y_mm), _SMD_DIM_DECIMALS),
+                    width_mm=round(float(target.width_mm), _SMD_DIM_DECIMALS),
+                    height_mm=round(float(target.height_mm), _SMD_DIM_DECIMALS),
+                )
+            if isinstance(paste, list):
+                row["paste"] = [
+                    part.model_dump(exclude_none=True)
+                    for part in sorted(paste, key=_smd_window_signature)
+                ]
+            else:
+                row["paste"] = _smd_paste_record(paste, frame) if paste is not None else None
+            pads.append(row)
         record: dict = {"pads": pads, "source": pattern.source}
         drawing = _smd_numbered_drawing_limits(pattern)
         if drawing is not None:
@@ -1264,15 +2299,49 @@ def _smd_limits_signature(
     )
 
 
-def _smd_paste_signature(aperture: SmdPasteAperture | None) -> tuple | None:
+def _smd_window_signature(window: SmdStencilWindow) -> tuple:
+    return (
+        window.x_mm,
+        window.y_mm,
+        window.width_mm,
+        window.height_mm,
+        window.shape,
+        window.corner_radius_mm or 0.0,
+        window.source.strip(),
+    )
+
+
+def _smd_paste_signature(aperture: SmdPasteTarget | None) -> tuple | None:
     if aperture is None:
         return None
+    if isinstance(aperture, list):
+        return tuple(sorted(_smd_window_signature(window) for window in aperture))
     return (
         aperture.shape,
         None if aperture.x_mm is None else Decimal(str(aperture.x_mm)),
         None if aperture.y_mm is None else Decimal(str(aperture.y_mm)),
         Decimal(str(aperture.width_mm)),
         Decimal(str(aperture.height_mm)),
+    )
+
+
+def _smd_land_signature(target: SmdNumberedPad) -> tuple:
+    from ..spec.schema import SmdCompoundPadTarget
+
+    if isinstance(target, SmdCompoundPadTarget):
+        from .smd_artwork import declared_copper
+
+        return (
+            "outline",
+            target.outline.source.strip(),
+            declared_copper(target.outline).simplify(0).normalize().wkb,
+        )
+    return (
+        target.shape,
+        Decimal(str(target.x_mm)),
+        Decimal(str(target.y_mm)),
+        Decimal(str(target.width_mm)),
+        Decimal(str(target.height_mm)),
     )
 
 
@@ -1295,11 +2364,7 @@ def _smd_pattern_signature(pattern: SmdLandPattern) -> tuple:
             tuple(
                 (
                     number,
-                    target.shape,
-                    Decimal(str(target.x_mm)),
-                    Decimal(str(target.y_mm)),
-                    Decimal(str(target.width_mm)),
-                    Decimal(str(target.height_mm)),
+                    *_smd_land_signature(target),
                     _smd_paste_signature(target.paste),
                 )
                 for number, target in _smd_numbered_pads_in_order(pattern)
@@ -1497,10 +2562,25 @@ def _smd_limit_float(value: Decimal) -> float:
     return round(float(value), _SMD_LIMIT_DECIMALS)
 
 
+class _SmdLimitCheck(dict):
+    """A limit-check record that also keeps each feature's exact margin.
+
+    The ``features`` records are rounded for display (``_SMD_LIMIT_DECIMALS``),
+    so anything derived from a margin -- the Issue #11274 edge budget -- reads
+    ``exact_margins`` instead, one ``Decimal`` per ``features`` record in the
+    same order.  It is an attribute, not a key, so the serialised record is
+    unchanged.
+    """
+
+    exact_margins: list[Decimal]
+
+
 def _smd_limit_record(
     feature: str, value: Decimal, limit: DimensionLimits | SmdLandDimensionLimit, band: Decimal
-) -> dict:
+) -> tuple[dict, Decimal]:
     """One feature's fit inside a drawing limit, with its limiting bound and signed margin.
+
+    Returns the display record and the exact, unrounded margin it was judged on.
 
     The checked copper spans ``value +/- band``: zero for the artwork itself,
     twice the edge allowance for finished copper.  The span is floored at zero
@@ -1519,7 +2599,7 @@ def _smd_limit_record(
     if limit.max_mm is not None:
         margins.append(("max", limit.max_mm, Decimal(str(limit.max_mm)) - high))
     bound, limit_mm, margin = min(margins, key=lambda candidate: candidate[2])
-    return {
+    record = {
         "feature": feature,
         "status": "pass" if margin >= 0 else "fail",
         "value_mm": _smd_limit_float(value),
@@ -1529,6 +2609,7 @@ def _smd_limit_record(
         "limit_mm": limit_mm,
         "margin_mm": _smd_limit_float(margin),
     }
+    return record, margin
 
 
 def _smd_limit_check(
@@ -1537,18 +2618,25 @@ def _smd_limit_check(
     *,
     band: Decimal = Decimal(0),
     **context: object,
-) -> dict:
+) -> _SmdLimitCheck:
     """Fit of every limited feature inside its drawing limit, as one check record."""
-    records = []
+    records: list[dict] = []
+    exact_margins: list[Decimal] = []
     for feature, dimension, value in features:
         limit = getattr(limits, dimension)
         if limit is not None:
-            records.append(_smd_limit_record(feature, value, limit, band))
-    return {
-        "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
-        **context,
-        "features": records,
-    }
+            record, margin = _smd_limit_record(feature, value, limit, band)
+            records.append(record)
+            exact_margins.append(margin)
+    check = _SmdLimitCheck(
+        {
+            "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
+            **context,
+            "features": records,
+        }
+    )
+    check.exact_margins = exact_margins
+    return check
 
 
 def _smd_numbered_features(local: dict[str, _SmdLocalPad]) -> list[tuple[str, str, Decimal]]:
@@ -1580,7 +2668,7 @@ def _smd_numbered_limit_check(
     *,
     band: Decimal = Decimal(0),
     **context: object,
-) -> dict:
+) -> _SmdLimitCheck:
     """Fit of every limited feature inside each declared limit block, records tagged by origin.
 
     Each record carries ``origin`` -- ``"drawing"`` for the manufacturer's
@@ -1590,8 +2678,11 @@ def _smd_numbered_limit_check(
     """
     dimensions = {feature: dimension for feature, dimension, _value in features}
     records: list[dict] = []
+    exact_margins: list[Decimal] = []
     for origin, limits, source in blocks:
-        for record in _smd_limit_check(features, limits, band=band)["features"]:
+        block = _smd_limit_check(features, limits, band=band)
+        exact_margins.extend(block.exact_margins)
+        for record in block["features"]:
             records.append(
                 {
                     **record,
@@ -1600,11 +2691,135 @@ def _smd_numbered_limit_check(
                     "source": source,
                 }
             )
-    return {
-        "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
-        **context,
-        "features": records,
+    check = _SmdLimitCheck(
+        {
+            "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
+            **context,
+            "features": records,
+        }
+    )
+    check.exact_margins = exact_margins
+    return check
+
+
+# The Issue #11274 ``edge_budget`` record is the engineer's derived design
+# budget: the largest symmetric per-edge copper movement the plotted artwork's
+# margins permit.  It is neither the proposed order tolerance
+# (``fab_edge_allowance_mm``, which the conditional ``finished`` stage
+# verifies) nor a supplier's accepted process, which nothing here models.
+_SMD_EDGE_BUDGET_BASIS = "derived_design_budget"
+_SMD_EDGE_BUDGET_NOTE = "derived design budget, not a fabricator capability"
+# Per-site budget lines ``kct export`` prints for a passing check, as ``details`` caps components.
+_SMD_EDGE_BUDGET_SITE_LINES = 40
+
+
+def _smd_edge_budget_floor(value: Decimal) -> float:
+    """*value* rounded down to the limit records' six decimals: an upper limit is never rounded up."""
+    quantum = Decimal(1).scaleb(-_SMD_LIMIT_DECIMALS)
+    return float(value.quantize(quantum, rounding=ROUND_FLOOR))
+
+
+def _smd_edge_budget_entry(record: dict) -> dict:
+    """The ``limiting``/``failed`` projection of one limit record: feature, bound, limit and origin."""
+    entry = {"feature": record["feature"], "bound": record["bound"], "limit_mm": record["limit_mm"]}
+    if "origin" in record:
+        entry["origin"] = record["origin"]
+    return entry
+
+
+def _smd_edge_budget(artwork: dict) -> dict:
+    """The per-edge budget one finding's artwork limit check supports (Issue #11274).
+
+    ``_smd_limit_check`` spans ``value +/- band`` and the finished stage uses
+    ``band = 2 x`` the allowance, so the budget is the smallest artwork margin
+    over every limited feature, halved, and every feature tied at that minimum
+    is named because any one of them alone is breached beyond it.  A feature
+    already outside its window leaves no budget at all (``fail``, never a
+    negative number) and an artwork check that could not be fully measured
+    stays ``unassessed`` rather than reporting a budget derived from the
+    features that were.  A ``min`` bound at or below zero cannot bind, since
+    the span is floored at zero, and is skipped.  Derived from the artwork
+    check alone, so a declared ``fab_edge_allowance_mm`` never changes it.
+
+    The published figure is an upper limit a reader copies into
+    ``fab_edge_allowance_mm``, so it must itself pass the inclusive finished
+    check: it is computed from the check's exact margins (not the
+    display-rounded ``margin_mm``) and rounded *down* to the record's six
+    decimals, never to nearest.  A hand-built record with no exact margins
+    falls back to its ``margin_mm``.
+    """
+    budget: dict = {
+        "basis": _SMD_EDGE_BUDGET_BASIS,
+        "status": "pass",
+        "max_edge_allowance_mm": None,
+        "limiting": [],
+        "failed": [],
+        "reason": None,
     }
+    if artwork["status"] == "unassessed":
+        budget["status"] = "unassessed"
+        budget["reason"] = artwork["reason"]
+        return budget
+    failed = [record for record in artwork["features"] if record["status"] == "fail"]
+    if failed:
+        budget["status"] = "fail"
+        budget["failed"] = [_smd_edge_budget_entry(record) for record in failed]
+        budget["reason"] = "nominal artwork lies outside its declared limits: " + ", ".join(
+            record["feature"] for record in failed
+        )
+        return budget
+    exact = getattr(artwork, "exact_margins", None)
+    if exact is None:
+        exact = [Decimal(str(record["margin_mm"])) for record in artwork["features"]]
+    bindable = [
+        (record, margin)
+        for record, margin in zip(artwork["features"], exact, strict=True)
+        if not (record["bound"] == "min" and record["limit_mm"] <= 0)
+    ]
+    if not bindable:
+        budget["status"] = "unassessed"
+        budget["reason"] = "no declared limit can constrain a copper edge"
+        return budget
+    smallest = min(margin for _record, margin in bindable)
+    budget["max_edge_allowance_mm"] = _smd_edge_budget_floor(smallest / 2)
+    budget["limiting"] = [
+        _smd_edge_budget_entry(record) for record, margin in bindable if margin == smallest
+    ]
+    return budget
+
+
+def _smd_board_edge_budget(findings: list[dict]) -> dict | None:
+    """Board-level ``edge_budget`` over every finding that declares limits; ``None`` when none does.
+
+    The board budget is the smallest passing finding's budget, naming every
+    reference tied at it.  It is ``None`` the moment any limited finding is
+    unassessed or fails, and the reference lists say why, so a budget is never
+    reported from a subset of the board's limited sites.
+    """
+    limited = [f for f in findings if "edge_budget" in f]
+    if not limited:
+        return None
+    failed = [f["reference"] for f in limited if f["edge_budget"]["status"] == "fail"]
+    unassessed = [f["reference"] for f in limited if f["edge_budget"]["status"] == "unassessed"]
+    passing = [f for f in limited if f["edge_budget"]["status"] == "pass"]
+    budget: dict = {
+        "basis": _SMD_EDGE_BUDGET_BASIS,
+        "max_edge_allowance_mm": None,
+        "limiting_references": [],
+        "failed_references": failed,
+        "unassessed_references": unassessed,
+    }
+    if failed or unassessed or not passing:
+        return budget
+    # Each site's figure is already rounded down; the smallest is republished as is.
+    smallest = min(Decimal(str(f["edge_budget"]["max_edge_allowance_mm"])) for f in passing)
+    budget["max_edge_allowance_mm"] = float(smallest)
+    budget["limiting_references"] = [
+        f["reference"]
+        for f in passing
+        if Decimal(str(f["edge_budget"]["max_edge_allowance_mm"])) == smallest
+    ]
+    return budget
 
 
 def _smd_mpn_source(mpn: str | None, pcb_mpn: str | None) -> str | None:
@@ -1760,6 +2975,19 @@ def _smd_local_pad(pad: Pad, fp: Footprint) -> tuple[_SmdLocalPad | None, str | 
     return _SmdLocalPad(
         pad.number, pad.shape, lx, -ly if fp.layer == "B.Cu" else ly, width, height
     ), None
+
+
+def _smd_compound_frame(number: str, artwork: BaseGeometry) -> _SmdLocalPad:
+    """The bounding frame of a compound land's placed artwork, as a numbered limit measures it.
+
+    The placed counterpart of ``SmdCompoundPadTarget.bounding_pad``: the same
+    frame the declared outline is validated against the limits with, so the
+    placed check measures what the declaration promised (Issue #11314).
+    """
+    left, bottom, right, top = artwork.bounds
+    return _SmdLocalPad(
+        number, "outline", (left + right) / 2, (bottom + top) / 2, right - left, top - bottom
+    )
 
 
 def _smd_compare_local(
@@ -1951,6 +3179,83 @@ def _smd_unassessed_check(reason: str) -> dict:
     }
 
 
+def _smd_artwork_unassessed(number: str, reason: str) -> tuple[dict, list[str]]:
+    return {"pad": number, "status": "unassessed", "reason": reason, "mismatched_fields": []}, []
+
+
+def _smd_window_comparison(
+    number: str,
+    target: SmdNumberedPad,
+    aperture: SmdPasteTarget,
+    fp: Footprint,
+    lands: list[Pad],
+    paste_only: list[Pad],
+    ctx: _SmdPasteContext,
+) -> tuple[dict, list[str]]:
+    from shapely import union_all  # type: ignore[import-untyped]
+
+    from ..spec.schema import SmdCompoundPadTarget, SmdStencilWindow
+    from .smd_artwork import artwork_comparison, copper_artwork, declared_window, paste_artwork
+
+    face = _smd_face(fp)
+    try:
+        if isinstance(aperture, list):
+            windows = aperture
+        else:
+            assert isinstance(target, SmdCompoundPadTarget)
+            shape, x, y, width, height = _smd_resolved_paste(aperture, target.bounding_pad())
+            if shape == "roundrect":
+                raise ValueError("roundrect stencil artwork requires a declared corner radius")
+            windows = [
+                SmdStencilWindow.model_validate(
+                    {
+                        "shape": shape,
+                        "x_mm": x,
+                        "y_mm": y,
+                        "width_mm": width,
+                        "height_mm": height,
+                        "source": target.outline.source,
+                    }
+                )
+            ]
+        expected = [declared_window(w) for w in windows]
+        candidates = [pad for pad in lands if _smd_pad_has_paste(pad, face)]
+        candidates.extend(pad for pad in paste_only if pad.number in (number, ""))
+        land = None
+        other_lands = None
+        pieces = []
+        for pad in candidates:
+            margin = _smd_resolve_paste_value(
+                pad.solder_paste_margin, ctx.fp_margin, ctx.board_margin, ctx.zero_inherits
+            )
+            ratio = _smd_resolve_paste_value(
+                pad.solder_paste_margin_ratio, ctx.fp_ratio, ctx.board_ratio, ctx.zero_inherits
+            )
+            shape = paste_artwork(pad, fp, margin, ratio)
+            if not pad.number:
+                if land is None:
+                    land = copper_artwork(lands, fp)
+                if not land.intersection(shape).area:
+                    continue
+                if other_lands is None:
+                    other_lands = [
+                        p
+                        for p in _copper_smd_pads(fp)
+                        if p.number != number
+                        and any(str(layer) in (f"{face}.Cu", "*.Cu") for layer in p.layers)
+                    ]
+                if any(copper_artwork([p], fp).intersection(shape).area for p in other_lands):
+                    raise ValueError(
+                        f"an unnumbered paste window overlaps pad {number} and another copper land"
+                    )
+            pieces.append(shape)
+        return artwork_comparison(
+            number, expected, union_all(pieces), stencil=True, tolerance=_SMD_DIM_TOLERANCE_MM
+        )
+    except ValueError as error:
+        return _smd_artwork_unassessed(number, str(error))
+
+
 def _smd_check_record(
     mismatched: list[str], records: list[dict], missing: list[str], extra: list[str]
 ) -> dict:
@@ -2004,6 +3309,9 @@ def _smd_finalize_numbered(finding: dict, checks: dict[str, dict], measured: dic
             "reason": reason,
         }
     )
+    artwork = checks.get("artwork")
+    if artwork is not None:
+        finding["edge_budget"] = _smd_edge_budget(artwork)
     return finding
 
 
@@ -2022,7 +3330,7 @@ def _smd_numbered_limit_checks(
     checks: dict[str, dict],
     pattern: SmdLandPattern,
     local: dict[str, _SmdLocalPad],
-    order: list[tuple[str, SmdPadTarget]],
+    order: list[tuple[str, SmdNumberedPad]],
     copper_reasons: dict[str, str],
 ) -> None:
     """Add the Issue #11122-style limit checks of a numbered declaration to *checks*.
@@ -2112,6 +3420,8 @@ def _smd_numbered_pads_finding(
     same physical pattern measures identically on either side at any
     90-degree placement.  Pin numbers are matched one to one; nothing is fitted.
     """
+    from ..spec.schema import SmdCompoundPadTarget
+
     declared = pattern.pads
     assert declared is not None
     finding: dict = {
@@ -2127,11 +3437,18 @@ def _smd_numbered_pads_finding(
     measured: dict = {"pads": [], "paste": None}
     checks: dict[str, dict] = {}
     copper_pads = _copper_smd_pads(fp)
-    counts: dict[str, int] = {}
+    groups: dict[str, list[Pad]] = {}
     for p in copper_pads:
-        counts[p.number] = counts.get(p.number, 0) + 1
+        groups.setdefault(p.number, []).append(p)
     duplicated = sorted(
-        (n for n, count in counts.items() if count > 1 and n in declared), key=_pad_number_sort_key
+        (
+            n
+            for n, group in groups.items()
+            if len(group) > 1
+            and n in declared
+            and not isinstance(declared[n], SmdCompoundPadTarget)
+        ),
+        key=_pad_number_sort_key,
     )
     if duplicated:
         reason = (
@@ -2166,7 +3483,7 @@ def _smd_numbered_pads_finding(
     by_number = {p.number: p for p in copper_pads}
     order = _smd_numbered_pads_in_order(pattern)
     missing = [number for number, _target in order if number not in by_number]
-    extra = sorted(set(counts) - set(declared), key=_pad_number_sort_key)
+    extra = sorted(set(groups) - set(declared), key=_pad_number_sort_key)
     copper_mismatched = [f"missing pad {number}" for number in missing]
     copper_mismatched.extend(f"extra pad {number}" for number in extra)
     copper_records: list[dict] = []
@@ -2175,6 +3492,25 @@ def _smd_numbered_pads_finding(
     for number, target in order:
         pad = by_number.get(number)
         if pad is None:
+            continue
+        if isinstance(target, SmdCompoundPadTarget):
+            from .smd_artwork import artwork_comparison, copper_artwork, declared_copper
+
+            try:
+                artwork = copper_artwork(groups[number], fp)
+                record, mismatched = artwork_comparison(
+                    number,
+                    [declared_copper(target.outline)],
+                    artwork,
+                    stencil=False,
+                    tolerance=_SMD_DIM_TOLERANCE_MM,
+                )
+                local[number] = _smd_compound_frame(number, artwork)
+            except ValueError as error:
+                record, mismatched = _smd_artwork_unassessed(number, str(error))
+                copper_reasons[number] = str(error)
+            copper_records.append(record)
+            copper_mismatched.extend(mismatched)
             continue
         geometry, pad_reason = _smd_local_pad(pad, fp)
         if geometry is None:
@@ -2229,6 +3565,15 @@ def _smd_numbered_pads_finding(
                 if pad is None:
                     paste_missing.append(number)
                     paste_mismatched.append(f"stencil missing pad {number}")
+                    continue
+                if isinstance(aperture_target, list) or isinstance(target, SmdCompoundPadTarget):
+                    record, mismatched = _smd_window_comparison(
+                        number, target, aperture_target, fp, groups[number], paste_only, ctx
+                    )
+                    paste_records.append(record)
+                    paste_mismatched.extend(mismatched)
+                    if record.get("window_count") == 0:
+                        paste_missing.append(number)
                     continue
                 aperture, aperture_reason = _smd_resolve_aperture(
                     pad, local.get(number), copper_reasons.get(number), paste_only, ctx, fp
@@ -2290,6 +3635,7 @@ def _smd_land_pattern_finding(
     pcb: PCB | None = None,
     preset_plots_paste: bool = True,
     preset_name: str = "",
+    declares_limits: bool = False,
 ) -> dict:
     """Build one per-component SMD land-pattern finding (Issues #10505, #11021, #11122).
 
@@ -2310,7 +3656,10 @@ def _smd_land_pattern_finding(
     artwork's fit inside its limit instead; and with a ``fab_edge_allowance_mm``
     a finished-copper result is added as the engineer's conditional sensitivity
     calculation, since the allowance is a board-order assumption until the
-    supplier accepts it and never replaces the artwork result.
+    supplier accepts it and never replaces the artwork result.  Issue #11274
+    adds ``edge_budget``, the per-edge budget the artwork margins themselves
+    support, derived from the artwork result whether or not an allowance is
+    declared; it never changes the finding's status.
     """
     from ..spec.schema import SmdDrawingLimits
 
@@ -2326,7 +3675,7 @@ def _smd_land_pattern_finding(
 
     if pattern is None or geom_error is not None or raw is None:
         reasons = [r for r in (pattern_error, geom_error) if r]
-        return {
+        unassessed: dict = {
             "reference": fp.reference,
             "mpn": mpn,
             "pcb_mpn": pcb_mpn,
@@ -2339,6 +3688,11 @@ def _smd_land_pattern_finding(
             "status": "unassessed",
             "reason": "; ".join(reasons) if reasons else "unassessed",
         }
+        if declares_limits or (pattern is not None and pattern.drawing_limits is not None):
+            unassessed["edge_budget"] = _smd_edge_budget(
+                {"status": "unassessed", "reason": unassessed["reason"], "features": []}
+            )
+        return unassessed
 
     expected_depth = Decimal(str(pattern.pad_depth_mm))
     expected_width = Decimal(str(pattern.pad_width_mm))
@@ -2415,6 +3769,7 @@ def _smd_land_pattern_finding(
             "mismatched_fields": nominal_mismatched,
         }
         finding["artwork"] = artwork
+        finding["edge_budget"] = _smd_edge_budget(artwork)
     if finished is not None:
         finding["finished"] = finished
     return finding
@@ -2458,6 +3813,17 @@ def _format_smd_pad_records(
                 phrases.append(f"{prefix} unassessed: {record['reason']}")
             continue
         if record["status"] != "fail":
+            continue
+        if "area_mm2" in record:
+            count = (
+                f"window count {record['window_count']}, expected {record['expected_window_count']}, "
+                if "window_count" in record
+                else ""
+            )
+            phrases.append(
+                f"{prefix}: {count}area {record['area_mm2']:.4f} mm², "
+                f"missing {record['missing_area_mm2']:.4f} mm², extra {record['extra_area_mm2']:.4f} mm²"
+            )
             continue
         if record.get("aperture", "pad") is None:
             phrases.append(f"{prefix} has no paste aperture")
@@ -2527,10 +3893,15 @@ def _format_smd_numbered_pads_finding(f: dict) -> str:
             parts.append(f"{name} unassessed: {check['reason']}")
         else:
             parts.append(f"{name} {check['status']}")
+    # The derived per-edge budget precedes the limit checks it is computed from.
+    limit_parts = _format_smd_numbered_limit_checks(f)
+    budget = _format_smd_edge_budget(f)
+    if budget is not None:
+        limit_parts.insert(0, budget)
     if f["status"] == "pass":
         matched = sum(record["status"] == "pass" for record in f["measured"]["pads"])
         return f"{_smd_finding_tag(f)}: pass{src}; " + "; ".join(
-            parts + _format_smd_numbered_limit_checks(f) + [f"{matched} numbered pad(s) match"]
+            parts + limit_parts + [f"{matched} numbered pad(s) match"]
         )
     if f["status"] == "fail":
         parts.insert(1, f"mismatches: {', '.join(f['mismatched_fields'])}")
@@ -2543,7 +3914,7 @@ def _format_smd_numbered_pads_finding(f: dict) -> str:
                 f["measured"][key], label, skip_unassessed=check["status"] == "unassessed"
             )
         )
-    parts.extend(_format_smd_numbered_limit_checks(f))
+    parts.extend(limit_parts)
     return f"{_smd_finding_tag(f)}: {f['status']}{src}; " + "; ".join(parts)
 
 
@@ -2558,7 +3929,14 @@ def _format_smd_land_pattern_finding(f: dict) -> str:
             if f.get("measured") is not None
             else ""
         )
-        return f"{tag}: unassessed: {f['reason']}{measured_text}"
+        line = f"{tag}: unassessed: {f['reason']}{measured_text}"
+        budget = f.get("edge_budget")
+        if budget is None:
+            return line
+        # The budget is withheld for the finding's own reason; say so without repeating it.
+        if budget["status"] == "unassessed" and budget["reason"] == f["reason"]:
+            return f"{line}; edge budget unassessed: same reason"
+        return f"{line}; {_format_smd_edge_budget(f)}"
 
     exp = f["expected"]
     fmt = f".{_SMD_DIM_DECIMALS}f"
@@ -2604,12 +3982,108 @@ def _format_smd_limit_check(check: dict, label: str) -> str:
     return f"{label}: {check['status']} ({evidence})"
 
 
+def _format_smd_budget_bound(entry: dict) -> str:
+    """``<feature> <op> <limit> mm`` for one ``limiting``/``failed`` entry, with its origin if numbered."""
+    op = ">=" if entry["bound"] == "min" else "<="
+    origin = f" ({entry['origin']})" if "origin" in entry else ""
+    return f"{entry['feature']} {op} {entry['limit_mm']:.4f} mm{origin}"
+
+
+def _format_smd_edge_budget(f: dict) -> str | None:
+    """The Issue #11274 ``details`` segment of a finding that declares limits; ``None`` otherwise.
+
+    The budget is called a derived design budget in the same breath as its
+    value so the line never reads as a fabricator capability.
+    """
+    budget = f.get("edge_budget")
+    if budget is None:
+        return None
+    if budget["status"] == "unassessed":
+        return f"edge budget unassessed: {budget['reason']}"
+    if budget["status"] == "fail":
+        failed = ", ".join(_format_smd_budget_bound(entry) for entry in budget["failed"])
+        return f"edge budget: none (nominal artwork outside its declared limits: {failed})"
+    limiting = ", ".join(_format_smd_budget_bound(entry) for entry in budget["limiting"])
+    return (
+        f"edge budget: <= {_format_smd_edge_budget_mm(budget['max_edge_allowance_mm'])} mm "
+        f"per edge ({_SMD_EDGE_BUDGET_NOTE}) limited by {limiting}"
+    )
+
+
+def _format_smd_edge_budget_mm(value: float) -> str:
+    """The budget exactly as the JSON record publishes it, so the text can be copied too.
+
+    Four decimals (the other ``details`` figures) would round a budget such as
+    0.012577 mm up to 0.0126 mm, which the finished check rejects.
+    """
+    return f"{value:.{_SMD_LIMIT_DECIMALS}f}"
+
+
+def _smd_governing_first(findings: list[dict], board: dict | None) -> list[dict]:
+    """*findings* with the sites that set the board edge budget (or withhold it) first, order kept."""
+    if not isinstance(board, dict):
+        return findings
+    governing = {
+        *board.get("limiting_references", ()),
+        *board.get("failed_references", ()),
+        *board.get("unassessed_references", ()),
+    }
+    return [f for f in findings if f["reference"] in governing] + [
+        f for f in findings if f["reference"] not in governing
+    ]
+
+
+def smd_edge_budget_report_lines(data: dict | None, *, sites: bool = True) -> list[str]:
+    """Human-readable lines for the Issue #11274 edge budget of an ``assembly_smd_land_pattern`` result.
+
+    ``kct export`` prints a check's ``details`` only when it is not ``OK``, and
+    a board that passes is exactly where the engineer needs the budget to quote
+    a tolerance.  The first line is the board budget; with *sites*, one line
+    per finding that declares limits follows.  Empty when the result carries no
+    ``edge_budget``, so reports without design limits are unchanged.
+    """
+    board = (data or {}).get("edge_budget")
+    if not isinstance(board, dict) or board.get("basis") != _SMD_EDGE_BUDGET_BASIS:
+        return []
+    if board["max_edge_allowance_mm"] is not None:
+        head = (
+            f"board edge budget: <= {_format_smd_edge_budget_mm(board['max_edge_allowance_mm'])} "
+            f"mm per edge ({_SMD_EDGE_BUDGET_NOTE}) limited by "
+            f"{', '.join(board['limiting_references'])}"
+        )
+    else:
+        why = [
+            f"{label}: {', '.join(refs)}"
+            for label, refs in (
+                ("nominal artwork outside its declared limits", board["failed_references"]),
+                ("unassessed", board["unassessed_references"]),
+            )
+            if refs
+        ]
+        head = f"board edge budget: none ({'; '.join(why)})"
+    lines = [head]
+    if not sites:
+        return lines
+    limited = [f for f in (data or {}).get("components", []) if "edge_budget" in f]
+    limited.sort(key=_smd_finding_sort_key)
+    # Abbreviation never hides the sites that set (or withhold) the board figure.
+    limited = _smd_governing_first(limited, board)
+    for f in limited[:_SMD_EDGE_BUDGET_SITE_LINES]:
+        lines.append(f"{_smd_finding_tag(f)}: {_format_smd_edge_budget(f)}")
+    if len(limited) > _SMD_EDGE_BUDGET_SITE_LINES:
+        lines.append(
+            f"(and {len(limited) - _SMD_EDGE_BUDGET_SITE_LINES} more sites in data.components)"
+        )
+    return lines
+
+
 def _format_smd_limit_checks(f: dict) -> list[str]:
     """The Issue #11122 segments of a two-terminal ``details`` line, in report order.
 
     The three results stay distinct: the manufacturer's recommended CAD geometry
     (nominal fit, then the artwork against the drawing's limits) and the
-    engineer's conditional finished-copper calculation.
+    engineer's conditional finished-copper calculation.  The derived per-edge
+    budget (Issue #11274) leads them, as a property of the measured artwork.
     """
     nominal = f["nominal"]
     nominal_fit = f"nominal drawing fit: {nominal['status']}"
@@ -2625,6 +4099,9 @@ def _format_smd_limit_checks(f: dict) -> list[str]:
                 f"per edge per '{finished['edge_allowance_source']}')",
             )
         )
+    budget = _format_smd_edge_budget(f)
+    if budget is not None:
+        parts.insert(0, budget)
     return parts
 
 
@@ -2795,8 +4272,8 @@ class PreflightConfig:
     assembly_tier: str = "auto"
 
     # Boards ordered, for the ``bom_lcsc_stock`` check (Issue #8121): each
-    # assigned LCSC part needs ``placements per board x order_boards`` in
-    # stock.  Defaults to JLCPCB's minimum PCBA order.
+    # assigned part needs enough stock for the fitted quantity and the catalog
+    # purchase minimum. Defaults to JLCPCB's minimum PCBA order.
     order_boards: int = 5
 
     # LCSC catalog ids the operator holds in their own parts inventory
@@ -2816,8 +4293,7 @@ def parse_inventory_covered(raw: str | Iterable[str] | None) -> frozenset[str]:
     return frozenset(p.strip().upper() for p in parts if p.strip())
 
 
-def _describe_stock_record(rec: dict, boards: int) -> str:
-    needed = int(rec["per_board"]) * boards
+def _describe_stock_record(rec: dict, fitted: int, needed: int) -> str:
     if rec.get("verified"):
         when = "live"
     else:
@@ -2825,7 +4301,10 @@ def _describe_stock_record(rec: dict, boards: int) -> str:
         when = f"unverified {rec.get('source', 'unknown')}" + (
             f", {age}d old" if age is not None else ""
         )
-    return f"needs {needed}, stock {rec['stock']} ({when})"
+    demand = f"needs {needed}"
+    if needed > fitted:
+        demand += f" (catalog minimum, {fitted} fitted)"
+    return f"{demand}, stock {rec['stock']} ({when})"
 
 
 # Where the ``bom_lcsc_stock`` lookups reached on the generating host
@@ -2890,7 +4369,8 @@ def evaluate_lcsc_stock(
     (via ``_check_bom_lcsc_stock``) and ``readiness --verify`` (which re-runs it
     on the manifest's recorded ``data``), so a shortfall reads identically in
     both.  ``data`` holds ``parts`` (resolved LCSC ids with ``refs``,
-    ``per_board``, ``stock``, ``verified``, ``source``, ``age_days``) and
+    ``per_board``, ``min_order`` (absent in older manifests), ``stock``,
+    ``verified``, ``source``, ``age_days``) and
     ``unresolved`` (ids in neither the cache nor the catalog).  When it also
     holds ``sources`` (issue #10386), "Stock not verified" says what became
     of the lookups the producer made; without it the message is unchanged.
@@ -2907,7 +4387,9 @@ def evaluate_lcsc_stock(
     held: list[str] = []
     not_short: list[str] = []
     for rec in parts:
-        is_short = rec["stock"] < int(rec["per_board"]) * boards
+        fitted = int(rec["per_board"]) * boards
+        needed = max(fitted, rec.get("min_order") or 1)
+        is_short = rec["stock"] < needed
         if rec["lcsc"] in covered:
             if is_short:
                 held.append(rec["lcsc"])
@@ -2918,7 +4400,7 @@ def evaluate_lcsc_stock(
             continue
         refs = sorted(rec["refs"])
         shown = ",".join(refs[:3]) + ("..." if len(refs) > 3 else "")
-        entry = f"{shown} -> {rec['lcsc']}: {_describe_stock_record(rec, boards)}"
+        entry = f"{shown} -> {rec['lcsc']}: {_describe_stock_record(rec, fitted, needed)}"
         (live_short if rec.get("verified") else soft_short).append(entry)
     held.extend(u for u in unresolved if u in covered)
     unused = sorted(covered - in_bom)
@@ -3660,6 +5142,7 @@ class PreflightChecker:
             return replace(
                 not_declared,
                 fab_mismatch=mismatch,
+                position=mfg.hole_position_tolerance,
                 pitch_scope_error=mismatch
                 if mfg.hole_to_hole_pitch_tolerance_mm is not None
                 else None,
@@ -3670,6 +5153,13 @@ class PreflightChecker:
         return replace(
             not_declared,
             slot_tolerance=mfg.finished_slot_tolerance,
+            thickness_tolerance=mfg.finished_thickness_tolerance,
+            position=mfg.hole_position_tolerance,
+            position_scope_error=(
+                "hole position tolerance requires a target_fab"
+                if mfg.hole_position_tolerance is not None and not mfg.target_fab
+                else None
+            ),
             lower_mm=mfg.finished_hole_tolerance_mm,
             upper_mm=mfg.finished_hole_tolerance_upper_mm,
             source=mfg.finished_hole_tolerance_source,
@@ -3732,6 +5222,21 @@ class PreflightChecker:
             tolerance_reason = order.fab_mismatch
         tolerance_mm = order.lower_mm
         tolerance_source = order.source
+        order_thickness_mm = (
+            spec.requirements.manufacturing.order_thickness_mm
+            if spec is not None
+            and spec.requirements is not None
+            and spec.requirements.manufacturing is not None
+            else None
+        )
+        board_thickness_mm, board_thickness_source, board_thickness_reason = (
+            _resolve_board_thickness_mm(self._pcb, order_thickness_mm)
+        )
+        thickness_tolerance_reason = (
+            order.fab_mismatch
+            or spec_errors.thickness_tolerance
+            or "no finished board-thickness tolerance declared"
+        )
         wires: dict[tuple[str, str], list[tuple[int, WireTermination]]] = {}
         no_lead_decls: dict[tuple[str, str], list[tuple[int, NoLeadPad]]] = {}
         if spec is not None:
@@ -3740,7 +5245,9 @@ class PreflightChecker:
             for row, termination in enumerate(spec.wire_terminations or []):
                 wires.setdefault((termination.ref, termination.pad), []).append((row, termination))
             for row, no_lead_decl in enumerate(spec.no_lead_pads or []):
-                for ref in expand_ref_range(no_lead_decl.ref, preserve_spelling=True):
+                for ref in expand_ref_range(
+                    no_lead_decl.ref, preserve_spelling=True, allow_groups=False
+                ):
                     no_lead_decls.setdefault((ref, no_lead_decl.pad), []).append(
                         (row, no_lead_decl)
                     )
@@ -3760,6 +5267,7 @@ class PreflightChecker:
                 key = (fp.reference, pad.number)
                 entry = None
                 profile_error = None
+                axial_error: str | None = None
                 profile: LeadProfile | None = None
                 wire: WireTermination | None = None
                 no_lead: NoLeadPad | None = None
@@ -3795,9 +5303,16 @@ class PreflightChecker:
                             row
                         ) or spec_errors.profiles.get((row, pad.number))
                         if profile_error is None:
-                            profile = (entry.pad_leads or {}).get(pad.number) or entry.lead
-                            if profile is None:
-                                profile_error = spec_errors.profiles.get((row, None))
+                            pad_override = (entry.pad_leads or {}).get(pad.number)
+                            if pad_override is not None:
+                                profile = pad_override
+                                axial_error = spec_errors.axial_profiles.get((row, pad.number))
+                            else:
+                                profile = entry.lead
+                                if profile is None:
+                                    profile_error = spec_errors.profiles.get((row, None))
+                                else:
+                                    axial_error = spec_errors.axial_profiles.get((row, None))
                     if declared_no_lead:
                         matched_no_lead.add(key)
                         if profile is not None or profile_error is not None:
@@ -3828,6 +5343,12 @@ class PreflightChecker:
                         or spec_errors.slot_tolerance
                         or "no finished plated-slot tolerance declared",
                         no_lead=no_lead,
+                        axial_error=axial_error,
+                        board_thickness_mm=board_thickness_mm,
+                        board_thickness_source=board_thickness_source,
+                        board_thickness_reason=board_thickness_reason,
+                        thickness_tolerance=order.thickness_tolerance,
+                        thickness_tolerance_reason=thickness_tolerance_reason,
                     )
                 )
 
@@ -3837,8 +5358,30 @@ class PreflightChecker:
         tolerance_unassessed = [
             f
             for f in findings
-            if f["status"] not in ("unassessed", "no_lead")
+            if f.get("transverse_status", f["status"]) not in ("unassessed", "no_lead")
             and f["tolerance"]["status"] == "unassessed"
+        ]
+        reach_failed = [f for f in findings if (f.get("reach") or {}).get("status") == "fail"]
+        bore_sweep_failed = [
+            f for f in findings if (f.get("bore_sweep") or {}).get("status") == "fail"
+        ]
+        reach_unassessed = [
+            f
+            for f in findings
+            if (f.get("reach") or {}).get("evidence_declared")
+            and f["reach"]["status"] == "unassessed"
+        ]
+        reach_tolerance_unassessed = [
+            f
+            for f in findings
+            if (f.get("reach") or {}).get("status") in ("pass", "fail")
+            and (f["reach"].get("tolerance") or {}).get("status") == "unassessed"
+        ]
+        bore_sweep_unassessed = [
+            f
+            for f in findings
+            if (f.get("bore_sweep") or {}).get("evidence_declared")
+            and f["bore_sweep"]["status"] == "unassessed"
         ]
         unmatched_wires = [
             f"{ref} pad {pad}: no matching plated through-hole pad on PCB"
@@ -3866,6 +5409,11 @@ class PreflightChecker:
                 "unassessed": len(unassessed),
                 "no_lead": len(no_lead_pads),
                 "tolerance_unassessed": len(tolerance_unassessed),
+                "reach_failed": len(reach_failed),
+                "bore_sweep_failed": len(bore_sweep_failed),
+                "reach_unassessed": len(reach_unassessed),
+                "reach_tolerance_unassessed": len(reach_tolerance_unassessed),
+                "bore_sweep_unassessed": len(bore_sweep_unassessed),
                 "finished_hole_tolerance_mm": tolerance_mm,
                 "finished_hole_tolerance_source": tolerance_source,
             },
@@ -3887,10 +5435,30 @@ class PreflightChecker:
 
         if failed:
             message = f"Through-hole lead fit fails on {len(failed)} pad(s): {_refs(failed)}"
+            if reach_failed or bore_sweep_failed:
+                fail_kinds = []
+                transverse_failed = [
+                    f for f in findings if f.get("transverse_status", f["status"]) == "fail"
+                ]
+                if transverse_failed:
+                    fail_kinds.append(f"{len(transverse_failed)} transverse")
+                if reach_failed:
+                    fail_kinds.append(f"{len(reach_failed)} reach")
+                if bore_sweep_failed:
+                    fail_kinds.append(f"{len(bore_sweep_failed)} bore sweep")
+                message += f" ({', '.join(fail_kinds)})"
             if no_lead_pads:
                 message += f" ({len(no_lead_pads)} pad(s) declared no-lead)"
             status: Literal["OK", "WARN", "FAIL"] = "FAIL"
-        elif unassessed or tolerance_unassessed or not_applied or no_lead_not_applied:
+        elif (
+            unassessed
+            or tolerance_unassessed
+            or reach_unassessed
+            or reach_tolerance_unassessed
+            or bore_sweep_unassessed
+            or not_applied
+            or no_lead_not_applied
+        ):
             bits = []
             if unassessed:
                 bits.append(
@@ -3900,6 +5468,17 @@ class PreflightChecker:
             if tolerance_unassessed:
                 bits.append(
                     f"{len(tolerance_unassessed)} pad(s) assessed without a finished-hole tolerance"
+                )
+            if reach_unassessed:
+                bits.append(f"{len(reach_unassessed)} pad(s) have incomplete lead-reach evidence")
+            if reach_tolerance_unassessed:
+                bits.append(
+                    f"{len(reach_tolerance_unassessed)} pad(s) assessed for reach without a "
+                    "finished board-thickness tolerance"
+                )
+            if bore_sweep_unassessed:
+                bits.append(
+                    f"{len(bore_sweep_unassessed)} pad(s) have unassessed swept-bore clearance"
                 )
             if not_applied:
                 bits.append(f"{len(not_applied)} wire termination declaration(s) not applied")
@@ -3988,6 +5567,7 @@ class PreflightChecker:
                     "nominal",
                     "minimum_holes_at_nominal_pitch",
                     "nominal_holes_at_finished_pitch",
+                    "position_model",
                     "fabricated",
                 )
                 if "pitch_margin_mm" in pair.get(k, {})
@@ -4237,7 +5817,7 @@ class PreflightChecker:
         Issue #11021 extends the declaration to numbered multi-pad lands.
         Such a footprint is assessed only when its own row declares a pattern
         or its exact MPN has one on another row, so multi-pad parts with no
-        drawing stay out of existing manifests.  A declared paste aperture
+        drawing stay out of the dimensional findings and appear in coverage.  A declared paste aperture
         adds a ``stencil`` check that records whether the supplied evidence
         (board paste layer, target preset) covers it.
 
@@ -4261,6 +5841,15 @@ class PreflightChecker:
         manufacturer maximum and a project minimum on one dimension both
         stand.  The pin-by-pin nominal comparison still runs and still decides
         the copper check.
+
+        Issue #11274 adds an ``edge_budget`` record to every finding that
+        declares limits and a board-level ``data["edge_budget"]``: the largest
+        symmetric per-edge copper movement the artwork's smallest margin
+        permits, halved because the finished span moves by ``2 x`` the
+        allowance, with every limiting feature and, board-wide, every limiting
+        reference named.  It is the engineer's derived design budget, kept
+        apart from the proposed order tolerance and from any supplier's
+        accepted process, and it never changes a status.
         """
         name = "assembly_smd_land_pattern"
         if self._pcb is None:
@@ -4293,6 +5882,7 @@ class PreflightChecker:
 
         preset_plots_paste = _smd_preset_plots_paste(self.manufacturer)
         findings: list[dict] = []
+        undeclared_multi_pad: list[str] = []
         for fp in self._pcb.footprints:
             if (
                 fp.dnp
@@ -4310,12 +5900,15 @@ class PreflightChecker:
                 or entry_pair[1].part.strip() in patterns_by_mpn
             )
             if len(copper_pads) != 2 and not has_applicable_pattern:
+                if len(copper_pads) > 2:
+                    undeclared_multi_pad.append(fp.reference)
                 continue
 
             mpn: str | None = None
             pcb_mpn: str | None = None
             pattern: SmdLandPattern | None = None
             pattern_error: str | None = None
+            declares_limits = False
             if entry_pair is None:
                 pcb_mpn = footprint_mpn(fp.properties) or None
                 pattern_error = (
@@ -4329,6 +5922,7 @@ class PreflightChecker:
                     pattern_error = f"missing MPN on bom_entries assignment for {fp.reference}"
                 elif row in spec_errors.land_patterns:
                     pattern_error = spec_errors.land_patterns[row]
+                    declares_limits = row in spec_errors.limited_land_patterns
                 elif entry.land_pattern is not None:
                     pattern = entry.land_pattern
                 else:
@@ -4350,6 +5944,7 @@ class PreflightChecker:
                     pcb=self._pcb,
                     preset_plots_paste=preset_plots_paste,
                     preset_name=self.manufacturer,
+                    declares_limits=declares_limits,
                 )
             )
 
@@ -4366,12 +5961,29 @@ class PreflightChecker:
                 "unassessed": len(unassessed),
             },
         }
+        edge_budget = _smd_board_edge_budget(findings)
+        if edge_budget is not None:
+            data["edge_budget"] = edge_budget
+
+        coverage_note = ""
+        if undeclared_multi_pad:
+            data["undeclared_multi_pad_references"] = sorted(
+                undeclared_multi_pad, key=_ref_sort_key
+            )
+            coverage_note = (
+                f"{len(undeclared_multi_pad)} multi-pad SMD component(s) "
+                "had no applicable land-pattern declaration"
+            )
 
         if not findings:
             return PreflightResult(
                 name=name,
                 status="OK",
-                message="No populated two-terminal SMD chips; SMD land-pattern check not applicable",
+                message=(
+                    f"No SMD land patterns assessed. {coverage_note}"
+                    if coverage_note
+                    else "No populated two-terminal SMD chips; SMD land-pattern check not applicable"
+                ),
                 data=data,
             )
 
@@ -4396,15 +6008,20 @@ class PreflightChecker:
             )
             status = "WARN"
         else:
+            scope = f"{len(findings)} assessed" if coverage_note else f"all {len(findings)}"
             message = (
-                f"SMD land pattern verified: all {len(findings)} {kind} "
-                "component(s) match declared drawings"
+                f"SMD land pattern verified: {scope} {kind} component(s) match declared drawings"
             )
             status = "OK"
 
-        lines = [
-            _format_smd_land_pattern_finding(f) for f in sorted(findings, key=_smd_finding_sort_key)
-        ]
+        if coverage_note:
+            message += f". {coverage_note}"
+
+        ordered = sorted(findings, key=_smd_finding_sort_key)
+        if len(ordered) > 40:
+            # Truncation keeps the sites that govern the board edge budget visible.
+            ordered = _smd_governing_first(ordered, data.get("edge_budget"))
+        lines = [_format_smd_land_pattern_finding(f) for f in ordered]
         if len(lines) > 40:  # pragma: no cover - large boards
             lines = lines[:40] + [f"(and {len(lines) - 40} more components in data.components)"]
         lines.append(
@@ -4973,7 +6590,12 @@ class PreflightChecker:
         if catalog is None:
             catalog = self._default_parts_catalog(cache)
 
-        from .lcsc_value_check import verify_lcsc_assignment
+        from .lcsc_value_check import (
+            UNVERIFIED_HEADER_REASONS,
+            MakerConflict,
+            find_maker_conflict,
+            verify_lcsc_assignment,
+        )
 
         # PCB pad numbers per reference, for the IC pin-count check.  A
         # reference carried by more than one footprint is ambiguous: give it
@@ -4984,11 +6606,10 @@ class PreflightChecker:
                 pads = [str(p.number) for p in fp.pads]
                 pads_by_ref[fp.reference] = None if fp.reference in pads_by_ref else pads
 
-        from .lcsc_value_check import UNVERIFIED_HEADER_REASONS
-
         mismatches: list[str] = []
         unverified: list[str] = []
         header_unverified: list[str] = []
+        maker_conflict_groups: dict[tuple[str, str, MakerConflict, str | None], list[str]] = {}
         sources: set[str] = set()
         exemptions = self._spec_exemptions()
         exempt_seen: dict[str, tuple[str, str]] = {}
@@ -5045,6 +6666,38 @@ class PreflightChecker:
                     f"{item.reference} ({item.value}) -> {item.lcsc}: "
                     f"{verdict.mismatch.describe()} [{verdict.source}]"
                 )
+                continue
+            if verdict.part is not None:
+                item_datasheet = item.datasheet or next(
+                    (v for k, v in item.properties.items() if k.lower() == "datasheet" and v),
+                    "",
+                )
+                maker_conflict = find_maker_conflict(
+                    item.manufacturer,
+                    item_datasheet,
+                    verdict.part,
+                )
+                if maker_conflict is not None:
+                    key = (item.lcsc, item.value, maker_conflict, verdict.source)
+                    maker_conflict_groups.setdefault(key, []).append(item.reference)
+
+        maker_conflicts: list[str] = [
+            f"{', '.join(refs)} ({value}) -> {lcsc}: {conflict.describe()} [{source}]"
+            for (lcsc, value, conflict, source), refs in maker_conflict_groups.items()
+        ]
+        maker_note = (
+            f"; {len(maker_conflicts)} manufacturer/datasheet review item(s)"
+            if maker_conflicts
+            else ""
+        )
+
+        def _maker_suffix(*, lead: bool = False) -> str:
+            if not maker_conflicts:
+                return ""
+            shown_mc = "; ".join(maker_conflicts[:8])
+            extra_mc = f" (and {len(maker_conflicts) - 8} more)" if len(maker_conflicts) > 8 else ""
+            text = f"manufacturer/datasheet review: {shown_mc}{extra_mc}"
+            return text if lead else f" | {text}"
 
         conflict_note = (
             f"; {len(exempt_conflicts)} ref(s) declared exempt in the spec carry a "
@@ -5060,10 +6713,13 @@ class PreflightChecker:
                 status="FAIL",
                 message=(
                     f"{len(mismatches)} BOM item(s) assigned an LCSC part "
-                    f"whose value or package does not match the BOM row" + conflict_note
+                    f"whose value or package does not match the BOM row"
+                    + conflict_note
+                    + maker_note
                 ),
                 details=f"{shown}{suffix}"
-                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt),
+                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt)
+                + _maker_suffix(),
             )
 
         if not assigned:
@@ -5088,10 +6744,11 @@ class PreflightChecker:
                 status="FAIL",
                 message=(
                     f"{n_hdr} pin header/socket part(s): pin count not verifiable "
-                    f"(strict preflight){also if others else ''}" + conflict_note
+                    f"(strict preflight){also if others else ''}" + conflict_note + maker_note
                 ),
                 details=f"pin count not verifiable: {shown}{suffix}"
-                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt),
+                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt)
+                + _maker_suffix(),
             )
         if unverified:
             shown = ", ".join(unverified[:8])
@@ -5117,23 +6774,29 @@ class PreflightChecker:
                 status="WARN",
                 message=(
                     f"{verified} of {assigned} assigned item(s) verified ({against}); "
-                    f"{len(unverified)} unverifiable ({reasons})" + conflict_note
+                    f"{len(unverified)} unverifiable ({reasons})" + conflict_note + maker_note
                 ),
                 details=f"unverified: {shown}{suffix}"
-                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt),
+                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt)
+                + _maker_suffix(),
             )
 
-        if exempt_conflicts:
-            # Every part checked out, but the spec declares refs exempt that
-            # carry a verifiable LCSC part: never a clean OK (issue #8261).
+        if exempt_conflicts or maker_conflicts:
+            # Every value/package checked out, but either the spec declares
+            # refs exempt that carry a verifiable LCSC part (issue #8261) or
+            # manufacturer/datasheet review items need designer attention
+            # (issue #11477): surface as WARN, never FAIL.
+            exempt_details = self._exempt_suffix(
+                exempt_seen, exempt_conflicts, stale_exempt, lead=True
+            )
             return PreflightResult(
                 name="bom_lcsc_values",
                 status="WARN",
                 message=(
                     f"{assigned} of {assigned} assigned item(s) verified against {against}; "
-                    f"no LCSC value/package mismatches" + conflict_note
+                    f"no LCSC value/package mismatches" + conflict_note + maker_note
                 ),
-                details=self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt, lead=True),
+                details=exempt_details + _maker_suffix(lead=not exempt_details),
             )
 
         return PreflightResult(
@@ -5239,6 +6902,7 @@ class PreflightChecker:
                     "lcsc": lcsc,
                     "refs": sorted(refs),
                     "per_board": len(refs),
+                    "min_order": part.min_order,
                     "stock": part.stock,
                     "verified": bool(part.stock_verified),
                     "source": part.stock_source,

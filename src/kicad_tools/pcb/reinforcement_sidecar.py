@@ -21,13 +21,18 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kicad_tools.pcb.reinforce import LEG_COPY, STRATEGY_PARALLEL, STRATEGY_WIRE
 from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
 
+if TYPE_CHECKING:
+    from kicad_tools.manufacturers import DesignRules
+
 SIDECAR_VERSION = 1
 SIDECAR_SUFFIX = ".reinforcement.json"
+INSTALLED_WIRE_STATUSES = ("full", "adopted")
+DRAWING_SOURCED_FIELDS = ("formed_tails", "lands")
 
 
 def sidecar_path(board: Path) -> Path:
@@ -258,6 +263,12 @@ def _parse_wires(raw: bytes, path: Path) -> list[dict[str, Any]]:
     return wires
 
 
+def _parse_surface_strips(raw: bytes) -> Any:
+    """The ``surface_strips`` value of sidecar ``raw`` as written, ``None`` when absent."""
+    data = json.loads(raw.decode("utf-8"))
+    return data.get("surface_strips") if isinstance(data, dict) else None
+
+
 def prepare_record_update(
     seed: Path,
     dest: Path,
@@ -313,6 +324,8 @@ def prepare_record_update(
         source_path = dest
 
     current_wires: list[dict[str, Any]] | None = None
+    # Issue #11472: the owner's declared surface strips ride along verbatim.
+    current_strips: Any = None
     content: bytes | None = None
     dropped = 0
 
@@ -321,6 +334,7 @@ def prepare_record_update(
         if (removed or removed_copies) and source_path is not None:
             raw = source_bytes if source_bytes is not None else source_path.read_bytes()
             wires = _parse_wires(raw, source_path)
+            current_strips = _parse_surface_strips(raw)
             gone = wires_with_anchors(wires, net, removed)
             keys = set(removed_copies)
             gone += [w for w in wires_for_net(wires, net) if is_parallel(w) and wire_key(w) in keys]
@@ -328,7 +342,7 @@ def prepare_record_update(
             if dropped:
                 gone_ids = {id(w) for w in gone}
                 current_wires = sort_wires([w for w in wires if id(w) not in gone_ids])
-                content = render_sidecar(current_wires).encode("utf-8")
+                content = render_sidecar(current_wires, current_strips).encode("utf-8")
                 dirty = True
             else:
                 current_wires = wires
@@ -338,10 +352,11 @@ def prepare_record_update(
             if source_path is not None:
                 raw = source_bytes if source_bytes is not None else source_path.read_bytes()
                 current_wires = _parse_wires(raw, source_path)
+                current_strips = _parse_surface_strips(raw)
             else:
                 current_wires = []
         merged = merge_wires(current_wires, new_wires)
-        content = render_sidecar(merged).encode("utf-8")
+        content = render_sidecar(merged, current_strips).encode("utf-8")
         dirty = True
 
     if dirty and content is None:
@@ -560,7 +575,15 @@ def merge_wires(existing: list[dict[str, Any]], new: list[dict[str, Any]]) -> li
     """Replace wires whose key matches a new one; keep the rest; sort."""
     merged = {wire_key(w): w for w in existing}
     for w in new:
-        merged[wire_key(w)] = w
+        key = wire_key(w)
+        previous = merged.get(key, {})
+        # Tail and land coordinates come from the assembly drawing. A fresh
+        # scan of board copper cannot regenerate them. Keep them for
+        # revalidation.
+        for field in DRAWING_SOURCED_FIELDS:
+            if field in previous and field not in w:
+                w = {**w, field: previous[field]}
+        merged[key] = w
     return sort_wires(list(merged.values()))
 
 
@@ -610,10 +633,7 @@ def drop_wires(
         return 0
     gone_ids = {id(w) for w in gone}
     kept = [w for w in wires if id(w) not in gone_ids]
-    text = json.dumps(
-        {"version": SIDECAR_VERSION, "wires": sort_wires(kept)}, indent=2, sort_keys=True
-    )
-    path.write_text(text + "\n", encoding="utf-8")
+    path.write_text(render_sidecar(sort_wires(kept), load_surface_strips(path)), encoding="utf-8")
     return len(gone)
 
 
@@ -647,10 +667,14 @@ def translate_sidecar_wires(
 
     Only the sheet-absolute coordinate points move: ``leg_start``,
     ``leg_end``, ``anchors`` and, on parallel-copy records, ``polyline``,
-    ``copy_segments[].start/.end`` and ``stitch_vias``. Lengths, gauges, nets
-    and every other field are translation-invariant and copied unchanged.
+    ``copy_segments[].start/.end`` and ``stitch_vias``; the ``contact`` points
+    and ``tail.points`` of a declared solder land (Issue #11294) move with
+    them. Lengths, gauges, nets and every other field are
+    translation-invariant and copied unchanged.
     The input is not modified; the result is re-sorted like every sidecar
     write.
+
+    A formed tail stores its surface polyline in the same sheet coordinates.
     """
     out: list[dict[str, Any]] = []
     for wire in wires:
@@ -661,6 +685,12 @@ def translate_sidecar_wires(
         for key in ("anchors", "polyline", "stitch_vias"):
             if isinstance(wire.get(key), list):
                 moved[key] = [_shift_pt(p, dx_mm, dy_mm) for p in wire[key]]
+        if "formed_tails" in wire:
+            check_tail_points(wire["formed_tails"])
+            moved["formed_tails"] = [
+                {**tail, "polyline": [_shift_pt(p, dx_mm, dy_mm) for p in tail["polyline"]]}
+                for tail in wire["formed_tails"]
+            ]
         if isinstance(wire.get("copy_segments"), list):
             moved["copy_segments"] = [
                 {
@@ -670,14 +700,93 @@ def translate_sidecar_wires(
                 }
                 for seg in wire["copy_segments"]
             ]
+        if isinstance(wire.get("lands"), list):
+            # A declared solder land's contact boundary and physical tail are
+            # sheet-absolute too (Issue #11294); an entry that is not an
+            # object, or whose points are malformed, is carried as written for
+            # the reader to report rather than guessed at.
+            moved["lands"] = [_shift_land(land, dx_mm, dy_mm) for land in wire["lands"]]
         out.append(moved)
     return sort_wires(out)
 
 
-def render_sidecar(wires: list[dict[str, Any]]) -> str:
-    """The deterministic sidecar file text for ``wires``."""
-    text = json.dumps({"version": SIDECAR_VERSION, "wires": wires}, indent=2, sort_keys=True)
-    return text + "\n"
+def _shift_land(land: Any, dx_mm: float, dy_mm: float) -> Any:
+    """One ``lands`` entry moved by (``dx_mm``, ``dy_mm``), as far as it is readable."""
+    if not isinstance(land, dict):
+        return land
+    moved = dict(land)
+    if isinstance(land.get("contact"), list):
+        moved["contact"] = [_shift_point_or_same(p, dx_mm, dy_mm) for p in land["contact"]]
+    tail = land.get("tail")
+    if isinstance(tail, dict) and isinstance(tail.get("points"), list):
+        moved["tail"] = {
+            **tail,
+            "points": [_shift_point_or_same(p, dx_mm, dy_mm) for p in tail["points"]],
+        }
+    return moved
+
+
+def _shift_point_or_same(point: Any, dx_mm: float, dy_mm: float) -> Any:
+    """``point`` moved by (``dx_mm``, ``dy_mm``) when it is an ``{x, y}`` object, else as is."""
+    if (
+        not isinstance(point, dict)
+        or isinstance(point.get("x"), bool)
+        or isinstance(point.get("y"), bool)
+        or not isinstance(point.get("x"), (int, float))
+        or not isinstance(point.get("y"), (int, float))
+    ):
+        return point
+    return _shift_pt(point, dx_mm, dy_mm)
+
+
+def render_sidecar(wires: list[dict[str, Any]], surface_strips: Any = None) -> str:
+    """The deterministic sidecar file text for ``wires``.
+
+    ``surface_strips`` (Issue #11472) is the owner's declared surface-soldered
+    mask strips, written back as given under the top-level ``surface_strips``
+    key; ``None`` writes no such key, so a sidecar that never carried one is
+    unchanged.
+    """
+    data: dict[str, Any] = {"version": SIDECAR_VERSION, "wires": wires}
+    if surface_strips is not None:
+        data["surface_strips"] = surface_strips
+    return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+
+def load_surface_strips(path: Path) -> Any:
+    """The sidecar's ``surface_strips`` value exactly as written (Issue #11472).
+
+    ``None`` when the key is absent (or ``null``): such a sidecar declares
+    none, and a writer that passes this to :func:`render_sidecar` leaves it
+    without the key. Raises ``OSError``/``ValueError`` like :func:`load_wires`.
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("version") != SIDECAR_VERSION:
+        raise ValueError(f"{path}: not a version {SIDECAR_VERSION} reinforcement sidecar")
+    return data.get("surface_strips")
+
+
+def load_surface_strips_if_present(board: Path) -> list[Any]:
+    """The board sidecar's ``surface_strips`` entries as written; empty when none.
+
+    Read-only, like :func:`load_wires_if_present`, and kept apart from
+    ``wires`` on purpose: a declared strip is never a wire record, so no wire,
+    ampacity, courtyard or export consumer can read it as an anchor or as
+    current-carrying credit. Entries come back untouched, so the mask check
+    can audit a malformed one; a value that is not a list is returned as one
+    invalid entry for the same reason. An absent or unreadable file, or one
+    without the key, yields ``[]`` (Issue #11472).
+    """
+    path = sidecar_path(board)
+    if not path.is_file():
+        return []
+    try:
+        strips = load_surface_strips(path)
+    except (OSError, ValueError):
+        return []
+    if strips is None:
+        return []
+    return list(strips) if isinstance(strips, list) else [strips]
 
 
 def load_wires_if_present(board: Path) -> list[dict[str, Any]]:
@@ -708,9 +817,9 @@ def write_sidecar(board: Path, new_wires: list[dict[str, Any]], record: Path | N
     """
     path = record if record is not None else sidecar_path(board)
     existing = load_wire_records(path) if path.is_file() else []
+    strips = load_surface_strips(path) if path.is_file() else None
     wires = merge_wires(existing, new_wires)
-    text = json.dumps({"version": SIDECAR_VERSION, "wires": wires}, indent=2, sort_keys=True)
-    path.write_text(text + "\n", encoding="utf-8")
+    path.write_text(render_sidecar(wires, strips), encoding="utf-8")
     return path
 
 
@@ -757,6 +866,23 @@ def _check_points(path: Path, where: str, points: Any) -> None:
         raise ValueError(f"{path}: {where} is {_json_type(points)}, expected an array of points")
     for index, point in enumerate(points):
         _check_point(path, f"{where}[{index}]", point)
+
+
+def check_tail_points(tails: Any) -> None:
+    """Validate the sheet coordinates used by both the translator and the courtyard rule."""
+    if not isinstance(tails, list):
+        raise ValueError("formed_tails must be an array")
+    for index, tail in enumerate(tails):
+        where = f"formed_tails[{index}]"
+        points = tail.get("polyline") if isinstance(tail, dict) else None
+        if not isinstance(points, list) or len(points) < 2:
+            raise ValueError(f"{where}.polyline requires at least two points")
+        for i, point in enumerate(points):
+            if not isinstance(point, dict) or not all(
+                type(point.get(axis)) in (int, float) and math.isfinite(point[axis])
+                for axis in "xy"
+            ):
+                raise ValueError(f"{where}.polyline[{i}] requires finite numeric x and y")
 
 
 def _check_copy_segments(path: Path, where: str, segments: Any) -> None:
@@ -841,6 +967,11 @@ def check_wire_records(path: Path, wires: Sequence[Any]) -> None:
         for field in ("polyline", "stitch_vias"):
             if field in wire:
                 _check_points(path, f"{where}.{field}", wire[field])
+        if "formed_tails" in wire:
+            try:
+                check_tail_points(wire["formed_tails"])
+            except ValueError as exc:
+                raise ValueError(f"{path}: {where}.{exc}") from exc
         if "copy_segments" in wire:
             _check_copy_segments(path, f"{where}.copy_segments", wire["copy_segments"])
 
@@ -1123,8 +1254,6 @@ def format_wire_list(wires: list[dict[str, Any]]) -> str:
 #: sheet frame in mm, like the sidecar's own points (Issue #11192).
 FITTED_CENTERLINE_DATUM = "sheet-absolute"
 
-_STATUSES = ("full", "adopted")
-
 
 def _side_name(layer: Any) -> str | None:
     from kicad_tools.validate.rules.reinforcement_courtyard import _side_of_layer
@@ -1140,6 +1269,7 @@ def fitted_centerline_export(
     specs: Sequence[Any],
     wires: Sequence[dict[str, Any]],
     net: str | None = None,
+    design_rules: DesignRules | None = None,
 ) -> dict[str, Any]:
     """The fitted centreline of every recorded wire, recovered from the board (Issue #11192).
 
@@ -1150,7 +1280,10 @@ def fitted_centerline_export(
     consumer never re-parses the mask artwork and never reads a span ``kct check``
     does not. ``specs`` are the board's declared current paths (the recovery is
     active only with a ``reinforcement_eligible`` one), ``wires`` the sidecar
-    records and ``net`` an optional net filter. Nothing is written.
+    records and ``net`` an optional net filter. ``design_rules`` judges a declared
+    anchor (Issue #11290); ``None`` applies the completeness rule's fallback floor
+    (Issue #11341), which is what ``kct pcb reinforce --fitted-centerline`` -- no
+    profile in hand -- does. Nothing is written.
 
     Per wire ``status`` is one of:
 
@@ -1187,7 +1320,7 @@ def fitted_centerline_export(
     common = {"units": "mm", "datum": FITTED_CENTERLINE_DATUM}
     out: list[dict[str, Any]] = []
     matched: set[int] = set()
-    for leg in rule.fully_wired_legs(pcb):
+    for leg in rule.fully_wired_legs(pcb, design_rules):
         if net is not None and leg.net != net:
             continue
         span = fitted_span(leg)
@@ -1225,7 +1358,7 @@ def fitted_centerline_export(
         if (
             id(record) in matched
             or record.get("strategy", "wire") != "wire"
-            or record.get("status") not in _STATUSES
+            or record.get("status") not in INSTALLED_WIRE_STATUSES
             or (net is not None and record.get("net") != net)
         ):
             continue

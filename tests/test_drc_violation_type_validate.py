@@ -350,3 +350,81 @@ class TestExistingBehaviorPreserved:
     )
     def test_fuzzy_descriptions_preserved(self, description: str, expected: ViolationType):
         assert ViolationType.from_string(description) == expected
+
+
+class TestSolderLandAuditRuleId:
+    """Issue #11294: the solder-land audit finding has a type of its own."""
+
+    @pytest.mark.parametrize(
+        "rule_id, expected",
+        [
+            ("mask_to_copper_solder_land", ViolationType.MASK_TO_COPPER_SOLDER_LAND),
+            ("mask_to_copper_incomplete", ViolationType.MASK_TO_COPPER_INCOMPLETE),
+            ("mask_to_copper", ViolationType.MASK_TO_COPPER),
+        ],
+    )
+    def test_mask_rule_ids_stay_apart(self, rule_id: str, expected: ViolationType):
+        # The fuzzy fallback would read the land audit as a solder-mask
+        # bridge, and aliasasing it to MASK_TO_COPPER would hand fix-drc a
+        # refuted declaration as a repairable exposure.
+        assert ViolationType.from_string(rule_id) == expected
+
+    def test_repairer_ignores_the_land_audit(self):
+        from kicad_tools.drc.repair_mask_copper import mask_copper_violations
+        from kicad_tools.drc.violation import DRCViolation, Severity
+
+        land = DRCViolation(
+            type=ViolationType.from_string("mask_to_copper_solder_land"),
+            type_str="mask_to_copper_solder_land",
+            severity=Severity.ERROR,
+            message="m",
+            items=["00000000-0000-0000-0000-0000000000a4"],
+        )
+        pair = DRCViolation(
+            type=ViolationType.MASK_TO_COPPER,
+            type_str="mask_to_copper",
+            severity=Severity.ERROR,
+            message="m",
+            items=["00000000-0000-0000-0000-0000000000a4", "00000000-0000-0000-0000-0000000000a6"],
+        )
+        assert land.type == ViolationType.MASK_TO_COPPER_SOLDER_LAND
+        assert mask_copper_violations([land]) == []
+        assert mask_copper_violations([pair]) == [pair]
+
+
+class TestSurfaceStripAuditRuleId:
+    """Issue #11472: the surface-strip audit finding has a type of its own."""
+
+    def test_rule_id_maps_to_its_own_type(self):
+        assert (
+            ViolationType.from_string("mask_to_copper_surface_strip")
+            == ViolationType.MASK_TO_COPPER_SURFACE_STRIP
+        )
+        assert ViolationType.MASK_TO_COPPER_SURFACE_STRIP.value == "mask_to_copper_surface_strip"
+        assert (
+            ViolationType.MASK_TO_COPPER_SURFACE_STRIP != ViolationType.MASK_TO_COPPER_SOLDER_LAND
+        )
+
+    def test_category_is_manufacturing(self):
+        from kicad_tools.drc.violation import DRCViolation, Severity, ViolationCategory
+
+        strip = DRCViolation(
+            type=ViolationType.MASK_TO_COPPER_SURFACE_STRIP,
+            type_str="mask_to_copper_surface_strip",
+            severity=Severity.WARNING,
+            message="m",
+        )
+        assert strip.category == ViolationCategory.MANUFACTURING
+
+    def test_repairer_ignores_the_strip_audit(self):
+        from kicad_tools.drc.repair_mask_copper import mask_copper_violations
+        from kicad_tools.drc.violation import DRCViolation, Severity
+
+        strip = DRCViolation(
+            type=ViolationType.from_string("mask_to_copper_surface_strip"),
+            type_str="mask_to_copper_surface_strip",
+            severity=Severity.ERROR,
+            message="m",
+            items=["72aa04a6-05d0-4a28-beef-27e9b3a63731"],
+        )
+        assert mask_copper_violations([strip]) == []

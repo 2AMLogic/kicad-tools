@@ -1025,6 +1025,81 @@ def same_net_pad_mask_ring_clear(
     )
 
 
+#: The plot's construction budget ``kct check --mfr``'s mask pass measures
+#: with: the board's native ``m_MaxError`` (5 um on the boards measured for
+#: Issue #9424) on the mask and again on the copper, plus Gerber rounding
+#: (:func:`kicad_tools.validate.mask_copper_exposure.construction_uncertainty_mm`).
+#: The optimizer's mask-opening guard judges undrawn copper with the same
+#: budget (``optimizer.pad_slits._MASK_UNCERTAINTY_MM``).
+MASK_CONSTRUCTION_BUDGET_MM = 0.0101
+
+
+def same_net_pad_mask_ring_clearance(advisory_clearance_mm: float) -> float:
+    """The distance a via ring keeps from its own pad's mask opening so that
+    ``kct check --mfr`` reports it neither an error nor a warning (Issue #9424).
+
+    The checker examines every conductor within the cited policy's advisory
+    tier *plus the construction budget* of an opening and grades what it
+    finds there, so a ring kept at the bare tier by
+    :func:`same_net_pad_mask_ring_clear` still reads as a warning: board 05's
+    ``+5V`` via sat 0.150 mm from U2/16's opening on the seat the plane-via
+    reservation planned and the guard accepted.  The budget clears that reach
+    and ``COORD_WRITE_GUARD_MM`` the board writer's 0.01 mm rounding of the
+    saved seat.
+    """
+    return float(advisory_clearance_mm) + MASK_CONSTRUCTION_BUDGET_MM + COORD_WRITE_GUARD_MM
+
+
+def own_pad_ring_holds(
+    seat: tuple[float, float], via_size: float, opening: Any, ring_clearance: float
+) -> bool:
+    """Whether the annulus of a ``via_size`` via at ``seat`` keeps
+    ``ring_clearance`` from the mask ``opening`` (Issue #9424)."""
+    from shapely.geometry import Point  # type: ignore[import-untyped]
+
+    return bool(opening.distance(Point(*seat)) - float(via_size) / 2.0 >= ring_clearance - 1e-9)
+
+
+def own_pad_ring_seats(
+    site: tuple[float, float],
+    pad_centre: tuple[float, float],
+    via_size: float,
+    opening: Any,
+    ring_clearance: float,
+    *,
+    step_mm: float = 0.01,
+    max_travel_mm: float = 0.1,
+) -> list[tuple[float, float]]:
+    """Seats to try for a reserved via ``site`` whose annulus must keep
+    ``ring_clearance`` from the served pad's mask ``opening`` (Issue #9424).
+
+    ``[site]`` when its ring already holds (:func:`own_pad_ring_holds`), or
+    when the rule is off (no ``opening`` or ``ring_clearance <= 0``); else
+    the least ``step_mm`` move outward along the pad-centre-to-site ray at
+    which the ring holds -- the least move the plane-via planner makes,
+    applied at the weld, after signal routing, so the keep-out the route
+    negotiated against does not move; ``[]`` when no step within
+    ``max_travel_mm`` clears it.  Every seat is in the writer's 0.01 mm
+    coordinates; the caller runs every copper check on the seat it returns.
+    """
+    if opening is None or ring_clearance <= 0.0:
+        return [site]
+    if own_pad_ring_holds(site, via_size, opening, ring_clearance):
+        return [site]
+    dx, dy = site[0] - pad_centre[0], site[1] - pad_centre[1]
+    norm = math.hypot(dx, dy)
+    if norm <= 0.0:
+        return [site]
+    ux, uy = dx / norm, dy / norm
+    travelled = step_mm
+    while travelled <= max_travel_mm + 1e-9:
+        seat = (round(site[0] + ux * travelled, 2), round(site[1] + uy * travelled, 2))
+        if own_pad_ring_holds(seat, via_size, opening, ring_clearance):
+            return [seat]
+        travelled += step_mm
+    return []
+
+
 def same_net_pad_gap_band_ring(
     bbox: tuple[float, float, float, float],
     via_size: float,
@@ -1057,7 +1132,7 @@ def same_net_pad_gap_band_ring(
     Returns:
         The shapely geometry of the rejected seat region.
     """
-    from shapely.geometry import Polygon, box  # type: ignore[import-untyped]
+    from shapely.geometry import Polygon, box
 
     if min_gap_mm <= 0:
         return Polygon()

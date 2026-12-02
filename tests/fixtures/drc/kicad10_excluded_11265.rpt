@@ -1,0 +1,39 @@
+** Drc report for case_a.kicad_pcb **
+** Created on 2026-12-01T06:53:33 **
+** Report includes: Errors, Warnings, Exclusions **
+
+** Found 3 DRC violations **
+[lib_footprint_mismatch]: Footprint 'R_0805_2012Metric' does not match copy in library 'Resistor_SMD'
+    Local override; warning
+    @(148.5000 mm, 85.5000 mm): Footprint R1
+[lib_footprint_mismatch]: Footprint 'LED_D5.0mm' does not match copy in library 'LED_THT'
+    Local override; warning
+    @(156.0000 mm, 87.5000 mm): Footprint D1
+[lib_footprint_mismatch]: Footprint 'PinHeader_1x02_P2.54mm_Vertical' does not match copy in library 'Connector_PinHeader_2.54mm'
+    Local override; warning (excluded)
+    @(141.0000 mm, 87.5000 mm): Footprint J1
+
+** Found 3 unconnected pads **
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(141.0000 mm, 86.2300 mm): PTH pad 1 [VCC] of J1
+    @(147.5000 mm, 85.5000 mm): Pad 1 [VCC] of R1 on F.Cu
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(149.5000 mm, 85.5000 mm): Pad 2 [LED_ANODE] of R1 on F.Cu
+    @(157.2700 mm, 87.5000 mm): PTH pad 2 [LED_ANODE] of D1
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(141.0000 mm, 88.7700 mm): PTH pad 2 [GND] of J1
+    @(154.7300 mm, 87.5000 mm): PTH pad 1 [GND] of D1
+
+** Found 0 Footprint errors **
+
+** Ignored checks **
+    - Footprint has no courtyard defined
+    - Track endpoint not centered on via
+    - Tuning profile track geometries
+    - Footprint doesn't match symbol's footprint filters
+    - Footprint component type doesn't match footprint pads
+
+** End of Report **

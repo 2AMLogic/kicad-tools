@@ -104,7 +104,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import reduce
 from operator import or_
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from zipfile import BadZipFile, ZipFile
 
 from .drill_via_match import ViaMatch, match_drill_vias
@@ -120,6 +120,8 @@ UNDECLARED = "undeclared"
 FILLED_CAPPED = "filled_capped"
 EXPOSED_THERMAL = "exposed_thermal"
 DISPOSITIONS = (UNDECLARED, FILLED_CAPPED, EXPOSED_THERMAL)
+PIN_IN_PASTE = "pin_in_paste"
+PROJECT_SPEC = "project_spec"
 HEATSINK_PAD_PROPERTY = "pad_prop_heatsink"
 AMBIGUOUS_LAND = "ambiguous_land"
 
@@ -459,7 +461,20 @@ def _registered(lands: list[_Land], mask: _Opening) -> bool | None:
     return 2 * open_area >= total
 
 
-def _certain_disk(match: ViaMatch, shift: tuple[float, float]) -> tuple[Any, Any] | None:
+class _Drilled(Protocol):
+    """The drill-frame facts of one matched hole, as either measurement carries them."""
+
+    @property
+    def center_mm(self) -> tuple[float, float]: ...
+
+    @property
+    def diameter_mm(self) -> float: ...
+
+    @property
+    def tolerance_mm(self) -> tuple[float, float]: ...
+
+
+def _certain_disk(match: _Drilled, shift: tuple[float, float]) -> tuple[Any, Any] | None:
     """The drill disk in the board frame, shrunk by the worst-case center error.
 
     Returns ``(disk, center_point)``, or ``None`` when no part of the exported
@@ -514,7 +529,13 @@ def _disposition(drill_mm: float, land: _Land, process: Any | None) -> list[dict
 
 
 def _disposition_name(declarations: list[dict[str, str]]) -> str:
-    """The one disposition a row reports for the declarations that apply to it."""
+    """The one disposition a row reports for the declarations that apply to it.
+
+    The project's explicit pin-in-paste pad selection (Issue #11275) outranks
+    the others: it names this very hole, where they name a process or a land.
+    """
+    if any(declaration["source"] == PROJECT_SPEC for declaration in declarations):
+        return PIN_IN_PASTE
     if any(declaration["source"] == "fabrication_process" for declaration in declarations):
         return FILLED_CAPPED
     return EXPOSED_THERMAL if declarations else UNDECLARED

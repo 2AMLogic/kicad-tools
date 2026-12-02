@@ -33,6 +33,8 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
+
 from ..drc import (
     DRCReport,
     DRCViolation,
@@ -148,6 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Target manufacturer for rules check",
     )
@@ -271,7 +274,8 @@ def main(argv: list[str] | None = None) -> int:
         if any(v.type_str == "via_dangling" for v in report.violations):
             from ..drc.reinforcement import explain_wire_ends
 
-            explain_wire_ends(input_path, report.violations)
+            rules = get_profile(args.mfr).get_design_rules(args.layers) if args.mfr else None
+            explain_wire_ends(input_path, report.violations, design_rules=rules)
     elif input_path.suffix in (".json", ".rpt"):
         if args.schematic is not None:
             print(

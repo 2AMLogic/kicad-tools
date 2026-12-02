@@ -32,6 +32,26 @@ list, which would be circular) it verifies, per leg:
 Plus **stray anchors**: anchor-sized vias on a reinforced net that are at no
 leg end.
 
+**Declared anchors** (Issue #11290). A path may declare
+``reinforcement_anchors``: finished holes the project uses as the wire's
+anchors in place of the generated slip-fit vias, each naming a component pad
+(``ref``/``pad``) or a via (``at``) and the finished interval the supplier
+holds it to (:class:`~kicad_tools.router.current_paths
+.ReinforcementAnchorSpec`). The rule resolves every declaration against the
+board (sub-check ``hole``) and, for one at a leg end, judges that interval
+instead of the generated drill: the minimum finished hole must admit the bare
+wire, the maximum must not exceed the wire by more than the allowed gap, the
+board's nominal drill must lie inside the interval, the copper annulus left
+at the maximum and the web to every other drill measured there must meet the
+design rules, and no other drilled feature may coincide with it. A declared
+anchor at an end supersedes the generated-anchor search there (a via or
+drill-matching pad on the same spot is not counted a second time); a
+declaration that does not resolve, is ambiguous, sits on another net or at
+no leg end is reported, never silently skipped. The ``anchor rings`` check
+judges a declared pad's mask sides like an anchor via's. A via can only be
+declared under an explicit supplier agreement, which the sidecar parser
+enforces. A sidecar without declarations is checked exactly as before.
+
 Severity: a finding is an ``error`` when its net carries an ``ampacity`` /
 ``path_ampacity`` waiver whose reason matches :data:`REINFORCEMENT_REASON_RE`
 (the waiver *claims* a wire carries the current, so the wire must be buildable),
@@ -80,12 +100,23 @@ END_WINDOW_SLACK_MM = 0.5
 #: Fallback wire gauge when no sidecar record exists.
 DEFAULT_AWG = 16
 
+#: Two drilled features closer than this (centre to centre, mm) share a hole:
+#: a declared anchor's drill function is ambiguous there (Issue #11290).
+COINCIDENT_DRILL_TOL_MM = 0.05
+
+#: Position tolerance (mm) between a declared anchor's sheet ``at`` and the via
+#: it names (Issue #11290).
+DECLARED_AT_TOL_MM = 0.05
+
 # Sub-check ids, as named in each finding.
 CHECK_ANCHORS = "a"
 CHECK_MASK_RUN = "b"
 CHECK_ANCHOR_RINGS = "c"
 CHECK_LAYER_CHANGE = "d"
 CHECK_STRAY = "stray"
+#: A declared finished-hole anchor (Issue #11290): does not resolve, is
+#: ambiguous, is at no leg end, or fails a physical check.
+CHECK_DECLARED_HOLE = "hole"
 
 _Point = tuple[float, float]
 
@@ -172,6 +203,47 @@ class _Anchor:
     via: Via | None  # None for a through-hole pad
     radius: float
     pad: Pad | None = None
+    #: The project declaration this hole answers to (Issue #11290), else None
+    #: for a generated anchor matched by drill.
+    declared: Any = None
+    #: Where the hole's finished diameter is held, for findings and records.
+    hole_control: str = ""
+
+
+@dataclass
+class _DeclaredAnchor:
+    """A project-declared anchor resolved against the board (Issue #11290).
+
+    ``problem`` is set when the declaration does not identify one plated
+    hole of its path's net; such a declaration anchors nothing and is
+    reported once per net. ``pos`` is board-relative, like every anchor
+    position in this rule.
+    """
+
+    spec: Any
+    net: str = ""
+    problem: str = ""
+    pad: Pad | None = None
+    via: Via | None = None
+    pos: _Point = (0.0, 0.0)
+    radius: float = 0.0
+    drill: float = 0.0
+
+    @property
+    def resolved(self) -> bool:
+        return not self.problem and (self.pad is not None or self.via is not None)
+
+    @property
+    def label(self) -> str:
+        return str(self.spec.label())
+
+    @property
+    def kind(self) -> str:
+        return "plated component pad" if self.pad is not None else "via"
+
+    def control(self) -> str:
+        """Where the finished diameter is held, for findings and records."""
+        return str(self.spec.hole_control_source())
 
 
 @dataclass
@@ -232,6 +304,10 @@ class WiredLeg:
     anchor_pad_ids: tuple[int, ...] = ()
     # The actual holes accepted by the per-leg check, in polyline order.
     anchors: tuple[_Anchor, ...] = field(default=(), compare=False)
+    #: Where each accepted hole's finished diameter is held, in the same
+    #: order as ``anchors`` (Issue #11290): a declared anchor's control and
+    #: interval, or the generated drill a hole was matched by.
+    anchor_hole_controls: tuple[str, ...] = ()
 
 
 class ReinforcementIncompleteRule(DRCRule):
@@ -285,7 +361,7 @@ class ReinforcementIncompleteRule(DRCRule):
 
     def check(self, pcb: PCB, design_rules: DesignRules) -> DRCResults:
         results = DRCResults()
-        self._run(pcb, results, collector=None)
+        self._run(pcb, design_rules, results, collector=None)
         return results
 
     def fully_wired_legs(self, pcb: PCB, design_rules: DesignRules | None = None) -> list[WiredLeg]:
@@ -299,14 +375,25 @@ class ReinforcementIncompleteRule(DRCRule):
         wire (Issue #8916) and never appears; nor is an inner-layer leg (no
         solder mask, nothing to solder). Reuses the existing verdict instead
         of re-deriving one, so this can never disagree with :meth:`check`.
+        A declared anchor (Issue #11290) that fails a physical check keeps
+        its leg out of the result. ``design_rules`` judges its annulus and
+        web; ``None`` applies ``kicad_tools.pcb.reinforce._FALLBACK_DESIGN_RULES``
+        -- a deliberate conservative floor, not the board's profile
+        (Issue #11341): ``min_annular_ring_mm`` 0.25 mm and
+        ``min_hole_to_hole_mm`` 0.5 mm. The floor only withholds -- a leg a
+        profile's looser ring credits may be absent here, never one a profile
+        rejects. A caller holding the profile's rules passes them, as
+        ``validate/checker.py`` and ``reinforcement_courtyard.py`` do; ``kct pcb
+        reinforce --fitted-centerline`` has none and stays on the floor.
         """
         collector: list[WiredLeg] = []
-        self._run(pcb, DRCResults(), collector=collector)
+        self._run(pcb, design_rules, DRCResults(), collector=collector)
         return collector
 
     def _run(
         self,
         pcb: PCB,
+        design_rules: DesignRules | None,
         results: DRCResults,
         collector: list[WiredLeg] | None,
     ) -> None:
@@ -328,7 +415,20 @@ class ReinforcementIncompleteRule(DRCRule):
             self._emit_no_wire(results, pcb, res)
         for res in plan.skipped:
             self._emit_skipped(results, pcb, res)
-        for net in sorted(set(plan.resolved) | set(plan.located)):
+        # A skipped path's declared anchors still name holes or fail to: a
+        # declaration that does not resolve is reported, never dropped with
+        # the path (Issue #11290). Nets checked below report their own.
+        checked = set(plan.resolved) | set(plan.located)
+        reported: set[str] = set()
+        for res in plan.skipped:
+            net = res.spec.net_name
+            if net in checked or net in reported or not res.spec.reinforcement_anchors:
+                continue
+            reported.add(net)
+            self._emit_declaration_problems(
+                results, net, "", self._on_path(pcb, res), self._declared_anchors(pcb, net)
+            )
+        for net in sorted(checked):
             self._check_net(
                 pcb,
                 rf,
@@ -339,6 +439,7 @@ class ReinforcementIncompleteRule(DRCRule):
                 located=plan.located.get(net),
                 row_barrels=plan.row_barrels.get(net),
                 collector=collector,
+                design_rules=design_rules,
             )
 
     # ------------------------------------------- wire location (Issue #8886)
@@ -433,6 +534,8 @@ class ReinforcementIncompleteRule(DRCRule):
         any_anchor = any(
             abs(v.drill - drill) <= DRILL_TOLERANCE_MM for v, _ in holes["vias"]
         ) or any(abs(p.drill - drill) <= DRILL_TOLERANCE_MM for p, _, _ in holes["pads"])
+        # A declared anchor (Issue #11290) is a wire hole too, whatever its drill.
+        any_anchor = any_anchor or any(d.resolved for d in self._declared_anchors(pcb, net))
         return located, any_strip, any_anchor
 
     @staticmethod
@@ -756,6 +859,27 @@ class ReinforcementIncompleteRule(DRCRule):
                     return awg
         return fallback if fallback is not None else self._net_gauge(net)
 
+    def _recorded_run_ends(self, net: str, layer: str) -> tuple[_Point, _Point] | None:
+        """Identify one installed wire for this layer. Its mask and anchors are checked on the board."""
+        from kicad_tools.pcb.reinforcement_sidecar import is_parallel
+
+        records = [w for w in self.wires if w.get("net") == net and w.get("layer") == layer]
+        if (
+            len(records) != 1
+            or is_parallel(records[0])
+            or records[0].get("kind") not in ("run", "trunk")
+        ):
+            return None
+        wire = records[0]
+        try:
+            start, end = wire["leg_start"], wire["leg_end"]
+            return (
+                (float(start["x"]) - self._ox, float(start["y"]) - self._oy),
+                (float(end["x"]) - self._ox, float(end["y"]) - self._oy),
+            )
+        except (KeyError, ValueError, TypeError):
+            return None
+
     def _net_gauge(self, net: str) -> int:
         """Use the recorded gauge for a net when there is no matching leg."""
         for w in self.wires:
@@ -778,11 +902,17 @@ class ReinforcementIncompleteRule(DRCRule):
         row_barrels: set[_Point] | None = None,
         collector: list[WiredLeg] | None = None,
         include_parallel_wires: bool = False,
+        design_rules: DesignRules | None = None,
     ) -> None:
         from kicad_tools.core.geometry import rotate_pad_offset
         from kicad_tools.physics.wire_gauge import anchor_drill_for_awg
 
         from .silkscreen import _via_is_tented
+
+        # A declared anchor's annulus and web are judged against the design
+        # rules; without a profile, against the placer's fab-typical fallback
+        # (the same floor ``kct pcb reinforce`` falls back to).
+        rules = design_rules if design_rules is not None else rf._FALLBACK_DESIGN_RULES
 
         # --- eligible copper, by layer (deduplicated across specs) ---------
         seen: set[int] = set()
@@ -800,6 +930,10 @@ class ReinforcementIncompleteRule(DRCRule):
         net_number = next((s.net_number for segs in by_layer.values() for s in segs), None)
         if net_number is None:
             return
+
+        # --- declared anchors (Issue #11290) ---------------------------------
+        declared = self._declared_anchors(pcb, net)
+        claimed_declared: set[int] = set()
 
         # --- layer-change vias belong to the path, not to the anchors ------
         change_vias = list(row_barrels or ())
@@ -825,7 +959,9 @@ class ReinforcementIncompleteRule(DRCRule):
             if resolutions:
                 spans = rf._declared_leg_spans(spans, resolutions, {})
             unhandled: dict[str, _Point] = {}
-            for cand in rf._derive_legs(spans, layer, original_ids):
+            for cand in rf._derive_legs(
+                spans, layer, original_ids, recorded_ends=self._recorded_run_ends(net, layer)
+            ):
                 if cand.status is not None:
                     unhandled.setdefault(cand.reason, cand.run[0].start)
                     continue
@@ -841,6 +977,15 @@ class ReinforcementIncompleteRule(DRCRule):
         net_gauge = legs[0].gauge if legs else self._net_gauge(net)
         # --- candidate anchor holes on this net -----------------------------
         holes_for = self._anchor_holes(pcb, net_number, rotate_pad_offset)
+
+        # --- declared anchors that name no hole of this net (Issue #11290) --
+        self._emit_declaration_problems(
+            results,
+            net,
+            next(iter(sorted(by_layer))),
+            legs[0].points[0] if legs else (0.0, 0.0),
+            declared,
+        )
 
         claimed: set[int] = set()
         drills_seen: set[float] = set()
@@ -871,6 +1016,9 @@ class ReinforcementIncompleteRule(DRCRule):
                 claimed,
                 leg_results,
                 _via_is_tented,
+                rules=rules,
+                declared=declared,
+                claimed_declared=claimed_declared,
             )
             if collector is not None and outcome and not leg_results.violations:
                 collector.append(
@@ -884,9 +1032,26 @@ class ReinforcementIncompleteRule(DRCRule):
                         anchors=outcome,
                         anchor_centers=(outcome[0].pos, outcome[1].pos),
                         anchor_pad_ids=tuple(id(a.pad) for a in outcome if a.pad is not None),
+                        anchor_hole_controls=tuple(a.hole_control for a in outcome),
                     )
                 )
 
+        # --- declared anchors that anchor nothing (Issue #11290) ------------
+        net_layer = next(iter(sorted(by_layer)))
+        for d in declared:
+            if d.problem or id(d.pad if d.pad is not None else d.via) in claimed_declared:
+                continue
+            self._emit(
+                results,
+                net,
+                net_layer,
+                CHECK_DECLARED_HOLE,
+                d.pos,
+                "no leg end",
+                f"declared anchor {d.label} ({d.kind} at {self._fmt(d.pos)}) is on the net "
+                f"but at no end of its wire legs ({d.control()}); it anchors nothing"
+                + self._declared_values(d),
+            )
         # --- (d) layer change through a via smaller than the anchor drill ---
         for change in sorted(changes.values(), key=lambda c: c.position):
             drill = anchor_drill_for_awg(net_gauge)
@@ -943,6 +1108,269 @@ class ReinforcementIncompleteRule(DRCRule):
                 pads.append((pad, (fp.position[0] + off[0], fp.position[1] + off[1]), radius))
         return {"vias": vias, "pads": pads}
 
+    # ----------------------------------------------------- declared anchors
+
+    def _emit_declaration_problems(
+        self,
+        results: DRCResults,
+        net: str,
+        layer: str,
+        where: _Point,
+        declared: list[_DeclaredAnchor],
+    ) -> None:
+        """Report every declaration of ``net`` that names no single hole of it."""
+        for d in declared:
+            if not d.problem:
+                continue
+            self._emit(
+                results,
+                net,
+                layer,
+                CHECK_DECLARED_HOLE,
+                where,
+                "declaration",
+                f"declared anchor {d.label} ({d.control()}) {d.problem}" + self._declared_values(d),
+            )
+
+    def _declared_anchors(self, pcb: PCB, net: str) -> list[_DeclaredAnchor]:
+        """Resolve every declared anchor of ``net``'s specs against the board.
+
+        A declaration names a component pad by ``ref``/``pad`` or a via by its
+        sheet position; it resolves only to exactly one plated hole of the
+        path's net, and whatever else is found is recorded as ``problem``
+        (Issue #11290). Resolved declarations that name the same hole twice
+        are made ambiguous here too, so no consumer has to re-check.
+        """
+        from kicad_tools.core.geometry import rotate_pad_offset
+
+        netobj = pcb.get_net_by_name(net)
+        net_number = netobj.number if netobj is not None else -1
+        out: list[_DeclaredAnchor] = []
+        for spec in self.specs:
+            if spec.net_name != net or not spec.reinforcement_eligible:
+                continue
+            for decl in spec.reinforcement_anchors:
+                d = _DeclaredAnchor(decl, net)
+                if decl.is_via:
+                    assert decl.at is not None
+                    target = (decl.at[0] - self._ox, decl.at[1] - self._oy)
+                    hits = [
+                        v
+                        for v in pcb.vias
+                        if v.net_number == net_number
+                        and math.dist(v.position, target) <= DECLARED_AT_TOL_MM
+                    ]
+                    if not hits:
+                        d.problem = f"names no via of net {net!r} at {self._fmt(target)}"
+                    elif len(hits) > 1:
+                        d.problem = (
+                            f"is ambiguous: {len(hits)} vias of net {net!r} lie at "
+                            f"{self._fmt(target)}"
+                        )
+                    else:
+                        v = hits[0]
+                        d.via, d.pos, d.radius, d.drill = v, v.position, v.size / 2.0, v.drill
+                else:
+                    pad_hits = [
+                        (fp, pad)
+                        for fp in pcb.footprints
+                        for pad in fp.pads
+                        if fp.reference == decl.ref and pad.number == decl.pad
+                    ]
+                    if not pad_hits:
+                        d.problem = (
+                            f"is not on the board (no pad {decl.pad!r} of footprint {decl.ref!r})"
+                        )
+                    elif len(pad_hits) > 1:
+                        d.problem = f"is ambiguous: {len(pad_hits)} pads are {decl.label()}"
+                    else:
+                        fp, pad = pad_hits[0]
+                        if pad.type != "thru_hole":
+                            d.problem = (
+                                f"is not a plated through-hole (pad {decl.label()} is {pad.type})"
+                            )
+                        elif pad.drill <= 0:
+                            d.problem = f"has no drill (pad {decl.label()})"
+                        elif netobj is None or pad.net_number != net_number:
+                            d.problem = f"is on net {pad.net_name!r}, not the path's net {net!r}"
+                        else:
+                            off = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
+                            d.pad = pad
+                            d.pos = (fp.position[0] + off[0], fp.position[1] + off[1])
+                            try:
+                                d.radius = min(float(pad.size[0]), float(pad.size[1])) / 2.0
+                            except (TypeError, ValueError, IndexError):
+                                d.radius = 0.0
+                            d.drill = pad.drill
+                out.append(d)
+        self._declare_ambiguous(out)
+        return out
+
+    @staticmethod
+    def _declare_ambiguous(declared: list[_DeclaredAnchor]) -> None:
+        """Mark resolved declarations that name one hole more than once."""
+        groups: dict[int, list[_DeclaredAnchor]] = {}
+        for d in declared:
+            if d.resolved:
+                groups.setdefault(id(d.pad if d.pad is not None else d.via), []).append(d)
+        for group in groups.values():
+            if len(group) > 1:
+                for d in group:
+                    d.problem = "is declared more than once"
+
+    def _declared_values(self, d: Any) -> str:
+        """The hole control and the values each comparison used (Issue #11290)."""
+        spec = d.spec
+        out = (
+            f" [{d.control()}; declared finished interval "
+            f"{spec.finished_hole_min_mm:.3f}-{spec.finished_hole_max_mm:.3f} mm"
+        )
+        if d.drill:
+            out += f"; nominal drill {d.drill:.3f} mm"
+        return out + "]"
+
+    @staticmethod
+    def _board_drills(pcb: PCB) -> list[tuple[float, float, float, str, Any]]:
+        """Every drilled feature on the board: ``(x, y, drill, kind, feature)``."""
+        from kicad_tools.core.geometry import rotate_pad_offset
+
+        out: list[tuple[float, float, float, str, Any]] = [
+            (v.position[0], v.position[1], v.drill, "via", v) for v in pcb.vias if v.drill > 0
+        ]
+        for fp in pcb.footprints:
+            for pad in fp.pads:
+                if pad.drill <= 0:
+                    continue
+                off = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
+                out.append(
+                    (fp.position[0] + off[0], fp.position[1] + off[1], pad.drill, "pad", pad)
+                )
+        return out
+
+    def _check_declared_hole(
+        self,
+        pcb: PCB,
+        a: _Anchor,
+        leg: _Leg,
+        rules: Any,
+        desc: str,
+        results: DRCResults,
+    ) -> None:
+        """Judge a declared anchor's finished interval against its wire.
+
+        Every comparison is reported with the control that holds the hole
+        and the values it used (Issue #11290); a failing one is a ``hole``
+        finding, so the leg is not credited as wired.
+        """
+        from kicad_tools.physics.wire_gauge import (
+            DEFAULT_SLIP_FIT_CLEARANCE_MM,
+            bare_copper_diameter_mm,
+        )
+
+        d = a.declared
+        spec = d.spec
+        lo, hi = spec.finished_hole_min_mm, spec.finished_hole_max_mm
+        bare = bare_copper_diameter_mm(leg.gauge)
+        gap_max = (
+            spec.max_hole_gap_mm
+            if spec.max_hole_gap_mm is not None
+            else DEFAULT_SLIP_FIT_CLEARANCE_MM
+        )
+        gap_source = (
+            "declared max_hole_gap_mm"
+            if spec.max_hole_gap_mm is not None
+            else "the generated anchor's slip-fit gap"
+        )
+        lead = f"declared anchor {d.label} ({d.kind} at {self._fmt(d.pos)})"
+        values = self._declared_values(d)
+
+        def emit(what: str, actual: float | None, required: float | None) -> None:
+            self._emit(
+                results,
+                leg.net,
+                leg.layer,
+                CHECK_DECLARED_HOLE,
+                a.pos,
+                desc,
+                what,
+                actual=actual,
+                required=required,
+            )
+
+        # The board's own nominal drill must be the hole the interval describes.
+        if not (lo - 1e-6 <= d.drill <= hi + 1e-6):
+            emit(
+                f"{lead}: the board's nominal drill {d.drill:.3f} mm lies outside the declared "
+                f"finished interval, so the declaration describes another hole" + values,
+                d.drill,
+                lo,
+            )
+        # Gauge fit: the smallest finished hole must admit the bare wire.
+        if lo < bare - 1e-9:
+            emit(
+                f"{lead}: the declared finished interval does not admit the {bare:.3f} mm bare "
+                f"wire at its minimum ({lo:.3f} mm, {lo - bare:+.3f} mm)" + values,
+                lo,
+                bare,
+            )
+        # Maximum allowed clearance: the largest finished hole must not be loose.
+        if hi - bare > gap_max + 1e-9:
+            emit(
+                f"{lead}: the {hi:.3f} mm maximum finished hole leaves a {hi - bare:.3f} mm gap "
+                f"over the {bare:.3f} mm bare wire, beyond the {gap_max:.3f} mm allowed by "
+                f"{gap_source}" + values,
+                hi - bare,
+                gap_max,
+            )
+        # Exposed annulus: copper left around the largest finished hole.
+        ring = a.radius - hi / 2.0
+        if ring < rules.min_annular_ring_mm - 1e-9:
+            emit(
+                f"{lead}: the {2 * a.radius:.3f} mm copper land leaves a {ring:.3f} mm annulus "
+                f"at the {hi:.3f} mm maximum finished hole, below the "
+                f"{rules.min_annular_ring_mm:.3f} mm minimum annular ring" + values,
+                ring,
+                rules.min_annular_ring_mm,
+            )
+        # Every other drilled feature on the board. One sharing this hole's
+        # centre makes the drilled function ambiguous; otherwise the web to
+        # it is measured at this hole's largest finished size, the neighbour
+        # at its nominal drill (only this hole's interval is declared).
+        others = [
+            (x, y, dd, kind)
+            for x, y, dd, kind, feature in self._board_drills(pcb)
+            if feature is not d.pad and feature is not d.via
+        ]
+        coincident = [
+            (dd, kind, x, y)
+            for x, y, dd, kind in others
+            if math.dist((x, y), d.pos) <= COINCIDENT_DRILL_TOL_MM
+        ]
+        for dd, kind, x, y in coincident:
+            emit(
+                f"{lead}: coincides with a {kind} ({dd:.3f} mm drill at {self._fmt((x, y))}); "
+                f"the drilled function is ambiguous -- a component pad exports as "
+                f"ComponentDrill and a via as ViaDrill, and a supplier may resize the "
+                f"latter" + values,
+                dd,
+                None,
+            )
+        webs = [
+            (math.dist((x, y), d.pos) - hi / 2.0 - dd / 2.0, x, y, dd)
+            for x, y, dd, kind in others
+            if math.dist((x, y), d.pos) > COINCIDENT_DRILL_TOL_MM
+        ]
+        if webs:
+            web, x, y, dd = min(webs)
+            if web < rules.min_hole_to_hole_mm - 1e-9:
+                emit(
+                    f"{lead}: the web to the {dd:.3f} mm drill at {self._fmt((x, y))} is "
+                    f"{web:.3f} mm at the {hi:.3f} mm maximum finished hole, below the "
+                    f"{rules.min_hole_to_hole_mm:.3f} mm hole-to-hole minimum" + values,
+                    web,
+                    rules.min_hole_to_hole_mm,
+                )
+
     # ----------------------------------------------------------- per leg
 
     def _check_leg(
@@ -957,16 +1385,24 @@ class ReinforcementIncompleteRule(DRCRule):
         claimed: set[int],
         results: DRCResults,
         via_is_tented: Any,
+        rules: Any = None,
+        declared: list[_DeclaredAnchor] | None = None,
+        claimed_declared: set[int] | None = None,
     ) -> tuple[_Anchor, _Anchor] | None:
         """Return the two holes in leg order when present on a wire leg.
 
         Callers judging completeness also require that no finding was emitted.
+        ``declared`` are the path's declared anchors (Issue #11290); one at
+        an end of this leg is that end's anchor, judged by its declared
+        finished interval (:meth:`_check_declared_hole`) rather than ``drill``.
         """
         pts, cum, total = leg.points, leg.cum, leg.total
         if len(pts) < 2 or total <= 1e-9:
             return None
         desc = f"leg {self._fmt(pts[0])} -> {self._fmt(pts[-1])}"
         tol = leg.width / 2.0 + ANCHOR_ON_LEG_SLACK_MM
+        declared = declared or []
+        claimed_declared = claimed_declared if claimed_declared is not None else set()
 
         # --- end windows from the same-net copper each end lands on --------
         pad_guess = next(
@@ -980,25 +1416,6 @@ class ReinforcementIncompleteRule(DRCRule):
                 return None
             extents.append(rf._end_extent(ordered, copper))
 
-        # --- anchors on this leg ---------------------------------------------
-        anchors: list[_Anchor] = []
-        for via, pos in holes["vias"]:
-            if abs(via.drill - drill) > DRILL_TOLERANCE_MM or is_change_via(pos):
-                continue
-            if via.layers and leg.layer not in via.layers and "*.Cu" not in via.layers:
-                continue
-            if self._dist_to_polyline(pts, pos) <= tol:
-                anchors.append(_Anchor(pos, rf._arc_of_point(pts, cum, pos), via, via.size / 2.0))
-        for pad, pos, radius in holes["pads"]:
-            if abs(pad.drill - drill) > DRILL_TOLERANCE_MM:
-                continue
-            # A pad the leg ends on is end copper, not a wire hole.
-            if min(math.dist(pos, pts[0]), math.dist(pos, pts[-1])) <= radius + 0.05:
-                continue
-            if self._dist_to_polyline(pts, pos) <= tol:
-                anchors.append(_Anchor(pos, rf._arc_of_point(pts, cum, pos), None, radius, pad))
-        anchors.sort(key=lambda a: a.arc)
-
         # The bound the leg was built with (sidecar) wins over the constructor
         # fallback, so `kct check` agrees with a custom `--max-end-shift` (#8803).
         recorded = leg.max_end_shift_mm
@@ -1009,12 +1426,90 @@ class ReinforcementIncompleteRule(DRCRule):
         def window(extent: float, anchor: _Anchor) -> float:
             return float(extent + end_offset + shift_bound + anchor.radius + END_WINDOW_SLACK_MM)
 
+        def in_windows(a: _Anchor) -> bool:
+            return a.arc <= window(extents[0], a) or total - a.arc <= window(extents[1], a)
+
+        # --- declared anchors on this leg (Issue #11290) ---------------------
+        # A declaration is the project's word for where the hole is, so it is
+        # matched by identity and position only: never by drill (the declared
+        # interval is what is judged) and never excluded for being the copper
+        # the leg ends on -- a wire terminating on its component pad is the
+        # case this declares. One on the leg but outside both end windows is
+        # no end's anchor and is reported by the caller.
+        declared_here: list[_Anchor] = []
+        for d in declared:
+            if not d.resolved or self._dist_to_polyline(pts, d.pos) > tol:
+                continue
+            a = _Anchor(
+                d.pos,
+                rf._arc_of_point(pts, cum, d.pos),
+                d.via,
+                d.radius,
+                d.pad,
+                declared=d,
+                hole_control=f"declared {d.label} {d.control()} "
+                f"{d.spec.finished_hole_min_mm:.3f}-{d.spec.finished_hole_max_mm:.3f} mm",
+            )
+            if in_windows(a):
+                declared_here.append(a)
+
+        def superseded(p: _Point, pad: Pad | None = None) -> bool:
+            """A generated candidate a declared anchor at the same spot replaces."""
+            for a in declared_here:
+                if pad is not None and a.pad is pad:
+                    return True
+                if math.dist(p, a.pos) <= ANCHOR_ON_LEG_SLACK_MM:
+                    return True
+            return False
+
+        # --- anchors on this leg ---------------------------------------------
+        anchors: list[_Anchor] = list(declared_here)
+        for via, pos in holes["vias"]:
+            if abs(via.drill - drill) > DRILL_TOLERANCE_MM or is_change_via(pos):
+                continue
+            if via.layers and leg.layer not in via.layers and "*.Cu" not in via.layers:
+                continue
+            if superseded(pos):
+                claimed.add(id(via))
+                continue
+            if self._dist_to_polyline(pts, pos) <= tol:
+                anchors.append(
+                    _Anchor(
+                        pos,
+                        rf._arc_of_point(pts, cum, pos),
+                        via,
+                        via.size / 2.0,
+                        hole_control=f"generated drill {drill:.3f} mm +-{DRILL_TOLERANCE_MM:g} mm",
+                    )
+                )
+        for pad, pos, radius in holes["pads"]:
+            if abs(pad.drill - drill) > DRILL_TOLERANCE_MM:
+                continue
+            # A pad the leg ends on is end copper, not a wire hole.
+            if min(math.dist(pos, pts[0]), math.dist(pos, pts[-1])) <= radius + 0.05:
+                continue
+            if superseded(pos, pad):
+                continue
+            if self._dist_to_polyline(pts, pos) <= tol:
+                anchors.append(
+                    _Anchor(
+                        pos,
+                        rf._arc_of_point(pts, cum, pos),
+                        None,
+                        radius,
+                        pad,
+                        hole_control=f"generated drill {drill:.3f} mm +-{DRILL_TOLERANCE_MM:g} mm",
+                    )
+                )
+        anchors.sort(key=lambda a: a.arc)
+
         # A same-net via that also lands a track on another copper layer, away
         # from both leg ends, is a layer-change via of the net, not an anchor.
         layer_change = [
             a
             for a in anchors
             if a.via is not None
+            and a.declared is None
             and self._joins_other_layer(pcb, a.via, leg.layer)
             and a.arc > window(extents[0], a)
             and total - a.arc > window(extents[1], a)
@@ -1023,22 +1518,45 @@ class ReinforcementIncompleteRule(DRCRule):
             if a.via is not None:
                 claimed.add(id(a.via))
         anchors = [a for a in anchors if a not in layer_change]
-        # A matching component drill is a possible termination only in an end
-        # window, and each end is resolved on its own: a via in the window is
-        # the end's anchor, otherwise the outermost drill there is (a separate
-        # same-net lead hole further in is not a third anchor). Vias away from
-        # the ends stay candidates so a stray still counts.
+        # Each end is resolved on its own: a declared anchor in the window is
+        # the end's anchor, else a via in the window is, else the outermost
+        # matching component drill there is (a separate same-net lead hole
+        # further in is not a third anchor). Vias away from the ends stay
+        # candidates so a stray still counts.
         end_pads: dict[int, _Anchor] = {}
+        held_ends: list[bool] = []
         for in_window, outer_first in (
             ([a for a in anchors if a.arc <= window(extents[0], a)], True),
             ([a for a in anchors if total - a.arc <= window(extents[1], a)], False),
         ):
-            if any(a.via is not None for a in in_window):
+            held = any(a.declared is not None for a in in_window)
+            held_ends.append(held)
+            if held or any(a.via is not None for a in in_window):
                 continue
             if in_window:
                 pick = min(in_window, key=lambda a: a.arc if outer_first else total - a.arc)
                 end_pads[id(pick)] = pick
-        anchors = [a for a in anchors if a.via is not None or id(a) in end_pads]
+
+        def in_held_end(a: _Anchor) -> bool:
+            return (held_ends[0] and a.arc <= window(extents[0], a)) or (
+                held_ends[1] and total - a.arc <= window(extents[1], a)
+            )
+
+        # A generated via in an end window a declared anchor holds is not that
+        # end's anchor either: the declaration supersedes the search there.
+        for a in anchors:
+            if a.declared is None and a.via is not None and in_held_end(a):
+                claimed.add(id(a.via))
+        anchors = [
+            a
+            for a in anchors
+            if a.declared is not None
+            or id(a) in end_pads
+            or (a.via is not None and not in_held_end(a))
+        ]
+        for a in anchors:
+            if a.declared is not None:
+                claimed_declared.add(id(a.pad if a.pad is not None else a.via))
         near_start = [a for a in anchors if a.arc <= window(extents[0], a)]
         near_end = [a for a in anchors if total - a.arc <= window(extents[1], a)]
         # With exactly two anchors the (a) window check below reports each
@@ -1064,7 +1582,13 @@ class ReinforcementIncompleteRule(DRCRule):
                 desc,
                 f"found {len(anchors)} anchor hole(s) of {drill:.3f} mm drill "
                 f"({leg.gauge} AWG), expected exactly 2 (one at each end)"
-                + (f" at {', '.join(self._fmt(a.pos) for a in anchors)}" if anchors else ""),
+                + (f" at {', '.join(self._fmt(a.pos) for a in anchors)}" if anchors else "")
+                + (
+                    "; declared anchors at this leg: "
+                    + ", ".join(a.hole_control for a in declared_here)
+                    if declared_here
+                    else ""
+                ),
                 actual=float(len(anchors)),
                 required=2.0,
             )
@@ -1087,6 +1611,11 @@ class ReinforcementIncompleteRule(DRCRule):
                         actual=dist,
                         required=limit,
                     )
+
+        # --- declared anchors: the finished interval against the wire -------
+        for a in anchors:
+            if a.declared is not None:
+                self._check_declared_hole(pcb, a, leg, rules, desc, results)
 
         mask_layer = rf.MASK_LAYER_FOR_COPPER.get(leg.layer)
         if mask_layer is None:  # inner copper has no solder mask: (b)/(c) do not apply
@@ -1122,15 +1651,34 @@ class ReinforcementIncompleteRule(DRCRule):
                     f"(first uncovered point; tolerance {MASK_TOLERANCE_MM:g} mm)",
                 )
 
-        # (c) anchor rings open on both sides
+        # (c) anchor rings open on both sides. A declared component pad's
+        # annulus is judged from its mask layers (Issue #11290); a via's from
+        # its tenting, as before. A drill-matched pad of a legacy record is
+        # not judged here, as before.
         for a in anchors:
-            if a.via is None:
+            if a.via is not None:
+                tented = [
+                    s
+                    for s, name in (("F", "front"), ("B", "back"))
+                    if via_is_tented(a.via, pcb.setup, s) and not self._ring_mask_open(pcb, a, s)
+                ]
+                what, tail = "anchor via is tented (mask-covered)", "; both sides must be mask-open"
+            elif a.pad is not None and a.declared is not None:
+                from kicad_tools.validate.mask_geometry import pad_mask_sides
+
+                open_sides = set(pad_mask_sides(a.pad))
+                tented = [
+                    s
+                    for s, name in (("F", "front"), ("B", "back"))
+                    if s not in open_sides and not self._ring_mask_open(pcb, a, s)
+                ]
+                what = f"declared anchor {a.declared.label} pad is mask-covered"
+                tail = (
+                    "; both sides must be mask-open so the annulus can be soldered"
+                    + self._declared_values(a.declared)
+                )
+            else:
                 continue
-            tented = [
-                s
-                for s, name in (("F", "front"), ("B", "back"))
-                if via_is_tented(a.via, pcb.setup, s) and not self._ring_mask_open(pcb, a, s)
-            ]
             if tented:
                 self._emit(
                     results,
@@ -1139,9 +1687,11 @@ class ReinforcementIncompleteRule(DRCRule):
                     CHECK_ANCHOR_RINGS,
                     a.pos,
                     desc,
-                    "anchor via is tented (mask-covered) on the "
+                    what
+                    + " on the "
                     + " and ".join("front" if s == "F" else "back" for s in tented)
-                    + " side; both sides must be mask-open",
+                    + " side"
+                    + tail,
                 )
         return (anchors[0], anchors[1]) if len(anchors) == 2 else None
 

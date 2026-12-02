@@ -32,6 +32,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -48,6 +49,7 @@ from kicad_tools.cli.check_categories import (
     DEFERRED_OPT_IN_CATEGORIES,
 )
 from kicad_tools.cli.copper_weight import add_check_copper_argument, parse_copper_weight_arg
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.findings import findings_payload, from_violation_dict
 from kicad_tools.manufacturers import (
     get_all_manufacturer_names,
@@ -55,7 +57,7 @@ from kicad_tools.manufacturers import (
     get_profile,
     resolve_pcb_fabrication_overrides,
 )
-from kicad_tools.manufacturers.base import DFM_SPACING_SCOPES, DfmEntry
+from kicad_tools.manufacturers.base import DFM_SPACING_SCOPES, BarrelPlatingSpec, DfmEntry
 from kicad_tools.manufacturers.fabrication_process import describe_selection
 from kicad_tools.manufacturers.resolve import (  # noqa: F401  (re-exported; shared resolver, #6169)
     MfrResolutionSource,
@@ -66,8 +68,12 @@ from kicad_tools.manufacturers.resolve import (  # noqa: F401  (re-exported; sha
 from kicad_tools.pcb.reinforcement_sidecar import load_wires_if_present
 from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.router.current_paths import (
+    BarrelPlatingDeclarationError,
     CurrentPathSpec,
+    MeasurementDeclarationError,
+    MeasurementSpec,
     OperatingCase,
+    OperatingLoop,
     TraceWidthToleranceOverrides,
     current_paths_sidecar_candidates,
     discover_current_paths_sidecar,
@@ -77,8 +83,14 @@ from kicad_tools.schema.pcb import PCB
 from kicad_tools.sidecars import net_class_map_sidecar_candidates
 from kicad_tools.validate import DRCChecker, DRCResults, DRCViolation
 from kicad_tools.validate.coverage import collapse_reasons, coverage_to_dict
+from kicad_tools.validate.rules.body_envelope import BODY_ENVELOPE_UNVERIFIABLE_RULE_ID
 from kicad_tools.validate.rules.bypass_distance import (
     DEFAULT_MAX_DISTANCE_MM as DEFAULT_BYPASS_MAX_DISTANCE_MM,
+)
+from kicad_tools.validate.rules.path_ampacity import (
+    CASE_INTACT_DIVISION,
+    CASE_SINGLE_REMAINING_LAYER,
+    CASE_WHOLE_PULSE,
 )
 from kicad_tools.validate.rules.reinforcement_incomplete import reinforcement_waived_nets
 from kicad_tools.validate.rules.schematic_fields import DEFAULT_SCH_FIELD_THRESHOLD_MM
@@ -1561,7 +1573,7 @@ def _run_waiver_migration(
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | None = None) -> int:
     """Main entry point for kct check command."""
     parser = argparse.ArgumentParser(
         prog="kct check",
@@ -1758,6 +1770,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -1975,6 +1988,19 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--body-envelopes",
+        dest="body_envelopes",
+        default=None,
+        help=(
+            "Path to a .body_envelopes.json sidecar declaring each "
+            "component's maximum mechanical body (circle: centre in footprint "
+            "coords, diameter, courtyard allowance, drawing ref). The "
+            "body_envelope check reports, per ref, how far the authored "
+            "courtyard falls short of containing it. Auto-discovered next to "
+            "the board when this flag is omitted (Issue #11232)."
+        ),
+    )
+    parser.add_argument(
         "--waivers",
         dest="waivers",
         default=None,
@@ -2030,6 +2056,24 @@ def main(argv: list[str] | None = None) -> int:
             "before bypass_distance warns (default 3.0; issue #10141).  "
             "Needs a resolvable schematic; without one the category is "
             "reported as not run."
+        ),
+    )
+    # Issue #11307: largest routed ground return from a cap's ground pad to
+    # the designated IC ground pin before bypass_return_length warns.
+    parser.add_argument(
+        "--bypass-max-return-length",
+        dest="bypass_max_return_length",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=(
+            "Maximum length in mm of the routed copper return from a decoupling "
+            "capacitor's ground pad to its IC's designated ground pin (the "
+            "schematic's KCT_Decouples_Return, or its only ground pin). Longer "
+            "routes warn as bypass_return_length, missing copper as "
+            "bypass_return_disconnected, and a filled plane or unnamed pin as "
+            "bypass_return_unmeasured info (issue #11307).  Unset: returns are "
+            "reported but no length is enforced."
         ),
     )
     # Issue #4595: sch_fields schematic field-geometry lint threshold.
@@ -2474,6 +2518,41 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
 
+    # Load optional body-envelopes sidecar (Issue #11232).  Same contract as
+    # --courtyard-waivers above: an explicit path always wins and a malformed
+    # explicit file is a hard error; an auto-discovered sidecar that fails to
+    # parse degrades gracefully (warn + zero envelopes).
+    from kicad_tools.validate.rules.body_envelope import (
+        discover_body_envelopes_sidecar,
+        load_body_envelopes,
+    )
+
+    body_envelopes = None
+    be_explicit = args.body_envelopes is not None
+    if be_explicit:
+        be_path: Path | None = Path(args.body_envelopes).resolve()
+    else:
+        be_path = discover_body_envelopes_sidecar(pcb_path)
+
+    if be_path is not None:
+        if not be_path.exists():
+            print(f"Error: body-envelopes file not found: {be_path}", file=sys.stderr)
+            return 1
+        try:
+            body_envelopes = load_body_envelopes(be_path)
+        except ValueError as e:
+            if be_explicit:
+                print(f"Error: {e}", file=sys.stderr)
+                return 1
+            print(
+                f"WARNING: ignoring malformed body-envelopes sidecar {be_path}: {e}",
+                file=sys.stderr,
+            )
+            body_envelopes = None
+        else:
+            if not be_explicit:
+                print(f"[INFO] auto-loaded body-envelopes sidecar: {be_path}", file=sys.stderr)
+
     # Load optional general waivers sidecar (Issue #4417).  Same load/degrade
     # contract as --courtyard-waivers above: an explicit --waivers path always
     # wins and a malformed explicit file is a hard error; an auto-discovered
@@ -2530,14 +2609,22 @@ def main(argv: list[str] | None = None) -> int:
 
     # Load optional current-paths sidecar (Issue #4980/#5124).  When
     # supplied, path_ampacity checks each declared branch-specific
-    # current-path against its OWN declared current.  Same
-    # explicit-wins / auto-discover / degrade-gracefully-on-auto-discovered-
-    # malformed-file contract as --net-class-map above.
+    # current-path against its OWN declared current. Invalid measurement or
+    # barrel-plating declarations block the audit even when the sidecar is
+    # auto-discovered.
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    # Issue #11176: operating load loops whose return leaves the board.
+    current_loops: list[OperatingLoop] = []
+    # Issue #11165: the sidecar's declared shunt measurements (empty when
+    # the section is absent).
+    current_path_measurements: list[MeasurementSpec] = []
     # Issue #10803: the sidecar's order-level / per-trace-class finished-width
     # tolerances (empty when the section is absent).
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
+    # Issue #11476: the sidecar's order-level plated-barrel wall copper and
+    # bore tolerance (``None`` when the section is absent).
+    barrel_plating: BarrelPlatingSpec | None = None
     cp_explicit = args.current_paths is not None
     cp_suppressed = bool(getattr(args, "no_current_paths", False))
     cp_candidates: list[Path] = []
@@ -2558,9 +2645,14 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_loops = sidecar.loops
+            current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
+            barrel_plating = sidecar.barrel_plating
         except (OSError, ValueError) as e:
-            if cp_explicit:
+            if cp_explicit or isinstance(
+                e, (MeasurementDeclarationError, BarrelPlatingDeclarationError)
+            ):
                 print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
                 return 1
             print(
@@ -2569,7 +2661,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             current_path_specs = []
             current_path_cases = []
+            current_loops = []
+            current_path_measurements = []
             trace_width_tolerances = None
+            barrel_plating = None
         else:
             if not cp_explicit:
                 print(
@@ -2755,6 +2850,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         mask_copper_default_applied = False
 
+    if mask_copper_request is not None and gerber_source_date_epoch is not None:
+        mask_copper_request.native_options["gerber_source_date_epoch"] = gerber_source_date_epoch
+
     if (
         mask_copper_request is not None
         and not mask_copper_default_applied
@@ -2829,6 +2927,7 @@ def main(argv: list[str] | None = None) -> int:
             fab_view_copper_oz=resolved_copper_outer,
             fab_view_gap_policy=fab_view_gap_policy,
             courtyard_waivers=courtyard_waivers,
+            body_envelopes=body_envelopes,
             # Issue #4673: strict (real-geometry) connectivity is the
             # default; --legacy-connectivity is the explicit opt-out and
             # takes precedence over --strict-connectivity, which is now a
@@ -2838,8 +2937,13 @@ def main(argv: list[str] | None = None) -> int:
             # intent (--current-paths sidecar, auto-discovered).
             current_path_specs=current_path_specs,
             current_path_cases=current_path_cases,
+            current_loops=current_loops,
             # Issue #10803: the sidecar's finished-width tolerance overrides.
             trace_width_tolerances=trace_width_tolerances,
+            # Issue #11476: the sidecar's plated-barrel wall copper / bore tolerance.
+            barrel_plating=barrel_plating,
+            # Issue #11165: the sidecar's declared shunt measurements.
+            current_path_measurements=current_path_measurements,
             # Issue #8746: gauge source + reinforcement-citing ampacity waivers
             # for reinforcement_incomplete.
             reinforcement_wires=load_wires_if_present(pcb_path),
@@ -2941,6 +3045,7 @@ def main(argv: list[str] | None = None) -> int:
         sch_path=sch_path,
         sch_field_threshold=args.sch_field_threshold,
         bypass_max_distance=args.bypass_max_distance,
+        bypass_max_return_length=args.bypass_max_return_length,
         pcb_path=pcb_path,
         layers=layers,
         coverage=coverage,
@@ -3302,6 +3407,7 @@ def main(argv: list[str] | None = None) -> int:
             declared_deviations=declared_deviations,
             path_ampacity_screenings=checker.path_ampacity_screenings,
             ampacity_reconciliation=checker.ampacity_reconciliation,
+            bypass_returns=checker.bypass_returns,
         )
     elif args.format == "summary":
         output_summary(violations, results, pcb_path)
@@ -3364,6 +3470,7 @@ def main(argv: list[str] | None = None) -> int:
             declared_deviations=declared_deviations,
             path_ampacity_screenings=checker.path_ampacity_screenings,
             ampacity_reconciliation=checker.ampacity_reconciliation,
+            bypass_returns=checker.bypass_returns,
         )
 
     # Issue #4375: optionally emit DRC-constraint sidecars from the SAME
@@ -3822,7 +3929,9 @@ def build_check_rule_set(
             written elsewhere) to check *its* copper under the project's
             rules.
 
-    A sidecar that fails to load is skipped (with a note), as ``kct check``
+    Invalid shunt measurements raise MeasurementDeclarationError and invalid
+    barrel-plating declarations raise BarrelPlatingDeclarationError. Other
+    sidecars that fail to load are skipped (with a note), as ``kct check``
     does for auto-discovered sidecars.
     """
     from kicad_tools.manufacturers import resolve_pcb_fabrication_overrides
@@ -3871,15 +3980,38 @@ def build_check_rule_set(
         except ValueError as exc:
             notes.append(f"ignoring malformed courtyard-waivers sidecar {cw_path}: {exc}")
 
+    # Issue #11232: the body-envelope sidecar, auto-discovered only (there is
+    # no explicit-path flag on this entry point); same degrade contract.
+    from kicad_tools.validate.rules.body_envelope import (
+        discover_body_envelopes_sidecar,
+        load_body_envelopes,
+    )
+
+    body_envelopes = None
+    be_path = discover_body_envelopes_sidecar(project_pcb_path)
+    if be_path is not None:
+        try:
+            body_envelopes = load_body_envelopes(be_path)
+        except ValueError as exc:
+            notes.append(f"ignoring malformed body-envelopes sidecar {be_path}: {exc}")
+
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    current_loops: list[OperatingLoop] = []
+    current_path_measurements: list[MeasurementSpec] = []
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
+    barrel_plating: BarrelPlatingSpec | None = None
     cp_path = discover_current_paths_sidecar(project_pcb_path)
     if cp_path is not None:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_loops = sidecar.loops
+            current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
+            barrel_plating = sidecar.barrel_plating
+        except (MeasurementDeclarationError, BarrelPlatingDeclarationError):
+            raise
         except (OSError, ValueError) as exc:
             notes.append(f"ignoring malformed current-paths sidecar {cp_path}: {exc}")
 
@@ -3920,10 +4052,14 @@ def build_check_rule_set(
         declared_reference_height_mm=resolve_declared_reference_height_for_pcb(project_pcb_path),
         warn_on_inactive_skew_rules=False,
         courtyard_waivers=courtyard_waivers,
+        body_envelopes=body_envelopes,
         strict_connectivity=True,
         current_path_specs=current_path_specs,
         current_path_cases=current_path_cases,
+        current_loops=current_loops,
         trace_width_tolerances=trace_width_tolerances,
+        barrel_plating=barrel_plating,
+        current_path_measurements=current_path_measurements,
         reinforcement_wires=load_wires_if_present(project_pcb_path),
         declared_spec_currents=resolve_declared_currents_for_pcb(project_pcb_path),
     )
@@ -4062,6 +4198,7 @@ def run_selected_checks(
     sch_path: Path | None = None,
     sch_field_threshold: float = DEFAULT_SCH_FIELD_THRESHOLD_MM,
     bypass_max_distance: float = DEFAULT_BYPASS_MAX_DISTANCE_MM,
+    bypass_max_return_length: float | None = None,
     pcb_path: Path | None = None,
     layers: int | None = None,
     coverage: dict | None = None,
@@ -4090,6 +4227,8 @@ def run_selected_checks(
             that only exercise PCB-scoped checks are unaffected.
         bypass_max_distance: ``bypass_distance`` maximum cap-pad-to-pin-pad
             distance in mm (Issue #10141).
+        bypass_max_return_length: ``bypass_distance`` maximum routed ground
+            return length in mm, or ``None`` for no length limit (Issue #11307).
         sch_field_threshold: ``sch_field_offset`` distance threshold in
             mm (issue #4595; strictly-greater-than comparison).
         pcb_path: Path of the ``.kicad_pcb`` under check, used by the
@@ -4162,7 +4301,9 @@ def run_selected_checks(
     # records the missing input as ``unknown``, never a pass.
     def _bypass_distance_check() -> DRCResults:
         return checker.check_bypass_distance(
-            schematic_path=sch_path, max_distance_mm=bypass_max_distance
+            schematic_path=sch_path,
+            max_distance_mm=bypass_max_distance,
+            max_return_length_mm=bypass_max_return_length,
         )
 
     # Issue #4540: LLM-free doc-drift lint (kct:doc-pin markers vs
@@ -4307,6 +4448,26 @@ def run_selected_checks(
             )
         return results
 
+    # Issue #11189: declared package envelopes vs the placed 3D body.  Also a
+    # CLI-level closure (it needs the PCB *path* for the sidecar and for the
+    # model files).  Sidecar-gated: without ``<board>.package-envelopes.json``
+    # the category adds no coverage entry, so a default report is
+    # byte-identical.  A model that resolves only through a host library is
+    # measured for a stderr note and never a finding -- the model_coverage
+    # rule above (#7743) -- so committed evidence stays host-independent.
+    package_envelope_host_library: list[int] = []
+
+    def _package_envelope_check() -> DRCResults:
+        if pcb_path is None:
+            return DRCResults()
+        from kicad_tools.validate.package_envelope import check_package_envelopes
+
+        envelope = check_package_envelopes(pcb_path)
+        package_envelope_host_library.append(envelope.host_library_refs)
+        for note in envelope.notes:
+            print(note, file=sys.stderr)
+        return envelope.results
+
     # Map of category to check method.  This dict MUST stay a superset
     # of the methods invoked by ``DRCChecker.check_all`` (i.e., every
     # name in ``DRCChecker.CHECK_ALL_METHODS`` must be referenced as a
@@ -4326,6 +4487,7 @@ def run_selected_checks(
         "via_zone": checker.check_via_zone_clearances,
         "copper_sliver": checker.check_copper_slivers,
         "courtyard_overlap": checker.check_courtyard_overlap,
+        "body_envelope": checker.check_body_envelope,
         "dangling_copper": checker.check_dangling_copper,
         "plane_split": checker.check_plane_split,
         "pour_slot": _pour_slot_check,
@@ -4346,6 +4508,7 @@ def run_selected_checks(
         "isolated_copper": checker.check_isolated_copper,
         "match_group_length_skew": checker.check_match_group_length_skew,
         "model_coverage": _model_coverage_check,
+        "package_envelope": _package_envelope_check,
         "routing_policy": checker.check_routing_policy,
         "netclass_agreement": _netclass_agreement_check,
         "netclass_clearance_copper": _netclass_clearance_copper_check,
@@ -4408,6 +4571,16 @@ def run_selected_checks(
             cov_map[category] = cov.skipped(category, "deselected:--skip")
             continue
 
+        # Issue #11189: package_envelope is sidecar-gated.  A default run
+        # without ``<board>.package-envelopes.json`` adds no coverage entry at
+        # all, so the report is byte-identical to one that never had the
+        # category; an explicit ``--only`` still records why nothing ran.
+        if category == "package_envelope" and only_set is None:
+            from kicad_tools.validate.package_envelope import sidecar_declared
+
+            if not sidecar_declared(pcb_path):
+                continue
+
         # Issue #5946: decide, before running, whether this category's inputs
         # let it say anything about the board.  The check still runs either
         # way, so findings are unaffected.
@@ -4423,6 +4596,20 @@ def run_selected_checks(
         category_results = method()
         results.merge(category_results)
         cov_map[category] = pre if pre is not None else cov.checked(category)
+        # Issue #11232: a declared body envelope the rule could not judge
+        # (unsupported shape, ref not on the board, no resolvable courtyard)
+        # was never compared with its courtyard, so zero shortfalls there is
+        # not a pass.  The unverifiable warnings themselves still surface.
+        if category == "body_envelope" and pre is None:
+            unverifiable = sum(
+                1
+                for v in category_results.violations
+                if v.rule_id == BODY_ENVELOPE_UNVERIFIABLE_RULE_ID
+            )
+            if unverifiable:
+                cov_map[category] = cov.unknown(
+                    category, f"body_envelope_unverifiable ({unverifiable} declared envelope(s))"
+                )
         # Issue #7293: a matched diff pair with no judged segment is not
         # "checked"; only knowable after the run.
         unmeasured = getattr(checker, "impedance_unmeasured_pairs", None)
@@ -4461,6 +4648,17 @@ def run_selected_checks(
                     category,
                     f"host_library_refs ({n_lib} footprint(s); "
                     "per-host detail: kct pcb model-audit)",
+                )
+        # Issue #11189: the same rule for a declared envelope whose model
+        # resolves only through a host library.  The nominal-model verdict is
+        # a finding on every host; the measurement is on stderr, so the
+        # category reads ``unknown`` on every host, never ``checked`` on one.
+        if category == "package_envelope" and pre is None and package_envelope_host_library:
+            n_lib = package_envelope_host_library[-1]
+            if n_lib:
+                cov_map[category] = cov.unknown(
+                    category,
+                    f"host_library_refs ({n_lib} footprint(s); per-host detail on stderr)",
                 )
 
     # Issue #11194: with both ampacity categories selected, state the
@@ -5210,10 +5408,19 @@ _COVERAGE_REASON_TEXT = {
 def _format_branch_verdict(verdict: BranchVerdict) -> str:
     required = verdict.required_width_mm
     required_clause = f"requires {required:.3f}mm" if required is not None else "judged per layer"
-    return (
-        f"{verdict.status} at {verdict.basis} ({verdict.artwork_width_mm:.3f}mm artwork, "
+    width = verdict.width_status or verdict.status
+    details = (
+        f"{width} at {verdict.basis} ({verdict.artwork_width_mm:.3f}mm artwork, "
         f"{verdict.derated_width_mm:.3f}mm finished, {required_clause})"
     )
+    if verdict.pulse_case:
+        return (
+            f"{verdict.status}: width {details}; {verdict.pulse_case} "
+            f"{verdict.pulse_a:.4g}A for {verdict.duration_s:.4g}s, "
+            f"fusing limit {verdict.fusing_limit_a:.4g}A on {verdict.pulse_layer} "
+            f"at {verdict.pulse_finished_width_mm:.3f}mm effective finished width"
+        )
+    return details
 
 
 def _paths_verdicts_clause(verdicts: Sequence[BranchVerdict], names: Sequence[str]) -> str:
@@ -5440,6 +5647,13 @@ def _screening_tolerance_label(tolerance: dict | None) -> str:
     return f"min {tolerance.get('min_finished_width_mm'):g}mm"
 
 
+_PULSE_CASE_LABELS = {
+    CASE_WHOLE_PULSE: "whole pulse",
+    CASE_INTACT_DIVISION: "intact division",
+    CASE_SINGLE_REMAINING_LAYER: "conservative single-remaining-layer",
+}
+
+
 def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     """Print the finished-width screening records under ``--verbose`` (Issue #10803).
 
@@ -5451,8 +5665,12 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     (Issue #10839), and every bound named gets its provenance line. A
     multi-barrel layer change adds its per-barrel sharing line (Issue
     #10958): the hottest barrel against its own limit and the entry/exit
-    stations assumed, or why no estimate was made. Purely descriptive; the
-    findings above are what the verdict is built from.
+    stations assumed, or why no estimate was made. A pulsed path adds its
+    fusing lines (Issue #11204): each failed span at the case that judged
+    it, a member's intact share beside it, or the evidence that kept that
+    share from being bounded, and an operating loop's record marks the
+    spans its path's own pulse already reported (Issue #11329). Purely
+    descriptive; the findings above are what the verdict is built from.
     """
     if not screenings:
         return
@@ -5542,6 +5760,34 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
                         f"limiting section {case['limiting_width_mm']:.3f} mm from "
                         f"{tuple(section['start'])} to {tuple(section['end'])}"
                     )
+        pulse = record.get("pulse_fusing")
+        if pulse:
+            print(
+                f"    Pulse fusing ({pulse['peak_a']:g}A for {pulse['duration_s']:g}s): "
+                f"{pulse['status']}"
+            )
+            if pulse.get("intact_division_limitation"):
+                print(f"      intact division not bounded: {pulse['intact_division_limitation']}")
+            for finding in pulse["findings"]:
+                case = finding["case"]
+                share = (
+                    f" ({finding['current_fraction']:.1%})" if case == CASE_INTACT_DIVISION else ""
+                )
+                label = _PULSE_CASE_LABELS.get(case, str(case).replace("_", " "))
+                line = (
+                    f"      {finding['layer']} at {tuple(finding['location'])}: "
+                    f"{label} {finding['evaluated_a']:.4g}A{share} "
+                    f"against {finding['fusing_limit_a']:.4g}A limit -> {finding['status']}"
+                )
+                if finding.get("duplicate_of_path"):
+                    # An operating loop's record of a span the path's own
+                    # pulse already reported (Issue #11329): no second error.
+                    line += f" (already reported by path {record['path']!r})"
+                print(line)
+            if any(finding["parallel_member"] for finding in pulse["findings"]):
+                print(f"      {pulse['model']}")
+        for transfer in record.get("barrel_transfers", ()):
+            print(f"    {_barrel_transfer_text(transfer)}")
         for row in record.get("via_rows", ()):
             print(f"    {_via_row_text(row)}")
         for item in named:
@@ -5552,12 +5798,49 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
             )
 
 
+def _barrel_wall_text(record: dict) -> str:
+    """Nominal and minimum finished bore, assumed wall, its basis and guarantee (Issue #11476)."""
+    if record.get("wall_kind") == "model_default":
+        wall = f"{record['wall_um']:g}um wall (model default, no fabricator or order data)"
+    else:
+        wall = (
+            f"{record['wall_um']:g}um {record['wall_kind']} wall "
+            f"({str(record['wall_basis']).replace('_', ' ')})"
+        )
+    guarantee = (
+        "guarantee confirmed minimum"
+        if record.get("wall_guarantee") == "confirmed_minimum"
+        else "minimum guarantee unknown"
+    )
+    return (
+        f"nominal bore {record['nominal_bore_mm']:.3f}mm, minimum finished bore "
+        f"{record['min_finished_bore_mm']:.3f}mm, {wall}, {guarantee}"
+    )
+
+
+def _barrel_transfer_text(transfer: dict) -> str:
+    """One plated-barrel layer change of a path: bore, wall and resulting capacity (Issue #11476)."""
+    carrier = (
+        f"plated pad {transfer['plated_pad']}"
+        if transfer.get("plated_pad")
+        else f"{transfer['via_count']} via(s)"
+    )
+    return (
+        f"barrel transfer {transfer['from_layer']}->{transfer['to_layer']} ({carrier}): "
+        f"{_barrel_wall_text(transfer)}; capacity {transfer['capacity_a']:.2f}A for "
+        f"{transfer['current_a']:.4g}A (headroom {transfer['headroom_a']:+.3f}A) -> "
+        f"{transfer['status']}"
+    )
+
+
 def _via_row_text(row: dict) -> str:
     """One per-barrel current-sharing record of a via row (Issue #10958)."""
     head = (
         f"via row {row['from_layer']}->{row['to_layer']} ({row['via_count']} via(s)): "
         f"aggregate {row['aggregate_capacity_a']:.2f}A for {row['current_a']:.4g}A"
     )
+    if "wall_um" in row:
+        head += f" ({_barrel_wall_text(row)})"
     status = row.get("status")
     if status in ("not_estimated", "not_supported"):
         return f"{head}; {row.get('reason', status)}"
@@ -5592,6 +5875,7 @@ def output_json(
     fab_dfm_parity: dict | None = None,
     path_ampacity_screenings: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
+    bypass_returns: list[dict] | None = None,
 ) -> None:
     """Output violations as JSON.
 
@@ -5712,6 +5996,9 @@ def output_json(
     # Issue #11194: additive; omitted when no declared path judged flagged copper.
     if ampacity_reconciliation:
         data["ampacity_reconciliation"] = ampacity_reconciliation
+    # Issue #11307: additive; omitted when no decoupling cap was associated.
+    if bypass_returns:
+        data["bypass_returns"] = bypass_returns
     print(json.dumps(data, indent=2))
 
 
@@ -5769,6 +6056,7 @@ def write_json_report(
     declared_deviations: list[dict] | None = None,
     path_ampacity_screenings: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
+    bypass_returns: list[dict] | None = None,
 ) -> None:
     """Write DRC results as a JSON report file.
 
@@ -5866,6 +6154,9 @@ def write_json_report(
     # Issue #11194: parity with ``output_json``.
     if ampacity_reconciliation:
         data["ampacity_reconciliation"] = ampacity_reconciliation
+    # Issue #11307: parity with ``output_json``.
+    if bypass_returns:
+        data["bypass_returns"] = bypass_returns
     output_path.write_text(json.dumps(data, indent=2) + "\n")
 
 

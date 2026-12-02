@@ -1,0 +1,24 @@
+** Drc report for rule.kicad_pcb **
+** Created on 2026-12-01T07:04:23 **
+** Report includes: Errors, Warnings, Exclusions **
+
+** Found 2 DRC violations **
+[track_dangling]: Track has unconnected end
+    Local override; warning
+    @(5.0000 mm, 10.0000 mm): Track [SIG] on F.Cu, length 10.0000 mm
+[track_width]: Track width (rule 'Width control' min width 0.4000 mm; actual 0.2000 mm)
+    Rule: Width control; error (excluded)
+    @(5.0000 mm, 10.0000 mm): Track [SIG] on F.Cu, length 10.0000 mm
+
+** Found 0 unconnected pads **
+
+** Found 0 Footprint errors **
+
+** Ignored checks **
+    - Footprint has no courtyard defined
+    - Track endpoint not centered on via
+    - Tuning profile track geometries
+    - Footprint doesn't match symbol's footprint filters
+    - Footprint component type doesn't match footprint pads
+
+** End of Report **

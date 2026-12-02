@@ -27,10 +27,14 @@ Findings are always errors; waive through ``.kct_waivers.json`` like any rule.
 from __future__ import annotations
 
 import math
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.pcb.reinforcement_sidecar import INSTALLED_WIRE_STATUSES, check_tail_points
+
 from ..violations import DRCResults, DRCViolation
+from .formed_wire_tail import FormedWireTail, verify_tail
 from .reinforcement_incomplete import (
     ANCHOR_ON_LEG_SLACK_MM,
     DRILL_TOLERANCE_MM,
@@ -301,7 +305,8 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
 
     def check(self, pcb: PCB, design_rules: DesignRules) -> DRCResults:
         results = DRCResults()
-        if not self.specs:
+        tails = self._formed_tails(pcb, results)
+        if not self.specs and not tails:
             return results
 
         from kicad_tools.pcb import reinforce as rf
@@ -323,7 +328,7 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
         end_offset = (
             self.end_offset_mm if self.end_offset_mm is not None else rf.DEFAULT_END_OFFSET_MM
         )
-        for net in sorted(set(plan.resolved) | set(plan.located)):
+        for net in sorted(set(plan.resolved) | set(plan.located) | set(tails)):
             wired: list[WiredLeg] = []
             if any(r.get("net") == net for r in wire_records):
                 self._check_net(
@@ -346,9 +351,34 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
                 results,
                 located=plan.located.get(net),
                 fitted=[leg for leg in wired if self._record_matches_wire(leg)],
+                tails=tails.get(net, []),
             )
         self._check_component_bores(pcb, design_rules, results)
         return results
+
+    def _formed_tails(self, pcb: PCB, results: DRCResults) -> dict[str, list[FormedWireTail]]:
+        by_net: dict[str, list[FormedWireTail]] = {}
+        for record in self.wires:
+            if "formed_tails" not in record:
+                continue
+            try:
+                check_tail_points(record["formed_tails"])
+                verified = [verify_tail(pcb, record, tail) for tail in record["formed_tails"]]
+                terminals = {(tail.layer, tail.points[0]) for tail in verified}
+                if len(terminals) != len(verified):
+                    raise ValueError("duplicate formed tail at a wire terminal")
+            except ValueError as exc:
+                results.add(
+                    DRCViolation(
+                        rule_id=self.rule_id,
+                        severity="error",
+                        message=f"Cannot verify formed wire tail for {record.get('net')!r}: {exc}",
+                    )
+                )
+                continue
+            for tail in verified:
+                by_net.setdefault(tail.net, []).append(tail)
+        return by_net
 
     def matching_record(self, leg: WiredLeg) -> dict[str, Any] | None:
         """The assembly record whose anchors are both verified holes of ``leg``, or ``None``.
@@ -363,7 +393,7 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
         for record in self.wires:
             if record.get("strategy", "wire") != "wire":
                 continue
-            if record.get("status") not in ("full", "adopted"):
+            if record.get("status") not in INSTALLED_WIRE_STATUSES:
                 continue
             if (record.get("net"), record.get("layer")) != (leg.net, leg.layer):
                 continue
@@ -379,52 +409,70 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
         self, pcb: PCB, design_rules: DesignRules, results: DRCResults
     ) -> None:
         """Keep the fitted span clear of same-net lead holes on the other side."""
+        net_numbers = {net.name: number for number, net in pcb.nets.items()}
+        for leg in self.fully_wired_legs(pcb, design_rules):
+            span = fitted_span(leg)
+            if span is not None:
+                self._check_span_bores(
+                    pcb,
+                    results,
+                    leg.net,
+                    net_numbers.get(leg.net),
+                    leg.layer,
+                    span.line,
+                    span.diameter_mm / 2,
+                    leg.anchor_pad_ids,
+                )
+
+    def _check_span_bores(
+        self,
+        pcb: PCB,
+        results: DRCResults,
+        net: str,
+        net_number: int | None,
+        layer: str,
+        fitted: Any,
+        radius: float,
+        anchors: Collection[int],
+    ) -> None:
         from shapely.ops import nearest_points
 
         from .factory_clearance import _hole_geometry
 
-        net_numbers = {net.name: number for number, net in pcb.nets.items()}
-        for leg in self.fully_wired_legs(pcb, design_rules):
-            span = fitted_span(leg)
-            if span is None:
+        side = _side_of_layer(layer)
+        for fp in pcb.footprints:
+            if _fp_side(fp) == side:
                 continue
-            side = _side_of_layer(leg.layer)
-            fitted = span.line
-            diameter = span.diameter_mm
-            radius = diameter / 2
-            for fp in pcb.footprints:
-                if _fp_side(fp) == side:
+            for pad in fp.pads:
+                if pad.type != "thru_hole" or pad.net_number != net_number:
                     continue
-                for pad in fp.pads:
-                    if pad.type != "thru_hole" or pad.net_number != net_numbers.get(leg.net):
-                        continue
-                    if id(pad) in leg.anchor_pad_ids:
-                        continue
-                    bore = _hole_geometry(pad, fp)
-                    if bore is None:
-                        continue
-                    gap = fitted.distance(bore)
-                    if gap >= radius - 1e-6:
-                        continue
-                    point = nearest_points(fitted, bore)[0]
-                    qualifier = "at least " if gap == 0 else ""
-                    results.add(
-                        DRCViolation(
-                            rule_id=self.rule_id,
-                            severity="error",
-                            message=(
-                                f"Wire run overlaps component drill [run] on {leg.layer}: "
-                                f"{fp.reference}.{pad.number} on {leg.net!r} has {qualifier}{radius - gap:.4f} mm "
-                                f"interference (centreline to bore {gap:.4f} mm, wire diameter {diameter:.4f} mm)"
-                            ),
-                            location=(point.x, point.y),
-                            layer=leg.layer,
-                            actual_value=gap,
-                            required_value=radius,
-                            items=(leg.net, fp.reference, pad.number),
-                            nets=(leg.net,),
-                        )
+                if id(pad) in anchors:
+                    continue
+                bore = _hole_geometry(pad, fp)
+                if bore is None:
+                    continue
+                gap = fitted.distance(bore)
+                if gap >= radius - 1e-6:
+                    continue
+                point = nearest_points(fitted, bore)[0]
+                qualifier = "at least " if gap == 0 else ""
+                results.add(
+                    DRCViolation(
+                        rule_id=self.rule_id,
+                        severity="error",
+                        message=(
+                            f"Wire run overlaps component drill [run] on {layer}: "
+                            f"{fp.reference}.{pad.number} on {net!r} has {qualifier}{radius - gap:.4f} mm "
+                            f"interference (centreline to bore {gap:.4f} mm, wire diameter {2 * radius:.4f} mm)"
+                        ),
+                        location=(point.x, point.y),
+                        layer=layer,
+                        actual_value=gap,
+                        required_value=radius,
+                        items=(net, fp.reference, pad.number),
+                        nets=(net,),
                     )
+                )
 
     # ------------------------------------------------------------- per net
 
@@ -437,11 +485,13 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
         results: DRCResults,
         fitted: list[WiredLeg],
         located: dict[str, list] | None = None,
+        tails: Sequence[FormedWireTail] = (),
     ) -> None:
         from shapely.geometry import LineString, Point, Polygon, box
 
         from kicad_tools.core.geometry import rotate_pad_offset
         from kicad_tools.physics.wire_gauge import anchor_drill_for_awg, bare_copper_diameter_mm
+        from kicad_tools.router.current_paths import _physical_pad_covers
 
         records = [r for r in self.wires if r.get("net") == net]
         seen: set[int] = set()
@@ -456,7 +506,10 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
                     continue
                 seen.add(id(seg))
                 by_layer.setdefault(seg.layer, []).append(seg)
-        net_number = next((s.net_number for segs in by_layer.values() for s in segs), None)
+        net_number = next(
+            (s.net_number for segs in by_layer.values() for s in segs),
+            tails[0].net_number if tails else None,
+        )
         if net_number is None:
             return
 
@@ -475,7 +528,9 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
             spans = by_layer[layer]
             if records and resolutions:
                 spans = rf._declared_leg_spans(spans, resolutions, {})
-            for cand in rf._derive_legs(spans, layer, original_ids):
+            for cand in rf._derive_legs(
+                spans, layer, original_ids, recorded_ends=self._recorded_run_ends(net, layer)
+            ):
                 if cand.status is not None:
                     continue
                 pts = rf._run_points(cand.run)
@@ -505,6 +560,88 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
         legs.sort(key=lambda leg: (leg.layer, tuple(leg.points)) not in installed_spans)
 
         reported_holes: set[tuple[int, int, str]] = set()
+
+        def check_run(wire_points: list[_Point], layer: str, side: str, wire_r: float) -> None:
+            line = LineString(wire_points)
+            desc = f"run {self._fmt(wire_points[0])} -> {self._fmt(wire_points[-1])}"
+            inflate = wire_r + RUN_CLEARANCE_MM
+            for fp, length in run_courtyard_overlaps(
+                wire_points, side, pcb.footprints, inflate, body
+            ):
+                poly = body(fp, side)
+                hit = line.intersection(poly.buffer(inflate)) if poly is not None else None
+                where = (
+                    _first_point(hit) if hit is not None and not hit.is_empty else wire_points[0]
+                )
+                self._emit_run(results, net, layer, desc, fp, side, length, where=where)
+            for fp in pcb.footprints:
+                if _fp_side(fp) != side:
+                    for pad in fp.pads:
+                        if pad.type != "thru_hole" or pad.net_number == net_number:
+                            continue
+                        ppos = self._pad_pos(fp, pad, rotate_pad_offset)
+                        pr = self._pad_radius(pad)
+                        if line.distance(Point(ppos)) < inflate + pr + HOLE_FILLET_MM:
+                            self._emit_run(
+                                results,
+                                net,
+                                layer,
+                                desc,
+                                fp,
+                                side,
+                                0.0,
+                                pin=pad.number,
+                                where=_nearest_on_line(line, ppos),
+                            )
+                            break
+
+        def check_holes(anchors: list, layer: str, side: str | None) -> None:
+            for pos, radius, owner in anchors:
+                for fp, hside in hole_courtyard_overlaps(
+                    pos, radius, pcb.footprints, net_number, body, owner
+                ):
+                    key = (round(pos[0] * 1000), round(pos[1] * 1000), f"{fp.reference}{hside}")
+                    if key in reported_holes:
+                        continue
+                    reported_holes.add(key)
+                    self._emit_hole(results, net, layer, pos, fp, hside, side)
+
+        # A verified tail bounds only the otherwise inferred continuation at
+        # its own terminal. Ambiguous branches retain the legacy checks. The
+        # leg is routed copper, so it terminates on the terminal pad wherever
+        # its end lies on that pad's copper (Issue #11339), not only at the
+        # pad centre the declaration pins the tail itself to.
+        bounded: set[int] = set()
+        for tail in tails:
+            tail_side = tail.layer[0]
+            check_run(list(tail.points), tail.layer, tail_side, tail.radius)
+            self._check_span_bores(
+                pcb,
+                results,
+                net,
+                net_number,
+                tail.layer,
+                LineString(tail.points),
+                tail.radius,
+                {id(tail.anchor_pad)},
+            )
+            check_holes(
+                [(tail.points[0], self._pad_radius(tail.anchor_pad), tail.terminal)],
+                tail.layer,
+                tail_side,
+            )
+            incident = [
+                leg
+                for leg in legs
+                if leg.layer == tail.layer
+                and any(
+                    _physical_pad_covers(tail.terminal, tail.anchor_pad, end)
+                    for end in (leg.points[0], leg.points[-1])
+                )
+            ]
+            if len(incident) == 1:
+                bounded.add(id(incident[0]))
+
         for leg in legs:
             side = _side_of_layer(leg.layer)
             span = installed_spans.get((leg.layer, tuple(leg.points)))
@@ -522,56 +659,16 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
             )
             if span is not None:
                 wire_points = span
-            elif evidence or (not fitted and not self._parallel_reinforced(pcb, leg)):
+            elif evidence or (
+                id(leg) not in bounded and not fitted and not self._parallel_reinforced(pcb, leg)
+            ):
                 wire_points = leg.points
             else:
                 wire_points = []
 
-            # ---- run vs same-side bodies / opposite-side THT pins ----------
             if wire_points and side is not None:
-                line = LineString(wire_points)
-                desc = f"run {self._fmt(wire_points[0])} -> {self._fmt(wire_points[-1])}"
-                inflate = wire_r + RUN_CLEARANCE_MM
-                for fp, length in run_courtyard_overlaps(
-                    wire_points, side, pcb.footprints, inflate, body
-                ):
-                    poly = body(fp, side)
-                    hit = line.intersection(poly.buffer(inflate)) if poly is not None else None
-                    where = (
-                        _first_point(hit) if hit is not None and not hit.is_empty else leg.points[0]
-                    )
-                    self._emit_run(results, net, leg.layer, desc, fp, side, length, where=where)
-                for fp in pcb.footprints:
-                    if _fp_side(fp) != side:
-                        for pad in fp.pads:
-                            if pad.type != "thru_hole" or pad.net_number == net_number:
-                                continue
-                            ppos = self._pad_pos(fp, pad, rotate_pad_offset)
-                            pr = self._pad_radius(pad)
-                            if line.distance(Point(ppos)) < inflate + pr + HOLE_FILLET_MM:
-                                self._emit_run(
-                                    results,
-                                    net,
-                                    leg.layer,
-                                    desc,
-                                    fp,
-                                    side,
-                                    0.0,
-                                    pin=pad.number,
-                                    where=_nearest_on_line(line, ppos),
-                                )
-                                break
-
-            # ---- end holes vs courtyards on both sides ---------------------
-            for pos, radius, owner in anchors:
-                for fp, hside in hole_courtyard_overlaps(
-                    pos, radius, pcb.footprints, net_number, body, owner
-                ):
-                    key = (round(pos[0] * 1000), round(pos[1] * 1000), f"{fp.reference}{hside}")
-                    if key in reported_holes:
-                        continue
-                    reported_holes.add(key)
-                    self._emit_hole(results, net, leg.layer, pos, fp, hside, side)
+                check_run(wire_points, leg.layer, side, wire_r)
+            check_holes(anchors, leg.layer, side)
 
     # ------------------------------------------------------------- helpers
 

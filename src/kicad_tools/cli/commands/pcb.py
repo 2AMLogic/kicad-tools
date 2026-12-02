@@ -24,25 +24,20 @@ def _sheet_reporters(
     quotes must be sheet-absolute so pasting it into the KiCad GUI's locator
     finds the copper. Returns ``(origin_x, origin_y, sheet_point,
     sheet_witness)``: ``sheet_point`` shifts a ``(x, y)`` pair by the board's
-    ``board_origin`` and ``sheet_witness`` shifts a witness dict's coordinate
-    keys in place, leaving absent keys absent (never injecting ``0``).
+    ``board_origin`` and ``sheet_witness`` is the shared
+    :func:`kicad_tools.router.current_paths.shift_witness`` bound to that
+    origin, shifting a witness dict's coordinate keys (nested branches
+    included) and leaving absent keys absent (never injecting ``0``).
     """
+    from kicad_tools.router.current_paths import shift_witness
+
     origin_x, origin_y = getattr(pcb, "board_origin", None) or (0.0, 0.0)
 
     def sheet(point) -> list[float]:
         return [point[0] + origin_x, point[1] + origin_y]
 
     def sheet_witness(witness: dict[str, Any]) -> dict[str, Any]:
-        out = dict(witness)
-        for key in ("start", "end", "position"):
-            if key in out:
-                out[key] = sheet(out[key])
-        for key in ("blocking_branches", "loop_branches"):
-            if out.get(key):
-                out[key] = [
-                    {**b, "start": sheet(b["start"]), "end": sheet(b["end"])} for b in out[key]
-                ]
-        return out
+        return shift_witness(witness, (origin_x, origin_y))
 
     return origin_x, origin_y, sheet, sheet_witness
 
@@ -2571,6 +2566,7 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
                     {
                         "position": _sheet(c.position),
                         "from_layer": c.from_layer,
+                        **({"plated_pad": c.plated_pad} if c.plated_pad else {}),
                         "to_layer": c.to_layer,
                         "via_count": c.count,
                         "tie_via_count": len(c.tie_vias),
@@ -2667,9 +2663,10 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
                     )
                 for c in r.layer_changes:
                     cx, cy = _sheet(c.position)
+                    carrier = f"plated pad {c.plated_pad}" if c.plated_pad else f"{c.count} via(s)"
                     print(
                         f"      layer change {c.from_layer}->{c.to_layer} at "
-                        f"({cx:.3f}, {cy:.3f}): {c.count} via(s), "
+                        f"({cx:.3f}, {cy:.3f}): {carrier}, "
                         f"drill {c.drill:.3f} mm, capacity {c.current_capacity_a():.2f} A"
                     )
                 if r.spec.pulsed_a is not None and r.spec.pulse_duration_s is None:

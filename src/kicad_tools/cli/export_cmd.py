@@ -14,11 +14,13 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
 if TYPE_CHECKING:
     from kicad_tools.export.exposed_space_screen import Tolerance
     from kicad_tools.export.manufacturing import ManufacturingConfig
+    from kicad_tools.export.pad_pair_gap import PadPair
 
 # Single source for ``--stackup-id`` (Issue #6881): both this standalone parser
 # and the unified ``kct export`` subparser in ``cli/parser.py`` read these, so
@@ -97,11 +99,35 @@ EXPOSED_SPACE_EDGE_SOURCE_HELP = (
     "Where --exposed-space-edge-allowance and its interpretation come from: the supplier's "
     "site matrix, document or URL, and how it labels the tolerance (Issue #11008)"
 )
+# Likewise shared with the unified ``kct export`` subparser (Issue #11280).
+PAD_PAIR_HELP = (
+    "Measure a named pair of physical lands on the shipped Gerber copper and add the "
+    "pad_pair_gap preflight result to the JSON output and manifest, passing pairs included "
+    "(Issue #11280). REF.PIN:REF.PIN selects each land by its X2 reference and pin, never by "
+    "net, so two same-net pins of one connector are measured independently. The optional "
+    ":MIN_MM (positive and finite) is the limit the pair is held to; without it the limit is "
+    "the manufacturer profile's tht_smd_warning_mm, or 3.05 mm where the profile sets none. "
+    "Each pair reports its edge-to-edge distance, closest points, limit with its source and "
+    "signed margin; a land that is missing or matches more than one plotted object leaves "
+    "that pair unmeasured. Repeatable. A malformed pair or limit is a usage error"
+)
+# Likewise shared with the unified ``kct export`` subparser (Issue #11453).
+PLATED_HOLE_INSPECTION_HELP = (
+    "Write plated_hole_inspection.csv for the first-article inspector (Issue #11453): one row "
+    "per through-hole pair the project spec declares (bom_entries mounting_holes with a pitch, "
+    "or lead_pitch), located on the shipped Gerber copper and Excellon drill files rather than "
+    "the board file. Each row gives the board revision, designator, pad numbers, the submitted "
+    "front-view XY coordinates in mm with the plated tool diameter and nominal pitch, the "
+    "SHA-256 of the Gerber archive, drill file and copper layers it was read from, and blank "
+    "actual_* fields for the inspector. A site the copper and drill files disagree on, or that "
+    "cannot be uniquely matched (an unplated hole, a via, a shifted or missing flash), is "
+    "status=review with its unresolved fields blank and a plated_hole_inspection WARN result; "
+    "it never blocks the export. Cannot be combined with --no-gerbers"
+)
 
 
-def export_manufacturer_name(value: str) -> str:
-    """Trim and lowercase the manufacturer spelling used in export packages."""
-    return value.strip().lower()
+# Keep the existing import available to callers of the standalone export module.
+export_manufacturer_name = normalize_manufacturer_name
 
 
 def _boards_arg(value: str) -> int:
@@ -113,6 +139,20 @@ def _boards_arg(value: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError("--boards must be >= 1")
     return n
+
+
+def _pad_pair_arg(value: str) -> PadPair:
+    """argparse type for ``--pad-pair``: ``REF.PIN:REF.PIN[:MIN_MM]`` (Issue #11280).
+
+    A malformed pair or a non-positive, non-finite limit is a usage error
+    (exit 2) before any output exists, never a silent default.
+    """
+    from kicad_tools.export.pad_pair_gap import PadPair
+
+    try:
+        return PadPair.parse(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"--pad-pair: {exc}") from None
 
 
 def _find_pcb_for_export(directory: Path) -> Path | None:
@@ -168,7 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--mfr",
         "-m",
         default="jlcpcb",
-        type=export_manufacturer_name,
+        type=normalize_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: jlcpcb)",
     )
@@ -337,8 +377,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help=(
             "Boards in the assembly order (>= 1, default 5 = JLCPCB minimum); "
-            "the bom_lcsc_stock preflight check needs placements-per-board x N "
-            "of each LCSC part in stock (Issue #8121)"
+            "the stock preflight checks total fitted demand and the catalog minimum "
+            "order for each LCSC part"
         ),
     )
     parser.add_argument(
@@ -400,10 +440,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--via-land-overlap",
         action="store_true",
         help=(
-            "Measure the shipped PCBA archive for plated via drills that overlap the "
-            "solder-mask opening, stencil opening and an SMD land on the same face; adds "
-            "the via_land_overlap preflight result to the JSON output and manifest "
-            "(Issue #10357)"
+            "Measure the shipped PCBA archive for plated drills that overlap the solder-mask "
+            "opening, stencil opening and an SMD land on the same face, routed vias and the "
+            "footprints' own holes alike; adds the via_land_overlap and "
+            "footprint_hole_land_overlap preflight results to the JSON output and manifest "
+            "(Issues #10357, #11271)"
         ),
     )
     parser.add_argument(
@@ -465,6 +506,21 @@ def build_parser() -> argparse.ArgumentParser:
         help=EXPOSED_SPACE_EDGE_SOURCE_HELP,
     )
     parser.add_argument(
+        "--pad-pair",
+        dest="pad_pair",
+        action="append",
+        type=_pad_pair_arg,
+        default=None,
+        metavar="REF.PIN:REF.PIN[:MIN_MM]",
+        help=PAD_PAIR_HELP,
+    )
+    parser.add_argument(
+        "--plated-hole-inspection",
+        dest="plated_hole_inspection",
+        action="store_true",
+        help=PLATED_HOLE_INSPECTION_HELP,
+    )
+    parser.add_argument(
         "--format",
         dest="output_format",
         default="text",
@@ -518,6 +574,8 @@ def build_manufacturing_config(
     via_land_overlap: bool = False,
     verify_reviewed_copper: bool = False,
     exposed_space: Tolerance | None = None,
+    pad_pairs: tuple[PadPair, ...] = (),
+    plated_hole_inspection: bool = False,
 ) -> ManufacturingConfig:
     """Build the ``PreflightConfig`` + ``ManufacturingConfig`` ``kct export`` uses.
 
@@ -586,6 +644,8 @@ def build_manufacturing_config(
         via_land_overlap=via_land_overlap,
         verify_reviewed_copper=verify_reviewed_copper,
         exposed_space=exposed_space,
+        pad_pairs=pad_pairs,
+        plated_hole_inspection=plated_hole_inspection,
     )
 
 
@@ -665,6 +725,15 @@ def run_export(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    # Issue #11453: the sheet locates its sites on the package's Gerber and
+    # drill files, so refused here, before any output directory exists.
+    if getattr(args, "plated_hole_inspection", False) and args.no_gerbers:
+        print(
+            "Error: --plated-hole-inspection locates each hole on the package's Gerber and "
+            "drill files, so it cannot be combined with --no-gerbers.",
+            file=sys.stderr,
+        )
+        return 1
 
     # Issues #10995 / #11008: refused here, before any output directory exists.
     # The screen has no defaults, so a partial, mixed or invalid specification
@@ -738,6 +807,8 @@ def run_export(args: argparse.Namespace) -> int:
         via_land_overlap=getattr(args, "via_land_overlap", False),
         verify_reviewed_copper=verify_reviewed_copper,
         exposed_space=exposed_space,
+        pad_pairs=tuple(getattr(args, "pad_pair", None) or ()),
+        plated_hole_inspection=getattr(args, "plated_hole_inspection", False),
     )
 
     pkg = ManufacturingPackage(
@@ -791,12 +862,18 @@ def run_export(args: argparse.Namespace) -> int:
 
     # Display preflight results
     if result.preflight_results and output_format == "text" and not quiet:
+        from kicad_tools.export.preflight import smd_edge_budget_report_lines
+
         print("Pre-flight checks:")
         for pr in result.preflight_results:
             status_tag = f"[{pr.status}]"
             print(f"  {status_tag:6s} {pr.name}: {pr.message}")
             if pr.details and pr.status != "OK":
                 print(f"         {pr.details}")
+            # Issue #11274: the derived edge budget matters most on a board
+            # that passes, where ``details`` is not printed.
+            for line in smd_edge_budget_report_lines(pr.data, sites=pr.status == "OK"):
+                print(f"         {line}")
         print()
 
     # Display preflight warnings (non-blocking failures) in text mode
@@ -871,6 +948,16 @@ def run_export(args: argparse.Namespace) -> int:
                 print(f"  {len(result.purchasing_pending)} purchasing selection(s) still pending:")
                 for description in result.purchasing_pending:
                     print(f"    - {description}")
+        # Issue #11188: the harness wire list between purchased parts.
+        if result.harness_path:
+            print(f"  [ok] Harness wire list: {result.bundle_relpath(result.harness_path)}")
+            print(f"  {result.harness_wires} wire(s) to assemble by hand")
+        # Issue #11453: the inspection sheet, and where its sites need review.
+        if result.plated_hole_inspection_path:
+            print(
+                f"  [ok] Plated-hole inspection: "
+                f"{result.bundle_relpath(result.plated_hole_inspection_path)}"
+            )
         if result.report_path:
             print(f"  [ok] Report: {result.report_path.name}")
         if result.project_zip_path:

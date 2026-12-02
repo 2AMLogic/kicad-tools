@@ -420,7 +420,7 @@ explicit_package_bases = true
 # gate's verdict identical in both environments. Targeted per module, NOT a
 # blanket ignore.
 [[tool.mypy.overrides]]
-module = ["numpy.*", "scipy.*", "rtree.*", "cupy.*", "cupyx", "mlx.*", "ax.*", "botorch.*", "torch.*", "cadquery.*", "fitz", "pynng", "playwright", "playwright.*"]
+module = ["numpy.*", "scipy.*", "rtree.*", "cupy.*", "cupyx", "mlx.*", "ax.*", "botorch.*", "torch.*", "cadquery.*", "OCP.*", "fitz", "pynng", "playwright", "playwright.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

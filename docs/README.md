@@ -29,6 +29,7 @@ Step-by-step guides for common tasks:
 | [Hybrid Figure-of-Merit (FOM)](guides/fom.md) | Layered routability/quality scoring function |
 | [LCSC/EasyEDA 3D Models](guides/lcsc-3d-models.md) | Fetch-on-demand 3D models for LCSC parts |
 | [Parametric 3D Models](guides/parametric-3d-models.md) | Generate missing STEP bodies with `kct models generate` |
+| [Package Envelopes](guides/package-envelopes.md) | Check 3D body height against declared worst-case package envelopes |
 | [Routing Benchmark Suite](guides/benchmarking.md) | Measure router quality and detect regressions |
 | [MCP Server](mcp/README.md) | Enable AI agents to interact via Model Context Protocol |
 | [Stackup Presets](guides/stackup-presets.md) | Named JLCPCB stackups and legacy migration |
@@ -40,6 +41,7 @@ Step-by-step guides for common tasks:
 | [Analog Threshold Budgets](guides/analog-threshold-budgets.md) | Evaluate reviewed analog threshold sidecars |
 | [Analog Pin Ranges](guides/analog-pin-ranges.md) | Compare simulated pin voltages with supply-state limits |
 | [Drive Budget](guides/drive-budget.md) | Weak-source and gate-drive budget review |
+| [Diagnostic Discrimination](guides/diagnostic-discrimination.md) | Healthy-vs-fault corner overlap across tolerances for a diagnostic window |
 | [Resistor Rating](guides/resistor-rating.md) | Resistor operating budgets from a reviewed sidecar |
 | [Factory Selection](guides/factory-selection.md) | Compare factory-selected component evidence |
 | [Submission Preparation](guides/submission-preparation.md) | Offline assembly submission preparation |

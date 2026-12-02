@@ -140,7 +140,12 @@ using KRing = std::vector<std::pair<double, double>>;
 // to leak into a verdict.  ``pad_outline`` still produces the tessellated
 // polygon for export and for the Phase 1c oracle adapter.
 //
-// ``cx``/``cy`` is the pad centre, which is where the drilled hole sits.
+// ``cx``/``cy`` is the pad anchor, which is where the drilled hole sits; the
+// copper ``core`` is centred on it except for a pad with a drill offset
+// (``offset_x``/``offset_y``, KiCad's ``(drill ... (offset X Y))`` in the pad's
+// local frame), which moves the *copper* off the hole -- never the hole off
+// the pad -- by ``rotate_pad_offset(offset_x, offset_y, rotation)`` (Issue
+// #11441).  Both zero for every pad without a drill offset.
 // ``drill <= 0`` models an SMD pad (hole queries return NO_INTERACTION).
 // ``layer`` is ALL_LAYERS for a through-hole pad.
 struct KPad {
@@ -150,6 +155,8 @@ struct KPad {
     double cy = 0.0;
     double drill = 0.0;
     int layer = ALL_LAYERS;
+    double offset_x = 0.0;
+    double offset_y = 0.0;
 };
 
 // A filled copper pour on one layer: an outer ring plus zero or more interior
@@ -179,7 +186,12 @@ using KShape = std::variant<KSegment, KVia, KEdge, KPad, KZonePoly>;
 // size; ``rratio`` the roundrect corner ratio (KiCad default 0.25);
 // ``rotation_deg`` the pad's ABSOLUTE board-frame angle (``Pad.rotation``
 // already includes the footprint rotation per KiCad's file convention, issue
-// #3902); ``cx``/``cy`` the absolute pad centre.
+// #3902); ``cx``/``cy`` the absolute pad anchor (the hole); ``offset_x``/
+// ``offset_y`` KiCad's ``(drill ... (offset X Y))`` in the pad's local frame,
+// which translates the copper core off the anchor by
+// ``rotate_pad_offset(offset, rotation_deg)`` while ``cx``/``cy`` stay the
+// hole -- zero (the default) keeps the core centred on the anchor (Issue
+// #11441).
 //
 // The core is rotated by the **negated** angle, matching KiCad's forward
 // transform (``core/geometry.py:rotate_pad_offset``, pcbnew-verified in
@@ -187,7 +199,8 @@ using KShape = std::variant<KSegment, KVia, KEdge, KPad, KZonePoly>;
 // which cannot interact.
 KPad make_pad(const std::string& shape, double w, double h, double rratio,
               double rotation_deg, double cx, double cy,
-              int layer = ALL_LAYERS, double drill = 0.0);
+              int layer = ALL_LAYERS, double drill = 0.0,
+              double offset_x = 0.0, double offset_y = 0.0);
 
 // The pad's true copper outline as a closed polygon, for export and for the
 // Phase 1c oracle adapter.  Arcs are tessellated with a fixed segment *count*

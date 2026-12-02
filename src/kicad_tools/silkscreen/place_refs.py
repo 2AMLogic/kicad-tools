@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import contextlib
 import math
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -76,6 +76,7 @@ from kicad_tools.validate.rules.silkscreen import (
 
 if TYPE_CHECKING:
     from kicad_tools.schema.pcb import Footprint
+    from kicad_tools.silkscreen.reviewed_refs import ReferencePosition
 
 # Floating-point tolerance, matching ``validate.rules.silkscreen``.
 _EPSILON_MM = 1e-4
@@ -294,7 +295,7 @@ def _set_text_at(ref_node: SExp, x: float, y: float, angle: float) -> None:
         at_node.add(round(angle, 6))
 
 
-def _visible_reference(footprint: Footprint):
+def _visible_reference(footprint: Footprint, reviewed: ReferencePosition | None = None):
     """Return ``(ref_text, side, ref_node, center, geom)`` for a visible reference.
 
     ``None`` when the footprint has no reference text, it is hidden, it is not
@@ -304,6 +305,13 @@ def _visible_reference(footprint: Footprint):
     ref_text = next((t for t in footprint.texts if t.text_type == "reference"), None)
     if ref_text is None or ref_text.hidden:
         return None
+    if reviewed is not None:
+        ref_text = replace(
+            ref_text,
+            position=reviewed.position_mm,
+            rotation=reviewed.angle_deg,
+            layer=reviewed.layer,
+        )
     side = _silk_side(ref_text.layer)
     if side is None:
         return None
@@ -316,7 +324,10 @@ def _visible_reference(footprint: Footprint):
         ref_text.font_size,
         ref_text.font_thickness,
         center,
-        _footprint_text_drawn_angle(_read_text_angle(ref_node), ref_text.keep_upright),
+        _footprint_text_drawn_angle(
+            reviewed.angle_deg if reviewed is not None else _read_text_angle(ref_node),
+            ref_text.keep_upright,
+        ),
         ref_text.justify,
     )
     if geom is None:
@@ -343,7 +354,7 @@ def _inverse_fp_transform(footprint: Footprint):
     return inverse
 
 
-def _iter_static_silk_obstacles(pcb: PCB):
+def _iter_static_silk_obstacles(pcb: PCB, *, text_margin: float = 0.0):
     """Yield ``(side, geom, label)`` for every silk element that never moves.
 
     Sibling of ``validate.rules.silkscreen._iter_silk_geometries`` with
@@ -351,11 +362,11 @@ def _iter_static_silk_obstacles(pcb: PCB):
     this module places, tracked separately as "dynamic" obstacles by the
     caller so each already-decided reference still blocks the next one.
     """
-    for side, geom, label, _owner in _iter_owned_static_silk(pcb):
+    for side, geom, label, _owner in _iter_owned_static_silk(pcb, text_margin=text_margin):
         yield side, geom, label
 
 
-def _iter_owned_static_silk(pcb: PCB):
+def _iter_owned_static_silk(pcb: PCB, *, text_margin: float = 0.0):
     """:func:`_iter_static_silk_obstacles` plus the owning footprint reference.
 
     Yields ``(side, geom, label, owner)``; ``owner`` is ``None`` for
@@ -381,6 +392,8 @@ def _iter_owned_static_silk(pcb: PCB):
             )
             if geom is None:
                 continue
+            if text_margin:
+                geom = geom.buffer(text_margin)
             yield side, geom, f"{footprint.reference} ({fp_text.text_type})", footprint.reference
 
         for graphic in footprint.graphics:
@@ -418,6 +431,8 @@ def _iter_owned_static_silk(pcb: PCB):
         )
         if geom is None:
             continue
+        if text_margin:
+            geom = geom.buffer(text_margin)
         yield side, geom, (text.text[:20] if text.text else "gr_text"), None
 
     for board_graphic in pcb.graphics:
@@ -677,6 +692,7 @@ def _candidate_clear(
     outline_error: str,
     clearance_mm: float,
     edge_clearance_mm: float,
+    text_envelope: Any | None = None,
 ) -> tuple[bool, str]:
     """Return ``(True, "")`` if *geom* clears every obstacle, else ``(False, why)``.
 
@@ -689,7 +705,8 @@ def _candidate_clear(
     """
     if outline_error:
         return False, outline_error
-    if board_material is None or not board_material.covers(geom):
+    body = text_envelope if text_envelope is not None else geom
+    if board_material is None or not board_material.covers(body):
         return False, "outside board material or inside a cutout"
     expanded = geom.buffer(clearance_mm) if clearance_mm > 0 else geom
     for ap_geom, label in apertures:
@@ -699,10 +716,10 @@ def _candidate_clear(
         if expanded.intersects(silk_geom):
             return False, f"silkscreen {label}"
     for body_geom, label in courtyards:
-        if geom.intersects(body_geom):
+        if body.intersects(body_geom):
             return False, f"component body {label}"
     if outline is not None:
-        distance = geom.distance(outline)
+        distance = body.distance(outline)
         if distance < edge_clearance_mm - _EPSILON_MM:
             return False, "board edge"
     return True, ""
@@ -743,6 +760,8 @@ class RefPlacement:
     #: / ``new_position`` to get the sheet coordinates ``reason`` quotes
     #: when it carries any (Issue #9364, mirroring :class:`FixedTextConflict`).
     origin: tuple[float, float] = (0.0, 0.0)
+    #: Finding at the original position that caused this reference to move.
+    move_reason: str = ""
 
     @property
     def moved(self) -> bool:
@@ -753,7 +772,7 @@ class RefPlacement:
         return (point[0] + self.origin[0], point[1] + self.origin[1])
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        document = {
             "footprint_ref": self.footprint_ref,
             "layer": self.layer,
             "old_position_mm": list(self.old_position),
@@ -767,6 +786,9 @@ class RefPlacement:
             "frame": "board-relative",
             "origin_mm": list(self.origin),
         }
+        if self.moved:
+            document["move_reason"] = self.move_reason
+        return document
 
 
 @dataclass
@@ -1137,6 +1159,7 @@ class SilkRefPlacer:
         only: Collection[str] | None = None,
         include_via_obstacles: bool = True,
         settle: bool = False,
+        reviewed_positions: Mapping[str, ReferencePosition] | None = None,
     ) -> PlaceSilkRefsResult:
         """Compute a per-reference move plan without mutating the tree.
 
@@ -1164,6 +1187,10 @@ class SilkRefPlacer:
             include_via_obstacles: If False, via mask openings and via
                 drills are not obstacles: a reference may stay over a via
                 (#9795 ruling, the ``legalize_silk`` shared pass, #9797).
+            reviewed_positions: Validate these fixed poses together. Other
+                visible references act as obstacles at their current poses.
+                Each result either clears at its reviewed pose or names the
+                obstacle there. No alternative positions are searched.
 
         Returns:
             A :class:`PlaceSilkRefsResult` with one :class:`RefPlacement`
@@ -1212,6 +1239,17 @@ class SilkRefPlacer:
         apertures = collect_apertures(
             pcb, mask_clearance_mm, include_via_obstacles=include_via_obstacles
         )
+        # Vias are optional in the shared pass. Their drills only constrain
+        # an aesthetic move from an already legal, drill-clear position.
+        via_trees = {}
+        if not include_via_obstacles and pcb.vias:
+            from shapely import STRtree  # type: ignore[import-untyped]
+
+            drills = list(iter_drill_holes(pcb.vias, (), placement_origin))
+            via_trees = {
+                side: STRtree([geom for geom, _, sides in drills if side in sides])
+                for side in ("F", "B")
+            }
 
         _report_fixed_text_over_openings(
             pcb,
@@ -1222,8 +1260,16 @@ class SilkRefPlacer:
             step_mm=step_mm,
         )
 
+        reviewed_ink = {}
+        if reviewed_positions:
+            from .reviewed_refs import measured_reference_ink
+
+            reviewed_ink = measured_reference_ink(self, reviewed_positions)
+        # Unmeasured text keeps the existing extent allowance even when a
+        # neighbouring reference can be checked using its actual strokes.
+        text_margin = KICAD_TEXT_EXTENT_SLACK_MM if reviewed_ink else 0.0
         static_silk: dict[str, list[tuple[Any, str]]] = {"F": [], "B": []}
-        for static_side, geom, label in _iter_static_silk_obstacles(pcb):
+        for static_side, geom, label in _iter_static_silk_obstacles(pcb, text_margin=text_margin):
             static_silk[static_side].append((geom, label))
 
         courtyards: dict[str, list[tuple[Any, str]]] = {"F": [], "B": []}
@@ -1252,14 +1298,32 @@ class SilkRefPlacer:
         }
 
         # --- Movable elements: every visible reference ---
+        if reviewed_positions is not None:
+            if only is not None:
+                reviewed_positions = {
+                    ref: pose for ref, pose in reviewed_positions.items() if ref in only
+                }
+            only = reviewed_positions.keys()
         entries = []
         dynamic: dict[str, list[tuple[Any, str]]] = {"F": [], "B": []}
         for footprint in pcb.footprints:
-            visible = _visible_reference(footprint)
+            reviewed = (
+                reviewed_positions.get(footprint.reference)
+                if reviewed_positions is not None
+                else None
+            )
+            visible = _visible_reference(footprint, reviewed)
             if visible is None:
                 continue
             ref_text, side, ref_node, original_center, geom0 = visible
 
+            envelope = None
+            if footprint.reference in reviewed_ink:
+                # Keep the whole label off the board edge and component bodies.
+                envelope = geom0.union(reviewed_ink[footprint.reference])
+                geom0 = reviewed_ink[footprint.reference]
+            elif text_margin:
+                geom0 = geom0.buffer(text_margin)
             self._ref_nodes[footprint.reference] = ref_node
             entries.append(
                 {
@@ -1268,8 +1332,11 @@ class SilkRefPlacer:
                     "side": side,
                     "inverse": _inverse_fp_transform(footprint),
                     "original_center": original_center,
-                    "old_rotation": _read_text_angle(ref_node),
+                    "old_rotation": reviewed.angle_deg
+                    if reviewed is not None
+                    else _read_text_angle(ref_node),
                     "geom0": geom0,
+                    "envelope": envelope,
                 }
             )
             dynamic[side].append((geom0, footprint.reference))
@@ -1302,9 +1369,27 @@ class SilkRefPlacer:
                     outline=outline,
                     board_material=board_material,
                     outline_error=outline_error,
-                    clearance_mm=clearance_mm + KICAD_TEXT_EXTENT_SLACK_MM,
+                    text_envelope=entry["envelope"],
+                    clearance_mm=clearance_mm
+                    if reviewed_ink
+                    else clearance_mm + KICAD_TEXT_EXTENT_SLACK_MM,
                     edge_clearance_mm=edge_clearance_mm
                     + getattr(outline_segments, "max_error_mm", 0.0),
+                )
+
+            if reviewed_positions is not None:
+                ok, why = clears(geom0)
+                pool.append((geom0, ref))
+                return RefPlacement(
+                    footprint_ref=ref,
+                    layer=ref_text.layer,
+                    old_position=original_center,
+                    new_position=original_center,
+                    old_rotation=old_rotation,
+                    new_rotation=old_rotation,
+                    status="unchanged" if ok else "unplaceable",
+                    reason=why,
+                    origin=placement_origin,
                 )
 
             bbox = _component_bbox(footprint, side, Polygon)
@@ -1329,6 +1414,9 @@ class SilkRefPlacer:
             chosen_geom = None
             chosen_margin: float | None = None
             last_reason = ""
+            move_reason = ""
+            via_tree = via_trees.get(side)
+            keep_clear_of_vias = False
             for point in ordered:
                 if settle and point != original_center:
                     # Evaluate the position KiCad will read from the saved local coordinates.
@@ -1347,10 +1435,29 @@ class SilkRefPlacer:
                         ref_text.justify,
                     )
                     ok, why = clears(geom)
+                    initial_pose = point == original_center and rotation == old_rotation
+                    if initial_pose:
+                        move_reason = why
+                        if ok and via_tree is not None:
+                            keep_clear_of_vias = not via_tree.query(
+                                geom, predicate="intersects"
+                            ).size
                     if not ok:
                         last_reason = why
                         continue
+                    if (
+                        keep_clear_of_vias
+                        and not initial_pose
+                        and via_tree is not None
+                        and via_tree.query(geom, predicate="intersects").size
+                    ):
+                        continue
                     margin = margin_of(geom)
+                    if initial_pose and margin is not None and margin < ASSOCIATION_MARGIN_MM:
+                        move_reason = (
+                            f"courtyard association margin {margin:.2f} mm below "
+                            f"{ASSOCIATION_MARGIN_MM:g} mm"
+                        )
                     if chosen_geom is None or (
                         margin is not None
                         and (chosen_margin is None or margin > chosen_margin + _EPSILON_MM)
@@ -1414,6 +1521,7 @@ class SilkRefPlacer:
                 association_margin_mm=chosen_margin,
                 low_association=low_assoc,
                 origin=placement_origin,
+                move_reason=move_reason if moved else "",
             )
 
         pending = [e for e in entries if only is None or e["footprint"].reference in only]
@@ -1440,6 +1548,7 @@ class SilkRefPlacer:
                             placement,
                             old_position=final[ref].old_position,
                             old_rotation=final[ref].old_rotation,
+                            move_reason=final[ref].move_reason or placement.move_reason,
                         )
                     final[ref] = placement
                 elif ref not in final or final[ref].status != "moved":

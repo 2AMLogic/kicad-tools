@@ -555,6 +555,94 @@ With `witness` removed, the JSON is identical to the pre-#8301 shape, except
 that a conductor row with an inner binding layer keeps the three outer-face
 keys above (Issue #10984).
 
+### `kct creepage`: the `assembly_clearance` block
+
+With `--assembly-clearance`, `--package-leads FILE`, or a
+`<board>.package-leads.json` beside the board (Issue #11438), the document
+gains two top-level keys and nothing else changes: `pairs` keeps the PCB
+copper measurement, `passed` and `gate_passed` now also require that no
+assessed package pin pair fell below its clearance, and `board_passed` is the
+copper verdict on its own (the raw, waiver-blind result `passed` reported
+before the lead screen existed).
+
+```json
+"board_passed": true,
+"assembly_clearance": {
+  "status": "fail",
+  "basis": "assembly_clearance evaluates through-air distance between mapped conductor solids only; molded-package surface creepage requires separate evidence.",
+  "point_frame": "board mm in the pairs[].witness frame; z above the footprint's copper face",
+  "pin_pair_count": 2,
+  "assessed_count": 2,
+  "failing_count": 2,
+  "unassessed_count": 0,
+  "pin_pairs": [
+    {
+      "footprint": "Q1",
+      "pin_pair": ["1", "2"],
+      "nets": ["OUTER1", "HV_MID"],
+      "status": "fail",
+      "applicable_clearance_mm": 3.0,
+      "clearance_source": "derived",
+      "air_clearance_mm": 2.75,
+      "margin_mm": -0.25,
+      "point_a_mm": [15.65, 11.0, 1.0],
+      "point_b_mm": [18.4, 11.0, 1.0],
+      "solid_a": "pin1_shoulder",
+      "solid_b": "pin2_shoulder",
+      "pass": false,
+      "model": {
+        "path": "${KIPRJMOD}/to247_leads.step",
+        "sha256": "…64 hex digits…",
+        "geometry_basis": "nominal_step",
+        "description": "STEP FILE_DESCRIPTION text",
+        "source": "the declaration's source citation"
+      }
+    }
+  ]
+}
+```
+
+- **One row per component pin pair** whose pads bridge an audited net pair
+  (a `conductor` row of `pairs`), in both the full census and a `--pair` /
+  `--pair-groups` selection. `pin_pair` and `nets` follow the pin order;
+  `nets` is the pair's two distinct net names.
+- **`applicable_clearance_mm`** is the pair's derived
+  `required_clearance_mm` (`clearance_source: "derived"`), or `min_mm` when
+  no `--standard` was given (`"manual (--min)"`). The creepage requirement
+  never screens the leads: the measurement is through air.
+- **An assessed row** carries `air_clearance_mm` (the exact minimum distance
+  between the two pins' mapped solids, 4 decimals), `margin_mm`,
+  `point_a_mm` / `point_b_mm` (the closest points on `solid_a` / `solid_b`),
+  and `pass`. `status` is `"pass"` or `"fail"`; a failing row sets
+  `status`, `passed`, `gate_passed` and the exit code, whatever the copper
+  rows say and whatever `--waive-same-footprint` waived.
+- **An unassessed row** has `status: "unassessed"`, `pass`, `air_clearance_mm`
+  and `margin_mm` null, no points or solids, and a `reason` with a `detail`:
+  `missing_pin_assignments`, `single_fused_solid`, `no_model`,
+  `non_portable_model`, `model_missing`, `model_unreadable`, or
+  `non_planar_step_geometry`. When mapped conductor solids contain curved
+  STEP geometry (such as bent-lead `CIRCLE` or `CYLINDRICAL_SURFACE` faces)
+  and the optional `models` extra (Open CASCADE) is installed, the pair is
+  assessed via exact B-rep minimum distance and witness points rather than
+  left unassessed. If the `models` extra is not installed or Open CASCADE
+  cannot establish a minimum for the complete conductors, the row retains
+  `reason: "non_planar_step_geometry"` and `detail` distinguishes a missing
+  `models` extra from a solver failure. An unassessed row never fails the
+  exit code and never counts as a pass: with no failing row and at least one
+  unassessed, the block's `status` is `"unassessed"` while `board_passed`
+  stays `true`.
+- **`model`** is present whenever the declared model was read (assessed or
+  not): a project-relative `path`, the file's SHA-256, the declared
+  `geometry_basis` (`nominal_step` for a nominal body, `manufacturer_min` for
+  one built at the guaranteed worst-case dimensions), the STEP header
+  `description` when present, and the declaration's `source` when given.
+- **`point_frame`** states where the points live: the same board millimetres
+  as `pairs[].witness`, with `z` measured from the footprint's copper face
+  (positive in front of `F.Cu`, negative behind `B.Cu`).
+
+Without the flag and the sidecar the document carries neither key, and a run
+is byte-identical to before Issue #11438.
+
 ### `--lint-gate` verdict (`kct route`, `kct route-auto`)
 
 With `--lint-gate` (Issue #6054) the command's single document gains
@@ -715,6 +803,19 @@ Shapes:
 | Command | Document |
 |---|---|
 | `voltage-map-merge` | Success: `{"command": "voltage-map-merge", "inputs": [path, …], "output", "nets", "pair_bounds", "route_understated_pairs": [{nets, census_dv, route_dv}], "success": true}` — `nets` / `pair_bounds` count the written envelope's non-reserved net keys and generated `_pair_bounds` entries; `route_understated_pairs` carries the pairs the stderr warning names (the #4411 signed-collapse route-consumer gap), so machine consumers need not scrape stderr. Failure: `{"command": "voltage-map-merge", "error", "success": false}` with unchanged exit codes — including a scenario that spells one net two ways normalising together (`/VCC` and `VCC`), which is refused naming both spellings instead of silently dropping one potential (issue #9665) |
+| `transient-pair-stress` | Success (#11273): the report itself — `{"command": "transient-pair-stress", "schema_version": 1, "capture_class", "insulation_rule_applied": false, "units": {"voltage": "V", "time": "s"}, "coverage": {sample_count, first_time_s, last_time_s, duration_s, min_step_s, max_step_s}, "conventions": {row_index, tie_rule, dv_sign}, "inputs": {captures: [{path, sha256, columns, channels_used, rows, case_id}], mapping, time_column, case_column, reference: {kind, name, note}}, "pairs": [{nets, channels, max_abs_dv, witness: {row_index, time_s, dv_signed, tie_count, case_id, nodes: {net: {channel, value, capture}}}, range_bound: {a_min, a_max, b_min, b_max, max_a_minus_min_b, max_b_minus_min_a, max_abs_dv}, range_bound_excess, ranges}], "success": true}`. Failure: `{"command": "transient-pair-stress", "error", "success": false}`, exit 1, nothing written (an `-o` target included) — a mapped channel missing from every capture or present in more than one, a net mapped from two channels, mixed runs, differing sample sets between captures, non-numeric or non-finite samples, non-monotonic or duplicate time, fewer than two samples, a missing or unknown reference |
+| `transient-device-stress` | Success (#11485): the report itself — `{"command": "transient-device-stress", "schema_version": 1, "units", "conventions", "inputs": {spec: {path, sha256}, capture_override}, "devices": [{id, case_id, case_column, capture: {path, sha256, rows, columns}, channels, declared_units, current_sign_convention, capture_case_temperature_c, coverage: {sample_count, first_time_s, last_time_s, duration_s, min_step_s, max_step_s, median_step_s}, forward_quadrant_sample_count, peak_forward_power: {row_index, time_s, vds_v, id_a, vd_v, vs_v, id_raw, power_w, tie_count, case_id, capture} \| null, reverse_conduction: {sample_count, peak_power, energy_j}, terminal_energy: {forward_terminal_energy_j, reverse_conduction_energy_j, negative_terminal_energy_j, net_terminal_energy_j}, power_threshold: {power_threshold_w, above_threshold_sample_count, total_span_duration_s, spans: [{start_row, end_row, start_time_s, end_time_s, duration_s, sample_count, peak_power_w, peak_row, prev_time_s, next_time_s}]} \| null, soa: {status, points, vds_max_v, case_temperature_c, pulse_duration_s, domain_v, in_domain_sample_count, max_ratio_witness, exceeded_sample_count, exceedance_spans, worst_exceedance_witness, peak_power_exceedance_witness, vds_max_exceedance: {exceeded_sample_count, witness}, undefined_domain: {below_min_count, above_max_count, below_min_witness, above_max_witness}} \| null, model_assumptions, information_gaps: [{code, message}]}], "summary": {devices, devices_with_information_gaps, devices_exceeding_soa}, "success": true}`. `soa.status` is `exceeds_soa` \| `undefined_domain` \| `within_soa_unqualified` \| `within_soa`. Failure: `{"command": "transient-device-stress", "error", "success": false}`, exit 1, nothing written (an `-o` target included) — a missing or unreadable spec or capture, a duplicate CSV header, no devices or a duplicate device id, a missing channel, a channel collision within a device or a `drain_current_channel` shared by two devices on one capture, a missing or unknown sign convention or unit, a missing, mixed or mismatched `case_id`, non-numeric or non-finite samples, non-monotonic or duplicate time, fewer than two samples, a non-positive `power_threshold_w`, a malformed SOA polyline |
+
+### `kct transient-rearm-check` document
+
+`kct transient-rearm-check CAPTURE.csv RULE.json [--format text|json]`
+(Issue #11278) checks a time-aligned CSV capture for a fresh command edge on
+each channel's own command signal after every fault re-arm, against a rule
+file that declares the fault, arm, channels and timing tolerance. Shapes:
+
+| Command | Document |
+|---|---|
+| `transient-rearm-check` | Success: `{"command": "transient-rearm-check", "capture": {path, sha256, rows, signals}, "rule": {path, sha256, fault, arm, channels, timing_tolerance_s}, "conventions": {crossing_time, rows}, "epochs": [{epoch, fault_time_s, fault_row, arm_time_s, arm_row, end_time_s, end_row, channels: [{channel, verdict, reason, detail, fault_time_s, arm_time_s, command_time_s, command_row, output_time_s, output_row, command_in_epoch, command_held_from_capture_start, indeterminate_edge, sample_interval_s: {arm, command}, crossing_rows: {fault, arm, command, output}, witness: [{row, time_s, fault, arm, command, output}]}]}], "summary": {epochs, channels, pass, fail, indeterminate, not_enabled}, "verdict", "exit_code", "success": true}` — `verdict` is `fail` | `indeterminate` | `pass` (a fail outranks an indeterminate) and `exit_code` equals the process exit code: 0 when every enabled channel passes, 1 on any `fail`, 2 when nothing fails but a channel is `indeterminate`. Row indices are 0-based data rows; crossing times are the later sample of the inactive→active pair. Failure: `{"command": "transient-rearm-check", "error", "success": false}` with exit 1 — a refused rule or capture produces no report |
 
 ### `kct creepage-coverage` document
 
@@ -727,6 +828,18 @@ changed-net/peer pairs the selection leaves without a measurement. Shapes:
 | Command | Document |
 |---|---|
 | `creepage-coverage` | Success: `{"command": "creepage-coverage", "old", "new", "fail_on_missing", "states": [name, …], "peer_groups": {group: [net, …]}, "changed_nets": [net, …], "required_pairs": [[changed net, peer], …], "required_pair_count", "requested_pair_count", "missing_pairs": [{nets: [changed net, peer], reason, states: [name, …], detail}], "missing_pair_count", "complete", "success": true}` — `reason` is exactly one of `not_requested`, `missing_voltage`, `absent_conductor`; `states` lists the selected states the reason applies to (every state for the first and last, the states lacking a potential for `missing_voltage`; `[]` when no `--state` was given). `success` reports that the check ran; the verdict is `complete`, and the exit code follows `fail_on_missing` (0 unless a pair is missing **and** the flag was given, then 2). Failure: `{"command": "creepage-coverage", "error", "success": false}` with exit 1 |
+
+### `kct creepage-compare` document
+
+`kct creepage-compare BEFORE AFTER [--fail-on-unavailable] [--format text|json]`
+(Issue #11268) diffs two saved `kct creepage --format json` reports of a board
+revision -- the pairs it resolved, made fail or pushed further under their
+requirement -- and measures nothing: no board is read, no census is re-run.
+Shapes:
+
+| Command | Document |
+|---|---|
+| `creepage-compare` | Success: `{"command": "creepage-compare", "before", "after", "fail_on_unavailable", "comparable", "comparable_reasons": [token, …], "assumption_diffs": [{key, reason, before, after}], "scope": {before: {mode, requested_pair_count}, after: {mode, requested_pair_count}, "differs"}, "before_summary": {pair_count, failing_net_pair_count}, "after_summary": {pair_count, failing_net_pair_count}, "creepage": block, "clearance": block, "regression", "unavailable_count", "success": true}` — a block is `{metric, scored, failing_before, failing_after, resolved: [entry, …], newly_failing: [entry, …], worsened: [entry, …], improved: [entry, …], unavailable: [entry, …], unchanged_failing}`, and `scored` is false when neither report carries that metric's requirement (a manual `--min` census never thresholds clearance). An entry is `{metric, net_a, net_b, kind, relationship, before: side, after: side}` with `side` = `{layer, measured_mm, required_mm, margin_mm, item_a, item_b, waived, [footprint, pads]}` or `null` on a side that did not measure the pair; an `unavailable` entry adds `reason` (exactly one of `requirement_differs`, `not_measured_before`, `not_measured_after`, `standard_differs`, `voltage_map_differs`) and `detail`. `scope.mode` is `full_census` or `selected_pairs`. `success` reports that the comparison ran; the verdict is `regression`, and the exit code is 2 when it is true, or when a comparison is unavailable **and** the flag was given, else 0. Failure: `{"command": "creepage-compare", "error", "success": false}` with exit 1 |
 
 
 ## Findings: the shared, versioned locator shape

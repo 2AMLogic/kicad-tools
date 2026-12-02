@@ -28,12 +28,18 @@ class AssemblySpecErrors:
     """Optional declarations a malformed spec lost; everything else stays usable."""
 
     profiles: dict[tuple[int, str | None], str] = field(default_factory=dict)
+    axial_profiles: dict[tuple[int, str | None], str] = field(default_factory=dict)
+    """Invalid axial/form fields isolated from a valid cross-section lead profile (Issue #11491)."""
     pad_containers: dict[int, str] = field(default_factory=dict)
     land_patterns: dict[int, str] = field(default_factory=dict)
+    limited_land_patterns: set[int] = field(default_factory=set)
+    """Rows whose dropped ``land_pattern`` declared ``drawing_limits`` or ``project_limits`` (Issue #11274)."""
     tolerance: str | None = None
     tolerance_upper: str | None = None
     slot_tolerance: str | None = None
+    thickness_tolerance: str | None = None
     pitch_tolerance: str | None = None
+    hole_position: str | None = None
     lead_pitch: dict[int, str] = field(default_factory=dict)
     mounting: dict[int, str] = field(default_factory=dict)
     guarantees: dict[str, str] = field(default_factory=dict)
@@ -43,6 +49,8 @@ class AssemblySpecErrors:
     """Wire declarations that name no usable pad, as ``wire_terminations[<row>]: <reason>``."""
     unattached_no_lead: list[str] = field(default_factory=list)
     """Malformed no-lead pad declarations dropped at load time, as ``no_lead_pads[<row>]: <reason>``."""
+    pin_in_paste: list[str] = field(default_factory=list)
+    """Malformed pin-in-paste pad declarations dropped at load time, as ``pin_in_paste_pads[<row>]: <reason>`` (Issue #11275)."""
 
 
 def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
@@ -51,15 +59,17 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
     Profile errors identify the BOM row and pad (None for the part-level lead).
     Land-pattern errors identify the BOM row. Wire errors identify the termination row.
     A malformed mounting declaration, upper finished-hole tolerance,
-    finished-hole guarantee (Issue #10476) or hole-to-hole pitch tolerance
-    and source pair (Issue #10825) is dropped alone, so the valid
-    declarations beside it keep their effect.  Other schema errors retain
-    the regular spec loader's strict behavior.
+    finished-hole guarantee (Issue #10476), hole-to-hole pitch tolerance
+    and source pair (Issue #10825) or pin-in-paste pad (Issue #11275)
+    is dropped alone, so the valid declarations beside it keep their effect.
+    Other schema errors retain the regular spec loader's strict behavior.
     """
     from pydantic import ValidationError
 
     from ..spec.parser import load_spec_data
-    from ..spec.schema import ProjectSpec
+    from ..spec.schema import LeadProfile, ProjectSpec
+
+    _AXIAL_LEAD_FIELDS = ("min_free_length_mm", "standoff_mm", "form")
 
     data = load_spec_data(path)
     errors = AssemblySpecErrors()
@@ -69,11 +79,20 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
         dropped_guarantees: set[int] = set()
         dropped: set[int] = set()
         dropped_no_lead: set[int] = set()
+        dropped_pin_in_paste: set[int] = set()
         for error in exc.errors():
             loc = error["loc"]
+            if loc[:3] == ("requirements", "manufacturing", "hole_position_tolerance"):
+                data["requirements"]["manufacturing"].pop("hole_position_tolerance", None)
+                errors.hole_position = f"invalid hole_position_tolerance: {error['msg']}"
+                continue
             if loc[:3] == ("requirements", "manufacturing", "finished_slot_tolerance"):
                 data["requirements"]["manufacturing"].pop("finished_slot_tolerance", None)
                 errors.slot_tolerance = f"invalid finished_slot_tolerance: {error['msg']}"
+                continue
+            if loc[:3] == ("requirements", "manufacturing", "finished_thickness_tolerance"):
+                data["requirements"]["manufacturing"].pop("finished_thickness_tolerance", None)
+                errors.thickness_tolerance = f"invalid finished_thickness_tolerance: {error['msg']}"
                 continue
             if loc == ("requirements", "manufacturing", "finished_hole_tolerance_mm"):
                 data["requirements"]["manufacturing"].pop("finished_hole_tolerance_mm", None)
@@ -148,14 +167,56 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                         f"no_lead_pads[{row}]: {where + ': ' if where else ''}{error['msg']}"
                     )
                 continue
+            if loc[:3] == ("requirements", "manufacturing", "pin_in_paste_pads"):
+                manufacturing = data["requirements"]["manufacturing"]
+                if len(loc) == 3 or not isinstance(loc[3], int):
+                    # The list itself is unusable: none of it names a pad.
+                    manufacturing.pop("pin_in_paste_pads", None)
+                    errors.pin_in_paste.append(f"pin_in_paste_pads: {error['msg']}")
+                elif loc[3] not in dropped_pin_in_paste:
+                    dropped_pin_in_paste.add(loc[3])
+                    where = ".".join(map(str, loc[4:]))
+                    errors.pin_in_paste.append(
+                        f"pin_in_paste_pads[{loc[3]}]: {where + ': ' if where else ''}{error['msg']}"
+                    )
+                continue
             if len(loc) < 3 or loc[0] != "bom_entries" or not isinstance(loc[1], int):
                 raise
             row = loc[1]
             if loc[2] == "lead":
-                pad = None
+                pad: str | None = None
+                sub_loc = loc[3:]
+                profile_key = (row, pad)
+                if profile_key in errors.profiles:
+                    continue
+                field_path = ".".join(map(str, loc[2:]))
+                raw_profile = data["bom_entries"][row].get("lead")
+                if isinstance(raw_profile, dict) and (
+                    (bool(sub_loc) and sub_loc[0] in _AXIAL_LEAD_FIELDS)
+                    or (not sub_loc and any(k in raw_profile for k in _AXIAL_LEAD_FIELDS))
+                ):
+                    stripped = {k: v for k, v in raw_profile.items() if k not in _AXIAL_LEAD_FIELDS}
+                    try:
+                        LeadProfile.model_validate(stripped)
+                    except ValidationError:
+                        pass
+                    else:
+                        data["bom_entries"][row]["lead"] = stripped
+                        msg = f"invalid {field_path}: {error['msg']}"
+                        if profile_key in errors.axial_profiles:
+                            errors.axial_profiles[profile_key] += f"; {msg}"
+                        else:
+                            errors.axial_profiles[profile_key] = msg
+                        continue
                 data["bom_entries"][row].pop("lead", None)
+                errors.axial_profiles.pop(profile_key, None)
             elif loc[2] == "land_pattern":
-                data["bom_entries"][row].pop("land_pattern", None)
+                dropped_pattern = data["bom_entries"][row].pop("land_pattern", None)
+                if isinstance(dropped_pattern, dict) and (
+                    dropped_pattern.get("drawing_limits") is not None
+                    or dropped_pattern.get("project_limits") is not None
+                ):
+                    errors.limited_land_patterns.add(row)
                 field_path = ".".join(map(str, loc[2:]))
                 msg = f"invalid {field_path}: {error['msg']}"
                 if row in errors.land_patterns:
@@ -165,11 +226,36 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 continue
             elif loc[2] == "pad_leads" and len(loc) >= 4 and isinstance(loc[3], str):
                 pad = loc[3]
+                sub_loc = loc[4:]
+                profile_key = (row, pad)
+                if profile_key in errors.profiles:
+                    continue
+                field_path = ".".join(map(str, loc[2:]))
                 overrides = data["bom_entries"][row]["pad_leads"]
+                matched_keys = [key for key in list(overrides) if str(key) == pad]
+                raw_profile = overrides[matched_keys[0]] if matched_keys else None
+                if isinstance(raw_profile, dict) and (
+                    (bool(sub_loc) and sub_loc[0] in _AXIAL_LEAD_FIELDS)
+                    or (not sub_loc and any(k in raw_profile for k in _AXIAL_LEAD_FIELDS))
+                ):
+                    stripped = {k: v for k, v in raw_profile.items() if k not in _AXIAL_LEAD_FIELDS}
+                    try:
+                        LeadProfile.model_validate(stripped)
+                    except ValidationError:
+                        pass
+                    else:
+                        for key in matched_keys:
+                            overrides[key] = stripped
+                        msg = f"invalid {field_path}: {error['msg']}"
+                        if profile_key in errors.axial_profiles:
+                            errors.axial_profiles[profile_key] += f"; {msg}"
+                        else:
+                            errors.axial_profiles[profile_key] = msg
+                        continue
                 # Match the raw YAML key to the normalized KiCad pad number.
-                for key in list(overrides):
-                    if str(key) == pad:
-                        del overrides[key]
+                for key in matched_keys:
+                    del overrides[key]
+                errors.axial_profiles.pop(profile_key, None)
             elif loc[2:] == ("pad_leads",):
                 data["bom_entries"][row].pop("pad_leads", None)
                 errors.pad_containers[row] = f"invalid pad_leads: {error['msg']}"
@@ -216,6 +302,17 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 for row, declaration in enumerate(data["no_lead_pads"])
                 if row not in dropped_no_lead
             ]
+        if dropped_pin_in_paste:
+            manufacturing = data["requirements"]["manufacturing"]
+            kept_pin_in_paste = [
+                declaration
+                for row, declaration in enumerate(manufacturing.get("pin_in_paste_pads") or [])
+                if row not in dropped_pin_in_paste
+            ]
+            if kept_pin_in_paste:
+                manufacturing["pin_in_paste_pads"] = kept_pin_in_paste
+            else:
+                manufacturing.pop("pin_in_paste_pads", None)
     return ProjectSpec.model_validate(data), errors
 
 
@@ -226,26 +323,40 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
 _REF_RE = re.compile(r"^([A-Za-z]+)(\d+)([A-Za-z]*)$")
 
 
-def expand_ref_range(ref_spec: str, *, preserve_spelling: bool = False) -> list[str]:
-    """Expand a reference designator or dash-separated range.
+def expand_ref_range(
+    ref_spec: str, *, preserve_spelling: bool = False, allow_groups: bool = True
+) -> list[str]:
+    """Expand reference groups and ranges, preserving their first occurrence.
 
     Examples::
 
-        expand_ref_range("U1")        -> ["U1"]
-        expand_ref_range("Q1-Q4")     -> ["Q1", "Q2", "Q3", "Q4"]
-        expand_ref_range("Q1A-Q3A")   -> ["Q1A", "Q2A", "Q3A"]
-        expand_ref_range("Q09A-Q10A") -> ["Q09A", "Q10A"]
-        expand_ref_range("Q01A-Q1A")  -> ["Q01A-Q1A"]  (mixed spelling: literal)
-        expand_ref_range("R01-R02")   -> ["R1", "R2"]
-        expand_ref_range("R10-R12")   -> ["R10", "R11", "R12"]
+        expand_ref_range("U1")              -> ["U1"]
+        expand_ref_range("Q1-Q4")           -> ["Q1", "Q2", "Q3", "Q4"]
+        expand_ref_range("Q1A-Q3A")         -> ["Q1A", "Q2A", "Q3A"]
+        expand_ref_range("Q09A-Q10A")       -> ["Q09A", "Q10A"]
+        expand_ref_range("Q01A-Q1A")        -> ["Q01A-Q1A"]  (mixed spelling: literal)
+        expand_ref_range("R01-R02")         -> ["R1", "R2"]
+        expand_ref_range("R10-R12")         -> ["R10", "R11", "R12"]
+        expand_ref_range("R30,R32,R36-R38") -> ["R30", "R32", "R36", "R37", "R38"]
+        expand_ref_range("R1,,R4,")         -> ["R1", "R4"]
 
-    If the string cannot be parsed as a range it is returned as-is in a
-    single-element list.
+    Empty comma-separated members are skipped unless all members are empty.
+    A range that cannot be parsed selects its literal spelling.
+    Callers that accept only a single selector can disable comma grouping.
 
     With ``preserve_spelling=True`` unsuffixed ranges keep the starting digit
     width as well (``TP01-TP02`` -> ``["TP01", "TP02"]``), so the expansion
     names the literal designators written, never their normalised forms.
     """
+    if allow_groups and "," in ref_spec:
+        refs: dict[str, None] = {}
+        for member in ref_spec.split(","):
+            if not member.strip():
+                continue
+            for ref in expand_ref_range(member, preserve_spelling=preserve_spelling):
+                refs[ref] = None
+        return list(refs) if refs else [ref_spec.strip()]
+
     if "-" not in ref_spec:
         return [ref_spec.strip()]
 

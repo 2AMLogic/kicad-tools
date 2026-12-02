@@ -133,6 +133,35 @@ def _footprint_reference(parent_node):
     return None
 
 
+def _uuid_source_locations(tree, value):
+    """Locate refused identities, including nonplotted footprint children."""
+    locations = []
+    stack = [(tree, None)]
+    while stack:
+        node, reference = stack.pop()
+        if node.name in ("footprint", "module"):
+            reference = _footprint_reference(node) or node.get_string(0)
+        for child in node.iter_children():
+            if child.name != "uuid":
+                stack.append((child, reference))
+                continue
+            if child.get_string(0) != value:
+                continue
+            description = node.name
+            if node.name == "pad":
+                description += f" {node.get_string(0)}"
+            layer = node.find_child("layer")
+            if layer is not None:
+                description += f" on {layer.get_string(0)}"
+            if reference:
+                description += f" in footprint {reference}"
+            position = node.find_child("at")
+            if position is not None:
+                description += f" at ({position.get_string(0)}, {position.get_string(1)})"
+            locations.append(description)
+    return sorted(locations)
+
+
 def _source_descriptions(inventory, parents):
     """Map each inventoried source uuid to ``kind`` plus parent footprint (#9234).
 
@@ -221,6 +250,7 @@ def inspect_attributed_mask_geometry(
     native_python_command=None,
     artifact_dir=None,
     scratch_dir=None,
+    gerber_source_date_epoch=None,
 ):
     """Capture one source set and read UUID polygons without editing that board.
 
@@ -258,8 +288,12 @@ def inspect_attributed_mask_geometry(
             canonical = str(uuid.UUID(value))
         except (ValueError, TypeError, AttributeError) as exc:
             raise ValueError("Malformed source UUID") from exc
-        if canonical != value or canonical in seen_identities:
-            raise ValueError("Noncanonical or duplicate source UUID: " + value)
+        if canonical != value:
+            locations = ", ".join(_uuid_source_locations(tree, value))
+            raise ValueError(f"Noncanonical source UUID: {value} ({locations})")
+        if canonical in seen_identities:
+            locations = " and ".join(_uuid_source_locations(tree, value))
+            raise ValueError(f"Duplicate source UUID: {value} ({locations})")
         seen_identities.add(canonical)
     for feature in inventory:
         if not feature["source_uuid"]:
@@ -273,6 +307,8 @@ def inspect_attributed_mask_geometry(
     from dataclasses import replace
 
     options = replace(options, standalone_sources=False)
+    if scratch_dir is not None:
+        Path(scratch_dir).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="kct-mask-objects-", dir=scratch_dir) as temp:
         stage = Path(temp)
         board = stage / path.name
@@ -285,6 +321,7 @@ def inspect_attributed_mask_geometry(
             native_command=native_command,
             artifact_dir=artifact_dir,
             scratch_dir=scratch_dir,
+            gerber_source_date_epoch=gerber_source_date_epoch,
         )
         result = AttributedMaskGeometry(exported)
         # Native export stderr is classified once, inside
@@ -487,6 +524,10 @@ def inspect_attributed_mask_geometry(
                 "footprint_name": parent_node.get_string(0) if parent_node is not None else None,
                 "pad_type": feature["node"].get_string(1) if is_pad else None,
                 "pad_property": pad_property.get_string(0) if pad_property is not None else None,
+                "pad_number": feature["node"].get_string(0) if is_pad else None,
+                # Paste layers the pad is authored on, as pcbnew resolved them
+                # (issue #11294); None when the worker reported none.
+                "paste_layers": item.get("paste_layers"),
                 "drill_mm": drill_mm,
                 "width_mm": width_mm,
                 "endpoints_mm": endpoints_mm,
@@ -643,6 +684,14 @@ def _read_worker_output(text, identities, descriptions=None):
             for v in item["margin_mm"].values()
         ):
             raise ValueError("Invalid native mask expansion")
+        # Positive paste evidence (issue #11294): a pad's paste layers as
+        # pcbnew resolved them, or None when the worker reported none. An
+        # absent key is no evidence and must never read as paste-free.
+        paste = item.get("paste_layers")
+        if paste is not None and (
+            not isinstance(paste, list) or any(p not in ("F.Paste", "B.Paste") for p in paste)
+        ):
+            raise ValueError("Unknown native paste layer")
         connection = item.get("zone_connection")
         if connection is not None and not _valid_zone_connection(connection):
             raise ValueError("Invalid native zone connection")

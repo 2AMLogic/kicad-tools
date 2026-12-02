@@ -1,11 +1,10 @@
 /** Exercise the real staging script and rendered Astro pages, not copied link logic. */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROJECT_FACT_SOURCES } from "../src/data/projectFactSources.ts";
+import { createFixtureSite } from "./fixtureSite.ts";
 
 const site = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const combinations = [
@@ -41,15 +40,10 @@ function staged(slug: string, file: string) {
 }
 
 beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), "kct-gallery-downloads-"));
-  fixtureSite = join(root, "site");
-  boards = join(root, "boards");
-  mkdirSync(fixtureSite);
-  for (const rel of PROJECT_FACT_SOURCES) cpSync(join(site, "..", rel), join(root, rel), { recursive: true });
-  for (const entry of ["src", "scripts", "astro.config.mjs", "package.json", "tsconfig.json"]) {
-    cpSync(join(site, entry), join(fixtureSite, entry), { recursive: true });
-  }
-  symlinkSync(join(site, "node_modules"), join(fixtureSite, "node_modules"), "dir");
+  const fixture = createFixtureSite("kct-gallery-downloads-");
+  root = fixture.root;
+  fixtureSite = fixture.site;
+  boards = fixture.boards;
   for (const { slug, source, gerber } of combinations) {
     const output = join(boards, slug, "output");
     mkdirSync(join(output, "manufacturing/gerbers"), { recursive: true });

@@ -69,6 +69,7 @@ from kicad_tools.geometry.copper import (
     pad_board_center,
     pad_copper_outline,
     pad_outline_is_exact,
+    padstack_copper_outlines,
     segment_copper_polygon,
     segments_copper_touch,
 )
@@ -128,6 +129,19 @@ class CopperItem:
     endpoints: tuple[tuple[float, float], ...] = ()
     straight: bool = True
     zone: int = -1
+    layer_geoms: dict[str, Any] | None = None
+
+    def geom_on(self, layer: str) -> Any:
+        """The item's copper on one of its ``layers``.
+
+        For a padstack pad, ``layer_geoms`` is its own land per copper layer
+        and this is the land on ``layer``, which differs from the pad's front
+        land; ``geom`` is then the union of its lands, kept for spatial
+        indexing. Every other item has one geometry on all of its layers.
+        """
+        if self.layer_geoms is None:
+            return self.geom
+        return self.layer_geoms[layer]
 
 
 @dataclass
@@ -375,8 +389,12 @@ def collect_copper_items(
     For clearance checks, ``include_all_pads`` also includes pads omitted from
     connectivity by their footprint reference or pad number, such as fiducials.
     Each item's layer set identifies the copper layers on which it is present.
+    A pad whose padstack :func:`padstack_copper_outlines` resolves is present
+    with its modeled land on each resolved layer (Issue #11465). Layers
+    without a modeled land use the pad's front outline.
     """
     from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
+    from shapely.ops import unary_union
 
     pcb = cv.pcb
     items: list[CopperItem] = []
@@ -395,15 +413,21 @@ def collect_copper_items(
             geom = pad_copper_outline(pad, fp.position, fp.rotation)
             if geom is None:
                 continue
+            layers = _expand_copper_layers(cv, pad.layers)
+            stack = padstack_copper_outlines(fp, pad, layers) or None
+            if stack is not None:
+                for layer in layers - stack.keys():
+                    stack[layer] = geom
             items.append(
                 CopperItem(
                     kind=PAD,
                     key=(fi, pi),
                     net=pad.net_number,
-                    layers=_expand_copper_layers(cv, pad.layers),
-                    geom=geom,
+                    layers=layers,
+                    geom=unary_union(list(stack.values())) if stack is not None else geom,
                     center=pad_board_center(pad, fp.position, fp.rotation),
                     exact=pad_outline_is_exact(pad),
+                    layer_geoms=stack,
                 )
             )
 
@@ -512,32 +536,47 @@ def _track_reaches(track: CopperItem, target: Any, extra: float) -> bool:
 
 
 def _bonded(a: CopperItem, b: CopperItem) -> bool:
-    """Decide contact between two items already known to share a layer."""
+    """Decide contact between two items already known to share a layer.
+
+    The copper compared is each item's on a layer they share. Only a padstack
+    pad has a different land per layer (:attr:`CopperItem.layer_geoms`); every
+    other pair is decided once on its single geometry.
+    """
+    if a.layer_geoms is None and b.layer_geoms is None:
+        return _bonded_on(a, b, a.geom, b.geom)
+    return any(
+        _bonded_on(a, b, a.geom_on(layer), b.geom_on(layer)) for layer in a.layers & b.layers
+    )
+
+
+def _bonded_on(a: CopperItem, b: CopperItem, geom_a: Any, geom_b: Any) -> bool:
+    """Contact between ``a`` and ``b`` on one shared layer, by their copper there."""
     if _KIND_ORDER[a.kind] > _KIND_ORDER[b.kind]:
         a, b = b, a
+        geom_a, geom_b = geom_b, geom_a
     kinds = (a.kind, b.kind)
     if kinds == (PAD, PAD):
         if a.center is not None and b.center is not None and _close(a.center, b.center):
             return True
         if a.exact and b.exact:
-            return _edge_contact(a.geom, b.geom)
-        return bool(a.geom.intersects(b.geom))
+            return _edge_contact(geom_a, geom_b)
+        return bool(geom_a.intersects(geom_b))
     if kinds == (PAD, VIA):
         if a.center is not None and b.center is not None and _close(a.center, b.center):
             return True
         if a.exact:
-            return _area_contact(a.geom, b.annulus)
+            return _area_contact(geom_a, b.annulus)
         from shapely.geometry import Point
 
-        return bool(a.geom.intersects(Point(b.center)))
+        return bool(geom_a.intersects(Point(b.center)))
     if kinds == (PAD, TRACK):
         if a.center is not None and any(_close(a.center, p) for p in b.endpoints):
             return True
-        return _track_reaches(b, a.geom, 0.0)
+        return _track_reaches(b, geom_a, 0.0)
     if kinds == (PAD, FILL):
         if a.exact:
-            return _edge_contact(a.geom, b.geom)
-        return bool(a.geom.intersects(b.geom))
+            return _edge_contact(geom_a, geom_b)
+        return bool(geom_a.intersects(geom_b))
     if kinds == (VIA, VIA):
         if a.center is not None and b.center is not None and _close(a.center, b.center):
             return True
@@ -764,9 +803,9 @@ def _current_fill_indices(
         if tree is not None:
             hits = tree.query(item.geom, predicate="intersects")
             if any(
-                foreign[hit].layers & item.layers
-                and foreign[hit].geom.intersection(item.geom).area > _FOREIGN_OVERLAP_AREA
+                foreign[hit].geom_on(layer).intersection(item.geom).area > _FOREIGN_OVERLAP_AREA
                 for hit in hits.tolist()
+                for layer in foreign[hit].layers & item.layers
             ):
                 continue
         current.add(index)

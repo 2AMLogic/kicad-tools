@@ -260,6 +260,34 @@ def test_allowance_comes_from_the_boards_recorded_known_issues(mod, tmp_path):
     assert mod.known_issue_allowance(board) == {}
 
 
+def test_located_rule_findings_are_tolerated_exactly_where_recorded(mod):
+    """Issue #11373: a warning that names no ref/pad is tolerated only at its location."""
+    allowance = {("tht_smd_spacing", "", "@141.81/118.95"): 11375}
+
+    def located(rule, x, y):
+        return {"rule_id": rule, "severity": "warning", "location": [x, y], "items": []}
+
+    def report(*violations):
+        meta = {k: {"status": "PASSED"} for k in ("drc", "erc", "lvs", "manifest")}
+        return {
+            "summary": {"errors": 0, "warnings": len(violations)},
+            "meta_checks": meta,
+            "violations": list(violations),
+        }
+
+    recorded = located("tht_smd_spacing", 141.813, 118.95)
+    assert mod.check_report_verdict(report(recorded), "x", allowance)
+    for unaccepted in (
+        report(),  # the recorded gap no longer fires: stale
+        report(located("tht_smd_spacing", 152.384, 119.025)),  # another gap, same rule
+        report(located("mask_to_copper", 141.813, 118.95)),  # another rule, same spot
+        report(recorded, recorded),  # the listed identity repeated
+        report({"rule_id": "tht_smd_spacing", "severity": "warning"}),  # no location
+    ):
+        with pytest.raises(mod.GateFailure):
+            mod.check_report_verdict(unaccepted, "x", allowance)
+
+
 _NO_REFRESH_CONFIG = {"03-usb-joystick"}
 
 

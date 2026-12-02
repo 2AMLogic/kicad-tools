@@ -59,7 +59,7 @@ RETRIEVED = "2026-11-29"
 NO_MODEL = {
     "varied": "Finished width of routed segments and arcs about their authored centerlines, rounded upward to 1 nm.",
     "fixed": "Pads, vias, copper graphics, saved zone fills and mask apertures retain their artwork geometry.",
-    "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. Opens and mask bridges are reported separately. Negative signed track gaps measure straight-track overlap. Each case's copper_gap block censuses the open slits on the unioned per-layer copper with check_physical_copper_gap, net-independent and including zone fills, scanned below scan_threshold_mm, the larger of the two order thresholds. artwork_gap measures the nominal artwork against min_artwork_gap_mm, the fabricator's submitted-artwork minimum, and gates the nominal case only. finished_gap_observed lists upper-case same-net gaps below that artwork minimum and never gates. finished_gap_requirement measures the upper geometry against min_finished_gap_mm, an independently confirmed minimum finished gap, and gates the upper case only. Both thresholds are order fields sharing the order's provenance; without them copper_gap is not_supplied.",
+    "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. A staged .kicad_dru is screened only after KiCad's native rule engine is verified to load it; one KiCad discards fails the screen (custom_rules) instead of leaving the .kicad_pro rules to screen alone. Opens, mask bridges and native dangling-via observations are reported separately. The absence of a via warning alone does not establish a layer connection. Negative signed track gaps measure straight-track overlap. Each case's copper_gap block censuses the open slits on the unioned per-layer copper with check_physical_copper_gap, net-independent and including zone fills, scanned below scan_threshold_mm, the larger of the two order thresholds. artwork_gap measures the nominal artwork against min_artwork_gap_mm, the fabricator's submitted-artwork minimum, and gates the nominal case only. finished_gap_observed lists upper-case same-net gaps below that artwork minimum and never gates. finished_gap_requirement measures the upper geometry against min_finished_gap_mm, an independently confirmed minimum finished gap, and gates the upper case only. Both thresholds are order fields sharing the order's provenance; without them copper_gap is not_supplied.",
     "voltage_scope": "Selected conductor pairs in each declared state, using the creepage census surface and cross-face model.",
     "outside_scope": [
         "pad etch",
@@ -405,11 +405,13 @@ def test_board_without_current_paths_keeps_the_receipt_as_before(tmp_path, nativ
         "process",
         "kicad_version",
         "rule_context_sha256",
+        "custom_rules",
         "model",
         "tracks",
         "cases",
         "passed",
     ]
+    assert receipt["custom_rules"] == {"status": "not_supplied"}
     assert receipt["passed"] is True
     assert list(receipt["cases"]) == ["nominal", "upper"]
     assert receipt["model"] == NO_MODEL
@@ -859,3 +861,213 @@ def test_declared_and_fallback_stacks_keep_the_profile_tolerance(tmp_path, nativ
 
 def _sidecar_meta() -> dict:
     return {"source": "order 12345", "basis": "order_confirmed", "retrieved": RETRIEVED}
+
+
+#: The round-PTH negative control of Issue #11457: J2's centre sits this far
+#: beyond the end of the single B.Cu track bonded to it.
+BARREL_SHORT_MM = 2.286154
+BARREL_ORIGIN = (48.5, 55.0)
+
+
+def barrel_board(width: float = 6.850, *, origin: tuple[float, float] = (0.0, 0.0)) -> str:
+    """Two 3.00 mm circular PTH lands with 2.20 mm drills, 20 mm apart, on one B.Cu track.
+
+    The track stops 2.286154 mm short of J2's centre. Its end cap surrounds
+    J2's whole barrel at 6.850 mm (margin +0.038846 mm) and only part of it at
+    5.480 mm (margin -0.646154 mm), which is that width's -20 % lower geometry.
+    """
+    ox, oy = origin
+
+    def pad(ref: str, x: float, n: int) -> str:
+        return (
+            f'(footprint "Pad" (layer "F.Cu") (at {x + ox:.6f} {50 + oy:.6f}) (uuid "{_uuid(n)}") '
+            f'(property "Reference" "{ref}" (at 0 0) (layer "F.Fab")) '
+            f'(pad "1" thru_hole circle (at 0 0) (size 3 3) (drill 2.2) (layers "*.Cu" "*.Mask") '
+            f'(net 1 "{NET}") (uuid "{_uuid(n + 500)}")))'
+        )
+
+    return (
+        '(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6)) '
+        '(paper "A4") (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user)) '
+        '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "CLAMP") '
+        f"(gr_rect (start {ox:.6f} {oy:.6f}) (end {120 + ox:.6f} {80 + oy:.6f}) "
+        '(stroke (width 0.05) (type default)) (fill none) (layer "Edge.Cuts"))\n'
+        + "\n".join(
+            [
+                pad("J1", 20, 1),
+                pad("J2", 40, 2),
+                _track(
+                    20 + ox,
+                    50 + oy,
+                    40 - BARREL_SHORT_MM + ox,
+                    50 + oy,
+                    width,
+                    "B.Cu",
+                    100,
+                ),
+            ]
+        )
+        + "\n)"
+    )
+
+
+def _barrel_witness(origin: tuple[float, float]) -> dict:
+    ox, oy = origin
+    return {
+        "kind": "barrel_overlap",
+        "endpoint": "J2.1",
+        "role": "sink",
+        "position": pytest.approx([40 + ox, 50 + oy]),
+        "track_uuid": _uuid(100),
+        "layer": "B.Cu",
+        "start": pytest.approx([20 + ox, 50 + oy]),
+        "end": pytest.approx([40 - BARREL_SHORT_MM + ox, 50 + oy]),
+        "drill_mm": 2.2,
+        "track_width_mm": 5.48,
+        "center_offset_mm": 2.286154,
+        "barrel_overlap_margin_mm": -0.646154,
+    }
+
+
+@pytest.mark.parametrize("origin", [(0.0, 0.0), BARREL_ORIGIN])
+def test_round_pth_barrel_miss_carries_witness_and_bound_through_the_screen(
+    tmp_path, native_screen, origin
+):
+    board = tmp_path / "barrel.kicad_pcb"
+    board.write_text(barrel_board(6.850, origin=origin))
+    write_sidecar(tmp_path, paths=[("FORCE", "J2")])
+    assert tuple(PCB.load(board).board_origin) == pytest.approx(origin)
+
+    receipt = _screen(board)
+
+    assert native_screen == ["nominal", "upper"]
+    assert receipt["passed"] is False
+    assert receipt["cases"]["lower"]["passed"] is False
+    assert receipt["cases"]["nominal"]["passed"] is True
+    (path,) = receipt["current_paths"]["paths"]
+    assert path["lower_case"] == "lower"
+    geometries = path["geometries"]
+    assert {name: record["status"] for name, record in geometries.items()} == {
+        "lower": "unresolved",
+        "nominal": "resolved",
+        "upper": "resolved",
+    }
+    # The rendered string keeps its shape; the structured detail is new.
+    for name in ("nominal", "upper"):
+        assert (geometries[name]["reason"], geometries[name]["witness"]) == ("", "")
+        assert geometries[name]["witness_detail"] == {}
+    lower = geometries["lower"]
+    assert lower["tracks"] == []
+    assert lower["reason"] == (
+        "sink pad J2.1 touches routed copper but has no modeled terminal attachment: "
+        "its single bonded track segment misses the single-cap full-barrel overlap "
+        "(partial barrel contact, not an open circuit)"
+    )
+    assert lower["witness"].startswith(" [witness: barrel overlap at J2.1: 5.480 mm track ")
+    assert lower["witness"].endswith("full-barrel overlap margin -0.646154 mm]")
+    assert "via barrel" not in lower["witness"]
+    assert lower["witness_detail"] == _barrel_witness(origin)
+    assert "unresolved on every geometry" not in receipt["current_paths"]["scope"]
+    assert "not an open circuit" in receipt["current_paths"]["scope"]
+
+    (row,) = receipt["differing_proofs"]
+    assert row["path"] == "FORCE"
+    assert row["geometries"] == {
+        "lower": "unresolved",
+        "nominal": "resolved",
+        "upper": "resolved",
+    }
+    assert "status" in row["changed"]
+    assert row["witnesses"] == {"lower": _barrel_witness(origin)}
+    assert row["bounds"] == {
+        "lower": {
+            "tolerance": _process().to_dict(),
+            "fallback": None,
+            "source": "manufacturer_profile",
+        }
+    }
+    assert receipt["current_paths"]["summary"] == {
+        "lower": {"resolved": 0, "ambiguous": 0, "unresolved": 1},
+        "nominal": {"resolved": 1, "ambiguous": 0, "unresolved": 0},
+        "upper": {"resolved": 1, "ambiguous": 0, "unresolved": 0},
+    }
+
+
+def test_barrel_witness_alone_does_not_manufacture_a_differing_proof(tmp_path, native_screen):
+    # Authored at 5.480 mm, every geometry misses the barrel (upper margin
+    # -0.098154 mm): the margins differ, but status, reason and tracks agree.
+    board = tmp_path / "barrel.kicad_pcb"
+    board.write_text(barrel_board(5.480))
+    write_sidecar(tmp_path, paths=[("FORCE", "J2")])
+
+    receipt = _screen(board)
+
+    (path,) = receipt["current_paths"]["paths"]
+    assert path["changed"] == []
+    assert receipt["differing_proofs"] == []
+    margins = {
+        name: record["witness_detail"]["barrel_overlap_margin_mm"]
+        for name, record in path["geometries"].items()
+    }
+    assert margins["nominal"] == -0.646154
+    assert margins["lower"] < margins["nominal"] < margins["upper"] < 0
+    assert all(record["status"] == "unresolved" for record in path["geometries"].values())
+
+
+def test_differing_proofs_name_the_bound_of_every_differing_geometry(tmp_path, native_screen):
+    # Lower and upper both resolve where nominal is ambiguous, so each carries
+    # its own bound: the lower case its tolerance and origin, the upper case
+    # the order's allowance. Only nominal has a witness.
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(clamp_board())
+    write_sidecar(tmp_path)
+
+    receipt = _screen(board)
+
+    rows = {row["path"]: row for row in receipt["differing_proofs"]}
+    assert set(rows) == {name for name, _ in PATHS}
+    for row in rows.values():
+        assert set(row["bounds"]) == {"lower", "upper"}
+        assert row["bounds"]["lower"] == {
+            "tolerance": _process().to_dict(),
+            "fallback": None,
+            "source": "manufacturer_profile",
+        }
+        assert row["bounds"]["upper"]["basis"] == "capability_page"
+        assert ("plus_pct" in row["bounds"]["upper"]) != ("plus_mm" in row["bounds"]["upper"])
+        assert set(row["witnesses"]) == {"nominal"}
+        assert row["witnesses"]["nominal"]["kind"] == "segment"
+        path = next(p for p in receipt["current_paths"]["paths"] if p["name"] == row["path"])
+        assert row["witnesses"]["nominal"] == path["geometries"]["nominal"]["witness_detail"]
+
+
+def test_current_paths_audit_json_quotes_sheet_frame_barrel_witness(tmp_path, capsys):
+    import argparse
+
+    from kicad_tools.cli.commands.pcb import run_pcb_command
+
+    board = tmp_path / "barrel.kicad_pcb"
+    board.write_text(barrel_board(5.480, origin=BARREL_ORIGIN))
+    sidecar = write_sidecar(tmp_path, paths=[("FORCE", "J2")])
+    args = argparse.Namespace(
+        pcb_command="current-paths-audit",
+        pcb=str(board),
+        current_paths=str(sidecar),
+        format="json",
+    )
+    assert run_pcb_command(args) == 0
+    (res,) = json.loads(capsys.readouterr().out)["resolutions"]
+    assert res["status"] == "unresolved"
+    assert res["min_width_mm"] is None
+    assert res["witness"] == _barrel_witness(BARREL_ORIGIN)
+    assert res["reason"].endswith(
+        " [witness: barrel overlap at J2.1: 5.480 mm track "
+        f"[track {_uuid(100)}] on B.Cu ends 2.286154 mm from the 2.200 mm drill "
+        "centre; full-barrel overlap margin -0.646154 mm]"
+    )
+    assert "open circuit" in res["reason"]
+
+    args.format = "text"
+    assert run_pcb_command(args) == 0
+    out = capsys.readouterr().out
+    assert "barrel overlap at J2.1" in out and "via barrel" not in out

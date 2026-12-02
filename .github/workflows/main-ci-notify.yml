@@ -1,0 +1,97 @@
+name: Main CI Notify
+
+# Issue #11361: surface a red main verification run of ci.yml on ONE deduplicated
+# tracker issue.
+#
+# Main is verified by ci.yml's hourly / nightly `schedule` and by
+# `workflow_dispatch` (Issue #5986), not on every merge, so a red main has no PR
+# to show it: the scheduled runs stayed red from 2026-11-09 to 2026-12-01 with
+# nothing filed (#11350). This workflow runs after every completed `CI` run and
+# lets scripts/ci/report_main_ci_failure.py decide; all the logic lives in that
+# script (unit-tested in tests/test_report_main_ci_failure.py), this file only
+# gates the trigger, mints the App token and calls it.
+#
+# What the script does: a red run lists its failing jobs on the tracker issue
+# "Main verification CI is red" (label loom:triage) -- creating it when none is
+# open, otherwise commenting only when the failing job set changes or 24 h have
+# passed since the last report. A green run adds one recovery note and leaves the
+# tracker open for a human or the fleet to close.
+#
+# Why a separate workflow_run workflow, not a `notify` job in ci.yml: ci.yml also
+# runs on pull_request, so an App secret referenced there would sit next to PR
+# runs; the job would need a hand-kept `needs:` list of every CI job; and a
+# notification failure would turn a green CI run red.
+#
+# Token split (same as release-pr.yml): reads (the run, its jobs, the tracker and
+# its comments) use GITHUB_TOKEN -- the loom-fleet-dispatch App has no `actions`
+# permission. Writes (create the tracker, comment) use an App token:
+# label-external-issues.yml trusts only explicit Loom App ids, so an issue created
+# with GITHUB_TOKEN (github-actions[bot]) would be labeled `external` and trip
+# assert-no-bot-external.yml.
+#
+# workflow_run payloads: head_branch is the branch the CI run verified (`main`
+# for both scheduled and dispatched runs) and event is what triggered it
+# (`schedule`, `workflow_dispatch`, `pull_request`, `merge_group`).
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    # ci.yml also runs on pull_request, and an unfiltered workflow_run starts
+    # this workflow for every completed PR run: the job gate below then skips
+    # it, but for the second or so it exists the run holds the concurrency
+    # group, where cancel-in-progress: false cancels a *pending* run when a
+    # further run queues (#11390). Filtering on the same head_branch the gate
+    # checks creates no such run; the gate still owns event and conclusion.
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+  issues: read
+
+# One at a time, never cancelled: a schedule run and a release-gate dispatch can
+# complete minutes apart, and the second must see the tracker the first filed.
+concurrency:
+  group: main-ci-notify
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report red main verification run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Main verification runs only: the hourly/nightly schedule and
+    # workflow_dispatch on main. PR and merge-queue runs carry their own checks
+    # and a cancelled run is no verdict; the script gates the same way again, so
+    # a manual invocation can never report a PR run.
+    if: >-
+      github.event.workflow_run.head_branch == 'main' &&
+      (github.event.workflow_run.event == 'schedule' ||
+      github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    steps:
+      # Read-only GITHUB_TOKEN credential, not persisted: the only write token
+      # in this job is the App token minted below.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Same pin as release-pr.yml (v3.3.0); bump both together.
+      - name: Mint App token (file or comment on the tracker)
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.LOOM_FLEET_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.LOOM_FLEET_DISPATCH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+
+      - name: Report or recover
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTIFY_TOKEN: ${{ steps.app-token.outputs.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          python3 scripts/ci/report_main_ci_failure.py --run-id "$RUN_ID"
