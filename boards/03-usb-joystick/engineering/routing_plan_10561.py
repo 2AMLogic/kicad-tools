@@ -84,8 +84,8 @@ USB_ESD_LANDS_7084 = {
     "USB_D-": (38.65, 39.25, 10.975, 12.30),  # U2 pad 6
 }
 USB_TERMINATION_LANDS_7084 = {
-    "USB_D+": (39.13, 39.77, 17.22, 17.76),  # R4 pad 1
-    "USB_D-": (40.23, 40.87, 17.22, 17.76),  # R3 pad 1
+    "USB_D+": (39.18, 39.82, 17.22, 17.76),  # R4 pad 1
+    "USB_D-": (40.18, 40.82, 17.22, 17.76),  # R3 pad 1
 }
 # Segment endpoints sit on the via centre up to float noise.
 _VIA_EDGE_TOL_MM = 1e-6

@@ -32,6 +32,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -1571,7 +1572,7 @@ def _run_waiver_migration(
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | None = None) -> int:
     """Main entry point for kct check command."""
     parser = argparse.ArgumentParser(
         prog="kct check",
@@ -2839,6 +2840,9 @@ def main(argv: list[str] | None = None) -> int:
         mask_copper_default_applied = mask_copper_request is not None
     else:
         mask_copper_default_applied = False
+
+    if mask_copper_request is not None and gerber_source_date_epoch is not None:
+        mask_copper_request.native_options["gerber_source_date_epoch"] = gerber_source_date_epoch
 
     if (
         mask_copper_request is not None

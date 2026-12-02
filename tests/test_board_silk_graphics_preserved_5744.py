@@ -97,15 +97,16 @@ def _silk_geometry(footprint: SExp) -> list[str]:
     )
 
 
-def _assert_board02_shared_silk(unrouted: Path, routed: Path, tmp_path: Path) -> None:
-    """Replay the board recipe on the original graphics at their routed positions."""
+def _source_silk_on_routed_board(
+    unrouted: Path, routed: Path, tmp_path: Path
+) -> tuple[Path, dict[str, list[str]]]:
+    """Put the source graphics on the routed board; return it and the shipped silk."""
     source = _footprints_by_reference(parse_file(unrouted))
     board = parse_file(routed)
     placed = _footprints_by_reference(board)
     actual = {ref: _silk_geometry(fp) for ref, fp in placed.items()}
     for ref in placed.keys() - source.keys():
         assert ref.startswith("FID") and not actual[ref], f"Unexpected routed footprint {ref}"
-
     for ref, original in source.items():
         target = placed[ref]
         for node in _silk_graphic_nodes(target):
@@ -115,10 +116,35 @@ def _assert_board02_shared_silk(unrouted: Path, routed: Path, tmp_path: Path) ->
 
     replay = tmp_path / "source-silk-on-routed-board.kicad_pcb"
     replay.write_text(serialize_sexp(board))
+    return replay, actual
+
+
+def _assert_board02_shared_silk(unrouted: Path, routed: Path, tmp_path: Path) -> None:
+    """Replay the board recipe on the original graphics at their routed positions."""
+    replay, actual = _source_silk_on_routed_board(unrouted, routed, tmp_path)
     result = run_default_silk_pass(replay, mfr="jlcpcb")
     assert result is not None and result["applied"] and not result["unresolved"], result
     for ref, footprint in _footprints_by_reference(parse_file(replay)).items():
         assert actual[ref] == _silk_geometry(footprint), ref
+
+
+def _assert_board03_shared_silk(unrouted: Path, routed: Path, tmp_path: Path) -> None:
+    """Replay Board 03's two silk steps on the original graphics (Issue #8900).
+
+    The recipe clips silk off drilled holes (#9065) and then runs the shared
+    legalisation pass (#9799) on the routed board, so the shipped graphics
+    are the source graphics after those two tools, not the source graphics.
+    """
+    replay, actual = _source_silk_on_routed_board(unrouted, routed, tmp_path)
+    recipe = runpy.run_path(str(BOARD_03 / "generate_design.py"))
+    recipe["repair_silk_over_holes"](replay)
+    recipe["finalize_silk"](replay)
+    for ref, footprint in _footprints_by_reference(parse_file(replay)).items():
+        assert actual[ref] == _silk_geometry(footprint), ref
+    # The tools remove ink, they never add a graphic the source did not have.
+    source = silk_graphics_per_footprint(unrouted)
+    for ref, count in silk_graphics_per_footprint(routed).items():
+        assert count <= source.get(ref, 0), ref
 
 
 @pytest.fixture
@@ -156,7 +182,10 @@ def test_saved_plan_replay_still_applies_reviewed_silk_text_placement(routing, t
     # it to the reviewed spot just outside the TQFP body (Issue #7228: the
     # old reviewed offset (-1.5, 0) printed it under the package).
     assert reference_text_offset(UNROUTED_03, "U1") == (0.0, -7.35)
-    assert reference_text_offset(replayed, "U1") == (-7.4, 0.0)
+    # Issue #8900: the plan now records where the shared silk pass (#9799) put
+    # it on the reissued board, below the body, instead of the hand-reviewed
+    # (-7.4, 0.0); ``test_silk_ref_obscured_7228`` holds it clear of the package.
+    assert reference_text_offset(replayed, "U1") == (0.0, -7.65)
 
 
 @pytest.mark.parametrize(
@@ -170,6 +199,9 @@ def test_committed_routed_artifact_keeps_footprint_silk_graphics(
     """Preserve source graphics through each board's routing and manufacturing steps."""
     if unrouted.parent.parent == BOARD_02:
         _assert_board02_shared_silk(unrouted, routed, tmp_path)
+        return
+    if unrouted.parent.parent == BOARD_03:
+        _assert_board03_shared_silk(unrouted, routed, tmp_path)
         return
 
     unrouted_silk = silk_graphics_per_footprint(unrouted)

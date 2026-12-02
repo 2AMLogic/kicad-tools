@@ -747,7 +747,7 @@ def test_kct_equals_kicad_on_committed_copper(tmp_path) -> None:
 
     These are the real-copper cases the synthetic PINNED probes were distilled
     from: board 03's USB_D / USB_MCU_D and each board 06 LVDS pair.  KiCad
-    reads 9.325 / 0.955 mm and 1.954 mm (board 03 re-derived from a fresh
+    reads 9.379 / 1.463 mm and 1.954 mm (board 03 re-derived from a fresh
     lattice route in #6394, again in #7713, MCU launch re-derived in #7256;
     board 06 re-derived from the #9548 pad-mask-escape repair and #9931
     termination-staircase removal, which buried each 0.269 mm R1-R4 45-degree
@@ -760,8 +760,10 @@ def test_kct_equals_kicad_on_committed_copper(tmp_path) -> None:
     import shutil
 
     expected = {
-        "USB_D": 9.3249,
-        "USB_MCU_D": 0.9553,
+        # 9.3249 / 0.9553 before the #8900 reissue re-laid the connector
+        # launch (#11306) and put R3/R4 on the placement grid (#9464).
+        "USB_D": 9.3789,
+        "USB_MCU_D": 1.4632,
         "LVDS1": 1.9536,
         "LVDS2": 1.9536,
         "LVDS3": 1.9536,

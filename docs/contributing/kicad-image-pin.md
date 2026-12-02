@@ -35,10 +35,119 @@ How the value reaches each consumer:
   mirror `PINNED_KICAD_IMAGE` (used from an installed wheel) is held equal to
   the workflow value by `tests/test_kicad_toolchain_6962.py`.
 
+- The derived CI image (`docker/ci/Dockerfile`, issue #11383) is `FROM` that
+  value. Its `ARG KICAD_IMAGE` default is a mirror held equal to the workflow
+  value by `tests/test_ci_image_workflow.py`, and `.github/workflows/ci-image.yml`
+  passes the `ci.yml` value explicitly on every build. See "The derived CI
+  image" below.
+
 Note: `scripts/check_fill_fragment_bonding_vs_native.py` carries its own
 independent `KICAD_IMAGE` digest pin. That is deliberate (it predates this
 one and is the pattern's precedent); it is NOT governed by the workflow value
 and is bumped only when that script's own oracle is re-measured.
+
+## The derived CI image
+
+`docker/ci/Dockerfile` builds the image the KiCad container jobs are meant to
+run instead of installing their prerequisites per job (issue #11377): the
+pinned `kicad/kicad` image plus `ca-certificates curl git cmake build-essential
+nodejs jq`, a version-pinned uv and the checksum-verified actionlint 1.7.12 that
+`ci.yml`'s `Test` job installs today. It ends as `USER kicad`, the base's
+default, so a consumer sees the same image it would get from the base.
+
+`.github/workflows/ci-image.yml` builds and publishes it as
+`ghcr.io/2amlogic/kicad-tools-ci:<base12>-<recipe12>`: the first 12 hex
+characters of the base digest, and of `sha256(docker/ci/Dockerfile)`. The tag
+is derived from the content, so the same base + recipe always maps to the same
+tag, anyone can compute the tag for a given pin + recipe without listing the
+registry, and nothing floats. The image carries the full values as labels:
+`org.opencontainers.image.base.digest` (the `sha256:...` half of the pin) and
+`io.github.2amlogic.kicad-tools.recipe-sha256`. The Dockerfile refuses to
+build without a recipe hash.
+
+Who may push what is pinned by `tests/test_ci_image_workflow.py`:
+
+- A **pull request** touching the Dockerfile, the workflow or `ci.yml` runs the
+  `build` job only: it builds the image and never pushes. That job holds
+  `contents: read` and never logs in to GHCR, so a fork PR cannot publish.
+- A **push to `main`** (same path filter), or a **`workflow_dispatch` on
+  `main`**, runs `publish`: the one job granted `packages: write`. Its gate
+  excludes `pull_request` and every ref but `main`, so a PR run never mints a
+  write token. `pull_request_target` is not a trigger. `publish` skips the
+  build when the content tag already exists, which is what happens on most
+  `ci.yml` edits, and then verifies what the registry holds against the inputs.
+- The `meta` job reads the pin from `ci.yml`; neither the workflow nor the
+  Dockerfile's `FROM` carries a second copy of the digest.
+
+### Publish, then adopt
+
+Stage 1 (#11383) publishes and changes no consumer. Nothing in `ci.yml` uses
+the image until an adoption PR (stage 2) points the `kicad_pin` bridge at a
+published digest. The order is always **publish first, verify the published
+digest, adopt second** — never the other way round, because a consumer pointed
+at a digest that does not exist yet fails every job at `Initialize containers`.
+
+**The first image.**
+
+1. Merge the PR that adds the Dockerfile and the workflow. The push to `main`
+   runs `publish`, which creates the package `2amlogic/kicad-tools-ci`. GHCR
+   creates it **private**.
+2. A maintainer makes the package public, once: the organization's Packages
+   page, `kicad-tools-ci`, "Package settings", "Change visibility" → Public.
+   The workflow cannot do this; its token has no permission to.
+3. Until then, nothing else is needed — the image content does not change with
+   visibility. If the first `publish` run failed (GHCR outage, a recipe
+   problem), fix and dispatch `CI image` on `main` by hand; it skips the build
+   once the tag exists.
+4. Verify anonymously, with no registry credentials, and record the output in
+   the adoption PR:
+
+   ```bash
+   # The tag, computed the way the meta job computes it:
+   base="$(sed -nE 's|^[[:space:]]*KICAD_IMAGE:[[:space:]]*(kicad/kicad@sha256:[0-9a-f]{64})[[:space:]]*$|\1|p' .github/workflows/ci.yml)"
+   recipe="$(sha256sum docker/ci/Dockerfile | cut -d' ' -f1)"
+   tag="${base#*@sha256:}"; tag="${tag:0:12}-${recipe:0:12}"
+   # Anonymous manifest fetch: succeeds only once the package is public.
+   docker buildx imagetools inspect "ghcr.io/2amlogic/kicad-tools-ci:${tag}"
+   ```
+
+5. Pull **by the digest that fetch reports** and record the tool versions in
+   the image. The `publish` job's step summary holds the same three lines from
+   the run that pushed; re-running them from a clean machine is the check that
+   the pull works without credentials:
+
+   ```bash
+   ref="ghcr.io/2amlogic/kicad-tools-ci@sha256:<digest from step 4>"
+   docker run --rm "$ref" kicad-cli --version      # 10.0.6
+   docker run --rm "$ref" uv --version             # uv 0.13.5 (...)
+   docker run --rm "$ref" actionlint -version      # 1.7.12
+   docker inspect --format '{{json .Config.Labels}}' "$ref"   # base.digest, recipe-sha256
+   ```
+
+   Check that `org.opencontainers.image.base.digest` is the `ci.yml` digest
+   and `io.github.2amlogic.kicad-tools.recipe-sha256` is the `recipe` from
+   step 4 before anything adopts the digest.
+
+**A pin bump, or any recipe change.**
+
+1. In the bump PR, update `ci.yml`'s `KICAD_IMAGE` and the Dockerfile's two
+   ARG defaults together (step 2 of the bump procedure). A recipe-only change
+   touches just the Dockerfile.
+2. The PR's own run builds the image on a fresh runner and nothing more; let it
+   go green before requesting review. This is the first gate that the new base
+   still carries everything the image installs.
+3. On merge, the push to `main` publishes the new content tag and its step
+   summary records the three tool versions against the new digest. An old tag
+   stays in the registry untouched, so a consumer can be rolled back by
+   pointing it at the previous tag's digest.
+4. Only then open the adoption PR for the new digest, with the step summary and
+   the anonymous fetch from step 4 attached. Until `kicad_pin` adopts it, the
+   container jobs keep running on the previous image: nothing in `ci.yml`
+   consumes the new tag implicitly.
+
+The `kicad/kicad` manifest list carries `linux/amd64` only (2026-12-01), and
+the workflow builds for that platform explicitly; do not add a second platform
+to the Dockerfile's installs without re-qualifying the native gates under it.
 
 ## Bump procedure
 
@@ -60,7 +169,12 @@ same change:
 
 2. **Update the single `KICAD_IMAGE` env value** in
    `.github/workflows/ci.yml`. There is exactly one digest literal in the
-   workflow; do not add another.
+   workflow; do not add another. In the same change, update the two mirrors
+   of it in `docker/ci/Dockerfile`: the `ARG KICAD_IMAGE` default and the
+   `ARG BASE_DIGEST` default (`sha256:<digest>`, the half after `@`).
+   `tests/test_ci_image_workflow.py` fails while they disagree. The bump PR's
+   own run builds the derived image; publishing follows on merge ("The derived
+   CI image" below).
 
 3. **Update `QUALIFIED_NATIVE_VERSIONS`** in
    `src/kicad_tools/validate/mask_copper_geometry.py` so the new KiCad
