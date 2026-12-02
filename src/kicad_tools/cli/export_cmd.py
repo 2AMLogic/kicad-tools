@@ -126,6 +126,15 @@ PLATED_HOLE_INSPECTION_HELP = (
 )
 
 
+PLATED_SLOT_INSPECTION_HELP = (
+    "Write one row in plated_hole_inspection.csv per pad_leads slotted pad. "
+    "The shipped Excellon tool path supplies the center, overall length, width and axis "
+    "(degrees counterclockwise from front-view +X, modulo 180). The sheet records copper "
+    "and drill hashes and leaves actual measurements blank. Combine with --plated-hole-inspection "
+    "to include round pairs in the same sheet. Requires Gerbers."
+)
+
+
 # Keep the existing import available to callers of the standalone export module.
 export_manufacturer_name = normalize_manufacturer_name
 
@@ -521,6 +530,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=PLATED_HOLE_INSPECTION_HELP,
     )
     parser.add_argument(
+        "--plated-slot-inspection",
+        dest="plated_slot_inspection",
+        action="store_true",
+        help=PLATED_SLOT_INSPECTION_HELP,
+    )
+    parser.add_argument(
         "--format",
         dest="output_format",
         default="text",
@@ -576,6 +591,7 @@ def build_manufacturing_config(
     exposed_space: Tolerance | None = None,
     pad_pairs: tuple[PadPair, ...] = (),
     plated_hole_inspection: bool = False,
+    plated_slot_inspection: bool = False,
 ) -> ManufacturingConfig:
     """Build the ``PreflightConfig`` + ``ManufacturingConfig`` ``kct export`` uses.
 
@@ -646,6 +662,7 @@ def build_manufacturing_config(
         exposed_space=exposed_space,
         pad_pairs=pad_pairs,
         plated_hole_inspection=plated_hole_inspection,
+        plated_slot_inspection=plated_slot_inspection,
     )
 
 
@@ -727,9 +744,12 @@ def run_export(args: argparse.Namespace) -> int:
         return 1
     # Issue #11453: the sheet locates its sites on the package's Gerber and
     # drill files, so refused here, before any output directory exists.
-    if getattr(args, "plated_hole_inspection", False) and args.no_gerbers:
+    slot_inspection = getattr(args, "plated_slot_inspection", False)
+    hole_inspection = getattr(args, "plated_hole_inspection", False)
+    if args.no_gerbers and (hole_inspection or slot_inspection):
+        option = "--plated-slot-inspection" if slot_inspection else "--plated-hole-inspection"
         print(
-            "Error: --plated-hole-inspection locates each hole on the package's Gerber and "
+            f"Error: {option} locates each hole on the package's Gerber and "
             "drill files, so it cannot be combined with --no-gerbers.",
             file=sys.stderr,
         )
@@ -808,7 +828,8 @@ def run_export(args: argparse.Namespace) -> int:
         verify_reviewed_copper=verify_reviewed_copper,
         exposed_space=exposed_space,
         pad_pairs=tuple(getattr(args, "pad_pair", None) or ()),
-        plated_hole_inspection=getattr(args, "plated_hole_inspection", False),
+        plated_hole_inspection=hole_inspection,
+        plated_slot_inspection=slot_inspection,
     )
 
     pkg = ManufacturingPackage(

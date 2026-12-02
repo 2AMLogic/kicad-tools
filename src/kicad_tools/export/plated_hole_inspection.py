@@ -80,11 +80,14 @@ import io
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from zipfile import ZipFile
 
-from .drill_via_match import DrillHit, ParsedDrill, _PointIndex, parse_excellon
+from kicad_tools.geometry.copper import segment_centerline_distance
+
+from .drill_via_match import DrillHit, DrillSlot, ParsedDrill, _PointIndex, parse_excellon
 from .exposed_space_screen import (
     COMPLETE,
     INCOMPLETE,
@@ -98,6 +101,7 @@ from .preflight import PreflightResult
 from .via_land_overlap import _DRILL_SUFFIXES, _member_name, _natural, _origin_name
 
 if TYPE_CHECKING:
+    from ..schema.pcb import PCB
     from ..spec.schema import ProjectSpec
     from .bom_spec_overlay import AssemblySpecErrors
 
@@ -183,11 +187,22 @@ class DeclaredPair:
 
 
 @dataclass(frozen=True)
+class DeclaredSlot:
+    """One declared pad, with its expected undirected axis in front-view degrees."""
+
+    reference: str
+    pad: str
+    expected_axis_deg: float | None = None
+    invalid: str | None = None
+
+
+@dataclass(frozen=True)
 class Declarations:
     """The declared pairs of the selected spec, and the revision it names."""
 
     pairs: tuple[DeclaredPair, ...]
     revision: str
+    slots: tuple[DeclaredSlot, ...] = ()
 
 
 def _order(pair: DeclaredPair) -> tuple[tuple[int, int, str], ...]:
@@ -264,12 +279,56 @@ def declared_pairs(
     return pairs
 
 
-def load_declared_pairs(spec_path: Path, *, dnp: Iterable[str] = ()) -> Declarations:
+def _declared_slots(
+    spec: ProjectSpec, board: PCB, errors: AssemblySpecErrors
+) -> tuple[DeclaredSlot, ...]:
+    """Select per-pad lead declarations with an oval drill or an explicit slot angle."""
+    from .bom_spec_overlay import expand_ref_range
+
+    footprints = {fp.reference: fp for fp in board.footprints}
+    slots: list[DeclaredSlot] = []
+    for row, entry in enumerate(spec.bom_entries or []):
+        for ref in expand_ref_range(entry.ref):
+            fp = footprints.get(ref)
+            if fp is not None and fp.dnp:
+                continue
+            profiles = entry.pad_leads or {}
+            numbers = set(profiles) | {
+                pin for index, pin in errors.profiles if index == row and pin
+            }
+            for pin in numbers:
+                profile = profiles.get(pin)
+                pads = [pad for pad in fp.pads if pad.number == pin] if fp is not None else []
+                ovals = [pad for pad in pads if pad.drill_size and pad.type == "thru_hole"]
+                mentions_slot = profile and (
+                    profile.slot_angle_deg is not None
+                    or (profile.form and profile.form.bend_slot_angle_deg is not None)
+                )
+                if not (ovals or mentions_slot):
+                    continue
+                angle = None
+                problem = errors.profiles.get((row, pin)) or errors.axial_profiles.get((row, pin))
+                if len(pads) == len(ovals) == 1:
+                    pad = ovals[0]
+                    assert pad.drill_size is not None
+                    x, y = pad.drill_size
+                    if x != y:
+                        angle = (pad.rotation + (90 if y > x else 0)) % 180
+                if angle is None:
+                    problem = problem or "board_slot_geometry_unknown"
+                slots.append(DeclaredSlot(ref, pin, angle, problem))
+    return tuple(sorted(slots, key=lambda slot: (_natural(slot.reference), _natural(slot.pad))))
+
+
+def load_declared_pairs(
+    spec_path: Path, *, dnp: Iterable[str] = (), slot_board: PCB | None = None
+) -> Declarations:
     """The declared pairs of the spec at ``spec_path`` and the revision it names.
 
     Args:
         spec_path: The selected ``.kct`` spec.
         dnp: References whose board footprint is marked DNP.
+        slot_board: When supplied, also select slotted pad_leads and read their expected axes.
 
     Returns:
         The pairs and ``spec.project.revision``; an unreadable spec declares nothing.
@@ -290,7 +349,8 @@ def load_declared_pairs(spec_path: Path, *, dnp: Iterable[str] = ()) -> Declarat
         else []
     )
     revision = spec.project.revision if spec.project.revision.strip() else ""
-    return Declarations(tuple(declared_pairs(spec, errors, raw_entries, dnp=dnp)), revision)
+    slots = _declared_slots(spec, slot_board, errors) if slot_board is not None else ()
+    return Declarations(tuple(declared_pairs(spec, errors, raw_entries, dnp=dnp)), revision, slots)
 
 
 # --------------------------------------------------------------------------- the join
@@ -363,11 +423,10 @@ def _flashes(copper: _Copper, reference: str, pad: str) -> list[tuple[float, flo
     ]
 
 
-def _locate_pad(
-    coppers: Mapping[str, _Copper], drills: _Drills, reference: str, pad: str
-) -> _PadSite:
-    """Locate one declared pad on the artwork and join it to its plated drill hit."""
-    site = _PadSite()
+def _copper_site(
+    coppers: Mapping[str, _Copper], reference: str, pad: str, *, require_both: bool = False
+) -> tuple[tuple[float, float], float] | str:
+    """Return the attributed flash center in the drill frame, or the reason it is unresolved."""
     faces: dict[str, tuple[tuple[float, float], float]] = {}
     for layer in LAYERS:
         copper = coppers[layer]
@@ -375,23 +434,33 @@ def _locate_pad(
             continue
         flashes = _flashes(copper, reference, pad)
         if len(flashes) > 1:
-            site.reasons.append(f"{layer}:{AMBIGUOUS_COPPER_FLASH}:{len(flashes)}")
-            return site
+            return f"{layer}:{AMBIGUOUS_COPPER_FLASH}:{len(flashes)}"
+        if require_both and not flashes:
+            return f"{layer}:{COPPER_FLASH_NOT_FOUND}"
         if flashes:
             faces[layer] = (flashes[0], copper.resolution_mm)
     if not faces:
-        site.reasons.append(COPPER_FLASH_NOT_FOUND)
-        return site
+        return COPPER_FLASH_NOT_FOUND
     if len(faces) == 2:
         (fx, fy), f_res = faces["F.Cu"]
         (bx, by), b_res = faces["B.Cu"]
         agreement = max(f_res, b_res) + _FACE_AGREEMENT_MM
         if abs(fx - bx) > agreement or abs(fy - by) > agreement:
-            site.reasons.append(COPPER_FACE_MISMATCH)
-            return site
+            return COPPER_FACE_MISMATCH
     # The feature frame is y down; the front view (and the drill files) are y up.
     (x, y_down), resolution = faces.get("F.Cu") or faces["B.Cu"]
-    near = drills.near((x, -y_down), resolution)
+    return (x, -y_down), resolution
+
+
+def _locate_pad(
+    coppers: Mapping[str, _Copper], drills: _Drills, reference: str, pad: str
+) -> _PadSite:
+    """Locate one declared pad on the artwork and join it to its plated drill hit."""
+    flash = _copper_site(coppers, reference, pad)
+    if isinstance(flash, str):
+        return _PadSite(reasons=[flash])
+    site = _PadSite()
+    near = drills.near(*flash)
     hits = drills.hits
     satisfying = [i for i in near if hits[i].plated is True and hits[i].component]
     unplated = [i for i in near if hits[i].plated is False]
@@ -492,6 +561,116 @@ def _row(
     }
 
 
+SLOT_GEOMETRY_COLUMNS = (
+    "center_x_mm",
+    "center_y_mm",
+    "nominal_length_mm",
+    "nominal_width_mm",
+    "axis_deg",
+    "drill_classification",
+)
+SLOT_ACTUAL_COLUMNS = (
+    "actual_length_mm",
+    "actual_width_mm",
+    "actual_axis_deg",
+)
+
+SLOT_COLUMNS = ("pad", *SLOT_GEOMETRY_COLUMNS, *SLOT_ACTUAL_COLUMNS)
+
+
+def _overlaps_other_cut(
+    slot: DrillSlot, candidates: Sequence[tuple[_DrillMember, DrillSlot]], hits: Sequence[DrillHit]
+) -> bool:
+    """Whether another tool's swept disk meets this slot, including its two round ends."""
+    paths = chain(
+        ((hit.center_mm, hit.center_mm, hit.diameter_mm) for hit in hits),
+        ((cut.start_mm, cut.end_mm, cut.width_mm) for _, cut in candidates if cut is not slot),
+    )
+    return any(
+        segment_centerline_distance(slot.start_mm, slot.end_mm, start, end)
+        <= (slot.width_mm + width) / 2 + _BOUNDARY_MM
+        for start, end, width in paths
+    )
+
+
+def _slot_rows(
+    data: dict[str, Any],
+    slots: Sequence[DeclaredSlot],
+    coppers: Mapping[str, _Copper],
+    drills: _Drills,
+    coverage: Sequence[str],
+) -> None:
+    # Preserve separate occurrences even when two tools cut identical geometry.
+    candidates = [(m, cut) for m in drills.members for cut in m.parsed.slots]
+    owners: dict[int, list[tuple[DeclaredSlot, dict[str, str]]]] = {}
+    for slot in slots:
+        row = dict.fromkeys(data["columns"], "")
+        row.update(
+            board_revision=data["board_revision"],
+            designator=slot.reference,
+            declaration="pad_leads",
+            pad=slot.pad,
+            **data["frame"],
+            status=REVIEW,
+            gerber_archive_sha256=data["archive_sha256"] or "",
+            f_cu_sha256=coppers["F.Cu"].sha256 or "",
+            b_cu_sha256=coppers["B.Cu"].sha256 or "",
+        )
+        data["rows"].append(row)
+        if coverage or slot.invalid:
+            row["review_reason"] = "; ".join(coverage) or slot.invalid or INVALID_DECLARATION
+            continue
+        flash = _copper_site(coppers, slot.reference, slot.pad, require_both=True)
+        if isinstance(flash, str):
+            row["review_reason"] = flash
+            continue
+        (x, y), resolution = flash
+        near = [
+            i
+            for i, (_, cut) in enumerate(candidates)
+            if abs(cut.center_mm[0] - x) <= cut.tolerance_mm[0] + resolution + _BOUNDARY_MM
+            and abs(cut.center_mm[1] - y) <= cut.tolerance_mm[1] + resolution + _BOUNDARY_MM
+        ]
+        if not near:
+            row["review_reason"] = "no_plated_slot"
+            continue
+        if len(near) > 1 or drills.near((x, y), resolution):
+            row["review_reason"] = AMBIGUOUS_DRILL_HIT
+            continue
+        owners.setdefault(near[0], []).append((slot, row))
+
+    for index, claims in owners.items():
+        if len(claims) > 1:
+            for _, row in claims:
+                row["review_reason"] = SHARED_DRILL_HIT
+            continue
+        [(slot, row)] = claims
+        member, cut = candidates[index]
+        row.update(drill_file=member.name, drill_sha256=member.sha256)
+        if cut.plated is not True or not cut.component:
+            row["review_reason"] = "not_plated_component_slot"
+            continue
+        if _overlaps_other_cut(cut, candidates, drills.hits):
+            row["review_reason"] = AMBIGUOUS_DRILL_HIT
+            continue
+        if slot.expected_axis_deg is not None:
+            # Endpoint rounding bounds the transverse error in the tool-center vector.
+            travel = cut.length_mm - cut.width_mm
+            deviation = travel * abs(math.sin(math.radians(cut.axis_deg - slot.expected_axis_deg)))
+            if deviation > 2 * math.hypot(*cut.tolerance_mm) + _BOUNDARY_MM:
+                row["review_reason"] = "slot_axis_mismatch"
+                continue
+        row.update(
+            status=OK,
+            center_x_mm=_mm(cut.center_mm[0]),
+            center_y_mm=_mm(cut.center_mm[1]),
+            nominal_length_mm=_mm(cut.length_mm),
+            nominal_width_mm=_mm(cut.width_mm),
+            axis_deg=_mm(cut.axis_deg),
+            drill_classification="plated_component",
+        )
+
+
 def _unresolved(pair: DeclaredPair, reason: str, **frame: Any) -> dict[str, str]:
     return _row(pair, None, None, [reason], **frame)
 
@@ -517,7 +696,38 @@ def _record(
     }
 
 
+def _extend_slot_record(data: dict[str, Any], slots: Sequence[DeclaredSlot]) -> None:
+    data["schema_version"] = 2
+    data["summary"]["declared"] += len(slots)
+    if data["rows"]:
+        data["columns"].extend(SLOT_COLUMNS)
+        for row in data["rows"]:
+            row.update(dict.fromkeys(SLOT_COLUMNS, ""))
+    else:
+        data["columns"] = [
+            "board_revision",
+            "designator",
+            "declaration",
+            "pad",
+            "units",
+            "view",
+            "origin",
+            *SLOT_GEOMETRY_COLUMNS,
+            "status",
+            "review_reason",
+            "gerber_archive_sha256",
+            "drill_file",
+            "drill_sha256",
+            "f_cu_sha256",
+            "b_cu_sha256",
+            *SLOT_ACTUAL_COLUMNS,
+            "inspector_notes",
+        ]
+
+
 def _describe(row: Mapping[str, str]) -> str:
+    if row["declaration"] == "pad_leads":
+        return f"{row['designator']} {row['pad']} [slot]: {row['status']} {row['review_reason']}".rstrip()
     text = (
         f"{row['designator']} {row['pad_1']},{row['pad_2']} [{row['declaration']}]: {row['status']}"
     )
@@ -542,7 +752,12 @@ def _finish(data: dict[str, Any]) -> PreflightResult:
     reasons: list[str] = data["coverage"]["reasons"]
     total = counts["declared"]
     noun = "pair" + ("" if total == 1 else "s")
-    if total == 0:
+    if data["schema_version"] == 2:
+        message = (
+            f"Plated-hole inspection sheet: {total} declared sites, "
+            f"{counts['ok']} ok, {counts['review']} review"
+        )
+    elif total == 0:
         message = "Plated-hole inspection sheet: no declared through-hole pairs"
     else:
         message = (
@@ -573,6 +788,7 @@ def unmeasured_plated_hole_inspection(
     reasons: Iterable[str],
     declarations: Sequence[DeclaredPair],
     *,
+    slots: Sequence[DeclaredSlot] | None = None,
     board_revision: str = "",
     use_aux_origin: bool | None = None,
     archive_name: str | None = None,
@@ -583,6 +799,7 @@ def unmeasured_plated_hole_inspection(
     Args:
         reasons: Why nothing was measured (``archive_missing``, ``archive_unreadable``).
         declarations: The declared pairs, each recorded as ``review``.
+        slots: Optional individual slots, also recorded for review.
         board_revision: The board revision the sheet names.
         use_aux_origin: The ``GerberConfig.use_aux_origin`` the export plotted with.
         archive_name: Bundle-relative archive name, when it is known.
@@ -599,6 +816,7 @@ def unmeasured_plated_hole_inspection(
         archive_name=archive_name,
         archive_sha256=archive_sha256,
     )
+    reasons = list(reasons)
     why = "; ".join(reasons)
     for pair in declarations:
         data["rows"].append(
@@ -613,7 +831,22 @@ def unmeasured_plated_hole_inspection(
                 drills=(),
             )
         )
-    data["summary"]["review"] = len(declarations)
+    if slots is not None:
+        _extend_slot_record(data, slots)
+        for slot in slots:
+            row = dict.fromkeys(data["columns"], "")
+            row.update(
+                board_revision=board_revision,
+                designator=slot.reference,
+                pad=slot.pad,
+                declaration="pad_leads",
+                status=REVIEW,
+                review_reason=why,
+                gerber_archive_sha256=archive_sha256 or "",
+                **data["frame"],
+            )
+            data["rows"].append(row)
+    data["summary"]["review"] = len(data["rows"])
     data["coverage"] = {"status": INCOMPLETE, "reasons": list(reasons)}
     return _finish(data)
 
@@ -622,6 +855,7 @@ def measure_plated_hole_inspection(
     archive: str | Path | Mapping[str, str] | ZipFile | None,
     declarations: Sequence[DeclaredPair],
     *,
+    slots: Sequence[DeclaredSlot] | None = None,
     board_revision: str = "",
     board_name: str = "",
     use_aux_origin: bool | None = None,
@@ -635,6 +869,7 @@ def measure_plated_hole_inspection(
             same members loose, a mapping of member names to their text, or an
             open ZIP.
         declarations: The declared pairs, DNP references already skipped.
+        slots: Optional individual slots to locate against both outer copper faces.
         board_revision: The board revision the sheet names.
         board_name: The board's file stem, so KiCad's ``<board>-PTH.drl``
             member names resolve their plating.
@@ -720,6 +955,10 @@ def measure_plated_hole_inspection(
                 reasons.append(SHARED_DRILL_HIT)
         pad_1, pad_2 = sites
         data["rows"].append(_row(pair, pad_1, pad_2, list(dict.fromkeys(reasons)), **frame))
+    if slots is not None:
+        _extend_slot_record(data, slots)
+        coverage.extend(f"{m.name}:{reason}" for m in members for reason in m.parsed.slot_reasons)
+        _slot_rows(data, slots, coppers, drills, coverage)
     for row in data["rows"]:
         data["summary"][row["status"]] += 1
     data["coverage"] = {
