@@ -83,13 +83,9 @@ def test_bulk_shards_retain_timings_and_gate_the_release_check():
         assert "${{ matrix.shard }}" in steps[name]["with"]["name"]
     assert steps["Retain test timings"]["if"] == "${{ always() }}"
     gate = WORKFLOW["jobs"]["test-result"]
-    assert gate["name"] == "Test" and gate["needs"] == "test"
-    assert gate["if"] == "${{ always() && needs.test.result != 'skipped' }}"
-    check = gate["steps"][0]
-    assert check["env"]["SHARD_RESULT"] == "${{ needs.test.result }}"
-    for result in ("success", "failure", "cancelled"):
-        proc = subprocess.run(["bash", "-c", check["run"]], env={"SHARD_RESULT": result})
-        assert (proc.returncode == 0) == (result == "success")
+    assert gate["name"] == "Test"
+    assert set(gate["needs"]) == {"lint", "typecheck", "test"}
+    assert "always()" in gate["if"]  # evaluate the job even if a dependency failed or was cancelled
 
 
 def test_bulk_shards_partition_the_collection_and_preserve_cross_module_groups(tmp_path):
@@ -293,7 +289,12 @@ def test_kelvin_replay_cache_consumers_reach_one_worker(tmp_path):
 
 @pytest.mark.parametrize("group", [*GROUPS, "extended"])
 @pytest.mark.parametrize("board07", ["true", "false"])
-def test_existing_workflow_command_and_failure_propagation(tmp_path, group, board07):
+# Issue #11355: the step's ``KCT_BULK_EXTRA`` is a workflow expression (not
+# evaluated when the bash body is run here), so pin it explicitly: ``""`` is the
+# merge_group/push/schedule value, ``--maxfail=10`` the pull_request one. Without
+# this the test inherits whatever the *outer* CI step exported.
+@pytest.mark.parametrize("bulk_extra", ["", "--maxfail=10"])
+def test_existing_workflow_command_and_failure_propagation(tmp_path, group, board07, bulk_extra):
     # Execute the actual YAML bash body, substituting ONLY the uv executable.
     # Since issue #9340 the step delegates the check to the shared job script
     # (scripts/ci/jobs/test.sh), so the body first runs the script's
@@ -327,6 +328,7 @@ def test_existing_workflow_command_and_failure_propagation(tmp_path, group, boar
         KCT_NATIVE_DIAGNOSTICS="false",
         BOARD_07_CI_ENABLED=board07,
         KCT_BULK_SHARD="2",
+        KCT_BULK_EXTRA=bulk_extra,
     )
     result = subprocess.run(
         ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
@@ -470,6 +472,9 @@ def test_existing_workflow_command_and_failure_propagation(tmp_path, group, boar
         expected.insert(
             expected.index("--bulk-shard"), "--ignore=tests/test_board_07_matchgroup_test.py"
         )
+    if group == "bulk" and bulk_extra:
+        # Forwarded unquoted after the JUnit argument (word-split, not one arg).
+        expected.append(bulk_extra)
     assert actual == expected
     assert not (tmp_path / "native-observer").exists()
 

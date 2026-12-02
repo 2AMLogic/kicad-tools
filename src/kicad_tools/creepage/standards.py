@@ -807,7 +807,11 @@ class CreepageStandard:
         return value, provenance
 
     def rated_impulse_voltage(
-        self, rated_voltage_rms: float, overvoltage_category: str = DEFAULT_OVERVOLTAGE_CATEGORY
+        self,
+        rated_voltage_rms: float,
+        overvoltage_category: str = DEFAULT_OVERVOLTAGE_CATEGORY,
+        *,
+        axis_label: str = "working voltage (RMS)",
     ) -> tuple[float, float]:
         """Return ``(U_imp, rated_voltage_row_used)`` from Table F.1.
 
@@ -817,9 +821,7 @@ class CreepageStandard:
         (1000 V) or for an unknown category.
         """
         ovc = normalize_overvoltage_category(overvoltage_category)
-        idx = self._step_up_index(
-            self.impulse_rated_voltage_rows, rated_voltage_rms, "working voltage (RMS)"
-        )
+        idx = self._step_up_index(self.impulse_rated_voltage_rows, rated_voltage_rms, axis_label)
         return self.impulse_withstand_values[ovc][idx], self.impulse_rated_voltage_rows[idx]
 
     def impulse_clearance(self, impulse_voltage: float) -> tuple[float, float]:
@@ -844,33 +846,57 @@ class CreepageStandard:
         )
         return self.clearance_steady_values[idx], self.clearance_steady_rows[idx]
 
+    def validate_clearance_overrides(
+        self,
+        pollution_degree: int,
+        overvoltage_category: str = DEFAULT_OVERVOLTAGE_CATEGORY,
+        insulation: str = DEFAULT_INSULATION,
+        *,
+        rated_supply_rms: float | None = None,
+        peak_voltage: float | None = None,
+    ) -> None:
+        """Validate explicit clearance voltage overrides against the tables."""
+        if rated_supply_rms is None and peak_voltage is None:
+            return
+        self.required_clearance(
+            50.0,
+            pollution_degree,
+            overvoltage_category,
+            insulation,
+            rated_supply_rms=rated_supply_rms,
+            peak_voltage=peak_voltage,
+        )
+
     def required_clearance(
         self,
         working_voltage_rms: float,
         pollution_degree: int,
         overvoltage_category: str = DEFAULT_OVERVOLTAGE_CATEGORY,
         insulation: str = DEFAULT_INSULATION,
+        rated_supply_rms: float | None = None,
+        peak_voltage: float | None = None,
     ) -> tuple[float, dict[str, Any]]:
         """Derive the required clearance (mm) plus structured provenance.
 
         Case A, altitude ``<= 2000 m`` (issue #7057), for the given
         ``insulation`` type (issue #7082, default ``basic``):
 
-        1. ``working_voltage_rms`` (taken as the line-to-neutral rated
-           voltage) + ``overvoltage_category`` -> rated impulse withstand
-           voltage ``U_imp`` (Table F.1).  For ``reinforced`` insulation
-           ``U_imp`` steps up one entry of the Table F.1 preferred series
-           (clause 5.2.5).  The result keys the transient clearance
-           (Table F.2).
-        2. ``working_voltage_rms * sqrt(2)`` (steady-state peak; x 1.6 for
-           ``reinforced``, UNVERIFIED) -> steady-state clearance (Table F.8).
+        1. ``rated_supply_rms`` (defaulting to ``working_voltage_rms`` as a
+           conservative fallback, issue #11439) + ``overvoltage_category`` ->
+           rated impulse withstand voltage ``U_imp`` (Table F.1).  For
+           ``reinforced`` insulation ``U_imp`` steps up one entry of the Table
+           F.1 preferred series (clause 5.2.5).  The result keys the transient
+           clearance (Table F.2).
+        2. ``peak_voltage`` (defaulting to ``working_voltage_rms * sqrt(2)`` as
+           a sinusoidal fallback, issue #11439; x 1.6 for ``reinforced``,
+           UNVERIFIED) -> steady-state clearance (Table F.8).
         3. Result = ``max(step 1, step 2, pollution-degree floor)``.
 
         ``basic`` and ``supplementary`` give identical values.  Raises
         :class:`StandardLookupError` for an out-of-range voltage (above
-        1000 V RMS), an unknown pollution degree, overvoltage category or
-        insulation type, or a reinforced step above the top of the series --
-        never extrapolates.
+        1000 V RMS rated supply or 8000 V steady-state peak), an unknown
+        pollution degree, overvoltage category or insulation type, or a
+        reinforced step above the top of the series -- never extrapolates.
         """
         ins = normalize_insulation(insulation)
         floor = self.clearance_pd_floor.get(pollution_degree)
@@ -879,14 +905,37 @@ class CreepageStandard:
                 f"pollution degree {pollution_degree!r} has no clearance floor for "
                 f"{self.standard_id} {self.edition} (expected 1, 2 or 3)"
             )
+        if not math.isfinite(working_voltage_rms) or working_voltage_rms <= 0.0:
+            raise StandardLookupError(
+                f"working voltage (RMS) must be a positive, finite voltage; "
+                f"got {working_voltage_rms!r}"
+            )
         ovc = normalize_overvoltage_category(overvoltage_category)
-        u_imp, rated_row = self.rated_impulse_voltage(working_voltage_rms, ovc)
+        if rated_supply_rms is None:
+            supply_rms = working_voltage_rms
+            rated_supply_basis = "pair_delta_v_fallback"
+            supply_axis_label = "working voltage (RMS)"
+        else:
+            supply_rms = float(rated_supply_rms)
+            rated_supply_basis = "explicit"
+            supply_axis_label = "rated supply voltage (RMS)"
+        u_imp, rated_row = self.rated_impulse_voltage(supply_rms, ovc, axis_label=supply_axis_label)
         reinforced = ins == "reinforced"
         required_u_imp = reinforced_impulse_voltage(u_imp) if reinforced else u_imp
         impulse_mm, impulse_row = self.impulse_clearance(required_u_imp)
-        peak_voltage = working_voltage_rms * RMS_TO_PEAK
+        if peak_voltage is None:
+            eff_peak_voltage = working_voltage_rms * RMS_TO_PEAK
+            peak_basis = "rms_x_sqrt2_fallback"
+        else:
+            eff_peak_voltage = float(peak_voltage)
+            if not math.isfinite(eff_peak_voltage) or eff_peak_voltage <= 0.0:
+                raise StandardLookupError(
+                    f"recurring peak voltage must be a positive, finite voltage; "
+                    f"got {peak_voltage!r}"
+                )
+            peak_basis = "explicit"
         steady_factor = _REINFORCED_STEADY_STATE_FACTOR if reinforced else 1.0
-        steady_voltage = peak_voltage * steady_factor
+        steady_voltage = eff_peak_voltage * steady_factor
         steady_mm, steady_row = self.steady_state_clearance(steady_voltage)
         value = max(impulse_mm, steady_mm, floor)
         # Ties resolve toward the floor, then the impulse route, so the
@@ -912,6 +961,8 @@ class CreepageStandard:
             "field": "inhomogeneous (case A)",
             "voltage_axis": "rated_impulse_and_steady_state_peak",
             "working_voltage_v": working_voltage_rms,
+            "rated_supply_voltage_v": supply_rms,
+            "rated_supply_basis": rated_supply_basis,
             "rated_voltage_row_used_v": rated_row,
             "overvoltage_category": ovc,
             # Table F.1 value (pre-step).  ``required_impulse_voltage_v`` is
@@ -920,7 +971,8 @@ class CreepageStandard:
             "required_impulse_voltage_v": required_u_imp,
             "impulse_row_used_v": impulse_row,
             "impulse_clearance_mm": impulse_mm,
-            "peak_voltage_v": peak_voltage,
+            "peak_voltage_v": eff_peak_voltage,
+            "peak_basis": peak_basis,
             "steady_state_factor": steady_factor,
             "steady_state_voltage_v": steady_voltage,
             "steady_state_row_used_v": steady_row,
