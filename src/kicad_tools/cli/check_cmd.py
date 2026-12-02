@@ -4387,7 +4387,14 @@ def run_selected_checks(
             return DRCResults()
         from kicad_tools.validate.spec_conformance import check_spec_conformance
 
-        return check_spec_conformance(checker.pcb, pcb_path, getattr(checker, "manufacturer", None))
+        return checker._absolutize(
+            check_spec_conformance(
+                checker.pcb,
+                pcb_path,
+                getattr(checker, "manufacturer", None),
+                detected_pairs=checker._diff_pair_detections() if checker.net_class_map else None,
+            )
+        )
 
     # Issue #7682: 3D model coverage.  CLI-level closure because it needs the
     # PCB *path*; NOT a ``DRCChecker`` method.  Resolves against the host

@@ -8,9 +8,9 @@ the spec's machine-checkable ``requirements`` against the board and reports:
 * **error** -- Edge.Cuts bbox differs from ``mechanical.dimensions`` by more
   than 0.1 mm (a rotated board is not a mismatch); copper-layer count differs
   from ``manufacturing.layers.preferred`` or exceeds ``layers.max``.
-* **warning** -- a routed minimum (trace width, via diameter, via drill) is
-  below the spec's ``min_trace`` / ``min_via`` / ``min_drill``; or the spec's
-  ``target_fab`` differs from the tier ``kct check`` resolved.
+* **warning** -- a routed trace width, copper spacing, via diameter or drill
+  falls below its declared manufacturing minimum, or the spec's ``target_fab``
+  differs from the tier ``kct check`` resolved.
 
 Coverage (:func:`coverage_for`): ``skipped:no_project_kct`` without a spec,
 ``skipped:board_not_spec_artifact`` when the board is not one the spec's
@@ -19,10 +19,6 @@ Coverage (:func:`coverage_for`): ``skipped:no_project_kct`` without a spec,
 nothing reads, otherwise ``checked``.  The category is deliberately not in
 ``BLOCKING_CATEGORIES``: an ``unknown`` never blocks readiness, its errors do.
 
-``min_space`` is **not** compared: measuring the routed minimum spacing needs
-a full pairwise clearance pass that the ``clearance`` category already owns,
-so the key is reported as unread rather than silently ignored.
-
 Dispatched as a ``check_cmd``-local category (like ``netclass_floor``) because
 it needs the PCB *path* to locate ``project.kct``; it is NOT a
 :class:`DRCChecker` method.
@@ -30,12 +26,15 @@ it needs the PCB *path* to locate ``project.kct``; it is NOT a
 
 from __future__ import annotations
 
+import math
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .violations import DRCResults, DRCViolation
 
 if TYPE_CHECKING:
+    from ..router.diffpair_detection import DetectedPair
     from ..schema.pcb import PCB
     from ..spec.schema import ProjectSpec
     from .coverage import Coverage
@@ -48,16 +47,14 @@ SPEC_CONFORMANCE_RULE_IDS: tuple[str, ...] = (
     "spec_conformance_dimensions",
     "spec_conformance_layers",
     "spec_conformance_min_trace",
+    "spec_conformance_min_space",
     "spec_conformance_min_via",
     "spec_conformance_min_drill",
     "spec_conformance_target_fab",
 )
 
 # Known schema keys that the spec declares but no check reads.
-_UNREAD_KNOWN_KEYS: tuple[tuple[str, ...], ...] = (
-    ("electrical", "signals"),
-    ("manufacturing", "min_space"),
-)
+_UNREAD_KNOWN_KEYS: tuple[tuple[str, ...], ...] = (("electrical", "signals"),)
 
 
 # Synthetic recipe/fixture folders hold a PCB that is NOT the parent board
@@ -171,6 +168,8 @@ def check_spec_conformance(
     pcb: PCB,
     pcb_path: Path | None,
     resolved_mfr: str | None = None,
+    *,
+    detected_pairs: list[DetectedPair] | None = None,
 ) -> DRCResults:
     """Compare ``project.kct`` requirements to the routed board."""
     results = DRCResults()
@@ -263,6 +262,29 @@ def check_spec_conformance(
                     f"manufacturing.{key} of {floor:g} mm",
                     routed,
                     floor,
+                )
+
+        from ..router.board_clearance_rules import _parse_length_mm
+
+        min_space = _parse_length_mm(mfg.min_space)
+        if (
+            min_space is not None
+            and math.isfinite(min_space)
+            and min_space > 0
+            and pcb.copper_layers
+        ):
+            from .rules.clearance import ClearanceRule
+
+            results.rules_checked_by_rule["spec_conformance_min_space"] = 1
+            clearance = ClearanceRule(detected_pairs=detected_pairs)
+            for finding in clearance.copper_gaps_below(pcb, min_space):
+                results.add(
+                    replace(
+                        finding,
+                        rule_id="spec_conformance_min_space",
+                        severity="warning",
+                        message=f"{finding.message} (project.kct manufacturing.min_space)",
+                    )
                 )
 
         if mfg.target_fab and resolved_mfr:

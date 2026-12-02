@@ -17,7 +17,7 @@ mutually overlap no longer pay the full chord product.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import product
 from typing import TYPE_CHECKING
@@ -2480,6 +2480,12 @@ class ClearanceRule(DRCRule):
         results.rules_checked += len(pcb.copper_layers)
 
         return results
+
+    def copper_gaps_below(self, pcb: PCB, minimum_mm: float) -> Iterator[DRCViolation]:
+        """Yield measured same-layer copper gaps below a single project floor."""
+        diff_pairs = _build_diff_pair_set(pcb, detected_pairs=self.detected_pairs)
+        for layer in pcb.copper_layers:
+            yield from self._check_layer(pcb, layer.name, minimum_mm, diff_pairs)
 
     def _custom_pad_coverage_findings(self, pcb: PCB) -> list[DRCViolation]:
         """``clearance_incomplete`` findings for custom pads measured anchor-only.
