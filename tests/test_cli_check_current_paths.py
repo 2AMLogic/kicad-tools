@@ -1191,6 +1191,103 @@ class TestOperatingCaseSidecarModel:
         assert parsed.cases == [case]
         assert [s.name for s in parsed.specs] == ["TRUNK", "SENSE"]
 
+    def test_bounded_pulse_overlap_round_trips_through_dump_and_parse(self):
+        from kicad_tools.router.current_paths import (
+            PULSE_OVERLAP_BOUNDED,
+            CaseContribution,
+            OperatingCase,
+            parse_current_path_sidecar,
+        )
+
+        case = OperatingCase(
+            name="bounded-feed",
+            contributions=(CaseContribution("TRUNK", 0.001), CaseContribution("SENSE", 0.2)),
+            pulse_overlap=PULSE_OVERLAP_BOUNDED,
+            notes="unknown relative phase",
+        )
+        payload = dump_current_path_specs([_trunk_spec(0.001), _sense_spec(0.2)], [case])
+        parsed = parse_current_path_sidecar(json.loads(json.dumps(payload)))
+        assert parsed.cases == [case]
+        assert parsed.cases[0].pulse_overlap == "bounded"
+
+    def test_bounded_pulse_overlap_screens_finished_width_through_check_cli(self, tmp_path: Path):
+        # Shared 3.00 mm feed on 2 oz copper with JLCPCB -20% -> 2.400 mm finished width.
+        pcb_path = _write_t_network_pcb(
+            tmp_path / "board.kicad_pcb", trunk_width=3.0, sense_width=3.0
+        )
+
+        sidecar_path = tmp_path / "cp.json"
+        sidecar_path.write_text(
+            json.dumps(
+                {
+                    "paths": [
+                        {
+                            "name": "MOV",
+                            "net": "NET1",
+                            "source": {"ref": "J1", "pad": "1"},
+                            "sink": {"ref": "J2", "pad": "1"},
+                            "continuous_a": 0.001,
+                            "pulsed_a": 30.0,
+                            "duty_cycle": 0.06,
+                            "pulse_duration_s": 0.0005,
+                        },
+                        {
+                            "name": "module",
+                            "net": "NET1",
+                            "source": {"ref": "J1", "pad": "1"},
+                            "sink": {"ref": "U3", "pad": "1"},
+                            "continuous_a": 0.2,
+                            "pulsed_a": 10.0,
+                            "duty_cycle": 0.01,
+                            "pulse_duration_s": 0.15,
+                        },
+                    ],
+                    "cases": [
+                        {
+                            "name": "feed",
+                            "pulse_overlap": "bounded",
+                            "contributions": [
+                                {"path": "MOV", "current_a": 0.001},
+                                {"path": "module", "current_a": 0.2},
+                            ],
+                        }
+                    ],
+                }
+            )
+        )
+        report = tmp_path / "report.json"
+        result = _run_check(
+            pcb_path,
+            report,
+            extra=[
+                "--current-paths",
+                str(sidecar_path),
+                "--mfr",
+                "jlcpcb",
+                "--copper",
+                "2",
+            ],
+        )
+        assert result == 2
+        violations = _path_ampacity_violations(report)
+        errors = [v for v in violations if v["severity"] == "error"]
+        assert len(errors) == 1
+        assert "phase-independent RMS bound" in errors[0]["message"]
+        assert "2.400mm" in errors[0]["message"]
+        assert "2.576mm" in errors[0]["message"]
+        warnings = [v for v in violations if v["severity"] == "warning"]
+        assert any("shared pulse fusing was not checked" in w["message"] for w in warnings)
+        screenings = [
+            s
+            for s in json.loads(report.read_text())["path_ampacity_screenings"]
+            if s.get("case") == "feed"
+        ]
+        assert len(screenings) == 2
+        for record in screenings:
+            assert record["case_current_basis"] == "rms-bound"
+            assert record["case_current_range_a"] == pytest.approx([7.467273, 7.851113], abs=1e-5)
+            assert record["case_sizing_bound"] == "phase_independent_rms_upper_bound"
+
     def test_spec_loader_still_returns_a_list_and_ignores_cases(self, tmp_path: Path):
         from kicad_tools.router.current_paths import load_current_path_specs
 

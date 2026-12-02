@@ -9186,3 +9186,711 @@ class TestPairedLeadPitch:
         assert len(r.data["pairs"]) == 2 and all(
             p["status"] == "unassessed" for p in r.data["pairs"]
         )
+
+
+def _create_pcb_with_thickness_config(
+    directory: Path,
+    ref_pads: dict[str, list[str]],
+    *,
+    general_thickness: float | None = 1.6,
+    stackup_thicknesses: list[float] | None = None,
+    filename: str = "board.kicad_pcb",
+) -> Path:
+    """Create a PCB with explicit general/stackup thickness control (Issue #11491)."""
+    pcb_path = _create_pcb_with_lead_pads(directory, ref_pads, filename=filename)
+    text = pcb_path.read_text()
+    if general_thickness is None:
+        text = text.replace("    (thickness 1.6)\n", "")
+    elif general_thickness != 1.6:
+        text = text.replace("    (thickness 1.6)\n", f"    (thickness {general_thickness})\n")
+    if stackup_thicknesses is not None:
+        layer_lines = "\n".join(
+            f'      (layer "dielectric {i + 1}" (type "core") (thickness {t}))'
+            for i, t in enumerate(stackup_thicknesses)
+        )
+        setup_block = f"  (setup\n    (stackup\n{layer_lines}\n    )\n  )\n"
+        text = text.replace('  (paper "A4")\n', f'  (paper "A4")\n{setup_block}')
+    pcb_path.write_text(text)
+    return pcb_path
+
+
+class TestPreflightFormedLeadReachAndBoreSweep:
+    """Formed through-hole lead reach and swept-bore slot entry (Issue #11491)."""
+
+    _SLOT_ORDER_YAML = (
+        "    target_fab: jlcpcb\n"
+        "    order_thickness_mm: 1.60\n"
+        "    finished_slot_tolerance:\n"
+        "      lower_mm: -0.13\n"
+        '      source: "JLCPCB capabilities, plated slot size tolerance"\n'
+        "    finished_thickness_tolerance:\n"
+        "      upper_mm: 0.16\n"
+        '      source: "JLCPCB capabilities, board thickness tolerance (+10%)"\n'
+    )
+
+    @staticmethod
+    def _stw70_entry(
+        *,
+        min_free_length_mm: float = 14.20,
+        standoff_mm: float = 7.30,
+        bend_angle_deg: float = 90,
+        bend_radius_mm: float = 1.30,
+        transverse_offset_mm: float = 6.51,
+        upper_straight_mm: float | None = None,
+        bend_plane: str = "thickness",
+        slot_angle_deg: float = 0,
+    ) -> str:
+        up_line = (
+            f"        upper_straight_mm: {upper_straight_mm}\n"
+            if upper_straight_mm is not None
+            else ""
+        )
+        return (
+            "  - ref: Q1\n"
+            "    part: STW70N60DM2\n"
+            "    lead:\n"
+            "      shape: rectangular\n"
+            "      width_mm: 1.40\n"
+            "      thickness_mm: 0.80\n"
+            f"      slot_angle_deg: {slot_angle_deg}\n"
+            f"      min_free_length_mm: {min_free_length_mm}\n"
+            f"      standoff_mm: {standoff_mm}\n"
+            "      form:\n"
+            "        kind: two_bend_offset\n"
+            f"        bend_angle_deg: {bend_angle_deg}\n"
+            f"        bend_radius_mm: {bend_radius_mm}\n"
+            f"        transverse_offset_mm: {transverse_offset_mm}\n"
+            f"{up_line}"
+            f"        bend_plane: {bend_plane}\n"
+            '        source: "Softstart Rev E forming drawing"\n'
+            '      source: "STW70N60DM2 datasheet Table 8 and Figure 19"\n'
+        )
+
+    def test_stw70_90deg_reach_deficit_fails_while_transverse_slot_fit_passes(self, tmp_path):
+        """STW70N60DM2 90 deg jog: +0.255 mm slot clearance passes, -0.094/-0.254 mm reach fails."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(tmp_path, self._stw70_entry(), self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["nominal_wall_clearance_mm"] == pytest.approx(0.320)
+        assert pad["tolerance"]["wall_clearance_mm"] == pytest.approx(0.255)
+        assert pad["tolerance"]["status"] == "pass"
+
+        reach = pad["reach"]
+        assert reach["evidence_declared"] is True
+        assert reach["min_free_length_mm"] == pytest.approx(14.20)
+        assert reach["standoff_mm"] == pytest.approx(7.30)
+        assert reach["board_thickness_mm"] == pytest.approx(1.60)
+        assert reach["board_thickness_source"] == "order"
+        assert reach["extra_developed_length_mm"] == pytest.approx(5.394)
+        assert reach["vertical_reach_below_front_copper_mm"] == pytest.approx(1.506)
+        assert reach["nominal_projection_mm"] == pytest.approx(-0.094)
+        assert reach["nominal_status"] == "fail"
+        assert reach["tolerance"]["status"] == "fail"
+        assert reach["tolerance"]["max_board_thickness_mm"] == pytest.approx(1.76)
+        assert reach["tolerance"]["projection_mm"] == pytest.approx(-0.254)
+        assert reach["status"] == "fail"
+
+        sweep = pad["bore_sweep"]
+        assert sweep["bend_ends_at_z_mm"] == pytest.approx(-4.700)
+        assert sweep["curved_metal_in_bore"] is False
+        assert sweep["nominal_wall_clearance_mm"] == pytest.approx(0.320)
+        assert sweep["tolerance"]["wall_clearance_mm"] == pytest.approx(0.255)
+        assert sweep["status"] == "pass"
+
+        assert pad["status"] == "fail"
+        assert result.data["summary"]["reach_failed"] == 1
+        assert result.data["summary"]["bore_sweep_failed"] == 0
+        assert "+0.255 mm" in result.details
+        assert "-0.094 mm" in result.details
+        assert "-0.254 mm" in result.details
+
+    def test_14_35mm_lead_passes_nominal_1_60mm_but_fails_1_76mm_tolerance(self, tmp_path):
+        """Nominal 1.60 mm passes (+0.056 mm), upper board thickness 1.76 mm fails (-0.104 mm)."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(
+            tmp_path,
+            self._stw70_entry(min_free_length_mm=14.35),
+            self._SLOT_ORDER_YAML,
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["reach"]["nominal_projection_mm"] == pytest.approx(0.056)
+        assert pad["reach"]["nominal_status"] == "pass"
+        assert pad["reach"]["tolerance"]["projection_mm"] == pytest.approx(-0.104)
+        assert pad["reach"]["tolerance"]["status"] == "fail"
+        assert pad["reach"]["status"] == "fail"
+        assert pad["bore_sweep"]["status"] == "pass"
+        assert pad["status"] == "fail"
+
+    @pytest.mark.parametrize(
+        ("angle_deg", "upper_straight", "expected_extra", "expected_proj", "expected_z_end"),
+        [
+            (40, None, 2.292, 3.008, 1.405),
+            (45, 0.5, 2.585, 2.715, 0.787),
+        ],
+    )
+    def test_shallower_bend_regains_reach_but_fails_swept_bore_slot_entry(
+        self, tmp_path, angle_deg, upper_straight, expected_extra, expected_proj, expected_z_end
+    ):
+        """Centered tip fits (+0.255 mm) and reach passes, yet curved metal hits slot entrance."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(
+            tmp_path,
+            self._stw70_entry(bend_angle_deg=angle_deg, upper_straight_mm=upper_straight),
+            self._SLOT_ORDER_YAML,
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["tolerance"]["wall_clearance_mm"] == pytest.approx(0.255)
+        assert pad["reach"]["extra_developed_length_mm"] == pytest.approx(expected_extra)
+        assert pad["reach"]["nominal_projection_mm"] == pytest.approx(expected_proj)
+        assert pad["reach"]["status"] == "pass"
+
+        sweep = pad["bore_sweep"]
+        assert sweep["bend_ends_at_z_mm"] == pytest.approx(expected_z_end)
+        assert sweep["curved_metal_in_bore"] is True
+        assert sweep["nominal_wall_clearance_mm"] < 0
+        assert sweep["nominal_status"] == "fail"
+        assert sweep["tolerance"]["wall_clearance_mm"] < 0
+        assert sweep["tolerance"]["status"] == "fail"
+        assert sweep["status"] == "fail"
+        assert pad["status"] == "fail"
+        assert result.data["summary"]["reach_failed"] == 0
+        assert result.data["summary"]["bore_sweep_failed"] == 1
+
+    def test_bend_plane_width_clears_slot_where_thickness_fails(self, tmp_path):
+        """Bending along the slot long axis (bend_plane: width) clears at 45 deg, upper 0.5 mm."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(
+            tmp_path,
+            self._stw70_entry(bend_angle_deg=45, upper_straight_mm=0.5, bend_plane="width"),
+            self._SLOT_ORDER_YAML,
+        )
+
+        result = _run_lead_fit(pcb)
+
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["reach"]["status"] == "pass"
+        assert pad["bore_sweep"]["curved_metal_in_bore"] is True
+        assert pad["bore_sweep"]["nominal_wall_clearance_mm"] > 0
+        assert pad["bore_sweep"]["tolerance"]["wall_clearance_mm"] > 0
+        assert pad["bore_sweep"]["status"] == "pass"
+        assert pad["status"] == "pass"
+        assert result.status == "OK"
+
+    def test_straight_cross_section_only_leads_stay_compatible(self, tmp_path):
+        """Cross-section-only round and slot leads stay OK with unassessed reach/bore_sweep."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"Q1": [_slot_pad("1", 2.90, 1.44), _tht_pad("2", 2.20)]},
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: STW70N60DM2\n"
+            "    lead:\n"
+            "      shape: rectangular\n"
+            "      width_mm: 1.40\n"
+            "      thickness_mm: 0.80\n"
+            "      slot_angle_deg: 0\n"
+            '      source: "datasheet"\n'
+        )
+        order = (
+            _LEAD_FIT_TOLERANCE_YAML
+            + "    target_fab: jlcpcb\n"
+            + "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n"
+        )
+        _write_lead_spec(tmp_path, entries, order)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "OK"
+        for pad in result.data["pads"]:
+            assert pad["transverse_status"] == "pass"
+            assert pad["status"] == "pass"
+            assert pad["reach"]["status"] == "unassessed"
+            assert pad["reach"]["evidence_declared"] is False
+            assert pad["bore_sweep"]["status"] == "unassessed"
+            assert pad["bore_sweep"]["evidence_declared"] is False
+        assert result.data["summary"]["reach_unassessed"] == 0
+        assert result.data["summary"]["bore_sweep_unassessed"] == 0
+
+    def test_explicit_straight_form_zero_projection_passes_and_sub_micron_deficit_fails(
+        self, tmp_path
+    ):
+        """Zero projection (flush) passes with no assumed floor; -0.0004 mm fails before rounding."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"Q1": [_tht_pad("1", 2.20), _tht_pad("2", 2.20)]},
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: STRAIGHT-1\n"
+            "    pad_leads:\n"
+            "      '1':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 8.90\n"
+            "        standoff_mm: 7.30\n"
+            "        form: {kind: straight}\n"
+            '        source: "datasheet"\n'
+            "      '2':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 8.8996\n"
+            "        standoff_mm: 7.30\n"
+            "        form: {kind: straight}\n"
+            '        source: "datasheet"\n'
+        )
+        order = (
+            _LEAD_FIT_TOLERANCE_YAML
+            + "    target_fab: jlcpcb\n"
+            + "    order_thickness_mm: 1.60\n"
+            + "    finished_thickness_tolerance: {upper_mm: 0.0, source: exact}\n"
+        )
+        _write_lead_spec(tmp_path, entries, order)
+
+        result = _run_lead_fit(pcb)
+
+        by_pad = {p["pad"]: p for p in result.data["pads"]}
+        assert by_pad["1"]["reach"]["extra_developed_length_mm"] == 0.0
+        assert by_pad["1"]["reach"]["nominal_projection_mm"] == 0.0
+        assert by_pad["1"]["reach"]["nominal_status"] == "pass"
+        assert by_pad["1"]["reach"]["status"] == "pass"
+        assert by_pad["1"]["bore_sweep"]["curved_metal_in_bore"] is False
+        assert by_pad["1"]["bore_sweep"]["status"] == "pass"
+        assert by_pad["1"]["status"] == "pass"
+
+        assert by_pad["2"]["reach"]["nominal_status"] == "fail"
+        assert by_pad["2"]["reach"]["status"] == "fail"
+        assert by_pad["2"]["status"] == "fail"
+        assert result.status == "FAIL"
+
+    def test_incomplete_jog_fails_reach_explicitly(self, tmp_path):
+        """A lead shorter than upper_straight + ds_jog fails reach cleanly."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        _write_lead_spec(
+            tmp_path,
+            self._stw70_entry(min_free_length_mm=5.00),
+            self._SLOT_ORDER_YAML,
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["reach"]["status"] == "fail"
+        assert pad["reach"]["jog_complete"] is False
+        assert "shorter than" in pad["reach"]["reason"]
+        assert pad["status"] == "fail"
+
+    def test_partial_axial_and_form_evidence_warns(self, tmp_path):
+        """Partial declarations (form without length, or length+standoff without form) warn."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44), _slot_pad("2", 2.90, 1.44)]}
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: STW70N60DM2\n"
+            "    pad_leads:\n"
+            "      '1':\n"
+            "        shape: rectangular\n"
+            "        width_mm: 1.40\n"
+            "        thickness_mm: 0.80\n"
+            "        slot_angle_deg: 0\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 90\n"
+            "          bend_radius_mm: 1.30\n"
+            "          transverse_offset_mm: 6.51\n"
+            "          bend_plane: thickness\n"
+            '          source: "forming"\n'
+            '        source: "datasheet"\n'
+            "      '2':\n"
+            "        shape: rectangular\n"
+            "        width_mm: 1.40\n"
+            "        thickness_mm: 0.80\n"
+            "        slot_angle_deg: 0\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            '        source: "datasheet"\n'
+        )
+        _write_lead_spec(tmp_path, entries, self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        by_pad = {p["pad"]: p for p in result.data["pads"]}
+        assert by_pad["1"]["transverse_status"] == "pass"
+        assert by_pad["1"]["reach"]["status"] == "unassessed"
+        assert by_pad["1"]["reach"]["evidence_declared"] is True
+        assert "min_free_length_mm" in by_pad["1"]["reach"]["reason"]
+        assert by_pad["2"]["reach"]["status"] == "unassessed"
+        assert "form" in by_pad["2"]["reach"]["reason"]
+        assert by_pad["2"]["bore_sweep"]["status"] == "unassessed"
+        assert result.data["summary"]["reach_unassessed"] == 2
+
+    def test_board_thickness_missing_conflicting_and_stackup_sources(self, tmp_path):
+        """Missing or conflicting PCB thickness stays unassessed; never defaults to 1.60 mm."""
+        entry = self._stw70_entry(min_free_length_mm=16.00)
+        order_no_thick = (
+            "    target_fab: jlcpcb\n"
+            "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n"
+            "    finished_thickness_tolerance: {upper_mm: 0.16, source: thickness table}\n"
+        )
+
+        # Missing thickness entirely
+        pcb_none = _create_pcb_with_thickness_config(
+            tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]}, general_thickness=None
+        )
+        _write_lead_spec(tmp_path, entry, order_no_thick)
+        res_none = _run_lead_fit(pcb_none)
+        assert res_none.status == "WARN"
+        assert res_none.data["pads"][0]["reach"]["status"] == "unassessed"
+
+        # Conflicting general (1.6) vs stackup (2.0)
+        pcb_conflict = _create_pcb_with_thickness_config(
+            tmp_path,
+            {"Q1": [_slot_pad("1", 2.90, 1.44)]},
+            general_thickness=1.6,
+            stackup_thicknesses=[1.0, 1.0],
+        )
+        res_conflict = _run_lead_fit(pcb_conflict)
+        assert res_conflict.status == "WARN"
+        assert res_conflict.data["pads"][0]["reach"]["status"] == "unassessed"
+        assert "conflicting" in res_conflict.data["pads"][0]["reach"]["reason"]
+
+        # Unambiguous stackup (general=None, stackup=1.6)
+        pcb_stackup = _create_pcb_with_thickness_config(
+            tmp_path,
+            {"Q1": [_slot_pad("1", 2.90, 1.44)]},
+            general_thickness=None,
+            stackup_thicknesses=[0.8, 0.8],
+        )
+        res_stackup = _run_lead_fit(pcb_stackup)
+        assert res_stackup.status == "OK"
+        assert res_stackup.data["pads"][0]["reach"]["board_thickness_source"] == "stackup"
+
+        # Unambiguous general (general=1.6, no stackup)
+        pcb_general = _create_pcb_with_thickness_config(
+            tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]}, general_thickness=1.6
+        )
+        res_general = _run_lead_fit(pcb_general)
+        assert res_general.status == "OK"
+        assert res_general.data["pads"][0]["reach"]["board_thickness_source"] == "general"
+
+    def test_thickness_tolerance_missing_wrong_fab_and_malformed_isolated(self, tmp_path):
+        """Missing, wrong-fab, or malformed finished_thickness_tolerance leaves tolerance unassessed."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        entry = self._stw70_entry(min_free_length_mm=16.00)
+
+        for label, order in [
+            (
+                "missing",
+                "    target_fab: jlcpcb\n"
+                "    order_thickness_mm: 1.60\n"
+                "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n",
+            ),
+            (
+                "wrong_fab",
+                "    target_fab: pcbway\n"
+                "    order_thickness_mm: 1.60\n"
+                "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n"
+                "    finished_thickness_tolerance: {upper_mm: 0.16, source: pcbway table}\n",
+            ),
+            (
+                "malformed",
+                "    target_fab: jlcpcb\n"
+                "    order_thickness_mm: 1.60\n"
+                "    finished_slot_tolerance: {lower_mm: -0.13, source: slot table}\n"
+                "    finished_thickness_tolerance: {upper_mm: -0.10, source: bad}\n",
+            ),
+        ]:
+            _write_lead_spec(tmp_path, entry, order)
+            result = _run_lead_fit(pcb)
+            (pad,) = result.data["pads"]
+            assert result.status == "WARN", label
+            assert pad["transverse_status"] == "pass", label
+            assert pad["reach"]["nominal_status"] == "pass", label
+            assert pad["reach"]["tolerance"]["status"] == "unassessed", label
+            assert result.data["summary"]["reach_tolerance_unassessed"] == 1, label
+
+    def test_malformed_axial_and_form_fields_isolated_from_transverse_fit(self, tmp_path):
+        """Malformed form/axial fields keep valid cross-section transverse fit passing."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44), _slot_pad("2", 2.90, 1.44)]}
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: STW70N60DM2\n"
+            "    pad_leads:\n"
+            "      '1':\n"
+            "        shape: rectangular\n"
+            "        width_mm: 1.40\n"
+            "        thickness_mm: 0.80\n"
+            "        slot_angle_deg: 0\n"
+            "        min_free_length_mm: -5.0\n"
+            "        standoff_mm: 7.30\n"
+            '        source: "datasheet"\n'
+            "      '2':\n"
+            "        shape: rectangular\n"
+            "        width_mm: 1.40\n"
+            "        thickness_mm: 0.80\n"
+            "        slot_angle_deg: 0\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 90\n"
+            "          bend_radius_mm: 0.20\n"
+            "          transverse_offset_mm: 6.51\n"
+            "          bend_plane: thickness\n"
+            '          source: "impossible inner radius"\n'
+            '        source: "datasheet"\n'
+        )
+        _write_lead_spec(tmp_path, entries, self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        by_pad = {p["pad"]: p for p in result.data["pads"]}
+        for pad_no in ("1", "2"):
+            assert by_pad[pad_no]["transverse_status"] == "pass"
+            assert by_pad[pad_no]["tolerance"]["wall_clearance_mm"] == pytest.approx(0.255)
+            assert by_pad[pad_no]["reach"]["status"] == "unassessed"
+            assert by_pad[pad_no]["reach"]["evidence_declared"] is True
+            assert by_pad[pad_no]["bore_sweep"]["status"] == "unassessed"
+
+    def test_formed_round_lead_in_slot_and_round_hole(self, tmp_path):
+        """Formed round lead in a slot needs bend_slot_angle_deg; round hole sweeps radially."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"Q1": [_slot_pad("1", 2.90, 1.44), _slot_pad("2", 2.90, 1.44), _tht_pad("3", 1.60)]},
+        )
+        entries = (
+            "  - ref: Q1\n"
+            "    part: ROUND-FORM\n"
+            "    pad_leads:\n"
+            "      '1':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 40\n"
+            "          bend_radius_mm: 1.30\n"
+            "          transverse_offset_mm: 6.51\n"
+            '          source: "forming"\n'
+            '        source: "datasheet"\n'
+            "      '2':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 40\n"
+            "          bend_radius_mm: 1.30\n"
+            "          transverse_offset_mm: 6.51\n"
+            "          bend_slot_angle_deg: 0\n"
+            '          source: "forming"\n'
+            '        source: "datasheet"\n'
+            "      '3':\n"
+            "        shape: round\n"
+            "        diameter_mm: 1.00\n"
+            "        min_free_length_mm: 14.20\n"
+            "        standoff_mm: 7.30\n"
+            "        form:\n"
+            "          kind: two_bend_offset\n"
+            "          bend_angle_deg: 40\n"
+            "          bend_radius_mm: 1.30\n"
+            "          transverse_offset_mm: 6.51\n"
+            '          source: "forming"\n'
+            '        source: "datasheet"\n'
+        )
+        order = self._SLOT_ORDER_YAML + _LEAD_FIT_TOLERANCE_YAML
+        _write_lead_spec(tmp_path, entries, order)
+
+        result = _run_lead_fit(pcb)
+
+        by_pad = {p["pad"]: p for p in result.data["pads"]}
+        # Pad 1: round formed lead in slot without bend_slot_angle_deg -> bore_sweep unassessed
+        assert by_pad["1"]["transverse_status"] == "pass"
+        assert by_pad["1"]["reach"]["status"] == "pass"
+        assert by_pad["1"]["bore_sweep"]["status"] == "unassessed"
+        assert "bend_slot_angle_deg" in by_pad["1"]["bore_sweep"]["reason"]
+
+        # Pad 2: round formed lead in slot bent along major axis (0 deg) -> clears nominal, fails min
+        assert by_pad["2"]["bore_sweep"]["curved_metal_in_bore"] is True
+        assert by_pad["2"]["bore_sweep"]["nominal_wall_clearance_mm"] == pytest.approx(0.016)
+        assert by_pad["2"]["bore_sweep"]["nominal_status"] == "pass"
+        assert by_pad["2"]["bore_sweep"]["tolerance"]["status"] == "fail"
+
+        # Pad 3: round formed lead in 1.60 mm round hole -> centered shank passes, swept bend fails
+        assert by_pad["3"]["transverse_status"] == "pass"
+        assert by_pad["3"]["reach"]["status"] == "pass"
+        assert by_pad["3"]["bore_sweep"]["curved_metal_in_bore"] is True
+        assert by_pad["3"]["bore_sweep"]["nominal_wall_clearance_mm"] < 0
+        assert by_pad["3"]["bore_sweep"]["status"] == "fail"
+        assert result.status == "FAIL"
+
+    def test_schema_validators_reject_invalid_lead_form_and_thickness_tolerance(self):
+        """Schema rejects impossible bends, mismatched planes, and invalid thickness tolerance."""
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import (
+            FinishedBoardThicknessTolerance,
+            LeadFormProfile,
+            LeadProfile,
+        )
+
+        # Negative middle straight length: 2 * 1.30 * (1 - cos(90)) = 2.60 > 2.50
+        with pytest.raises(ValidationError):
+            LeadFormProfile(
+                kind="two_bend_offset",
+                bend_angle_deg=90,
+                bend_radius_mm=1.30,
+                transverse_offset_mm=2.50,
+                bend_plane="thickness",
+                source="forming",
+            )
+
+        # Bend fields rejected on kind="straight"
+        with pytest.raises(ValidationError):
+            LeadFormProfile(kind="straight", bend_angle_deg=45)
+
+        # Inner radius < half in-plane dimension (0.30 < 0.80 / 2)
+        with pytest.raises(ValidationError):
+            LeadProfile(
+                shape="rectangular",
+                width_mm=1.40,
+                thickness_mm=0.80,
+                source="ds",
+                form=LeadFormProfile(
+                    kind="two_bend_offset",
+                    bend_angle_deg=90,
+                    bend_radius_mm=0.30,
+                    transverse_offset_mm=6.51,
+                    bend_plane="thickness",
+                    source="forming",
+                ),
+            )
+
+        # Rectangular formed lead requires bend_plane and rejects bend_slot_angle_deg
+        with pytest.raises(ValidationError):
+            LeadProfile(
+                shape="rectangular",
+                width_mm=1.40,
+                thickness_mm=0.80,
+                source="ds",
+                form=LeadFormProfile(
+                    kind="two_bend_offset",
+                    bend_angle_deg=90,
+                    bend_radius_mm=1.30,
+                    transverse_offset_mm=6.51,
+                    source="forming",
+                ),
+            )
+        with pytest.raises(ValidationError):
+            LeadProfile(
+                shape="rectangular",
+                width_mm=1.40,
+                thickness_mm=0.80,
+                source="ds",
+                form=LeadFormProfile(
+                    kind="two_bend_offset",
+                    bend_angle_deg=90,
+                    bend_radius_mm=1.30,
+                    transverse_offset_mm=6.51,
+                    bend_plane="thickness",
+                    bend_slot_angle_deg=0,
+                    source="forming",
+                ),
+            )
+
+        # Round lead rejects bend_plane
+        with pytest.raises(ValidationError):
+            LeadProfile(
+                shape="round",
+                diameter_mm=1.00,
+                source="ds",
+                form=LeadFormProfile(
+                    kind="two_bend_offset",
+                    bend_angle_deg=90,
+                    bend_radius_mm=1.30,
+                    transverse_offset_mm=6.51,
+                    bend_plane="thickness",
+                    source="forming",
+                ),
+            )
+
+        # Negative upper_mm or blank source rejected on FinishedBoardThicknessTolerance
+        with pytest.raises(ValidationError):
+            FinishedBoardThicknessTolerance(upper_mm=-0.1, source="fab")
+        with pytest.raises(ValidationError):
+            FinishedBoardThicknessTolerance(upper_mm=0.16, source="   ")
+
+    def test_unassessed_slot_orientation_does_not_hide_reach_failure(self, tmp_path):
+        """Missing slot_angle_deg leaves transverse/bore_sweep unassessed but still fails reach."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        entry = self._stw70_entry().replace("      slot_angle_deg: 0\n", "")
+        _write_lead_spec(tmp_path, entry, self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "unassessed"
+        assert pad["reach"]["status"] == "fail"
+        assert pad["reach"]["nominal_projection_mm"] == pytest.approx(-0.094)
+        assert pad["bore_sweep"]["status"] == "unassessed"
+        assert pad["status"] == "fail"
+        assert "-0.094 mm" in result.details
+
+    def test_round_lead_angled_bend_plane_in_slot(self, tmp_path):
+        """Non-cardinal bend_slot_angle_deg (45 deg) evaluates the elliptical swept boundary."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.90, 1.44)]})
+        entry = (
+            "  - ref: Q1\n"
+            "    part: ROUND-45\n"
+            "    lead:\n"
+            "      shape: round\n"
+            "      diameter_mm: 1.00\n"
+            "      min_free_length_mm: 14.20\n"
+            "      standoff_mm: 7.30\n"
+            "      form:\n"
+            "        kind: two_bend_offset\n"
+            "        bend_angle_deg: 40\n"
+            "        bend_radius_mm: 1.30\n"
+            "        transverse_offset_mm: 6.51\n"
+            "        bend_slot_angle_deg: 45\n"
+            '        source: "forming"\n'
+            '      source: "datasheet"\n'
+        )
+        _write_lead_spec(tmp_path, entry, self._SLOT_ORDER_YAML)
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        (pad,) = result.data["pads"]
+        assert pad["transverse_status"] == "pass"
+        assert pad["reach"]["status"] == "pass"
+        assert pad["bore_sweep"]["curved_metal_in_bore"] is True
+        assert pad["bore_sweep"]["nominal_wall_clearance_mm"] == pytest.approx(-0.414)
+        assert pad["bore_sweep"]["status"] == "fail"

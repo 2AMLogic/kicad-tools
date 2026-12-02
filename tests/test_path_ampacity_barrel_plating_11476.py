@@ -527,6 +527,36 @@ class TestMultiBarrelRow:
             assert row["min_finished_bore_mm"] == pytest.approx(1.62)
             assert row["wall_um"] == 17.0
 
+    def test_phase_bounded_case_crosses_finished_barrel_capacity(self):
+        first = dataclasses.replace(_trunk_spec(0.001), pulsed_a=30.0, duty_cycle=0.06)
+        twin = dataclasses.replace(_trunk_spec(0.2), name="TWIN", pulsed_a=10.0, duty_cycle=0.01)
+        case = OperatingCase(
+            name="both",
+            contributions=(CaseContribution("TRUNK", 0.001), CaseContribution("TWIN", 0.2)),
+            pulse_overlap="bounded",
+        )
+        rule = PathAmpacityRule(
+            specs=[first, twin],
+            cases=[case],
+            barrel_plating=_min_wall(19.0, bore_minus_mm=BORE_MINUS_MM),
+        )
+        results = rule.check(_pth_pcb(), _rules())
+        (finding,) = [
+            v
+            for v in results.violations
+            if v.message.startswith("Operating case") and "layer change" in v.message
+        ]
+        assert "can exceed capacity" in finding.message
+        assert "2.920mm minimum finished bore" in finding.message
+        records = [s for s in rule.screenings if s.get("case") == "both" and s["barrel_transfers"]]
+        assert {s["path"] for s in records} == {"TRUNK", "TWIN"}
+        for record in records:
+            assert record["case_current_range_a"] == pytest.approx([7.467273, 7.851113], abs=1e-5)
+            assert record["case_overload_certain"] is False
+            (transfer,) = record["barrel_transfers"]
+            assert transfer["wall_um"] == 19.0
+            assert 7.467273 < transfer["capacity_a"] < 7.851113
+
     def test_operating_case_transfer_capacity_uses_the_resolved_wall_and_bore(self):
         pcb = _pth_pcb()
         spec = dataclasses.replace(_trunk_spec(4.0), continuous_a=4.0)

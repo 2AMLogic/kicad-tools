@@ -2793,17 +2793,25 @@ With two or more pulsed members on shared copper:
 | omitted | Not stated. The combined RMS **and** peak are undetermined: only the steady sum is checked, and a `warning` names the case and the paths. | — |
 | `"coincident"` | The pulses overlap, so the peaks add. | The same `duty_cycle` on every pulsed path. |
 | `"disjoint"` | At most one pulse is up at a time. | A `duty_cycle` on every pulsed path, summing to at most 1. |
+| `"bounded"` | Relative phase is unknown; evaluates the phase-independent long-term RMS interval over feasible overlap fractions and screens the upper bound. | Exactly two pulsed paths, each with a declared `duty_cycle`. |
 
 When the duty-cycle requirement is not met, only the steady sum is checked
-and a `warning` reports what is missing.
+and a `warning` reports what is missing. In `"bounded"` mode, a shortfall
+across the whole RMS interval is an `error`, whereas a copper width that
+only fails the upper endpoint is a `warning` stating that the shared
+conductor can exceed capacity.
 
 The Onderdonk check also evaluates shared traces at minimum finished
 copper width, including reinforcement only along the bonded length.
 A single pulse includes the other members' steady current. Coincident
 pulses of equal duration add with their traversal signs. For disjoint
 pulses the check uses the individual event with the greatest I²t.
-A warning identifies missing durations, ambiguous traversal, unequal
-coincident pulse edges, or an unknown split between parallel conductors.
+In `"bounded"` mode, long-term duty fractions alone do not establish a
+contiguous overlap duration, so shared pulse fusing remains indeterminate
+for two or more pulsed contributors while per-path and lone-pulse checks
+still run. A warning identifies missing durations, ambiguous traversal,
+unequal coincident pulse edges, bounded overlap with unresolved relative
+edges, or an unknown split between parallel conductors.
 The per-path checks still run on every arm.
 
 ##### Operating loops: a return through off-board conductors (`loops`)

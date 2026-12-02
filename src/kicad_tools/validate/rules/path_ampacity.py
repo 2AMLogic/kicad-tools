@@ -2110,7 +2110,7 @@ class PathAmpacityRule(DRCRule):
         if not fail_hi:
             return
         fail_keys: set[tuple] = set()
-        if not element.direction_known:
+        if not element.exact_current:
             fail_lo = (
                 self._case_failures(element, lo_a, design_rules, wire_areas, bindings)
                 if lo_a > element.independent_a + eps
@@ -2118,13 +2118,13 @@ class PathAmpacityRule(DRCRule):
             )
             fail_keys = {f["key"] for f in fail_lo}
         for failure in fail_hi:
-            sure = element.direction_known or failure["key"] in fail_keys
+            sure = element.exact_current or failure["key"] in fail_keys
             violation = self._case_violation(
                 case, element, failure, currents, sure=sure, lo_a=lo_a, hi_a=hi_a
             )
             results.add(violation)
             if "row" in failure:
-                self._record_case_screening(case, element, failure["row"], hi_a)
+                self._record_case_screening(case, element, failure["row"], hi_a, sure=sure)
             elif "transfer" in failure:
                 self._record_case_transfer_screening(
                     case,
@@ -2132,6 +2132,7 @@ class PathAmpacityRule(DRCRule):
                     failure["transfer"],
                     hi_a,
                     tolerance_by_spec or {},
+                    sure=sure,
                     row_record=failure.get("row_record"),
                     severity=violation.severity,
                 )
@@ -2265,12 +2266,37 @@ class PathAmpacityRule(DRCRule):
                     continue
             yield segment, span, t0, t1
 
+    @staticmethod
+    def _record_case_current(
+        record: dict[str, object],
+        case: OperatingCase,
+        element: ElementResult,
+        current_a: float,
+        *,
+        sure: bool,
+    ) -> None:
+        record["case"] = case.name
+        record["case_current_a"] = current_a
+        record["case_current_basis"] = element.hi.basis
+        if element.phase_bounded or not element.exact_current:
+            record["case_current_range_a"] = [element.lo.current_a, element.hi.current_a]
+            record["case_traversal_known"] = element.direction_known
+            record["case_overload_certain"] = sure
+        if element.phase_bounded:
+            record["case_sizing_bound"] = "phase_independent_rms_upper_bound"
+            record["case_basis_note"] = (
+                f"phase-independent RMS bound {element.lo.current_a:.4g}A to "
+                f"{element.hi.current_a:.4g}A (screened at upper bound {current_a:.4g}A)"
+            )
+
     def _record_case_screening(
         self,
         case: OperatingCase,
         element,
         row: _WidthRow,
         current_a: float,
+        *,
+        sure: bool = True,
     ) -> None:
         """Screening record for shared copper an operating case found wanting.
 
@@ -2279,7 +2305,10 @@ class PathAmpacityRule(DRCRule):
         and the combined current it was judged at. The record cites the
         bound behind the row's figure -- the strictest among the paths
         crossing the element -- and where that bound came from, which can be
-        another path's data (Issue #10839).
+        another path's data (Issue #10839). When the combined current is a
+        phase-independent RMS bound or spans an interval, the interval,
+        sizing-bound basis, traversal certainty and overload certainty are
+        recorded beside ``case_current_a`` (Issue #11493).
         """
         seen: set[int] = set()
         for cover in element.covers:
@@ -2290,8 +2319,7 @@ class PathAmpacityRule(DRCRule):
             record = self._new_screening(
                 spec, spec.thermal_design_current(), row.tolerance, row.tolerance_source
             )
-            record["case"] = case.name
-            record["case_current_a"] = current_a
+            self._record_case_current(record, case, element, current_a, sure=sure)
             record["status"] = row.status
             record["elements"] = [row.to_dict()]
             self.screenings.append(record)
@@ -2304,6 +2332,7 @@ class PathAmpacityRule(DRCRule):
         current_a: float,
         tolerance_by_spec: dict[int, _ToleranceBinding],
         *,
+        sure: bool,
         row_record: dict[str, object] | None = None,
         severity: str | None = None,
     ) -> None:
@@ -2318,8 +2347,7 @@ class PathAmpacityRule(DRCRule):
             record = self._new_screening(
                 spec, spec.thermal_design_current(), binding.tolerance, binding.source
             )
-            record["case"] = case.name
-            record["case_current_a"] = current_a
+            self._record_case_current(record, case, element, current_a, sure=sure)
             record["status"] = str(transfer["status"])
             record["barrel_transfers"] = [dict(transfer)]
             if row_record is not None:
@@ -2479,7 +2507,20 @@ class PathAmpacityRule(DRCRule):
         lo_a: float,
         hi_a: float,
     ) -> DRCViolation:
-        if element.direction_known:
+        if element.phase_bounded:
+            if sure:
+                detail = f"screened at upper bound {hi_a:.4g}A"
+                if not element.direction_known:
+                    detail += "; traversal direction not established"
+            elif element.direction_known:
+                detail = f"upper bound {hi_a:.4g}A; relative pulse phase unknown"
+            else:
+                detail = (
+                    f"upper bound {hi_a:.4g}A; relative pulse phase unknown "
+                    "and traversal direction not established"
+                )
+            current_clause = f"phase-independent RMS bound {lo_a:.4g}A to {hi_a:.4g}A ({detail})"
+        elif element.direction_known:
             current_clause = f"combined {hi_a:.4g}A"
         elif sure:
             current_clause = f"combined at least {lo_a:.4g}A"
@@ -2513,6 +2554,7 @@ class PathAmpacityRule(DRCRule):
         """
         kind = failure["kind"]
         hi_a = current_a
+        phase_conditional = not sure and element.phase_bounded
         if kind == "transfer":
             ref = element.cover.ref
             wire_clause = self._layer_change_wire_clause(
@@ -2532,13 +2574,16 @@ class PathAmpacityRule(DRCRule):
                     if self._barrel.bore_minus_mm > 0.0
                     else ""
                 )
+                exceed_phrase = (
+                    "can exceed capacity above its" if phase_conditional else "above its"
+                )
                 message = (
                     f"{head}: layer change {ref.from_layer} -> {ref.to_layer} through "
                     f"{self._carrier_clause(ref)} meets the aggregate barrel rating "
                     f"({failure['capacity_a']:.2f}A) for {current_clause}, which assumes the "
                     f"barrels share the current equally: the hottest barrel "
                     f"({hottest_nominal:.3f}mm drill{bore_clause}) is estimated to carry "
-                    f"{hottest.current_a:.2f}A ({hottest.share:.0%} of the current), above its "
+                    f"{hottest.current_a:.2f}A ({hottest.share:.0%} of the current), {exceed_phrase} "
                     f"own {hottest.capacity_a:.2f}A limit (projected rise {hottest.rise_c:.1f}C "
                     f"against the {sharing.delta_t_c:g}C screen; resistive ladder, see the "
                     "path's own findings for the rail and port geometry assumed; "
@@ -2548,11 +2593,16 @@ class PathAmpacityRule(DRCRule):
                 actual: float | None = hottest.current_a
                 required_value: float | None = hottest.capacity_a
             else:
+                deficit_phrase = (
+                    f"and can exceed capacity under {current_clause}"
+                    if phase_conditional
+                    else f"below {current_clause}"
+                )
                 message = (
                     f"{head}: layer change {ref.from_layer} -> {ref.to_layer} through "
                     f"{self._carrier_clause(ref)} has capacity {failure['capacity_a']:.2f}A "
                     f"({self._barrel.bore_clause(ref.drill)}; {self._barrel.wall_clause()}), "
-                    f"below {current_clause}{wire_clause}"
+                    f"{deficit_phrase}{wire_clause}"
                 )
                 actual = failure["capacity_a"]
                 required_value = hi_a
@@ -2561,16 +2611,22 @@ class PathAmpacityRule(DRCRule):
             row: _WidthRow = failure["row"]
             shape_clause = f"{ref.shape} width {ref.width_mm:.3f}mm"
             if failure["margin_status"] == MARGIN_FINISHED_WIDTH_SHORTFALL:
+                outcome_phrase = (
+                    "can exceed capacity at the finished-width lower bound"
+                    if phase_conditional
+                    else "fails at the finished-width lower bound"
+                )
                 message = (
-                    f"{head}: {ref.describe()} passes nominal artwork width but fails at "
-                    f"the finished-width lower bound for {current_clause}: "
+                    f"{head}: {ref.describe()} passes nominal artwork width but {outcome_phrase} "
+                    f"for {current_clause}: "
                     f"{self._group_widths_clause(row)} ({self._weight_clause(row)}), "
                     f"{self._requires_clause(row)}; provides {failure['share']:.0%} of the "
                     f"requirement after {self._group_tolerance_clause(row)}"
                 )
             else:
+                narrow_phrase = "can exceed capacity" if phase_conditional else "too narrow"
                 message = (
-                    f"{head}: {ref.describe()} too narrow for {current_clause}: {shape_clause} "
+                    f"{head}: {ref.describe()} {narrow_phrase} for {current_clause}: {shape_clause} "
                     f"provides {failure['share']:.0%} of the IPC-2221 requirement"
                 )
                 if row.tolerance is not None:
@@ -2596,16 +2652,22 @@ class PathAmpacityRule(DRCRule):
                 derated_clause = f"derated to {row.derated_width_mm:.3f}mm"
                 if failure["leg"] is not None:
                     derated_clause += " effective"
+                outcome_phrase = (
+                    "can exceed capacity at the finished-width lower bound"
+                    if phase_conditional
+                    else "fails at the finished-width lower bound"
+                )
                 message = (
-                    f"{head}: trace on {layer} passes nominal artwork width but fails at "
-                    f"the finished-width lower bound for {current_clause}: {width_clause}, "
+                    f"{head}: trace on {layer} passes nominal artwork width but {outcome_phrase} "
+                    f"for {current_clause}: {width_clause}, "
                     f"requires {failure['required']:.3f}mm (IPC-2221, {failure['oz']:g}oz "
                     f"{layer_class}); {derated_clause} by "
                     f"{tolerance.describe() if tolerance else 'derating'}"
                 )
             else:
+                narrow_phrase = "can exceed capacity" if phase_conditional else "too narrow"
                 message = (
-                    f"{head}: trace on {layer} too narrow for {current_clause}: {width_clause}, "
+                    f"{head}: trace on {layer} {narrow_phrase} for {current_clause}: {width_clause}, "
                     f"requires {failure['required']:.3f}mm (IPC-2221, {failure['oz']}oz {layer_class})"
                 )
                 if tolerance is not None:

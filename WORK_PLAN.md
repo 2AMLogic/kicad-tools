@@ -7,14 +7,14 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T10:23:17Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T12:08:46Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#10771**: fix(boards): preserve tapped tracks during Board 04 staircase repair *(held: Champion merge-risk hold: the archived editable project carries 52 schematic-parity findings (51 net-conflict, 1 footprint-symbol-field-mismatch). Verified byt…)*
-- **#10796**: fix(board04): preserve copper contacts when merging fragment runs *(held: Champion merge-risk hold 7250112280: the editable project inside output/manufacturing.zip carries 52 schematic-parity findings (51 net-conflict, 1 footprint-sy…)*
-- **#11179**: feat: validate firmware-target pin assignments against schematic and board *(held: Operator sequencing for the named firmware validator. The current head rejects a matching Softstart Rev D target. The independently reviewed single-pad fix is …)*
+- **#10796**: fix(board04): preserve copper contacts when merging fragment runs *(held: champion merge-risk hold)*
+- **#11179**: feat: validate firmware-target pin assignments against schematic and board *(held: champion merge-risk hold)*
 - **#11370**: ci: give slow-tests scheduled runs their own queue and a failure signal *(held: champion critical-file hold)*
 - **#11394**: ci: run the pinned Champion title-prefix suites in CI *(held: champion merge-risk hold)*
 - **#11449**: ci: run the container jobs on the derived KiCad image and verify its base digest *(held: champion critical-file hold)*
@@ -60,15 +60,13 @@ Issues currently being built (`loom:building`).
 - **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan
 - **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377)
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI
-- **#11441**: kct check clearance still measures an offset through-hole pad's copper at its anchor (clearance kernel KPad has no hole/copper split)
 - **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack
 - **#11467**: Measure reinforcement solder-strip backing at minimum finished copper width and mask registration
-- **#11472**: Declare a surface-soldered mask strip between occupied component lands without wire-anchor or ampacity credit
 - **#11476**: Use order-confirmed minimum hole-wall copper for plated-barrel current screening
-- **#11477**: Surface manufacturer and datasheet conflicts for an assigned LCSC part with a shared model number
-- **#11479**: Export routed clamp branches with component ports for loop-inductance analysis
-- **#11485**: Report simultaneous MOSFET terminal voltage, current and SOA witnesses from transient captures
-- **#11488**: Assess air clearance between bent STEP leads when the nominal solids contain cylindrical faces
+- **#11491**: Screen formed through-hole lead reach and slot entry separately from shank fit
+- **#11493**: Bound shared-track RMS for two pulse trains with unequal duty and unknown overlap
+- **#11496**: Harden transient-device-stress spec validation and SoaCurve.limit_a bounds
+- **#11500**: Open CASCADE package-lead backend has no CI coverage (models extra absent) and no non-unit-scale test
 
 ## PRs Awaiting Review
 
@@ -77,24 +75,22 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#10767**: fix(board04): restore the reviewed STM32 ground stitch vias *(held)*
 - **#11471**: fix: resolve current-path pad contacts against the land on the track's layer
 - **#11478**: feat: measure reinforcement strip backing across finished widths
-- **#11482**: feat: export routed series branches as 3D conductors with partial-inductance replay
-- **#11483**: feat(export): warn on LCSC manufacturer and datasheet conflicts
-- **#11484**: feat: verify surface-soldered mask strips declared in the reinforcement sidecar
 - **#11487**: feat: screen plated barrels at minimum finished bore and stated hole-wall copper
-- **#11490**: feat: add transient-device-stress report of simultaneous MOSFET Vds x Id witnesses
+- **#11497**: feat(export): screen formed through-hole lead reach and swept-bore entry
+- **#11498**: fix: guard enum lookups, trim device IDs, and bound SoaCurve.limit_a
+- **#11499**: feat: add bounded RMS screening for two unequal-duty pulse trains
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#10771**: fix(boards): preserve tapped tracks during Board 04 staircase repair — closes #10770 *(held: Champion merge-risk hold: the archived editable project carries 52 schematic-parity findings (51 net-conflict, 1 footprint-symbol-field-mismatch). Verified byt…)*
-- **#10796**: fix(board04): preserve copper contacts when merging fragment runs — closes #10781 *(held: Champion merge-risk hold 7250112280: the editable project inside output/manufacturing.zip carries 52 schematic-parity findings (51 net-conflict, 1 footprint-sy…)*
-- **#11179**: feat: validate firmware-target pin assignments against schematic and board — closes #11159 *(held: Operator sequencing for the named firmware validator. The current head rejects a matching Softstart Rev D target. The independently reviewed single-pad fix is …)*
+- **#10796**: fix(board04): preserve copper contacts when merging fragment runs — closes #10781 *(held: champion merge-risk hold)*
+- **#11179**: feat: validate firmware-target pin assignments against schematic and board — closes #11159 *(held: champion merge-risk hold)*
 - **#11249**: Recognize isolated KiCad no-connect nets in firmware target validation
 - **#11370**: ci: give slow-tests scheduled runs their own queue and a failure signal — closes #11352 *(held: champion critical-file hold)*
 - **#11394**: ci: run the pinned Champion title-prefix suites in CI — closes #11386 *(held: champion merge-risk hold)*
 - **#11449**: ci: run the container jobs on the derived KiCad image and verify its base digest — closes #11384 *(held: champion critical-file hold)*
-- **#11460**: fix(validate): measure a drill-offset pad's clearance at its displaced copper, not its hole — closes #11441
 - **#11469**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
 - **#11475**: ci: move the CodeQL daily scan off the top of the hour — closes #11357 *(held: champion critical-file hold)*
 - **#11486**: chore(loom): resync installed Loom to v0.20.69 *(held: champion merge-risk hold)*
@@ -115,7 +111,6 @@ Issues carrying `loom:curated`.
 - **#9748**: optimize-traces --drc-aware --mfr jlcpcb introduces mask_to_copper errors at pad entries that the un-optimised board does not have *(curated)* *(held)*
 - **#9800**: Boards 02/03/05: drop per-board silk wiring and retire silk tolerances (#9795 phase 4) *(curated)* *(held)*
 - **#9893**: docs: surface JLCPCB assembly and submission automation on kicad-tools.org and in the README *(curated)* *(held)*
-- **#10575**: Preserve Board 03’s connector and MCU USB widths in the routed KiCad project *(curated)* *(held)*
 - **#10752**: board 04: committed artifact predates #10627's router change (0.5 mm pour welds, stock-size LQFP VSS stitch vias) *(curated)*
 - **#10770**: Build/runtime failure on main: Board 04 staircase compression can disconnect a pad at a tapped track *(curated)*
 - **#10781**: Board 04 fragment cleanup disconnects a tap when it shortens the neighbouring track *(curated)*
@@ -129,16 +124,14 @@ Issues carrying `loom:curated`.
 - **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories *(curated)*
 - **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377) *(curated)*
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI *(curated)*
-- **#11441**: kct check clearance still measures an offset through-hole pad's copper at its anchor (clearance kernel KPad has no hole/copper split) *(curated)*
 - **#11461**: Nightly Board 05 unattended route failed *(curated)*
 - **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack *(curated)*
 - **#11467**: Measure reinforcement solder-strip backing at minimum finished copper width and mask registration *(curated)*
-- **#11472**: Declare a surface-soldered mask strip between occupied component lands without wire-anchor or ampacity credit *(curated)*
 - **#11476**: Use order-confirmed minimum hole-wall copper for plated-barrel current screening *(curated)*
-- **#11477**: Surface manufacturer and datasheet conflicts for an assigned LCSC part with a shared model number *(curated)*
-- **#11479**: Export routed clamp branches with component ports for loop-inductance analysis *(curated)*
-- **#11485**: Report simultaneous MOSFET terminal voltage, current and SOA witnesses from transient captures *(curated)*
-- **#11488**: Assess air clearance between bent STEP leads when the nominal solids contain cylindrical faces *(curated)*
+- **#11491**: Screen formed through-hole lead reach and slot entry separately from shank fit *(curated)*
+- **#11493**: Bound shared-track RMS for two pulse trains with unequal duty and unknown overlap *(curated)*
+- **#11496**: Harden transient-device-stress spec validation and SoaCurve.limit_a bounds *(curated)*
+- **#11500**: Open CASCADE package-lead backend has no CI coverage (models extra absent) and no non-unit-scale test *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -158,11 +151,11 @@ _None._
 | Very important | 1 |
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 19 |
-| Held, no other bucket | 26 |
-| PRs awaiting review | 8 |
-| Approved PRs awaiting merge | 11 |
-| Curated | 36 |
+| In Progress (`loom:building`) | 17 |
+| Held, no other bucket | 25 |
+| PRs awaiting review | 7 |
+| Approved PRs awaiting merge | 10 |
+| Curated | 33 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->

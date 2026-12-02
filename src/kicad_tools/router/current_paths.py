@@ -1064,10 +1064,15 @@ class CurrentPathSpec:
         )
 
 
-#: Allowed ``pulse_overlap`` values of an :class:`OperatingCase` (Issue #10361).
+#: Allowed ``pulse_overlap`` values of an :class:`OperatingCase` (Issues #10361, #11493).
 PULSE_OVERLAP_COINCIDENT = "coincident"
 PULSE_OVERLAP_DISJOINT = "disjoint"
-PULSE_OVERLAPS = (PULSE_OVERLAP_COINCIDENT, PULSE_OVERLAP_DISJOINT)
+PULSE_OVERLAP_BOUNDED = "bounded"
+PULSE_OVERLAPS = (
+    PULSE_OVERLAP_COINCIDENT,
+    PULSE_OVERLAP_DISJOINT,
+    PULSE_OVERLAP_BOUNDED,
+)
 
 
 @dataclass(frozen=True)
@@ -1106,8 +1111,11 @@ class OperatingCase:
         name: Case identifier used in findings.
         contributions: The active paths and their signed currents.
         pulse_overlap: How the pulsed members' pulses relate in time --
-            :data:`PULSE_OVERLAP_COINCIDENT` (they overlap) or
-            :data:`PULSE_OVERLAP_DISJOINT` (never at the same time) -- or
+            :data:`PULSE_OVERLAP_COINCIDENT` (they overlap),
+            :data:`PULSE_OVERLAP_DISJOINT` (never at the same time), or
+            :data:`PULSE_OVERLAP_BOUNDED` (unknown relative phase; bounds the
+            long-term RMS across feasible overlap fractions for two pulsed
+            members with declared duties) -- or
             ``None`` when the author did not say, which leaves the combined
             RMS/peak of shared copper undetermined (and reported as such).
         notes: Free-text rationale.
