@@ -36,6 +36,7 @@ from kicad_tools.export.plated_hole_inspection import (
     UNPLATED_HIT_ONLY,
     VIA_DRILL_ONLY,
     DeclaredPair,
+    DeclaredSlot,
     declared_pairs,
     load_declared_pairs,
     measure_plated_hole_inspection,
@@ -1130,3 +1131,136 @@ def test_a_configured_output_cannot_take_the_sheet_name():
             purchasing=False,
             inspection=True,
         )
+
+
+def _slot_program(routed):
+    def cut(start, end):
+        return f"G00{start}\nM15\nG01{end}\nM16\nG05" if routed else f"{start}G85{end}\nG05"
+
+    header = (
+        "M48\n; #@! TF.FileFunction,Plated,1,4,PTH\nMETRIC\n"
+        "; #@! TA.AperFunction,Plated,PTH,ComponentDrill\nT1C1.280\n"
+        "; #@! TA.AperFunction,Plated,PTH,ComponentDrill\nT2C1.360\n%\nG90\nG05\n"
+    )
+    first = cut("X132.56Y-142.7", "X131.24Y-142.7")
+    second = cut("X127.17Y-139.65", "X125.73Y-139.65")
+    return header + f"T1\n{first}\nT2\n{second}\nX20.0Y30.0\nM30\n"
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_export_declared_slots_from_shipped_artwork(tmp_path, monkeypatch, routed):
+    from kicad_tools.export.drill_via_match import parse_excellon
+
+    # The lead angle is relative. The board's two absolute drill axes are horizontal.
+    spec = SPEC_C1.split("    mounting_holes:")[0].replace("C1", "Q1A") + (
+        "    pad_leads:\n"
+        '      "1": {shape: rectangular, width_mm: 1.5, thickness_mm: 0.6, slot_angle_deg: 45, source: drawing}\n'
+        '      "2": {shape: round, diameter_mm: 1.1, source: drawing}\n'
+    )
+    board = _board_text().replace("C1", "Q1A").replace("(drill 1.65)", "(drill oval 2.60 1.28)", 1)
+    board = board.replace("(drill 1.65)", "(drill oval 1.36 2.80)").replace(
+        "(at 3.75 0)", "(at 3.75 0 90)"
+    )
+    monkeypatch.setattr(__name__ + "._board_text", lambda **kwargs: board)
+    pads = [("Q1A", "1", (131.9, -142.7)), ("Q1A", "2", (126.45, -139.65))]
+    members = {FRONT: _front(*pads), BACK: _back(*pads), PTH: _slot_program(routed)}
+    result = _package(tmp_path, members, spec=spec, config=_config(plated_slot_inspection=True))
+    rows = list(csv.DictReader(io.StringIO(result.plated_hole_inspection_path.read_text())))
+    assert [
+        (
+            r["designator"],
+            r["pad"],
+            r["center_x_mm"],
+            r["center_y_mm"],
+            r["nominal_length_mm"],
+            r["nominal_width_mm"],
+            r["axis_deg"],
+        )
+        for r in rows
+    ] == [
+        ("Q1A", "1", "131.9000", "-142.7000", "2.6000", "1.2800", "0.0000"),
+        ("Q1A", "2", "126.4500", "-139.6500", "2.8000", "1.3600", "0.0000"),
+    ]
+    for row in rows:
+        assert row["status"] == "ok"
+        assert row["drill_classification"] == "plated_component"
+        assert row["drill_sha256"] == _sha(members[PTH])
+        assert row["f_cu_sha256"] == _sha(members[FRONT])
+        assert row["b_cu_sha256"] == _sha(members[BACK])
+        assert row["gerber_archive_sha256"] == _inspection(result)[0].data["archive_sha256"]
+        assert row["actual_length_mm"] == row["actual_width_mm"] == row["inspector_notes"] == ""
+    parsed = parse_excellon(PTH, members[PTH])
+    assert [h.center_mm for h in parsed.hits] == [(20.0, 30.0)]
+
+
+_FIRST_CUT = "X132.56Y-142.7G85X131.24Y-142.7"
+_SLOT_PAD = ("Q1A", "1", (131.9, -142.7))
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement", "back_pad", "reason"),
+    [
+        (_FIRST_CUT, "X131.9Y-142.04G85X131.9Y-143.36", _SLOT_PAD, "slot_axis_mismatch"),
+        (_FIRST_CUT, "X132.57Y-142.7G85X131.25Y-142.7", _SLOT_PAD, "no_plated_slot"),
+        (_FIRST_CUT, "", _SLOT_PAD, "no_plated_slot"),
+        ("", "", ("Q1A", "1", (131.9, -142.8)), COPPER_FACE_MISMATCH),
+        ("", "", ("Q1A", "9", (131.9, -142.7)), COPPER_FLASH_NOT_FOUND),
+        (COMPONENT, VIA, _SLOT_PAD, "not_plated_component_slot"),
+        (COMPONENT, NON_PLATED, _SLOT_PAD, "not_plated_component_slot"),
+        (COMPONENT, "Plated,PTH,MechanicalDrill", _SLOT_PAD, "not_plated_component_slot"),
+        (COMPONENT, "", _SLOT_PAD, "not_plated_component_slot"),
+        (_FIRST_CUT, _FIRST_CUT + "\nX131.9Y-142.7", _SLOT_PAD, AMBIGUOUS_DRILL_HIT),
+        (_FIRST_CUT, _FIRST_CUT + "\n" + _FIRST_CUT, _SLOT_PAD, AMBIGUOUS_DRILL_HIT),
+        (
+            _FIRST_CUT,
+            "G00X0.0Y0.0\nM15\nG01X2.0Y0.0\nG01X2.0Y1.0\nM16",
+            _SLOT_PAD,
+            "slot_geometry_unknown",
+        ),
+    ],
+)
+def test_unresolved_slot_geometry_stays_blank(original, replacement, back_pad, reason):
+    program = _slot_program(False).replace(original, replacement, 1)
+    program = program.replace("FileFunction,Plated", "FileFunction,MixedPlating")
+    members = {FRONT: _front(_SLOT_PAD), BACK: _back(back_pad), "bank-drill.drl": program}
+    result = _measure(members, [], slots=[DeclaredSlot("Q1A", "1", 0)])
+    (row,) = _rows(result)
+    assert result.status == "WARN" and row["status"] == "review"
+    assert reason in row["review_reason"]
+    assert row["center_x_mm"] == row["axis_deg"] == row["nominal_length_mm"] == ""
+
+
+def test_slot_shared_by_two_pad_identities_is_unresolved():
+    pads = [("Q1A", pin, (131.9, -142.7)) for pin in ("1", "3")]
+    result = _measure(
+        {FRONT: _front(*pads), BACK: _back(*pads), PTH: _slot_program(False)},
+        [],
+        slots=[DeclaredSlot(ref, pin) for ref, pin, _ in pads],
+    )
+    for row in _rows(result):
+        assert row["review_reason"] == SHARED_DRILL_HIT and row["center_x_mm"] == ""
+
+
+def test_mixed_inspection_keeps_round_pairs_and_slots_distinct():
+    pads = [("Q1A", "1", (131.9, -142.7)), *_c1()]
+    drills = _slot_program(True).replace("M30", "X85.75Y-35.5\nX78.25Y-35.5\nM30")
+    result = _measure(
+        {FRONT: _front(*pads), BACK: _back(*pads), PTH: drills},
+        [C1],
+        slots=[DeclaredSlot("Q1A", "1")],
+    )
+    pair, slot = _rows(result)
+    assert result.status == "OK"
+    assert pair["nominal_pitch_mm"] == "7.5000" and pair["nominal_length_mm"] == ""
+    assert slot["nominal_pitch_mm"] == "" and slot["nominal_length_mm"] == "2.6000"
+
+
+def test_diagonal_slot_axis_in_front_view_is_undirected():
+    program = _slot_program(False).replace(_FIRST_CUT, "X132.4Y-142.2G85X131.4Y-143.2")
+    result = _measure(
+        {FRONT: _front(_SLOT_PAD), BACK: _back(_SLOT_PAD), PTH: program},
+        [],
+        slots=[DeclaredSlot("Q1A", "1", 45)],
+    )
+    (row,) = _rows(result)
+    assert row["status"] == "ok" and row["axis_deg"] == "45.0000"
