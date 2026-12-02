@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T13:38:45Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T15:53:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -37,7 +37,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -57,22 +57,18 @@ Issues currently being built (`loom:building`).
 - **#11159**: Check target-specific firmware pin assignments and intentional no-connects against the board and schematic
 - **#11352**: Slow Tests has not passed since 2026-10-27 and its push trigger starves the scheduled runs
 - **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan
+- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
 - **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377)
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI
-- **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack
-- **#11476**: Use order-confirmed minimum hole-wall copper for plated-barrel current screening
-- **#11500**: Open CASCADE package-lead backend has no CI coverage (models extra absent) and no non-unit-scale test
-- **#11504**: Non-uniform model-scale test can't tell GTransform from a scaled raw distance
+- **#11502**: Document the current-paths sidecar's `barrel_plating` section in docs/reference/cli.md
+- **#11505**: Confirm the first real run of nightly-models-ocp and record its cold-install time
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#10767**: fix(board04): restore the reviewed STM32 ground stitch vias *(held)*
-- **#11487**: feat: screen plated barrels at minimum finished bore and stated hole-wall copper
-- **#11503**: chore(loom): resync installed Loom to v0.20.69
-- **#11506**: ci: add a nightly models-extra job and OCP model-scale tests
-- **#11508**: test: add rotated-subassembly X-scale regression for package-lead clearance
+- **#11513**: chore(loom): resync installed Loom to v0.20.69
 
 ## Approved (Awaiting Merge)
 
@@ -86,7 +82,6 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#11394**: ci: run the pinned Champion title-prefix suites in CI — closes #11386 *(held: champion merge-risk hold)*
 - **#11449**: ci: run the container jobs on the derived KiCad image and verify its base digest — closes #11384 *(held: champion critical-file hold)*
 - **#11469**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
-- **#11471**: fix: resolve current-path pad contacts against the land on the track's layer — closes #11465
 - **#11475**: ci: move the CodeQL daily scan off the top of the hour — closes #11357 *(held: champion critical-file hold)*
 
 ## Proposed
@@ -119,10 +114,9 @@ Issues carrying `loom:curated`.
 - **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377) *(curated)*
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI *(curated)*
 - **#11461**: Nightly Board 05 unattended route failed *(curated)*
-- **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack *(curated)*
-- **#11476**: Use order-confirmed minimum hole-wall copper for plated-barrel current screening *(curated)*
-- **#11500**: Open CASCADE package-lead backend has no CI coverage (models extra absent) and no non-unit-scale test *(curated)*
-- **#11504**: Non-uniform model-scale test can't tell GTransform from a scaled raw distance *(curated)*
+- **#11500**: Open CASCADE package-lead backend has no CI coverage (models extra absent) and no non-unit-scale test *(curated)* *(held)*
+- **#11502**: Document the current-paths sidecar's `barrel_plating` section in docs/reference/cli.md *(curated)*
+- **#11505**: Confirm the first real run of nightly-models-ocp and record its cold-install time *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -141,12 +135,12 @@ _None._
 | Operator merge-risk holds | 8 |
 | Very important | 1 |
 | Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 14 |
-| Held, no other bucket | 26 |
-| PRs awaiting review | 5 |
-| Approved PRs awaiting merge | 10 |
-| Curated | 30 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 13 |
+| Held, no other bucket | 25 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 9 |
+| Curated | 29 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
