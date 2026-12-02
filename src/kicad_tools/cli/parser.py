@@ -818,6 +818,30 @@ def _add_creepage_parser(subparsers) -> None:
         ),
     )
     creepage_parser.add_argument(
+        "--rated-supply-voltage",
+        dest="rated_supply_voltage",
+        type=float,
+        default=None,
+        help=(
+            "Line-to-neutral rated supply voltage in V RMS for the Table F.1 "
+            "rated impulse withstand lookup (clearance).  When omitted, each "
+            "pair's working voltage (or |dV| in --voltage-map mode) is used "
+            "as a conservative fallback (provenance: pair_delta_v_fallback)."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--recurring-peak-voltage",
+        dest="recurring_peak_voltage",
+        type=float,
+        default=None,
+        help=(
+            "Recurring peak voltage in V peak for the Table F.8 steady-state "
+            "clearance lookup.  When omitted, RMS x sqrt(2) is used as a "
+            "sinusoidal fallback (provenance: rms_x_sqrt2_fallback).  Creepage "
+            "still keys on the RMS working voltage / pair |dV|."
+        ),
+    )
+    creepage_parser.add_argument(
         "--insulation",
         dest="insulation",
         choices=["basic", "supplementary", "reinforced"],

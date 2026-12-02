@@ -179,6 +179,18 @@ def run_creepage_command(args) -> int:
         getattr(args, "overvoltage_category", None) or DEFAULT_OVERVOLTAGE_CATEGORY
     )
     insulation = getattr(args, "insulation", None) or DEFAULT_INSULATION
+    raw_rated_supply = getattr(args, "rated_supply_voltage", None)
+    rated_supply_voltage = float(raw_rated_supply) if raw_rated_supply is not None else None
+    raw_recurring_peak = getattr(args, "recurring_peak_voltage", None)
+    recurring_peak_voltage = float(raw_recurring_peak) if raw_recurring_peak is not None else None
+    if (
+        rated_supply_voltage is not None or recurring_peak_voltage is not None
+    ) and standard_id is None:
+        print(
+            "Error: --rated-supply-voltage and --recurring-peak-voltage require --standard.",
+            file=sys.stderr,
+        )
+        return 1
 
     per_pair_voltage = voltage_map is not None or bool(fault_file)
     if standard_id is not None:
@@ -216,6 +228,8 @@ def run_creepage_command(args) -> int:
                     int(pollution_degree),
                     overvoltage_category,
                     insulation,
+                    rated_supply_rms=rated_supply_voltage,
+                    peak_voltage=recurring_peak_voltage,
                 )
         except StandardLookupError as e:
             # Safety-critical: fail LOUD, never emit a guessed number.
@@ -348,6 +362,8 @@ def run_creepage_command(args) -> int:
             edge_voltage=edge_voltage,
             overvoltage_category=overvoltage_category,
             insulation=insulation,
+            rated_supply_voltage=rated_supply_voltage,
+            recurring_peak_voltage=recurring_peak_voltage,
             attach_zones=attach_zones,
             pair_bounds=pair_bounds or None,
             exceptions=exceptions,
@@ -731,6 +747,16 @@ def _print_outline_banner(report: CreepageReport) -> None:
         print(_outline_banner(report))
 
 
+def _print_clearance_overrides(report: CreepageReport) -> None:
+    parts: list[str] = []
+    if report.rated_supply_voltage is not None:
+        parts.append(f"rated supply = {report.rated_supply_voltage:g} V RMS")
+    if report.recurring_peak_voltage is not None:
+        parts.append(f"recurring peak = {report.recurring_peak_voltage:g} V peak")
+    if parts:
+        print(f"Clearance voltage basis: {', '.join(parts)}")
+
+
 def _contracted_line(p: CreepagePair) -> str:
     """The contracted-perimeter verdict printed under a screened edge row (#10929)."""
     block = p.contracted_perimeter
@@ -797,6 +823,7 @@ def _render_table_selected(report: CreepageReport, *, show_witness: bool = False
             print("Voltage source: per-pair |dV| (voltage-map, selected endpoints only)")
         elif report.working_voltage is not None:
             print(f"Working voltage: {report.working_voltage:g} V")
+        _print_clearance_overrides(report)
         print(f"NOTE: {DISCLAIMER}")
     if report.min_mm is not None:
         print(f"Manual minimum creepage (--min): {report.min_mm:.3f} mm")
@@ -957,6 +984,7 @@ def _render_table_standard(
             "Derived requirement: per pair (see the ReqCr / ReqCl columns; nets at "
             "equal potential require ~0)."
         )
+        _print_clearance_overrides(report)
     else:
         print(
             f"Working voltage: {report.working_voltage:g} V RMS  "
@@ -964,6 +992,7 @@ def _render_table_standard(
             f"Pollution degree: {report.pollution_degree}  |  "
             f"Material group: {report.material_group}"
         )
+        _print_clearance_overrides(report)
         if report.required_creepage_mm is not None:
             creep_factor = cp.get("insulation_factor", 1.0)
             creep_note = (
