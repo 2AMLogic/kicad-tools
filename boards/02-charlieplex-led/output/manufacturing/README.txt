@@ -2,7 +2,7 @@ Manufacturing package for charlieplex_3x3_routed.kicad_pcb
 
 Fabrication tier : jlcpcb
 Mode             : assembly
-Generated        : 2026-12-01T19:03:17.754534+00:00
+Generated        : 2026-12-02T20:34:39+00:00
 
 Assembly package: BOM and CPL are included.
 CPL rotations combine the KiCad angle with a catalog-part or footprint table offset.
@@ -53,10 +53,8 @@ Hand-solder / through-hole items
 
 Warning review (per rule)
 -------------------------
-  mask_to_copper: 2
-  sharp_trace_corner: 1
-  tht_smd_spacing: 5
-  ACCEPTED RISK: tht_smd_spacing (5 warning(s)) explicitly acknowledged via --ack-warnings.
+  no warnings reported
+  All assembly-affecting warning counts are zero.
 
 Copper cleanup
 --------------
@@ -64,7 +62,7 @@ Copper cleanup
   step dedupe: applied (segments=0, vias=0)
   step redundant_copper: not-needed (findings=0)
   step prune: applied (segments_removed=0, ends_snapped=0)
-  step optimize_traces: applied (segments_before=142, segments_after=142, corners_before=116, corners_after=116, layers=2, copper_oz=1.0)
+  step optimize_traces: applied (segments_before=161, segments_after=161, corners_before=131, corners_after=131, layers=2, copper_oz=1.0)
 
 LCSC stock order
 ----------------
@@ -80,14 +78,13 @@ Assembly prep
 
 Accepted-risk waivers
 ---------------------
-  see the 1 line(s) above
-  #8399 [advisory] Genuine routing detours (obstacle-avoiding) that dedupe and DRC-verified prune cannot remove; removing them needs a re-route
+  no accepted-risk waivers
 
 Sign-off
 --------
   Fresh kct check and native KiCad DRC (saved and refilled copper): zero errors.
   firmware: passed -- Sources and programmed image byte-identical to the AVR GCC 7.3.0 compiled audit (214 flash bytes, 22 RAM bytes); Intel HEX record checksums verified and flash size re-measured (214 bytes). avr-gcc not installed here, so no rebuild. Physical hardware bring-up remains untested.
-  smt_drill_clearance: passed -- Issue #5012 actual-land overlap rule re-run (jlcpcb, 2 layers): 0 overlaps; all 2 reviewed via relocations present on their nets. Ordinary JLCPCB process.
+  smt_drill_clearance: passed -- Issue #5012 actual-land overlap rule re-run (jlcpcb, 2 layers): 0 overlaps; all 5 reviewed via relocations present on their nets. Ordinary JLCPCB process.
   native_erc: passed -- Fresh native KiCad ERC: 0 errors, 0 warnings.
 
 ATtiny85 Charlieplex LED Grid, revision B

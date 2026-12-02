@@ -1,15 +1,16 @@
-The Board 02 seed-42 route with native router build 79 uses the ordinary
-two-layer JLCPCB process. Its reviewed drill relocations are recorded in
-drill-relocations.json as sheet coordinates in millimetres. NODE_D moves from
-(156.8, 105.0) to (156.625, 105.5). VCC moves from (152.8, 117.4) to
-(152.35, 116.3). Both relocations match build 76. The native router places
-a separate VCC feed via at (151.5, 115.9), 0.5 mm from its former position
-at (151.8, 115.5). Build 79 moves the 0.30 mm NODE_C plated drill from
-(140.1, 96.8) to (139.7, 96.7), along with two front and two back tracks.
-Finalization leaves both native via positions in place.
+The Board 02 seed-42 route with native router build 83 uses the ordinary
+two-layer JLCPCB process. C1 sits 1.5 mm right, C2 1 mm above and R5 1 mm left
+of their earlier positions so every SMD pad keeps at least 3.05 mm from the
+through-hole pad beside it, and the bottom-right fiducial sits at (159.5,
+126.0), clear of the J2 through-hole pads (Issue #11381). The route's one
+reviewed drill relocation is recorded in drill-relocations.json as sheet
+coordinates in millimetres. VCC moves from (154.0, 117.4) to (153.7, 117.1):
+C1.1's escape via slides along the 45-degree feeder both its legs share, out
+of the pad's mask opening. Finalization leaves every other native via
+position in place.
 
 Pinned KiCad 10.0.6 reports zero refill DRC, schematic parity and ERC findings.
 The SMT drill check finds zero land overlaps. All 12 nets connect and copper
 LVS binds all 48 pads. The JLCPCB mask and physical-gap checks report zero
-errors and two disjoint mask warnings, with no waivers. See readiness.json
-in the parent directory for the complete release checks (Issues #5012, #9880).
+errors and zero warnings, with no waivers. See readiness.json in the parent
+directory for the complete release checks (Issues #5012, #9880, #11381).
