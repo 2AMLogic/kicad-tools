@@ -1278,6 +1278,8 @@ def _run_export_command(args) -> int:
     # Issue #11453: the plated-hole inspection sheet.
     if getattr(args, "export_plated_hole_inspection", False):
         sub_argv.append("--plated-hole-inspection")
+    if getattr(args, "export_plated_slot_inspection", False):
+        sub_argv.append("--plated-slot-inspection")
     if hasattr(args, "export_format") and args.export_format != "text":
         sub_argv.extend(["--format", args.export_format])
 

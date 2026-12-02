@@ -20,6 +20,8 @@ wrong answer there (that contract is #3240's and is asserted below too).
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -61,14 +63,16 @@ _HEADER = """\
 """
 
 
+_PAD_GEOMETRY = '(at 0 0) (size 1 1) (layers "F.Cu")'
+
+
 def _footprint(ref: str, x: float, y: float, pads: list[tuple[str, int, str]]) -> str:
     """Render a footprint with one SMD pad per ``(pad_name, net_num, net_name)``."""
     pad_lines = "\n".join(
-        f'    (pad "{name}" smd rect (at {i * 0.0} 0) (size 1 1) '
-        f'(layers "F.Cu") (net {num} "{net}"))'
-        for i, (name, num, net) in enumerate(pads)
+        f'    (pad "{name}" smd rect {_PAD_GEOMETRY} (net {num} "{net}"))'
+        for name, num, net in pads
     )
-    return f"""  (footprint "Test:{ref}"
+    return f"""  (footprint "Test:SinglePad"
     (layer "F.Cu")
     (at {x} {y})
     (uuid "fp-{ref}-uuid")
@@ -254,6 +258,7 @@ class TestAutoPourDegrades:
 
 
 class TestRouteCompletes:
+    @pytest.mark.requires_router_cpp
     def test_kct_route_completes_and_reports_the_skipped_pour(
         self, split_ground_board: Path, tmp_path: Path
     ) -> None:
@@ -262,6 +267,24 @@ class TestRouteCompletes:
         Before the fix this exited 1 with an unhandled ``ZonePartitionError``
         and wrote no output board at all.
         """
+        from kicad_tools.analysis.net_status import NetStatusAnalyzer
+        from kicad_tools.cli.kicad_toolchain import KICAD_CONFIG_VERSION
+
+        # Every footprint on this synthetic board is the same one-pad land.
+        # Let the native KiCad DRC and refill index exactly that library.
+        library = tmp_path / "Test.pretty"
+        library.mkdir()
+        (library / "SinglePad.kicad_mod").write_text(
+            '(footprint "SinglePad" (version 20240108) (generator "kicad_tools") '
+            f'(layer "F.Cu") (pad "1" smd rect {_PAD_GEOMETRY}))\n'
+        )
+        config_home = tmp_path / "kicad-config"
+        tables = config_home / KICAD_CONFIG_VERSION
+        tables.mkdir(parents=True)
+        (tables / "fp-lib-table").write_text(
+            '(fp_lib_table (version 7) (lib (name "Test") (type "KiCad") '
+            f'(uri {json.dumps(library.as_posix(), ensure_ascii=False)}) (options "") (descr "")))\n'
+        )
         out_path = tmp_path / "routed.kicad_pcb"
         proc = subprocess.run(
             [
@@ -276,6 +299,9 @@ class TestRouteCompletes:
                 "2",
                 "--grid",
                 "auto",
+                "--backend",
+                "cpp",
+                "--no-cache",
                 # The fixture deliberately stacks the GND and AGND pads at
                 # one point to make the partition unsatisfiable, which also
                 # makes the board un-manufacturable.  Post-routing DRC is
@@ -285,6 +311,7 @@ class TestRouteCompletes:
             ],
             capture_output=True,
             text=True,
+            env={**os.environ, "KICAD_CONFIG_HOME": str(config_home)},
             timeout=600,
         )
         combined = proc.stdout + proc.stderr
@@ -297,3 +324,9 @@ class TestRouteCompletes:
         assert "skipped pour for 'AGND'" in combined, (
             f"kct route must report the skipped pour:\n{combined}"
         )
+        routed = PCB.load(str(out_path))
+        assert {zone.net_name for zone in routed.zones} == {"GND", "+5V"}
+        connectivity = NetStatusAnalyzer(routed, strict=True).analyze()
+        for signal in ("SIG1", "SIG2"):
+            net = connectivity.get_net(signal)
+            assert net is not None and net.connected_count == net.total_pads == 2

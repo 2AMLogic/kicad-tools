@@ -46,11 +46,18 @@ def components():
             (43, 45),
             (76.2, 127),
         ),
-        ("C1", "Device:C", "100nF", C_FP, {"1": "VCC", "2": "GND"}, (31, 40), (25.4, 38.1)),
-        ("C2", "Device:C", "4.7uF", C_FP, {"1": "VCC", "2": "GND"}, (7, 42), (50.8, 38.1)),
-        # Issue #8979: x=16 keeps R5.2 >= 2 mm (copper edge) from U1.1's THT
-        # pad (``tht_smd_spacing``); at x=17 it was 1.872 mm.
-        ("R5", "Device:R", "10k", R_FP, {"1": "VCC", "2": "RESET"}, (16, 40), (76.2, 38.1)),
+        # Issue #11381: C1 sits 1.5 mm right of its #8979-era x=31 so C1.1
+        # keeps >= 3.05 mm (copper edge) from U1.8's THT pad, the observed JLC
+        # band ``tht_smd_spacing`` warns below (#9421); at x=31 it was 2.286 mm.
+        ("C1", "Device:C", "100nF", C_FP, {"1": "VCC", "2": "GND"}, (32.5, 40), (25.4, 38.1)),
+        # Issue #11381: C2 sits 1 mm above its y=42 so both pads keep >= 3.05 mm
+        # from J1.1's THT pad; at y=42 they were 2.425 mm (C2.1) and 3.002 mm (C2.2).
+        ("C2", "Device:C", "4.7uF", C_FP, {"1": "VCC", "2": "GND"}, (7, 41), (50.8, 38.1)),
+        # Issue #8979: x=16 kept R5.2 >= 2 mm (copper edge) from U1.1's THT
+        # pad (``tht_smd_spacing``); at x=17 it was 1.872 mm.  Issue #11381:
+        # the rule now warns below 3.05 mm (#9421; 2.529 mm at x=16), so R5
+        # sits 1 mm further left.
+        ("R5", "Device:R", "10k", R_FP, {"1": "VCC", "2": "RESET"}, (15, 40), (76.2, 38.1)),
     ]
     for i, resistor in enumerate(RESISTOR_CONNECTIONS):
         parts.append(
