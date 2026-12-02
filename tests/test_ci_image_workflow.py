@@ -1,4 +1,4 @@
-"""The derived CI image is built from the one KiCad pin, published only from main, and adopted through the bridge.
+"""The derived CI image is built from the KiCad pin and adopted through the bridge.
 
 Stage 1 of #11377 adds ``docker/ci/Dockerfile`` (the digest-pinned
 ``kicad/kicad`` image with ci.yml's per-job apt packages, uv and actionlint
@@ -30,10 +30,10 @@ image, or a derived image that is not built from the pin. These tests pin:
 * The workflow's triggers: ``push`` to ``main`` and ``pull_request``, both
   path-filtered to the recipe, the workflow and the pin, plus
   ``workflow_dispatch`` -- never ``pull_request_target``.
-* ``packages: write`` lives on ``publish`` alone, and *evaluating* every job's
-  ``if:`` (not matching its text) shows that job is skipped on a pull request
-  and on a dispatch from any branch but ``main``. ``build``, the job that does
-  run on a PR, is read-only and never pushes.
+* Only ``publish`` holds ``packages: write``. Its predicate admits a push to
+  ``main`` or a manual dispatch on a branch. Pull requests get a read-only
+  build. The publisher verifies new and existing images and reports the
+  selected ref, commit and digest for the bump PR.
 * The ``meta`` step's own script, executed here against the real files,
   resolves the pin and the content tag the way the Dockerfile and docs say.
 
@@ -127,12 +127,30 @@ ACCEPT_MANIFESTS = (
     "application/vnd.docker.distribution.manifest.v2+json"
 )
 
-# Every event the triggers admit, with the `github` fields the job gates read.
+# Include refs excluded by the triggers to check the write job's own gate.
 EVENTS: dict[str, dict[str, str]] = {
-    "pull request": {"event_name": "pull_request", "ref": "refs/pull/7/merge"},
-    "push to main": {"event_name": "push", "ref": "refs/heads/main"},
-    "dispatch on main": {"event_name": "workflow_dispatch", "ref": "refs/heads/main"},
-    "dispatch on a branch": {"event_name": "workflow_dispatch", "ref": "refs/heads/feature/x"},
+    "pull request": {
+        "event_name": "pull_request",
+        "ref": "refs/pull/7/merge",
+        "ref_type": "branch",
+    },
+    "push to main": {"event_name": "push", "ref": "refs/heads/main", "ref_type": "branch"},
+    "push to a branch": {"event_name": "push", "ref": "refs/heads/feature/x", "ref_type": "branch"},
+    "dispatch on main": {
+        "event_name": "workflow_dispatch",
+        "ref": "refs/heads/main",
+        "ref_type": "branch",
+    },
+    "dispatch on a branch": {
+        "event_name": "workflow_dispatch",
+        "ref": "refs/heads/feature/x",
+        "ref_type": "branch",
+    },
+    "dispatch on a tag": {
+        "event_name": "workflow_dispatch",
+        "ref": "refs/tags/v1",
+        "ref_type": "tag",
+    },
 }
 
 
@@ -364,18 +382,15 @@ class TestPublishPermissions:
     def test_only_publish_holds_packages_write(self, workflow: dict) -> None:
         assert _packages_write_holders(workflow) == {PUBLISH_JOB}
 
-    def test_publish_gate_names_both_its_conditions(self, workflow: dict) -> None:
-        gate = _unwrap(workflow["jobs"][PUBLISH_JOB]["if"])
-        assert "github.event_name != 'pull_request'" in gate
-        assert "github.ref == 'refs/heads/main'" in gate
-
     @pytest.mark.parametrize(
         "event, expected",
         [
             ("pull request", {META_JOB, BUILD_JOB}),
             ("push to main", {META_JOB, PUBLISH_JOB}),
+            ("push to a branch", {META_JOB}),
             ("dispatch on main", {META_JOB, PUBLISH_JOB}),
-            ("dispatch on a branch", {META_JOB}),
+            ("dispatch on a branch", {META_JOB, PUBLISH_JOB}),
+            ("dispatch on a tag", {META_JOB}),
         ],
     )
     def test_which_jobs_start_on_each_event(
@@ -407,6 +422,18 @@ class TestBuildVersusPublish:
         login = next(i for i, step in enumerate(steps) if "login-action" in step.get("uses", ""))
         assert login < steps.index(_build_step(job))
 
+    @pytest.mark.parametrize("exists, should_build", [("true", False), ("false", True)])
+    def test_new_and_existing_tags_reach_digest_verification(
+        self, workflow: dict, exists: str, should_build: bool
+    ) -> None:
+        publish = workflow["jobs"][PUBLISH_JOB]
+        build = _build_step(publish)
+        verify = _step(publish, VERIFY_STEP)
+        context = {"steps": {"existing": {"outputs": {"exists": exists}}}}
+        assert _truthy(_evaluate(_unwrap(build["if"]), context)) is should_build
+        assert publish["steps"].index(build) < publish["steps"].index(verify)
+        assert "if" not in verify
+
     @pytest.mark.parametrize("job_name", [BUILD_JOB, PUBLISH_JOB])
     def test_both_builds_pass_the_pin_and_the_recipe_hash(
         self, workflow: dict, job_name: str
@@ -433,6 +460,48 @@ class TestBuildVersusPublish:
             assert f'docker run --rm "$pinned" {probe}' in run
         assert BASE_DIGEST_LABEL in run and RECIPE_LABEL in run
         assert "GITHUB_STEP_SUMMARY" in run
+
+    @pytest.mark.skipif(
+        not (shutil.which("bash") and shutil.which("jq")), reason="needs bash and jq"
+    )
+    def test_verified_digest_is_copyable_from_the_branch_summary(
+        self, workflow: dict, tmp_path: Path
+    ) -> None:
+        summary = tmp_path / "summary"
+        github = EVENTS["dispatch on a branch"]
+        digest = "sha256:" + "d" * 64
+        base = "sha256:" + "b" * 64
+        recipe = "a" * 64
+        commit = "c" * 40
+        docker = """docker() {
+            case "$1" in
+              buildx) echo "$TEST_DIGEST" ;;
+              inspect) echo "$TEST_LABELS" ;;
+              pull|run) return 0 ;;
+              *) return 1 ;;
+            esac
+        }
+        """
+        subprocess.run(
+            ["bash", "-c", docker + _step(workflow["jobs"][PUBLISH_JOB], VERIFY_STEP)["run"]],
+            env={
+                **os.environ,
+                "BASE": f"kicad/kicad@{base}",
+                "RECIPE": recipe,
+                "IMAGE": IMAGE,
+                "TAG": "test",
+                "GITHUB_REF": github["ref"],
+                "GITHUB_SHA": commit,
+                "GITHUB_STEP_SUMMARY": str(summary),
+                "TEST_DIGEST": digest,
+                "TEST_LABELS": json.dumps({BASE_DIGEST_LABEL: base, RECIPE_LABEL: recipe}),
+            },
+            check=True,
+            timeout=10,
+        )
+        text = summary.read_text()
+        assert github["ref"] in text and commit in text
+        assert f"KICAD_CI_IMAGE: {IMAGE}@{digest}" in text.splitlines()
 
 
 # ---------------------------------------------------------------------------

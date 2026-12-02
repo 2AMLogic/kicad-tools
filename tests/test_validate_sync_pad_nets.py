@@ -230,7 +230,10 @@ def test_board04_full_swd_swap_is_reported(tmp_path: Path) -> None:
     sch = tmp_path / SCH04.name
     pcb = tmp_path / PCB04.name
     shutil.copy(SCH04, sch)
-    pcb.write_text(_rename_nets(PCB04.read_text(), {"SWDIO": "SWCLK", "SWCLK": "SWDIO"}))
+    original = PCB04.read_text()
+    swapped = _rename_nets(original, {"/SWDIO": "/SWCLK", "/SWCLK": "/SWDIO"})
+    assert swapped != original
+    pcb.write_text(swapped)
     result = NetlistValidator(sch, pcb).validate()
     assert not result.in_sync
     swaps = _name_errors(result)
@@ -255,12 +258,13 @@ def test_split_net_names_the_moved_pads_not_the_correct_one(tmp_path: Path) -> N
     name the pads that moved, not present ``U2.5`` as wrong with
     "expected PCB net 'Net-X'".
     """
-    text = PCB04.read_text()
-    text = text.replace('  (net 12 "BOOT0")\n', '  (net 12 "BOOT0")\n  (net 13 "Net-X")\n', 1)
-    assert '(net 13 "Net-X")' in text
+    from kicad_tools.schema.pcb import PCB
+
+    sch, pcb = _board04_fixture(tmp_path, PCB04.read_text())
+    board = PCB.load(pcb)
     for ref, pad in (("C10", "1"), ("Y1", "1")):
-        text = _set_pad_net(text, ref, pad, "Net-X")
-    sch, pcb = _board04_fixture(tmp_path, text)
+        assert board.assign_net_to_footprint_pad(ref, pad, "Net-X")
+    board.save(pcb)
     result = NetlistValidator(sch, pcb).validate()
 
     assert not result.in_sync
@@ -268,7 +272,7 @@ def test_split_net_names_the_moved_pads_not_the_correct_one(tmp_path: Path) -> N
     assert [(i.reference, i.pin) for i in pads] == [("U2", "5")]
     msg = pads[0].message
     assert "is split on the PCB" in msg
-    assert "this pad is on 'OSC_IN'" in msg
+    assert "this pad is on '/OSC_IN'" in msg
     assert "2 of the net's 3 pads (C10.1, Y1.1) are on 'Net-X'" in msg
     assert "expected PCB net" not in msg
     assert "C10.1, Y1.1" in pads[0].suggestion
