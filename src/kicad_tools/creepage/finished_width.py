@@ -709,15 +709,24 @@ def _branch_proof(proof: BranchProof | None) -> dict | None:
     }
 
 
-def _proof_record(resolution: PathResolution) -> dict:
-    """One path's proof on one geometry: status, reason, witness and tracks."""
-    from kicad_tools.router.current_paths import describe_witness
+def _proof_record(resolution: PathResolution, origin: tuple[float, float] = (0.0, 0.0)) -> dict:
+    """One path's proof on one geometry: status, reason, witness and tracks.
+
+    ``witness`` is the rendered string and ``witness_detail`` the structured
+    witness behind it, both in the sheet frame ``origin`` (``PCB.board_origin``).
+    The detail is ``{}`` when empty; for an unmodeled terminal bond it names
+    the track, drill and signed barrel margin that broke the proof (Issue
+    #11457). Neither is a compared proof aspect: a path whose status, reason
+    and tracks agree on every geometry differs only in these.
+    """
+    from kicad_tools.router.current_paths import describe_witness, shift_witness
 
     tracks, taps = _implicated(resolution)
     return {
         "status": resolution.status,
         "reason": resolution.reason,
-        "witness": describe_witness(resolution.witness),
+        "witness": describe_witness(resolution.witness, origin),
+        "witness_detail": shift_witness(resolution.witness, origin),
         "tracks": sorted({seg.uuid for seg in tracks if seg.uuid}),
         "sense_taps": sorted({seg.uuid for seg in taps if seg.uuid}),
         "branch_proof": _branch_proof(resolution.branch_proof),
@@ -741,6 +750,25 @@ def _differs_from_nominal(records: dict[str, dict | None], geometry: str) -> boo
     if record is None or nominal is None:
         return False
     return any(record[aspect] != nominal[aspect] for aspect in _PROOF_ASPECTS)
+
+
+def _differing_bound(
+    geometry: str, entry_spec: dict, lower_bound: dict | None, upper: dict
+) -> dict[str, Any]:
+    """The finished-width bound one differing geometry was judged at (Issue #11457).
+
+    A lower case names its active tolerance, where that tolerance was taken
+    from (trace class, sidecar default or manufacturer profile) and its floor
+    fallback; the upper case names the order's or profile's upper allowance.
+    """
+    if geometry == "lower":
+        tolerance = entry_spec["tolerance"]
+        return {
+            "tolerance": tolerance.to_dict() if tolerance is not None else None,
+            "fallback": (lower_bound or {}).get("fallback"),
+            "source": entry_spec["source"],
+        }
+    return {key: upper[key] for key in ("plus_pct", "plus_mm", "basis", "source") if key in upper}
 
 
 def _copper_gap(pcb: PCB, bound: dict, stage: str) -> dict:
@@ -1120,11 +1148,13 @@ def screen(
                         else None,
                     }
                 if declared is not None:
+                    origin = tuple(getattr(pcb, "board_origin", None) or (0.0, 0.0))
                     proofs[name] = [
                         _proof_record(
                             resolve_current_path(
                                 pcb, entry_spec["spec"], design_rules=declared["design_rules"]
-                            )
+                            ),
+                            origin,
                         )
                         for entry_spec in declared["specs"]
                     ]
@@ -1218,11 +1248,15 @@ def screen(
             )
             if changed:
                 case_statuses = {}
+                bounds: dict[str, dict[str, Any]] = {}
                 for name, record in geometries.items():
                     case_name = case if name == "lower" and case is not None else name
                     case_statuses[case_name] = record["status"] if record is not None else None
                     if _differs_from_nominal(geometries, name):
                         audit[case_name]["passed"] = False
+                        bounds[case_name] = _differing_bound(
+                            name, entry_spec, audit[case_name].get("lower_bound"), bound
+                        )
                 statuses = ", ".join(
                     f"{name}: {status or 'not screened'}" for name, status in case_statuses.items()
                 )
@@ -1233,6 +1267,18 @@ def screen(
                         "net": spec.net_name,
                         "changed": changed,
                         "geometries": case_statuses,
+                        # Which bound each differing geometry was judged at, and
+                        # the structured witness of every case that carries one,
+                        # so a reader sees what broke the proof without opening
+                        # the per-path records (Issue #11457).
+                        "bounds": bounds,
+                        "witnesses": {
+                            (case if name == "lower" and case is not None else name): record[
+                                "witness_detail"
+                            ]
+                            for name, record in geometries.items()
+                            if record is not None and record["witness_detail"]
+                        },
                         "message": (
                             f"Current path {spec.name!r} on net {spec.net_name!r}: its branch "
                             f"proof differs between finished-width geometries ({statuses}); "
@@ -1257,7 +1303,14 @@ def screen(
                 "Each declared current path is re-resolved on the lower, nominal and upper "
                 "geometries. Its proof is the status, reason, implicated tracks and branch "
                 "proof; the witness locates an ambiguity but is not compared. 'ambiguous' "
-                "means a single branch cannot be proved, 'unresolved' an open circuit. "
+                "means a single branch cannot be proved. 'unresolved' means either a physical "
+                "open (no routed copper reaches a terminal, or no continuous copper path "
+                "joins the endpoints) or a terminal that is physically bonded to routed "
+                "copper but has no modeled current attachment: an unmodeled bond, not an open "
+                "circuit and not a measured thermal capacity. Such a terminal attachment "
+                "carries a structured witness (witness_detail, and witnesses in "
+                "differing_proofs) naming the track, drill and signed barrel margin that "
+                "broke the proof. "
                 + _PROOF_NOTE
                 + " A status that is the same on every geometry is reported here and gated "
                 "by kct check; declaration problems are notes here and errors there."
