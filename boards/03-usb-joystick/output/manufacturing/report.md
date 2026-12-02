@@ -2,7 +2,7 @@
 title: "usb_joystick_routed"
 subtitle: "Design Report"
 author: "kicad-tools 0.29.0"
-date: "Rev 1 | 2026-11-17 | jlcpcb-tier1"
+date: "Rev B | 2026-12-01 | jlcpcb-tier1"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
@@ -20,8 +20,8 @@ header-includes:
 | Layers | 4 copper (F.Cu, In1.Cu, In2.Cu, B.Cu) |
 | Footprints | 41 (40 SMD, 1 THT, 0 other) |
 | Nets | 27 |
-| Traces | 910 segments |
-| Vias | 85 |
+| Traces | 604 segments |
+| Vias | 90 |
 | Board Size | 80.0 x 60.0 mm |
 
 ## Stackup
@@ -149,7 +149,7 @@ GPIO and ADC map is fixed to Microchip TQFP-44 pinout
 | Errors | 0 |
 | Errors: kct (`--mfr jlcpcb-tier1` rules) | 0 |
 | Errors: kicad-cli (geometric) | 0 |
-| Warnings | 310 |
+| Warnings | 14 |
 | Blocking | 0 |
 
 **Status**: PASS
@@ -158,14 +158,7 @@ GPIO and ADC map is fixed to Microchip TQFP-44 pinout
 
 | Violation Type | Count |
 |----------------|-------|
-| redundant_copper_duplicate | 134 |
-| redundant_copper_covered | 52 |
-| redundant_copper_staircase | 43 |
-| pour_slot | 39 |
-| silk_pad_clearance | 21 |
 | hole_to_hole_clearance | 14 |
-| silk_hole_overlap | 5 |
-| redundant_copper_detour | 2 |
 | diffpair_routing_continuity | 1 |
 
 
@@ -179,7 +172,7 @@ GPIO and ADC map is fixed to Microchip TQFP-44 pinout
 ### Action Items
 
 - **[OPTIONAL]** Refill zones to verify 2 zone-connected nets, then re-run kct audit
-- **[OPTIONAL]** Review 310 DRC warnings
+- **[OPTIONAL]** Review 14 DRC warnings
 
 
 \newpage

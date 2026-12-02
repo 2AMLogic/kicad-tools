@@ -760,6 +760,8 @@ class RefPlacement:
     #: / ``new_position`` to get the sheet coordinates ``reason`` quotes
     #: when it carries any (Issue #9364, mirroring :class:`FixedTextConflict`).
     origin: tuple[float, float] = (0.0, 0.0)
+    #: Finding at the original position that caused this reference to move.
+    move_reason: str = ""
 
     @property
     def moved(self) -> bool:
@@ -770,7 +772,7 @@ class RefPlacement:
         return (point[0] + self.origin[0], point[1] + self.origin[1])
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        document = {
             "footprint_ref": self.footprint_ref,
             "layer": self.layer,
             "old_position_mm": list(self.old_position),
@@ -784,6 +786,9 @@ class RefPlacement:
             "frame": "board-relative",
             "origin_mm": list(self.origin),
         }
+        if self.moved:
+            document["move_reason"] = self.move_reason
+        return document
 
 
 @dataclass
@@ -1234,6 +1239,17 @@ class SilkRefPlacer:
         apertures = collect_apertures(
             pcb, mask_clearance_mm, include_via_obstacles=include_via_obstacles
         )
+        # Vias are optional in the shared pass. Their drills only constrain
+        # an aesthetic move from an already legal, drill-clear position.
+        via_trees = {}
+        if not include_via_obstacles and pcb.vias:
+            from shapely import STRtree  # type: ignore[import-untyped]
+
+            drills = list(iter_drill_holes(pcb.vias, (), placement_origin))
+            via_trees = {
+                side: STRtree([geom for geom, _, sides in drills if side in sides])
+                for side in ("F", "B")
+            }
 
         _report_fixed_text_over_openings(
             pcb,
@@ -1398,6 +1414,9 @@ class SilkRefPlacer:
             chosen_geom = None
             chosen_margin: float | None = None
             last_reason = ""
+            move_reason = ""
+            via_tree = via_trees.get(side)
+            keep_clear_of_vias = False
             for point in ordered:
                 if settle and point != original_center:
                     # Evaluate the position KiCad will read from the saved local coordinates.
@@ -1416,10 +1435,29 @@ class SilkRefPlacer:
                         ref_text.justify,
                     )
                     ok, why = clears(geom)
+                    initial_pose = point == original_center and rotation == old_rotation
+                    if initial_pose:
+                        move_reason = why
+                        if ok and via_tree is not None:
+                            keep_clear_of_vias = not via_tree.query(
+                                geom, predicate="intersects"
+                            ).size
                     if not ok:
                         last_reason = why
                         continue
+                    if (
+                        keep_clear_of_vias
+                        and not initial_pose
+                        and via_tree is not None
+                        and via_tree.query(geom, predicate="intersects").size
+                    ):
+                        continue
                     margin = margin_of(geom)
+                    if initial_pose and margin is not None and margin < ASSOCIATION_MARGIN_MM:
+                        move_reason = (
+                            f"courtyard association margin {margin:.2f} mm below "
+                            f"{ASSOCIATION_MARGIN_MM:g} mm"
+                        )
                     if chosen_geom is None or (
                         margin is not None
                         and (chosen_margin is None or margin > chosen_margin + _EPSILON_MM)
@@ -1483,6 +1521,7 @@ class SilkRefPlacer:
                 association_margin_mm=chosen_margin,
                 low_association=low_assoc,
                 origin=placement_origin,
+                move_reason=move_reason if moved else "",
             )
 
         pending = [e for e in entries if only is None or e["footprint"].reference in only]
@@ -1509,6 +1548,7 @@ class SilkRefPlacer:
                             placement,
                             old_position=final[ref].old_position,
                             old_rotation=final[ref].old_rotation,
+                            move_reason=final[ref].move_reason or placement.move_reason,
                         )
                     final[ref] = placement
                 elif ref not in final or final[ref].status != "moved":

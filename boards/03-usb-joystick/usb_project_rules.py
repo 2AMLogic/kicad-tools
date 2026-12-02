@@ -1,11 +1,11 @@
-"""Stage Board 03's two reviewed USB widths on a scratch project (#10575).
+"""Declare Board 03's two reviewed USB widths in the routed project (#10575).
 
-For the #8900 reissue, run this step after route_pcb writes the net-class
-map and fabrication overrides, before the first project rule writer. For a
-saved-plan build the project belongs to the output PCB. An exploratory route
-stages its project from the input PCB.
+``generate_design.route_pcb`` calls :func:`stage_usb_classes` after it writes
+the net-class map and fabrication overrides, before the first project rule
+writer (Issue #8900). For a saved-plan build the project belongs to the output
+PCB. An exploratory route declares its project from the input PCB.
 
-    uv run python boards/03-usb-joystick/engineering/usb_project_rules.py PCB
+    uv run python boards/03-usb-joystick/usb_project_rules.py PCB
 
 The normal pre-fill writer or `kct check --emit-drc-constraints` then
 assigns each net to its prepared class using the emitted net-class map.

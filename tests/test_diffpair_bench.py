@@ -230,11 +230,17 @@ def test_board03_class_has_per_net_variants():
     The variants no longer differ by ``coupled_continuity_threshold`` (removed
     from board 03 by #6443: continuity is info-only); each net still names its
     own partner, which is enough to make the class-name alias ambiguous.
+
+    Issue #8900: the reissue gave the two pairs their own classes (#10575:
+    ``USBConnector`` 0.20 mm, ``USBMCU`` 0.25 mm), so the variants are now the
+    two members of one pair, which still name different partners.
     """
     _pcb, ncm = _board03()
-    assert ncm["USB_D+"].name == ncm["USB_MCU_D+"].name == "HighSpeed"
-    assert ncm["USB_D+"] != ncm["USB_MCU_D+"]
+    assert ncm["USB_D+"].name == ncm["USB_D-"].name == "USBConnector"
+    assert ncm["USB_MCU_D+"].name == ncm["USB_MCU_D-"].name == "USBMCU"
+    assert ncm["USB_D+"] != ncm["USB_D-"]
     assert ncm["USB_D+"].diffpair_partner == "USB_D-"
+    assert ncm["USB_D-"].diffpair_partner == "USB_D+"
     assert ncm["USB_MCU_D+"].diffpair_partner == "USB_MCU_D-"
     assert ncm["USB_D+"].coupled_continuity_threshold is None
 
@@ -244,9 +250,10 @@ def test_build_synth_routing_does_not_collapse_variants():
 
     _pcb, ncm = _board03()
     synth, net_to_class = build_synth_routing(ncm)
-    assert net_to_class["USB_D+"] == "HighSpeed"
-    # The old ``setdefault`` idiom left an arbitrary variant under "HighSpeed".
-    assert "HighSpeed" not in synth
+    assert net_to_class["USB_D+"] == "USBConnector"
+    # The old ``setdefault`` idiom left an arbitrary variant under the class name.
+    assert "USBConnector" not in synth
+    assert "USBMCU" not in synth
     # ``Power`` is ambiguous too (VCC is a pour net, VBUS is not).
     assert "Power" not in synth
     assert synth["USB_D+"] is ncm["USB_D+"]
@@ -258,7 +265,7 @@ def test_build_synth_routing_keeps_alias_for_identical_members():
     _pcb, ncm = _board03()
     same = {"A": ncm["USB_D+"], "B": ncm["USB_D+"]}
     synth, _ = build_synth_routing(same)
-    assert synth["HighSpeed"] is ncm["USB_D+"]
+    assert synth["USBConnector"] is ncm["USB_D+"]
 
 
 def test_router_report_and_kct_check_agree_on_board03_thresholds():
@@ -344,7 +351,8 @@ def test_board03_bench_rows_carry_the_limit_and_the_stretch_figure():
     # Issue #7713: the re-derived copper has equal track lengths and equal
     # USB_D via counts (3 / 3), so the pair is 0.224 mm apart (via barrels
     # included) -- inside both the 2.5 mm gate and the 0.5 mm stretch.
-    assert rows["USB_D"]["skew_mm"] == pytest.approx(0.224, abs=0.001)
+    # Issue #8900: 0.024 mm after the reissue re-laid the connector launch.
+    assert rows["USB_D"]["skew_mm"] == pytest.approx(0.024, abs=0.001)
     assert rows["USB_D"]["skew_stretch_pass"] is True
     assert rows["USB_MCU_D"]["skew_stretch_pass"] is True
     table = bench.render_pairs(

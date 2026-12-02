@@ -1279,7 +1279,8 @@ def test_public_repair_rejoins_the_reported_board03_ground_region(tmp_path: Path
 @pytest.mark.skipif(not (BOARD03 / "usb_joystick_routed.kicad_pcb").exists(), reason="no Board 03")
 @pytest.mark.timeout(300)
 def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tmp_path: Path):
-    """The committed Board 03 plan, planned geometrically (no referee): the U1.23
+    """The pre-reissue Board 03 plan (``tests/fixtures/board03_pre8900.py``; the
+    #8900 reissue applied the repair), planned geometrically (no referee): the U1.23
     pocket the issue describes is joined by a BTN2 transfer, and the USB
     connector regions by VBUS transfers; the U1.5 pocket goes first, to the
     ISP_MISO via relocation that needs one via (Issue #11283).
@@ -1288,8 +1289,9 @@ def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tm
     say 0.2) and the planner carves at that, so the pour reads as seven pieces
     here and the spans that join only at 0.2 are not planned."""
     from kicad_tools.router.board_clearance_rules import BoardClearanceRules
+    from tests.fixtures import board03_pre8900
 
-    board = BOARD03 / "usb_joystick_routed.kicad_pcb"
+    board = board03_pre8900.extract(tmp_path)
     pcb = PCB.load(board)
     result = repair_plane_splits(
         pcb, referee=None, clearances=BoardClearanceRules.from_board(board), dry_run=True
