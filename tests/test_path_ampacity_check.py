@@ -2259,3 +2259,471 @@ def test_many_unknown_directions_bound_mixed_contributions():
     members = [(Member(_trunk_spec(2), 2 if i % 2 else -2), 0) for i in range(11)]
     low, high = _extremes(members, None)
     assert (low.current_a, high.current_a) == (0, 22)
+
+
+# --------------------------------------------------------------------------
+# Bounded two-pulse overlap (Issue #11493)
+# --------------------------------------------------------------------------
+
+
+class TestBoundedTwoPulseOverlap:
+    """Phase-independent RMS bounds for two unequal-duty rectangular pulse trains."""
+
+    def test_reported_same_direction_and_reversed_bounds(self) -> None:
+        from kicad_tools.validate.rules.path_operating_cases import Wave, combine_waves
+
+        same = [Wave("MOV", 0.001, 30.0, 0.06), Wave("module", 0.2, 10.0, 0.01)]
+        result = combine_waves(same, "bounded")
+        assert result.basis == "rms-bound"
+        assert result.undetermined == ()
+        assert result.lower_current_a == pytest.approx(7.467273, abs=1e-6)
+        assert result.current_a == pytest.approx(7.851113, abs=1e-6)
+        # Matches disjoint at f=0 on the lower endpoint.
+        assert result.lower_current_a == pytest.approx(
+            combine_waves(same, "disjoint").current_a, abs=1e-9
+        )
+
+        # Reversing module traversal moves the maximum RMS to zero overlap (f = 0).
+        reversed_waves = [Wave("MOV", 0.001, 30.0, 0.06), Wave("module", -0.2, -10.0, 0.01)]
+        rev_result = combine_waves(reversed_waves, "bounded")
+        assert rev_result.basis == "rms-bound"
+        assert rev_result.undetermined == ()
+        assert rev_result.lower_current_a == pytest.approx(6.959829, abs=1e-6)
+        assert rev_result.current_a == pytest.approx(7.370144, abs=1e-6)
+        assert rev_result.current_a == pytest.approx(
+            combine_waves(reversed_waves, "disjoint").current_a, abs=1e-9
+        )
+
+    def test_positive_minimum_overlap_full_duty_and_steady_offset(self) -> None:
+        import math
+
+        from kicad_tools.validate.rules.path_operating_cases import Wave, combine_waves
+
+        # Duties summing above 1: d1=0.7, d2=0.6 -> 0.3 <= f <= 0.6, plus steady 2.0 A offset.
+        steady = Wave("DC", 2.0)
+        w1 = Wave("A", 0.5, 10.5, 0.7)  # a = +10
+        w2 = Wave("B", 0.2, 6.2, 0.6)  # b = +6
+        B = 2.0 + 0.5 + 0.2  # 2.7
+        expected_lo = math.sqrt(
+            0.0 * B**2 + 0.4 * (B + 10.0) ** 2 + 0.3 * (B + 6.0) ** 2 + 0.3 * (B + 16.0) ** 2
+        )
+        expected_hi = math.sqrt(
+            0.3 * B**2 + 0.1 * (B + 10.0) ** 2 + 0.0 * (B + 6.0) ** 2 + 0.6 * (B + 16.0) ** 2
+        )
+        res = combine_waves([steady, w1, w2], "bounded")
+        assert res.basis == "rms-bound"
+        assert res.lower_current_a == pytest.approx(expected_lo, abs=1e-9)
+        assert res.current_a == pytest.approx(expected_hi, abs=1e-9)
+
+        # Opposing pulses with positive minimum overlap: max occurs at f_min = 0.3.
+        w2_opp = w2.flipped()  # base=-0.2, peak=-6.2 -> b = -6
+        B_opp = 2.0 + 0.5 - 0.2  # 2.3
+        expected_opp_hi = math.sqrt(
+            0.0 * B_opp**2
+            + 0.4 * (B_opp + 10.0) ** 2
+            + 0.3 * (B_opp - 6.0) ** 2
+            + 0.3 * (B_opp + 4.0) ** 2
+        )
+        expected_opp_lo = math.sqrt(
+            0.3 * B_opp**2
+            + 0.1 * (B_opp + 10.0) ** 2
+            + 0.0 * (B_opp - 6.0) ** 2
+            + 0.6 * (B_opp + 4.0) ** 2
+        )
+        res_opp = combine_waves([steady, w1, w2_opp], "bounded")
+        assert res_opp.lower_current_a == pytest.approx(expected_opp_lo, abs=1e-9)
+        assert res_opp.current_a == pytest.approx(expected_opp_hi, abs=1e-9)
+
+        # Full-duty endpoint: d1=1.0, d2=0.25 -> f_min == f_max == 0.25, exact collapse.
+        full = [Wave("DC", 1.0), Wave("A", 0.5, 5.5, 1.0), Wave("B", 0.2, 4.2, 0.25)]
+        B_full = 1.7
+        expected_full = math.sqrt(0.75 * (B_full + 5.0) ** 2 + 0.25 * (B_full + 9.0) ** 2)
+        res_full = combine_waves(full, "bounded")
+        assert res_full.lower_current_a == pytest.approx(expected_full, abs=1e-9)
+        assert res_full.current_a == pytest.approx(expected_full, abs=1e-9)
+
+    def test_lone_pulse_missing_duty_three_pulses_and_unknown_overlap(self) -> None:
+        from kicad_tools.validate.rules.path_operating_cases import Wave, combine_waves
+
+        # Lone pulsed member retains its existing RMS / peak-as-continuous calculation.
+        lone_rms = combine_waves([Wave("DC", 1.0), Wave("P1", 0.5, 5.5, 0.25)], "bounded")
+        assert lone_rms == combine_waves([Wave("DC", 1.0), Wave("P1", 0.5, 5.5, 0.25)], None)
+        assert lone_rms.basis == "rms"
+
+        lone_peak = combine_waves([Wave("DC", 1.0), Wave("P1", 0.5, 5.5, None)], "bounded")
+        assert lone_peak == combine_waves([Wave("DC", 1.0), Wave("P1", 0.5, 5.5, None)], None)
+        assert lone_peak.basis == "peak-as-continuous"
+
+        # Missing duty leaves RMS undetermined and names the missing path.
+        missing = combine_waves([Wave("A", 0.1, 10.0, 0.2), Wave("B", 0.1, 10.0, None)], "bounded")
+        assert missing.basis == "continuous"
+        assert missing.current_a == pytest.approx(0.2)
+        assert missing.undetermined == ("RMS",)
+        assert "B" in missing.missing and "duty_cycle" in missing.missing
+
+        # Three pulsed members cannot use the two-pulse bound.
+        three = combine_waves(
+            [
+                Wave("A", 0.1, 10.0, 0.1),
+                Wave("B", 0.1, 10.0, 0.1),
+                Wave("C", 0.1, 10.0, 0.1),
+            ],
+            "bounded",
+        )
+        assert three.basis == "continuous"
+        assert three.current_a == pytest.approx(0.3)
+        assert three.undetermined == ("RMS",)
+        assert "two pulsed" in three.missing and "3" in three.missing
+
+        # Unrecognized non-empty overlap must not fall through to disjoint.
+        unknown = combine_waves([Wave("A", 0.1, 10.0, 0.1), Wave("B", 0.1, 10.0, 0.1)], "bogus")
+        assert unknown.basis == "continuous"
+        assert "RMS" in unknown.undetermined and "peak" in unknown.undetermined
+
+    def test_reported_feed_finished_width_screen_and_fusing_guard(self) -> None:
+        from kicad_tools.manufacturers import get_profile
+        from kicad_tools.validate.rules.path_ampacity import MARGIN_FINISHED_WIDTH_SHORTFALL
+
+        # 3.00 mm artwork at 2 oz external with JLCPCB -20% tolerance -> 2.400 mm finished.
+        # Same-direction MOV+module RMS bound is 7.467273..7.851113 A, requiring 2.404346..2.576460 mm.
+        pcb = _t_network_pcb(trunk_width=3.0, sense_width=3.0)
+        rules = get_profile("jlcpcb").get_design_rules(2, 2.0)
+        mov = dataclasses.replace(
+            _trunk_spec(0.001),
+            name="MOV",
+            pulsed_a=30.0,
+            duty_cycle=0.06,
+            pulse_duration_s=0.0005,
+        )
+        module = dataclasses.replace(
+            _sense_spec(0.2),
+            name="module",
+            pulsed_a=10.0,
+            duty_cycle=0.01,
+            pulse_duration_s=0.15,
+        )
+        case = _case("feed", ("MOV", 0.001), ("module", 0.2), overlap="bounded")
+        rule = PathAmpacityRule(specs=[mov, module], cases=[case], manufacturer_id="jlcpcb")
+        results = rule.check(pcb, rules)
+
+        # Shortfall across the whole range -> definite error at finished-width lower bound.
+        (error,) = results.errors
+        assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert error.actual_value == pytest.approx(2.400, abs=1e-6)
+        assert error.required_value == pytest.approx(2.576460, abs=1e-5)
+        assert "phase-independent RMS bound" in error.message
+        assert "7.467A to 7.851A" in error.message
+        assert "2.400mm" in error.message
+        assert "2.576mm" in error.message
+        assert "traversal direction not established" not in error.message
+
+        # Case screening records capture the bounded interval and sizing basis.
+        case_records = [s for s in rule.screenings if s.get("case") == "feed"]
+        assert sorted(r["path"] for r in case_records) == ["MOV", "module"]
+        for record in case_records:
+            assert record["case_current_a"] == pytest.approx(7.851113, abs=1e-5)
+            assert record["case_current_basis"] == "rms-bound"
+            assert record["case_current_range_a"] == pytest.approx([7.467273, 7.851113], abs=1e-5)
+            assert record["case_sizing_bound"] == "phase_independent_rms_upper_bound"
+            assert record["case_traversal_known"] is True
+            assert record["case_overload_certain"] is True
+            assert record["status"] == MARGIN_FINISHED_WIDTH_SHORTFALL
+            (elem,) = record["elements"]
+            assert elem["derated_width_mm"] == pytest.approx(2.400, abs=1e-6)
+            assert elem["required_width_mm"] == pytest.approx(2.576460, abs=1e-5)
+
+        # Shared fusing check stays indeterminate for the 0.5 ms and 150 ms pair.
+        fusing_warnings = [w for w in results.warnings if "shared pulse fusing" in w.message]
+        assert len(fusing_warnings) == 1
+        assert "relative pulse edges" in fusing_warnings[0].message
+        assert _undetermined(results) == []
+
+    def test_width_between_endpoints_warns_can_exceed_capacity(self) -> None:
+        from kicad_tools.manufacturers import get_profile
+
+        # 3.10 mm artwork with -20% -> 2.480 mm finished, between 2.404346 mm and 2.576460 mm.
+        pcb = _t_network_pcb(trunk_width=3.1, sense_width=3.1)
+        rules = get_profile("jlcpcb").get_design_rules(2, 2.0)
+        mov = dataclasses.replace(
+            _trunk_spec(0.001),
+            name="MOV",
+            pulsed_a=30.0,
+            duty_cycle=0.06,
+            pulse_duration_s=0.0005,
+        )
+        module = dataclasses.replace(
+            _sense_spec(0.2),
+            name="module",
+            pulsed_a=10.0,
+            duty_cycle=0.01,
+            pulse_duration_s=0.15,
+        )
+        case = _case("feed", ("MOV", 0.001), ("module", 0.2), overlap="bounded")
+        rule = PathAmpacityRule(specs=[mov, module], cases=[case], manufacturer_id="jlcpcb")
+        results = rule.check(pcb, rules)
+
+        assert results.errors == []
+        width_warnings = [w for w in results.warnings if "can exceed capacity" in w.message]
+        assert len(width_warnings) == 1
+        warning = width_warnings[0]
+        assert "phase-independent RMS bound" in warning.message
+        assert "7.467A to 7.851A" in warning.message
+        assert "relative pulse phase unknown" in warning.message
+        assert "traversal direction not established" not in warning.message
+        assert warning.actual_value == pytest.approx(2.480, abs=1e-6)
+        assert warning.required_value == pytest.approx(2.576460, abs=1e-5)
+
+        case_records = [s for s in rule.screenings if s.get("case") == "feed"]
+        assert len(case_records) == 2
+        for record in case_records:
+            assert record["case_traversal_known"] is True
+            assert record["case_overload_certain"] is False
+            assert record["case_current_basis"] == "rms-bound"
+
+    def test_reversed_module_traversal_end_to_end(self) -> None:
+        from kicad_tools.physics.ampacity import width_for_current
+
+        # Reversed module traversal: RMS range 6.959829..7.370144 A (max at zero overlap).
+        # Independent MOV is 7.348469 A -> 2.352 mm; upper bound 7.370144 A -> 2.362 mm.
+        # A 2.356 mm nominal trace clears MOV independently and the lower bound, but fails the upper bound.
+        pcb = _t_network_pcb(trunk_width=2.356, sense_width=2.356)
+        mov = dataclasses.replace(
+            _trunk_spec(0.001),
+            name="MOV",
+            pulsed_a=30.0,
+            duty_cycle=0.06,
+            pulse_duration_s=0.0005,
+        )
+        module = dataclasses.replace(
+            _sense_spec(0.2),
+            name="module",
+            source=PathEndpoint("U3", "1"),
+            sink=PathEndpoint("J1", "1"),
+            pulsed_a=10.0,
+            duty_cycle=0.01,
+            pulse_duration_s=0.15,
+        )
+        case = _case("rev", ("MOV", 0.001), ("module", 0.2), overlap="bounded")
+        rule = PathAmpacityRule(specs=[mov, module], cases=[case])
+        results = rule.check(pcb, _design_rules_2oz())
+
+        assert results.errors == []
+        width_warnings = [w for w in results.warnings if "can exceed capacity" in w.message]
+        assert len(width_warnings) == 1
+        assert "6.96A to 7.37A" in width_warnings[0].message
+        expected_req = width_for_current(7.370144, copper_weight_oz=2.0, layer="external")
+        assert width_warnings[0].required_value == pytest.approx(expected_req, abs=1e-4)
+        case_records = [s for s in rule.screenings if s.get("case") == "rev"]
+        assert len(case_records) == 2
+        for record in case_records:
+            assert record["case_current_range_a"] == pytest.approx([6.959829, 7.370144], abs=1e-5)
+            assert record["case_traversal_known"] is True
+            assert record["case_overload_certain"] is False
+
+    def test_unresolved_traversal_distinguished_from_timing_uncertainty(self) -> None:
+        from kicad_tools.validate.rules.path_operating_cases import Cover, Member, evaluate_case
+        from kicad_tools.validate.violations import DRCResults
+
+        pcb = _t_network_pcb(trunk_width=2.5, sense_width=2.5)
+        feed = pcb.segments[0]
+        mov = dataclasses.replace(
+            _trunk_spec(0.001),
+            name="MOV",
+            pulsed_a=30.0,
+            duty_cycle=0.06,
+            pulse_duration_s=0.0005,
+        )
+        module = dataclasses.replace(
+            _sense_spec(0.2),
+            name="module",
+            pulsed_a=10.0,
+            duty_cycle=0.01,
+            pulse_duration_s=0.15,
+        )
+        covers_by_path = {
+            "MOV": [Cover("track", ("track", id(feed)), 0.0, 40.0, 0, feed, mov)],
+            "module": [Cover("track", ("track", id(feed)), 0.0, 40.0, 0, feed, module)],
+        }
+        (elem,) = evaluate_case(
+            [Member(mov, 0.001), Member(module, 0.2)],
+            covers_by_path,
+            {("track", id(feed)): [(0.0, 40.0, mov.thermal_design_current().current_a)]},
+            "bounded",
+        )
+        # Across both traversal orientations, range spans 6.959829..7.851113 A.
+        assert elem.direction_known is False
+        assert elem.phase_bounded is True
+        assert elem.lo.current_a == pytest.approx(6.959829, abs=1e-5)
+        assert elem.hi.current_a == pytest.approx(7.851113, abs=1e-5)
+
+        rule = PathAmpacityRule(specs=[mov, module])
+        results = DRCResults(rules_checked=1)
+        rule._judge_case_element(
+            _case("unknown-dir", ("MOV", 0.001), ("module", 0.2), overlap="bounded"),
+            elem,
+            {"MOV": 0.001, "module": 0.2},
+            _design_rules_2oz(),
+            [],
+            results,
+            set(),
+            {},
+        )
+        assert results.errors == []
+        width_warnings = [w for w in results.warnings if "can exceed capacity" in w.message]
+        assert len(width_warnings) == 1
+        assert "phase-independent RMS bound" in width_warnings[0].message
+        assert "traversal direction not established" in width_warnings[0].message
+        assert "relative pulse phase unknown" in width_warnings[0].message
+        case_records = [s for s in rule.screenings if s.get("case") == "unknown-dir"]
+        assert len(case_records) == 2
+        assert all(r["case_traversal_known"] is False for r in case_records)
+
+    def test_optional_conductor_preserves_conservative_adding_direction(self) -> None:
+        from kicad_tools.validate.rules.path_operating_cases import Cover, Member, evaluate_case
+        from kicad_tools.validate.violations import DRCResults
+
+        pcb = _t_network_pcb(trunk_width=2.39, sense_width=2.39)
+        feed = pcb.segments[0]
+        mov = dataclasses.replace(
+            _trunk_spec(0.001),
+            name="MOV",
+            pulsed_a=30.0,
+            duty_cycle=0.06,
+            pulse_duration_s=0.0005,
+        )
+        module = dataclasses.replace(
+            _sense_spec(0.2),
+            name="module",
+            pulsed_a=10.0,
+            duty_cycle=0.01,
+            pulse_duration_s=0.15,
+        )
+        # Optional cover with opposite sign must NOT credit cancellation.
+        covers_by_path = {
+            "MOV": [Cover("track", ("track", id(feed)), 0.0, 40.0, 1, feed, mov)],
+            "module": [
+                Cover("track", ("track", id(feed)), 0.0, 40.0, -1, feed, module, optional=True)
+            ],
+        }
+        (elem,) = evaluate_case(
+            [Member(mov, 0.001), Member(module, -0.2)],
+            covers_by_path,
+            {("track", id(feed)): [(0.0, 40.0, mov.thermal_design_current().current_a)]},
+            "bounded",
+        )
+        assert elem.direction_known is True
+        assert elem.phase_bounded is True
+        assert elem.lo.current_a == pytest.approx(7.467273, abs=1e-5)
+        assert elem.hi.current_a == pytest.approx(7.851113, abs=1e-5)
+
+        # 2.39 mm fails even at 7.467273 A (needs 2.404 mm) -> definite error, no traversal caveat.
+        rule = PathAmpacityRule(specs=[mov, module])
+        results = DRCResults(rules_checked=1)
+        rule._judge_case_element(
+            _case("opt", ("MOV", 0.001), ("module", -0.2), overlap="bounded"),
+            elem,
+            {"MOV": 0.001, "module": -0.2},
+            _design_rules_2oz(),
+            [],
+            results,
+            set(),
+            {},
+        )
+        (error,) = results.errors
+        assert "phase-independent RMS bound" in error.message
+        assert "traversal direction not established" not in error.message
+
+    def test_bounded_fusing_retains_independent_and_lone_pulse_checks(self) -> None:
+        # 1) Lone pulsed member + steady contributor in bounded mode still checks shared fusing.
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=1.8)
+        specs = [
+            _trunk_spec(1.5),
+            dataclasses.replace(
+                _sense_spec(0.1), pulsed_a=25.0, duty_cycle=0.001, pulse_duration_s=2.0
+            ),
+        ]
+        result = _case_check(
+            pcb,
+            [_case("lone", ("TRUNK", 1.5), ("SENSE", 0.1), overlap="bounded")],
+            specs=specs,
+        )
+        # 1.8 mm 2 oz fusing limit at 2s is ~25.72 A; 25 A alone passes, 26.5 A combined fuses.
+        (error,) = result.errors
+        assert error.actual_value == pytest.approx(26.5)
+        assert not result.warnings
+
+        # 2) Two pulsed members in bounded mode: independent fusing failure still fires,
+        #    while shared fusing stays indeterminate (warning, no second combined-fusing error).
+        specs_two = [
+            dataclasses.replace(
+                _trunk_spec(0.1), pulsed_a=30.0, duty_cycle=0.01, pulse_duration_s=2.0
+            ),
+            dataclasses.replace(
+                _sense_spec(0.1), pulsed_a=10.0, duty_cycle=0.02, pulse_duration_s=0.15
+            ),
+        ]
+        result_two = _case_check(
+            pcb,
+            [_case("pair", ("TRUNK", 0.1), ("SENSE", 0.1), overlap="bounded")],
+            specs=specs_two,
+        )
+        # Independent fusing errors on TRUNK's two segments; no combined-fusing error.
+        assert all(e.items[0] == "TRUNK" for e in result_two.errors)
+        assert len(result_two.errors) >= 2
+        assert any(
+            "shared pulse fusing was not checked" in w.message
+            and "relative pulse edges" in w.message
+            for w in result_two.warnings
+        )
+
+    def test_bounded_three_pulsed_members_warns_through_rule(self) -> None:
+        pcb = PCB.create(width=200, height=120, center=False)
+        for ref, x, y in (("J1", 20, 50), ("J2", 120, 50), ("U3", 60, 70), ("U4", 60, 30)):
+            _add_pad_footprint(pcb, ref=ref, x=x, y=y, net="NET1")
+        for start, end in (
+            (("J1", "1"), (60, 50)),
+            ((60, 50), ("J2", "1")),
+            ((60, 50), ("U3", "1")),
+            ((60, 50), ("U4", "1")),
+        ):
+            pcb.add_trace(start, end, width=2.0, layer="F.Cu", net="NET1")
+        specs = [
+            CurrentPathSpec(
+                name="P1",
+                net_name="NET1",
+                source=PathEndpoint("J1", "1"),
+                sink=PathEndpoint("J2", "1"),
+                continuous_a=0.1,
+                pulsed_a=5.0,
+                duty_cycle=0.1,
+                pulse_duration_s=0.001,
+            ),
+            CurrentPathSpec(
+                name="P2",
+                net_name="NET1",
+                source=PathEndpoint("J1", "1"),
+                sink=PathEndpoint("U3", "1"),
+                continuous_a=0.1,
+                pulsed_a=5.0,
+                duty_cycle=0.2,
+                pulse_duration_s=0.002,
+            ),
+            CurrentPathSpec(
+                name="P3",
+                net_name="NET1",
+                source=PathEndpoint("J1", "1"),
+                sink=PathEndpoint("U4", "1"),
+                continuous_a=0.1,
+                pulsed_a=5.0,
+                duty_cycle=0.3,
+                pulse_duration_s=0.003,
+            ),
+        ]
+        results = _case_check(
+            pcb,
+            [_case("tri", ("P1", 0.1), ("P2", 0.1), ("P3", 0.1), overlap="bounded")],
+            specs=specs,
+        )
+        (warning,) = _undetermined(results)
+        assert "two pulsed" in warning.message
+        assert "3" in warning.message

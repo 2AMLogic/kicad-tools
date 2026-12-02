@@ -89,17 +89,27 @@ class CombinedCurrent:
     Attributes:
         current_a: Current the width / capacity check runs at. When RMS is
             undetermined this is the steady (DC) sum only -- never a guess at
-            the pulses.
-        basis: ``"continuous"``, ``"rms"`` or ``"peak-as-continuous"``.
+            the pulses. When ``basis == "rms-bound"`` this is the upper
+            endpoint of the phase-independent RMS interval.
+        basis: ``"continuous"``, ``"rms"``, ``"rms-bound"`` or
+            ``"peak-as-continuous"``.
         undetermined: Quantities the supplied data do not determine
             (``"RMS"``, ``"peak"``); empty when everything is determined.
         missing: What the author would have to state to determine them.
+        lower_current_a: Lower endpoint of a phase-independent RMS interval
+            when ``basis == "rms-bound"``, else ``None``.
     """
 
     current_a: float
     basis: str
     undetermined: tuple[str, ...] = ()
     missing: str = ""
+    lower_current_a: float | None = None
+
+    @property
+    def low_a(self) -> float:
+        """Lower current endpoint (``lower_current_a`` if bounded, else ``current_a``)."""
+        return self.current_a if self.lower_current_a is None else self.lower_current_a
 
 
 def combine_waves(waves: Sequence[Wave], overlap: str | None) -> CombinedCurrent:
@@ -110,6 +120,7 @@ def combine_waves(waves: Sequence[Wave], overlap: str | None) -> CombinedCurrent
     determined.
     """
     from kicad_tools.router.current_paths import (
+        PULSE_OVERLAP_BOUNDED,
         PULSE_OVERLAP_COINCIDENT,
         PULSE_OVERLAP_DISJOINT,
     )
@@ -141,7 +152,8 @@ def combine_waves(waves: Sequence[Wave], overlap: str | None) -> CombinedCurrent
             "continuous",
             ("RMS", "peak"),
             f"the relative phase/overlap of the pulses of {names} ('pulse_overlap': "
-            f"{PULSE_OVERLAP_COINCIDENT!r} or {PULSE_OVERLAP_DISJOINT!r})",
+            f"{PULSE_OVERLAP_COINCIDENT!r}, {PULSE_OVERLAP_DISJOINT!r} or "
+            f"{PULSE_OVERLAP_BOUNDED!r})",
         )
 
     duties = [w.duty for w in pulsed]
@@ -161,18 +173,65 @@ def combine_waves(waves: Sequence[Wave], overlap: str | None) -> CombinedCurrent
             f"a common 'duty_cycle' on every coincident pulsed path ({names})",
         )
 
-    # Disjoint: at most one pulse is up at a time.
-    if all(d is not None for d in duties) and sum(d for d in duties if d) <= 1 + _EPS:
-        total = sum(d for d in duties if d)
-        mean_square = max(0.0, 1 - total) * base_sum**2 + sum(
-            (w.duty or 0.0) * level(i) ** 2 for i, w in enumerate(pulsed)
+    if overlap == PULSE_OVERLAP_DISJOINT:
+        # Disjoint: at most one pulse is up at a time.
+        if all(d is not None for d in duties) and sum(d for d in duties if d) <= 1 + _EPS:
+            total = sum(d for d in duties if d)
+            mean_square = max(0.0, 1 - total) * base_sum**2 + sum(
+                (w.duty or 0.0) * level(i) ** 2 for i, w in enumerate(pulsed)
+            )
+            return CombinedCurrent(math.sqrt(mean_square), "rms")
+        return CombinedCurrent(
+            abs(base_sum),
+            "continuous",
+            ("RMS",),
+            f"'duty_cycle' on every disjoint pulsed path ({names}), summing to at most 1",
         )
-        return CombinedCurrent(math.sqrt(mean_square), "rms")
+
+    if overlap == PULSE_OVERLAP_BOUNDED:
+        if len(pulsed) != 2:
+            return CombinedCurrent(
+                abs(base_sum),
+                "continuous",
+                ("RMS",),
+                f"an explicit overlap ('pulse_overlap': {PULSE_OVERLAP_COINCIDENT!r} or "
+                f"{PULSE_OVERLAP_DISJOINT!r}); {PULSE_OVERLAP_BOUNDED!r} only bounds "
+                f"two pulsed paths, got {len(pulsed)} ({names})",
+            )
+        w1, w2 = pulsed
+        if w1.duty is None or w2.duty is None:
+            missing_duty = ", ".join(sorted({w.path for w in pulsed if w.duty is None}))
+            return CombinedCurrent(
+                abs(base_sum),
+                "continuous",
+                ("RMS",),
+                f"'duty_cycle' for {missing_duty} (bounded two-pulse RMS requires "
+                f"both pulsed paths to declare 'duty_cycle': {names})",
+            )
+        assert w1.peak is not None and w2.peak is not None
+        d1, d2 = w1.duty, w2.duty
+        a = w1.peak - w1.base
+        b = w2.peak - w2.base
+        f_lo = max(0.0, d1 + d2 - 1.0)
+        f_hi = min(d1, d2)
+        rms_values = []
+        for f in (f_lo, f_hi):
+            mean_square = (
+                max(0.0, 1.0 - d1 - d2 + f) * base_sum**2
+                + max(0.0, d1 - f) * (base_sum + a) ** 2
+                + max(0.0, d2 - f) * (base_sum + b) ** 2
+                + max(0.0, f) * (base_sum + a + b) ** 2
+            )
+            rms_values.append(math.sqrt(max(0.0, mean_square)))
+        rms_lo, rms_hi = sorted(rms_values)
+        return CombinedCurrent(rms_hi, "rms-bound", lower_current_a=rms_lo)
+
     return CombinedCurrent(
         abs(base_sum),
         "continuous",
-        ("RMS",),
-        f"'duty_cycle' on every disjoint pulsed path ({names}), summing to at most 1",
+        ("RMS", "peak"),
+        f"a supported 'pulse_overlap' ({PULSE_OVERLAP_COINCIDENT!r}, "
+        f"{PULSE_OVERLAP_DISJOINT!r} or {PULSE_OVERLAP_BOUNDED!r}), got {overlap!r}",
     )
 
 
@@ -326,12 +385,15 @@ class ElementResult:
     Attributes:
         cover: A representative cover (kind, reference, interval).
         lo, hi: The combined current's lower and upper bound. Identical when
-            every contributing direction is known.
+            every contributing direction is known and no phase-bounded RMS
+            interval was computed.
         covers: The active members' covers of this piece.
-        pulsed_undetermined: Combined quantities left undetermined.
-        missing: What would determine them.
         independent_a: The highest thermal current the independent
             per-path checks already judged this copper at.
+        traversal_known: Whether the contributing traversal signs were
+            established (or fixed conservatively for optional covers),
+            separating traversal uncertainty from phase-bounded RMS timing
+            uncertainty.
     """
 
     cover: Cover
@@ -341,10 +403,21 @@ class ElementResult:
     hi: CombinedCurrent
     covers: tuple[Cover, ...]
     independent_a: float
+    traversal_known: bool | None = None
 
     @property
     def direction_known(self) -> bool:
-        return abs(self.lo.current_a - self.hi.current_a) <= 1e-9
+        if self.traversal_known is not None:
+            return self.traversal_known
+        return abs(self.lo.current_a - self.hi.current_a) <= _EPS
+
+    @property
+    def phase_bounded(self) -> bool:
+        return self.hi.basis == "rms-bound" or self.lo.basis == "rms-bound"
+
+    @property
+    def exact_current(self) -> bool:
+        return abs(self.lo.current_a - self.hi.current_a) <= _EPS
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -355,7 +428,11 @@ def shared_pulse_exposure(
     element: ElementResult, currents: dict[str, float], overlap: str | None
 ) -> tuple[tuple[float, float] | None, str]:
     """The rectangular event with the largest I²t on this shared conductor."""
-    from kicad_tools.router.current_paths import PULSE_OVERLAP_COINCIDENT
+    from kicad_tools.router.current_paths import (
+        PULSE_OVERLAP_BOUNDED,
+        PULSE_OVERLAP_COINCIDENT,
+        PULSE_OVERLAP_DISJOINT,
+    )
 
     if len(element.paths) < 2:
         return None, ""
@@ -380,38 +457,66 @@ def shared_pulse_exposure(
         idle = currents[spec.name]
         delta = cover.sign * (math.copysign(spec.pulsed_a, idle) - idle)
         events.append((delta, spec.pulse_duration_s))
-    if len(events) > 1 and overlap == PULSE_OVERLAP_COINCIDENT:
-        duration = events[0][1]
-        if any(t != duration for _, t in events):
-            return None, "relative pulse edges for unequal coincident durations"
-        return (abs(base + sum(delta for delta, _ in events)), duration), ""
-    # A lone pulse, or each explicitly disjoint pulse riding the other loads.
+    if len(events) > 1:
+        if overlap == PULSE_OVERLAP_COINCIDENT:
+            duration = events[0][1]
+            if any(t != duration for _, t in events):
+                return None, "relative pulse edges for unequal coincident durations"
+            return (abs(base + sum(delta for delta, _ in events)), duration), ""
+        if overlap == PULSE_OVERLAP_DISJOINT:
+            exposures = [(abs(base + delta), duration) for delta, duration in events]
+            return max(exposures, key=lambda event: event[0] ** 2 * event[1]), ""
+        if overlap == PULSE_OVERLAP_BOUNDED:
+            return (
+                None,
+                "relative pulse edges for bounded overlap "
+                "(duty bounds do not establish contiguous event duration)",
+            )
+        return None, f"a supported pulse_overlap (got {overlap!r})"
+    # A lone pulse riding the other steady loads.
     exposures = [(abs(base + delta), duration) for delta, duration in events]
     return max(exposures, key=lambda event: event[0] ** 2 * event[1]), ""
+
+
+def _evaluate_extremes(
+    members: Sequence[tuple[Member, int]], overlap: str | None
+) -> tuple[CombinedCurrent, CombinedCurrent, bool]:
+    """Lowest and highest combined current over unknown-direction signs, plus traversal certainty."""
+    known = [m.wave(s) for m, s in members if s != 0]
+    unknown = [m for m, s in members if s == 0]
+    if not unknown:
+        result = combine_waves(known, overlap)
+        return replace(result, current_a=result.low_a), result, True
+    if len(unknown) > _MAX_ENUMERATED_UNKNOWN:
+        # Align every member's magnitude in each waveform state. The triangle
+        # inequality bounds the absolute current there, hence also its RMS.
+        aligned = [m.wave(1 if m.current_a > 0 else -1) for m, _ in members]
+        hi = combine_waves(aligned, overlap)
+        lo = replace(hi, current_a=0.0)
+        if hi.basis == "rms-bound":
+            hi = replace(hi, lower_current_a=0.0)
+        return lo, hi, False
+    choices = itertools.product((1, -1), repeat=len(unknown))
+    results = [
+        combine_waves([*known, *(m.wave(s) for m, s in zip(unknown, signs, strict=True))], overlap)
+        for signs in choices
+    ]
+    lo_r = min(results, key=lambda r: r.low_a)
+    hi_r = max(results, key=lambda r: r.current_a)
+    lo = replace(lo_r, current_a=lo_r.low_a)
+    hi = replace(hi_r, lower_current_a=lo.current_a) if hi_r.basis == "rms-bound" else hi_r
+    traversal_known = (
+        max(r.current_a for r in results) - min(r.current_a for r in results) <= _EPS
+        and max(r.low_a for r in results) - min(r.low_a for r in results) <= _EPS
+    )
+    return lo, hi, traversal_known
 
 
 def _extremes(
     members: Sequence[tuple[Member, int]], overlap: str | None
 ) -> tuple[CombinedCurrent, CombinedCurrent]:
     """Lowest and highest combined current over the unknown-direction signs."""
-    known = [m.wave(s) for m, s in members if s != 0]
-    unknown = [m for m, s in members if s == 0]
-    if not unknown:
-        result = combine_waves(known, overlap)
-        return result, result
-    if len(unknown) > _MAX_ENUMERATED_UNKNOWN:
-        # Align every member's magnitude in each waveform state. The triangle
-        # inequality bounds the absolute current there, hence also its RMS.
-        aligned = [m.wave(1 if m.current_a > 0 else -1) for m, _ in members]
-        hi = combine_waves(aligned, overlap)
-        return replace(hi, current_a=0.0), hi
-    choices = itertools.product((1, -1), repeat=len(unknown))
-    results = [
-        combine_waves([*known, *(m.wave(s) for m, s in zip(unknown, signs, strict=True))], overlap)
-        for signs in choices
-    ]
-    lo = min(results, key=lambda r: r.current_a)
-    hi = max(results, key=lambda r: r.current_a)
+    lo, hi, _ = _evaluate_extremes(members, overlap)
     return lo, hi
 
 
@@ -482,11 +587,16 @@ def evaluate_case(
                 # An optional cover leaves the members' relative direction
                 # unproved, so every member is taken at its own magnitude in
                 # the adding direction: no cancellation is credited.
-                lo = hi = combine_waves(
+                combined = combine_waves(
                     [m.wave(1 if m.current_a >= 0 else -1) for m, _ in here], overlap
                 )
+                lo = replace(combined, current_a=combined.low_a)
+                hi = combined
+                traversal_known = True
             else:
-                lo, hi = _extremes([(m, c.sign) for m, c in here], overlap)
+                lo, hi, traversal_known = _evaluate_extremes(
+                    [(m, c.sign) for m, c in here], overlap
+                )
             judged = [
                 a
                 for ilo, ihi, a in independent.get(key, ())
@@ -508,6 +618,7 @@ def evaluate_case(
                     hi=hi,
                     covers=tuple(c for _, c in here),
                     independent_a=max(judged, default=0.0),
+                    traversal_known=traversal_known,
                 )
             )
     return results
