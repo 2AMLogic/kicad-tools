@@ -3410,6 +3410,9 @@ class PathResolution:
     #: :attr:`parallel_groups` here are the trunk's, never summed for this
     #: path's own check.
     branch_proof: BranchProof | None = None
+    #: Whole tracks proved in series from the load to a shared terminal feed.
+    #: Used for the declared contribution even when the full path is ambiguous.
+    load_side_segments: tuple[Segment, ...] = ()
 
     @property
     def covered_segments(self) -> tuple[Segment, ...]:
@@ -7429,6 +7432,11 @@ def resolve_current_path(
                 pcb, adjacency, endpoint, hub, feed, rail_ids, physical_contacts()
             )
             if witness:
+                from kicad_tools.analysis.trace_length import load_side_series_tracks
+
+                load_pin, terminal_pin = (
+                    (sink_pin, source_pin) if endpoint == spec.source else (source_pin, sink_pin)
+                )
                 return PathResolution(
                     spec=spec,
                     status=STATUS_AMBIGUOUS,
@@ -7439,6 +7447,14 @@ def resolve_current_path(
                         "contact with a parallel rail. The current split is indeterminate"
                     ),
                     witness=witness,
+                    load_side_segments=load_side_series_tracks(
+                        pcb,
+                        physical_contacts(),
+                        spec.net_name,
+                        load_pin,
+                        terminal_pin,
+                        rail_ids | {id(feed)},
+                    ),
                 )
 
     # A branch can join the routed path at one modeled station and touch it
