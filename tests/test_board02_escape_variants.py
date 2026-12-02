@@ -3,9 +3,12 @@
 import hashlib
 import json
 import runpy
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
+import yaml
 
 from kicad_tools.sexp import parse_string
 
@@ -23,7 +26,15 @@ def test_release_copper_clears_the_d9_via_slit_and_c1_mask_opening():
     pcb = PCB.load(path)
     moves = json.loads((output / "readiness/drill-relocations.json").read_text())
     release_moves = {(row["net"], tuple(row["absolute_from"])) for row in moves}
-    assert {("NODE_D", (156.8, 105.0)), ("VCC", (152.8, 117.4))} <= release_moves
+    # C1's VCC escape clears its pad mask. The four remaining moves give
+    # the front and back copper their declared 0.20 mm spacing.
+    assert release_moves == {
+        ("VCC", (154.0, 117.4)),
+        ("NODE_B", (149.6, 86.7)),
+        ("NODE_C", (137.5, 104.3)),
+        ("LINE_C", (149.5, 118.8)),
+        ("LINE_D", (157.4, 120.2)),
+    }
 
     # The seed-42 D9 returning trace left a 0.117537 mm slit against this floor.
     gaps = check_physical_copper_gap(pcb, 0.127)
@@ -42,6 +53,37 @@ def test_release_copper_clears_the_d9_via_slit_and_c1_mask_opening():
     assert mask["coverage"] == "complete" and mask["passed"]
     c1 = [sample for sample in mask["measurements"] if sample["owner_ref"] == "C1/1"]
     assert any(sample["own_pad_entry"] and sample["conductor_net"] == "VCC" for sample in c1)
+
+
+def test_released_gerber_copper_meets_the_packaged_project_spacing():
+    from shapely import STRtree
+
+    from kicad_tools.validate.gerber_geometry import parse_gerber_geometry
+
+    archive = (
+        Path(__file__).resolve().parents[1] / "boards/02-charlieplex-led/output/manufacturing.zip"
+    )
+    with ZipFile(archive) as package:
+        spec = yaml.safe_load(package.read("manufacturing/project.kct"))
+        assert spec["requirements"]["manufacturing"]["min_space"] == "0.2mm"
+        with ZipFile(BytesIO(package.read("manufacturing/gerbers/gerbers.zip"))) as films:
+            for suffix in ("F_Cu.gtl", "B_Cu.gbl"):
+                gerber = parse_gerber_geometry(
+                    films.read(f"charlieplex_3x3_routed-{suffix}").decode(), with_features=True
+                )
+                copper = [feature for feature in gerber.features if feature.net]
+                assert len({feature.net for feature in copper}) == 12
+                shapes = [feature.geometry for feature in copper]
+                tree = STRtree(shapes)
+                left, right = tree.query(
+                    shapes, predicate="dwithin", distance=0.2 - 2 * gerber.resolution_mm
+                )
+                gaps = [
+                    (copper[i].net, copper[j].net, shapes[i].distance(shapes[j]))
+                    for i, j in zip(left, right, strict=True)
+                    if i < j and copper[i].net != copper[j].net
+                ]
+                assert not gaps, (suffix, gaps)
 
 
 @pytest.mark.parametrize("named_nets", [False, True])

@@ -663,7 +663,16 @@ def test_floating_and_missing_pad_controls_each_have_their_own_reason(controls, 
     spec = _spec(working["net"].parent)
     floating = check(spec, "no-connect", capsys, 1, controls["floating"]["net"], working["pcb"])
     assert rows(floating) == [
-        ("U2", "10", "PA0_10", "no-connect", UNCONNECTED_PA0, False, None, "floating_unmarked")
+        (
+            "U2",
+            "10",
+            "PA0_10",
+            "no-connect",
+            UNCONNECTED_PA0,
+            False,
+            UNCONNECTED_PA0,
+            "floating_unmarked",
+        )
     ]
     missing = check(spec, "no-connect", capsys, 1, working["net"], controls["missing_pad"]["pcb"])
     assert rows(missing) == [
