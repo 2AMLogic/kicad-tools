@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "kicad_tools_version": "0.29.0",
-  "generated_at": "2026-12-01T23:55:31.519142+00:00",
+  "generated_at": "2026-12-02T22:36:57.324059+00:00",
   "manufacturer": "jlcpcb-tier1",
   "files": {
     "DESIGN_REVIEW.md": {
@@ -29,8 +29,8 @@
       "size": 1033
     },
     "check-report.json": {
-      "sha256": "83060274f613b2ff03ffcaa0d1683db719c017863d45de3785a4bd1a9f21eff7",
-      "size": 28864
+      "sha256": "d023384d7b4a5ec4af422b7c5b6ed773aea54bcb08bf2048ee7f4a1c7969683d",
+      "size": 33284
     },
     "cpl_jlcpcb.csv": {
       "sha256": "3da4dffb7d01a9dde44dea0a46fa3fe8ae69e38a73ae477482e2a7703d2496a4",
@@ -49,12 +49,12 @@
       "size": 6324
     },
     "design-source/generate_design.py": {
-      "sha256": "7ad2f50bf6601d01e3eb52be0d0289a2efa535818c7ac3bd7fe1da281b1d4ab2",
-      "size": 67651
+      "sha256": "3508b36640e9d60c4af621214c4746051553c9ded21005af9f791e3684fda7e2",
+      "size": 62587
     },
     "design-source/generate_pcb.py": {
-      "sha256": "e8afbf5a81849a25f7f0673cffb9ab3d5eb683562a572d96892e5b13d1fd8b1d",
-      "size": 8080
+      "sha256": "e6d5d91b9c7e61d1c3252ffcb56c5b75837d0dc42885b183395c22d55ed96310",
+      "size": 6577
     },
     "design-source/generate_schematic.py": {
       "sha256": "f509834c144b688688971cfc0ea7614977457f4f56e402dcc569551fa909c464",
@@ -73,8 +73,8 @@
       "size": 7474
     },
     "design-source/route_demo.py": {
-      "sha256": "50d12763b7d42f353348eaaec528a6caced02329b0f34bf395ed8479d780174a",
-      "size": 11276
+      "sha256": "e22a0d3e332ad4f734d69354aedb3c82b825bfa77608b6261a51db704af50f7d",
+      "size": 11334
     },
     "design-source/routing-plan.json": {
       "sha256": "4d5842b84e916bf731f0aad323a1890fa1520ad8dd5388692a8d7d92ac89c332",
@@ -85,8 +85,8 @@
       "size": 22037
     },
     "design-source/silk_repair.py": {
-      "sha256": "22ccd8c4c1e6167787614a78ede1cf77c26e7ad8dbb5ab8c650a3a896844e9e5",
-      "size": 34492
+      "sha256": "6267d6cc3495b3d0156824402dbfd36defb559439608e3e6dd5b5d9017ae0859",
+      "size": 35616
     },
     "design-source/usb_project_rules.py": {
       "sha256": "fe6769e065922246c2c34f752a1831659da8f08ee66f5cc92737146785685424",
@@ -177,12 +177,12 @@
       "size": 2192
     },
     "gerbers/gerbers.zip": {
-      "sha256": "0104634ba6c7e6a3ed6beab732c6ac3c1f0d48988de530c1ebd632da3c21cdf3",
-      "size": 130823
+      "sha256": "62d4ca0e8534449a15358c204b68669beaec47252c36f2dd114e5c422b111456",
+      "size": 130247
     },
     "images/assembly.png": {
-      "sha256": "25abafd4a76fb7bb510e39cfb7a4e12d255dd2d031f0afa8ba465849c6717b7a",
-      "size": 477348
+      "sha256": "7bd9a4e4c77421918632860e4a39ebcc07818904c827179ef160215797ab4058",
+      "size": 477633
     },
     "images/layer_B_Cu.png": {
       "sha256": "4ca9d26ff6eae0da4bce06ed3480e48da7c8b83c02891666e8caf0fcf96ec56a",
@@ -209,16 +209,16 @@
       "size": 341437
     },
     "images/pcb_front.png": {
-      "sha256": "cc00a393a35b07a6729ed395a192f4d707c7e9f50100e85c0de63e1f60f97745",
-      "size": 500670
+      "sha256": "d896ab5ef5f193b79c5b8a8d6bced77dff3de1b16d718306256345bab6648abc",
+      "size": 500231
     },
     "images/schematic_usb_joystick.png": {
       "sha256": "435c684096c4c22d4f460823a2584c6e3f09f6663b89176976bbbaec2728eea2",
       "size": 486460
     },
     "kicad_project.zip": {
-      "sha256": "04f5713ca25c75111f2be2bd526449bd9dc5e0949dcb3a4edd97e40032e9fb37",
-      "size": 184852
+      "sha256": "e004c7daad7a8c485f941be758bb0616d9d74c47ff6f2c9cc40513f78d0e7e59",
+      "size": 184385
     },
     "manufacturing-requirements.json": {
       "sha256": "48470a554e39b289ba0c079833a439c65dbc3611b505f7dd978552d25d13d37b",
@@ -317,12 +317,12 @@
       "size": 3153
     },
     "report.md": {
-      "sha256": "1b4306b5348c8758f8a50357075713504e14cd9b45ee252fd64b1fa1e49fcb54",
-      "size": 4606
+      "sha256": "48371c77f553f8db8940654974cafc0d575f800852a3ef7d8e8e8a1ab43f25bb",
+      "size": 4632
     },
     "report.pdf": {
-      "sha256": "28a2065c3e8d3eb1d9dbcd1bb2c0a7cdc570f16c41324a32fbe6840e2ffcfc89",
-      "size": 3165407
+      "sha256": "830afa6da122f479a6ef7cb344332713e844667b74614ccd2c6a4290c6945b9f",
+      "size": 3164794
     },
     "schematic.pdf": {
       "sha256": "6fe021a9ea56eb056b2fc6dc24e3fee47c4f6555c6141a4ad1ec755b51aa0d98",
@@ -389,7 +389,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad A1 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad A1 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -403,7 +424,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad A4 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad A4 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -417,7 +459,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad A5 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad A5 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -431,7 +494,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad A6 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad A6 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -445,7 +529,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad A7 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad A7 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -459,7 +564,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad A8 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad A8 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -473,7 +599,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad A9 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad A9 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -487,7 +634,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad A12 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad A12 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -501,7 +669,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad B1 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad B1 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -515,7 +704,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad B4 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad B4 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -529,7 +739,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad B5 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad B5 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -543,7 +774,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad B6 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad B6 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -557,7 +809,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad B7 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad B7 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -571,7 +844,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad B8 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad B8 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -585,7 +879,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad B9 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad B9 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -599,7 +914,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad B12 of USB4085-GF-A"
+            "reason": "no verified lead dimensions declared for pad B12 of USB4085-GF-A",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -616,7 +952,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "slot hole 0.600 x 2.100 mm: no verified lead or prepared-wire dimensions"
+            "reason": "slot hole 0.600 x 2.100 mm: no verified lead or prepared-wire dimensions",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -633,7 +990,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "slot hole 0.600 x 1.400 mm: no verified lead or prepared-wire dimensions"
+            "reason": "slot hole 0.600 x 1.400 mm: no verified lead or prepared-wire dimensions",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -650,7 +1028,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "slot hole 0.600 x 2.100 mm: no verified lead or prepared-wire dimensions"
+            "reason": "slot hole 0.600 x 2.100 mm: no verified lead or prepared-wire dimensions",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -667,7 +1066,28 @@
             "wire": null,
             "no_lead": null,
             "status": "unassessed",
-            "reason": "slot hole 0.600 x 1.400 mm: no verified lead or prepared-wire dimensions"
+            "reason": "slot hole 0.600 x 1.400 mm: no verified lead or prepared-wire dimensions",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           }
         ],
         "wire_terminations_not_applied": [],
@@ -678,6 +1098,11 @@
           "unassessed": 20,
           "no_lead": 0,
           "tolerance_unassessed": 0,
+          "reach_failed": 0,
+          "bore_sweep_failed": 0,
+          "reach_unassessed": 0,
+          "reach_tolerance_unassessed": 0,
+          "bore_sweep_unassessed": 0,
           "finished_hole_tolerance_mm": null,
           "finished_hole_tolerance_source": null
         }
@@ -1576,8 +2001,8 @@
     {
       "name": "bom_lcsc_values",
       "status": "WARN",
-      "message": "32 of 38 assigned item(s) verified (offline catalog and parts cache); 6 unverifiable (not in parts cache or offline catalog)",
-      "details": "unverified: Y1 -> C2442665, SW1 -> C2886898, SW2 -> C2886898, SW3 -> C2886898, SW4 -> C2886898, SW5 -> C2886898"
+      "message": "32 of 38 assigned item(s) verified (offline catalog and parts cache); 6 unverifiable (not in parts cache or offline catalog); 1 manufacturer/datasheet review item(s)",
+      "details": "unverified: Y1 -> C2442665, SW1 -> C2886898, SW2 -> C2886898, SW3 -> C2886898, SW4 -> C2886898, SW5 -> C2886898 | manufacturer/datasheet review: J1 (USB4085-GF-A) -> C7095263: design: GCT [datasheet: https://www.usb.org/sites/default/files/documents/usb_type-c.zip] vs catalog: Global Connector Technology [datasheet: https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8581082492746448896] [offline catalog]"
     },
     {
       "name": "bom_lcsc_stock",
@@ -1650,7 +2075,7 @@
             "stock": 12650391,
             "verified": false,
             "source": "live",
-            "age_days": 10
+            "age_days": 11
           },
           {
             "lcsc": "C265104",
@@ -1692,7 +2117,7 @@
             "stock": 49585,
             "verified": false,
             "source": "live",
-            "age_days": 4
+            "age_days": 5
           },
           {
             "lcsc": "C7095263",
