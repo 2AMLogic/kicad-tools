@@ -19,6 +19,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-02
 
+- **PR #11466**: fix: keep a split own-pad entry's allowance when a sense tap forks outside the mask band
+- **PR #11464**: feat: report signed barrel-overlap margin for unmodeled round PTH current-path terminals
+- **Issue #11459** (closed): mask_to_copper flags a straight own-pad entry when a sense tap branches outside the mask web
+- **Issue #11457** (closed): Report signed barrel-overlap margin for unresolved round PTH current-path attachments
 - **PR #11462**: feat: add opt-in --plated-hole-inspection sheet for declared through-hole pairs
 - **Issue #11453** (closed): Export Gerber-registered plated-hole inspection sites for first-article quotations
 - **Issue #11454** (closed): Reviewed-copper export rejects KiCad RotRect centre-line aperture primitive 21
