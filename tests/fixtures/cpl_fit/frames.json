@@ -1,0 +1,10 @@
+{
+  "C200": {
+    "source": "fixture diode drawing",
+    "terminals": {
+      "K": {"pad": "2", "xy_mm": [-1, 0]},
+      "A": {"pad": "1", "xy_mm": [1, 0]}
+    },
+    "board_pads": {"D1": {"K": "1", "A": "2"}}
+  }
+}
