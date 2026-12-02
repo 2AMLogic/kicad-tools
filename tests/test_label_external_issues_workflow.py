@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -145,13 +146,26 @@ def test_missing_author_metadata_fails_without_any_api_calls(author):
     assert result["calls"] == []
 
 
-def test_ci_test_job_installs_node():
+def test_ci_test_job_installs_node_via_the_derived_image():
+    # Issue #11384: the Test job no longer apt-installs nodejs per run. It
+    # runs the derived CI image the kicad_pin bridge publishes, whose recipe
+    # (docker/ci/Dockerfile) bakes the package list in -- so the JavaScript
+    # tests above still find Node.js (and test_missing_node_fails_in_ci still
+    # turns its absence into a failure rather than a skip).
     workflow = yaml.safe_load((WORKFLOW.parent / "ci.yml").read_text())
-    steps = workflow["jobs"]["test"]["steps"]
-    prerequisites = next(
-        step for step in steps if step.get("name") == "Ensure container has prerequisites"
-    )
-    assert "nodejs" in prerequisites["run"].split()
+    test_job = workflow["jobs"]["test"]
+    assert test_job["container"]["image"] == "${{ needs.kicad_pin.outputs.image }}"
+    derived = workflow["env"]["KICAD_CI_IMAGE"]
+    assert re.fullmatch(r"ghcr\.io/2amlogic/kicad-tools-ci@sha256:[0-9a-f]{64}", derived)
+    pin = next(step for step in workflow["jobs"]["kicad_pin"]["steps"] if step.get("id") == "pin")
+    assert 'echo "image=${KICAD_CI_IMAGE}" >> "$GITHUB_OUTPUT"' in pin["run"]
+    dockerfile = (WORKFLOW.parents[2] / "docker" / "ci" / "Dockerfile").read_text()
+    apt_install = re.search(r"apt-get install -y --no-install-recommends\s+([^&]+)&&", dockerfile)
+    assert apt_install, "the Dockerfile no longer apt-installs its package list"
+    assert "nodejs" in apt_install.group(1).split()
+    for name, job in workflow["jobs"].items():
+        for step in job.get("steps", []):
+            assert "apt-get install" not in str(step.get("run", "")), name
 
 
 @pytest.mark.parametrize("ci", ["true", "TRUE"])
