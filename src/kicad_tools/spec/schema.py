@@ -13,6 +13,7 @@ Defines the schema for PCB project specifications including:
 from __future__ import annotations
 
 import datetime
+import math
 import re
 from decimal import Decimal
 from enum import Enum
@@ -66,6 +67,7 @@ __all__ = [
     "HarnessWire",
     "SeriesPath",
     "HarnessSpec",
+    "LeadFormProfile",
     "LeadProfile",
     "WireTermination",
     "NoLeadPad",
@@ -79,6 +81,7 @@ __all__ = [
     "MountingHoleDeclaration",
     "DimensionLimits",
     "FinishedHoleGuarantee",
+    "FinishedBoardThicknessTolerance",
     "PinInPastePad",
     "Decision",
     "Progress",
@@ -751,6 +754,13 @@ class FinishedSlotTolerance(SpecModel):
     source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
 
 
+class FinishedBoardThicknessTolerance(SpecModel):
+    """Upper deviation of the finished PCB thickness for this order (Issue #11491)."""
+
+    upper_mm: float = Field(ge=0, strict=True, allow_inf_nan=False)
+    source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
+
+
 class HolePositionTolerance(SpecModel):
     """Source and interpretation of the position limit for each finished PTH centre."""
 
@@ -829,6 +839,10 @@ class ManufacturingRequirements(SpecModel):
     )
     finished_slot_tolerance: FinishedSlotTolerance | None = Field(
         default=None, description="Finished plated-slot tolerance on both axes for this order."
+    )
+    finished_thickness_tolerance: FinishedBoardThicknessTolerance | None = Field(
+        default=None,
+        description="Upper finished PCB thickness tolerance for this order (Issue #11491).",
     )
     order_thickness_mm: float | None = Field(
         default=None,
@@ -1222,6 +1236,120 @@ class BOMSuggestions(SpecModel):
     cost_target: str | None = Field(default=None, description="Target BOM cost")
 
 
+class LeadFormProfile(SpecModel):
+    """Lead-forming geometry between the component body and the PCB bore (Issue #11491).
+
+    ``kind="straight"`` declares an unformed straight lead (zero extra
+    developed length, straight shank entering the bore).
+    ``kind="two_bend_offset"`` declares a symmetric two-bend S-jog of equal
+    centerline bend radius and bend angle shifting the lower shank laterally
+    by ``transverse_offset_mm``.
+    """
+
+    kind: Literal["straight", "two_bend_offset"] = Field(
+        ..., description="Lead form geometry kind ('straight' or 'two_bend_offset')"
+    )
+    bend_angle_deg: float | None = Field(
+        default=None,
+        gt=0,
+        le=90,
+        strict=True,
+        allow_inf_nan=False,
+        description="Angle of each bend from vertical, in degrees (0, 90].",
+    )
+    bend_radius_mm: float | None = Field(
+        default=None,
+        gt=0,
+        strict=True,
+        allow_inf_nan=False,
+        description="Centerline bend radius of each bend, in millimetres.",
+    )
+    transverse_offset_mm: float | None = Field(
+        default=None,
+        gt=0,
+        strict=True,
+        allow_inf_nan=False,
+        description="Total transverse centerline offset between upper and lower shanks, in millimetres.",
+    )
+    upper_straight_mm: float | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        allow_inf_nan=False,
+        description="Straight length below the body underside before the first bend, in millimetres.",
+    )
+    bend_plane: Literal["thickness", "width"] | None = Field(
+        default=None,
+        description="Cross-section axis lying in the bend plane (required for rectangular formed leads).",
+    )
+    bend_slot_angle_deg: float | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+        strict=True,
+        allow_inf_nan=False,
+        description="Angle between the bend plane and the plated slot long axis for round leads, in degrees.",
+    )
+    source: str | None = Field(
+        default=None,
+        description="Drawing or forming-instruction citation (required for 'two_bend_offset').",
+    )
+
+    @model_validator(mode="after")
+    def _validate_form(self) -> LeadFormProfile:
+        if self.kind == "straight":
+            bend_fields = (
+                "bend_angle_deg",
+                "bend_radius_mm",
+                "transverse_offset_mm",
+                "upper_straight_mm",
+                "bend_plane",
+                "bend_slot_angle_deg",
+            )
+            present = [name for name in bend_fields if getattr(self, name) is not None]
+            if present:
+                raise ValueError(
+                    f"lead form kind 'straight' does not accept bend fields: {', '.join(present)}"
+                )
+            if self.source is not None and not self.source.strip():
+                raise ValueError("lead form source, when provided, must be non-blank")
+            return self
+
+        missing = [
+            name
+            for name in ("bend_angle_deg", "bend_radius_mm", "transverse_offset_mm")
+            if getattr(self, name) is None
+        ]
+        if missing:
+            raise ValueError(f"lead form kind 'two_bend_offset' requires {', '.join(missing)}")
+        if not (self.source and self.source.strip()):
+            raise ValueError(
+                "lead form kind 'two_bend_offset' requires a non-blank source "
+                "(forming drawing or mounting instruction)"
+            )
+        if self.upper_straight_mm is None:
+            self.upper_straight_mm = 0.0
+
+        assert self.bend_angle_deg is not None
+        assert self.bend_radius_mm is not None
+        assert self.transverse_offset_mm is not None
+        cos_theta = (
+            Decimal(0)
+            if self.bend_angle_deg == 90
+            else Decimal(str(math.cos(math.radians(self.bend_angle_deg))))
+        )
+        radius = Decimal(str(self.bend_radius_mm))
+        offset = Decimal(str(self.transverse_offset_mm))
+        min_offset = Decimal(2) * radius * (Decimal(1) - cos_theta)
+        if offset < min_offset - Decimal("1e-12"):
+            raise ValueError(
+                f"transverse_offset_mm ({self.transverse_offset_mm} mm) is smaller than the "
+                f"minimum offset 2*R*(1 - cos(theta)) ({float(min_offset):.4f} mm) "
+                "required by two tangent bends"
+            )
+        return self
+
+
 class LeadProfile(SpecModel):
     """Verified maximum lead dimensions for a part assignment (Issue #10299).
 
@@ -1264,6 +1392,30 @@ class LeadProfile(SpecModel):
         strict=True,
         description="Maximum lead thickness for a rectangular lead, in millimetres.",
     )
+    min_free_length_mm: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        strict=True,
+        description=(
+            "Issue #11491: minimum free lead length from the component body underside, "
+            "in millimetres."
+        ),
+    )
+    standoff_mm: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        strict=True,
+        description=(
+            "Issue #11491: nominal height of the component body underside above front copper, "
+            "in millimetres."
+        ),
+    )
+    form: LeadFormProfile | None = Field(
+        default=None,
+        description="Issue #11491: optional lead-forming profile for reach and swept-bore checks.",
+    )
     source: str = Field(
         ...,
         description=(
@@ -1298,6 +1450,31 @@ class LeadProfile(SpecModel):
             raise ValueError(
                 "lead dimensions require a source (drawing/page reference or measurement record)"
             )
+        if self.form is not None and self.form.kind == "two_bend_offset":
+            if self.shape == "rectangular":
+                if self.form.bend_plane is None:
+                    raise ValueError(
+                        "rectangular formed lead requires form.bend_plane ('thickness' or 'width')"
+                    )
+                if self.form.bend_slot_angle_deg is not None:
+                    raise ValueError(
+                        "form.bend_slot_angle_deg applies to round leads only; "
+                        "rectangular leads use slot_angle_deg and form.bend_plane"
+                    )
+                in_plane_dim = (
+                    self.thickness_mm if self.form.bend_plane == "thickness" else self.width_mm
+                )
+            else:
+                if self.form.bend_plane is not None:
+                    raise ValueError("form.bend_plane applies to rectangular leads only")
+                in_plane_dim = self.diameter_mm
+            assert in_plane_dim is not None and self.form.bend_radius_mm is not None
+            half_dim = Decimal(str(in_plane_dim)) / Decimal(2)
+            if Decimal(str(self.form.bend_radius_mm)) < half_dim:
+                raise ValueError(
+                    f"form.bend_radius_mm ({self.form.bend_radius_mm} mm) must be at least "
+                    f"half the in-plane lead dimension ({float(half_dim):.3f} mm)"
+                )
         return self
 
     def required_diameter_mm(self) -> float:

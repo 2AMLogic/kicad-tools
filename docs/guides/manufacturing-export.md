@@ -474,6 +474,47 @@ bom_entries:
 
 For a 2.50 × 1.65 mm slot, this example gives a minimum finished size of 2.37 × 1.52 mm and 0.275 mm from the centred lead to the nearest wall. Preflight measures the corners of a rectangular lead against the rounded ends of the slot. Round leads and prepared wires use their maximum outside diameter. An unspecified slot tolerance leaves the minimum-finish result unassessed. The calculation assumes the declared orientation and a centred lead. [JLCPCB slot tolerances](https://jlcpcb.com/capabilities/pcb-capabilities/)
 
+### Formed through-hole lead reach and bore entry
+
+Transverse shank clearance alone cannot detect a formed lead that ends inside the PCB or whose curved bend intersects the bore entrance. To screen axial reach and swept-bore clearance alongside transverse hole fit in `assembly_lead_fit`, declare the lead's minimum free length below the body (`min_free_length_mm`), the body standoff above front copper (`standoff_mm`), and a `form` profile (`kind: straight` or `kind: two_bend_offset`), plus the fabricator's upper finished board-thickness tolerance (`finished_thickness_tolerance`) when checking maximum finished thickness:
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: jlcpcb
+    order_thickness_mm: 1.60
+    finished_slot_tolerance:
+      lower_mm: -0.13
+      source: "JLCPCB capabilities, plated slot size tolerance"
+    finished_thickness_tolerance:
+      upper_mm: 0.16
+      source: "JLCPCB capabilities, board thickness tolerance (+10%)"
+bom_entries:
+  - ref: Q1A
+    part: STW70N60DM2
+    pad_leads:
+      "1":
+        shape: rectangular
+        width_mm: 1.40
+        thickness_mm: 0.80
+        slot_angle_deg: 0
+        min_free_length_mm: 14.20
+        standoff_mm: 7.30
+        form:
+          kind: two_bend_offset
+          bend_angle_deg: 90
+          bend_radius_mm: 1.30
+          transverse_offset_mm: 6.51
+          upper_straight_mm: 0.0
+          bend_plane: thickness
+          source: "Controller forming drawing, Rev E"
+        source: "STW70N60DM2 datasheet Table 8 and Figure 19"
+```
+
+- **Reach (`reach`)**: computes extra developed length consumed by the bends, vertical reach below front copper, and solder-side projection against nominal board thickness (`order_thickness_mm`, or unambiguous PCB `setup.stackup`/`general_thickness` — never a default) and against `board_thickness_mm + finished_thickness_tolerance.upper_mm`. No arbitrary positive fillet floor is assumed: projection `< 0` (before display rounding) fails reach, while `>= 0` passes and reports the numeric projection.
+- **Swept bore entry (`bore_sweep`)**: evaluates the metal swept through the finished bore (`z` from front copper to the shallower of the lead tip and board thickness) against both nominal and minimum finished holes/slots. For rectangular leads, `form.bend_plane` (`thickness` or `width`) fixes the bend orientation relative to `slot_angle_deg`; for formed round leads in a plated slot, declare `form.bend_slot_angle_deg`.
+- **Missing or partial evidence**: cross-section-only declarations keep existing straight-lead `OK`/`FAIL` behavior while reporting `reach` and `bore_sweep` as `unassessed` (`evidence_declared: false`). Declaring partial axial/form evidence, omitting or conflicting board thickness, or omitting/mismatching `finished_thickness_tolerance` flags the missing piece as `unassessed` and elevates `assembly_lead_fit` to `WARN` when no failure is present.
+
 ## Routing Completeness Preflight
 
 The default `kct build` sequence runs a routing-completeness preflight
