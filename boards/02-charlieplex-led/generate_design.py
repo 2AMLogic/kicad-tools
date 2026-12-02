@@ -19,6 +19,7 @@ Usage:
 If no output directory is specified, files are written to ./output/
 """
 
+import math
 import os
 import shutil
 import subprocess
@@ -62,6 +63,10 @@ REVIEWED_NETCLASSES = {
     "Digital": (SIGNAL_TRACK_WIDTH_MM, 0.15, ("NODE_A", "NODE_B", "NODE_C", "NODE_D")),
     "Power": (POWER_TRACK_WIDTH_MM, 0.2, ("GND", "VCC")),
 }
+#: Copper-edge gap ``tht_smd_spacing`` warns below (the observed JLC band,
+#: Issue #9421); a fiducial seated closer to a through-hole pad ships as a
+#: reviewed warning, so the recipe seats its fiducials outside it (#11381).
+FIDUCIAL_THT_SPACING_MM = 3.05
 
 
 # =============================================================================
@@ -481,6 +486,106 @@ def drop_router_sidecars(routed_path: Path) -> None:
         routed_path.with_name(routed_path.stem + suffix).unlink(missing_ok=True)
 
 
+def clear_fiducial_tht_spacing(
+    routed_path: Path,
+) -> list[tuple[str, tuple[float, float], tuple[float, float]]]:
+    """Step 5.6 (Issue #11381): seat every fiducial clear of through-hole pads.
+
+    ``kct pcb add-fiducials`` sites are copper-free, but its search never
+    looks at ``tht_smd_spacing``: on this board the bottom-right site sat
+    2.65 mm from J2.5, inside the rule's observed JLC band, and shipped as a
+    reviewed warning. A fiducial inside the band moves to the nearest site
+    that is free by the placer's own model (its copper keepout, edge margin
+    and 0.5 mm grid) and keeps its copper at least ``FIDUCIAL_THT_SPACING_MM``
+    from every through-hole pad. Nothing else on the board moves, and the
+    board-ID silkscreen placed afterwards sees the fiducial at its new site.
+    Returns ``(reference, old site, new site)`` for each fiducial moved.
+    """
+    from shapely.affinity import translate
+    from shapely.geometry import Point, Polygon
+    from shapely.strtree import STRtree
+
+    from kicad_tools.cli.pcb_add_fiducials import (
+        _GRID_STEP_MM,
+        _MIN_SPACING_MM,
+        DEFAULT_EDGE_MARGIN_MM,
+        DEFAULT_KEEPOUT_MM,
+        _build_obstacles,
+        _collinear,
+        _is_fiducial,
+    )
+    from kicad_tools.geometry.copper import pad_copper_outline
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.rules.tht_smd_spacing import WARNING_MM, check_tht_smd_spacing
+
+    if WARNING_MM != FIDUCIAL_THT_SPACING_MM:
+        raise RuntimeError("Board02 fiducial seating band drifted from tht_smd_spacing; re-review")
+    pcb = PCB.load(routed_path)
+    board = Polygon(pcb.get_board_outline()).buffer(0)
+    inner = board.buffer(-DEFAULT_EDGE_MARGIN_MM)
+    x0, y0, x1, y1 = board.bounds
+    fiducials = [fp for fp in pcb.footprints if _is_fiducial(fp)]
+    # Pad outlines are built in the footprint frame, so a fiducial's own copper
+    # translates with its origin and the THT copper stays absolute.
+    tht_copper = [
+        pad_copper_outline(pad, fp.position, fp.rotation)
+        for fp in pcb.footprints
+        for pad in fp.pads
+        if pad.type == "thru_hole"
+    ]
+    moves = []
+    for fp in fiducials:
+        copper = [pad_copper_outline(pad, fp.position, fp.rotation) for pad in fp.pads]
+        if all(s.distance(tht) >= FIDUCIAL_THT_SPACING_MM for s in copper for tht in tht_copper):
+            continue
+        side = "front" if fp.layer == "F.Cu" else "back"
+        seated = Point(fp.position).buffer(0.5)  # how the placer registers an existing fiducial
+        obstacles = [
+            g for g in _build_obstacles(pcb, side, DEFAULT_KEEPOUT_MM) if not g.equals(seated)
+        ]
+        tree = STRtree(obstacles)
+        others = [other.position for other in fiducials if other is not fp]
+        relative = [translate(s, -fp.position[0], -fp.position[1]) for s in copper]
+        sites = []
+        for i in range(int((x1 - x0) / _GRID_STEP_MM) + 2):
+            for j in range(int((y1 - y0) / _GRID_STEP_MM) + 2):
+                x, y = x0 + i * _GRID_STEP_MM, y0 + j * _GRID_STEP_MM
+                disc = Point(x, y).buffer(DEFAULT_KEEPOUT_MM)
+                if not inner.contains(Point(x, y)) or any(
+                    disc.intersects(obstacles[k]) for k in tree.query(disc)
+                ):
+                    continue
+                moved = [translate(s, x, y) for s in relative]
+                if any(
+                    s.distance(tht) < FIDUCIAL_THT_SPACING_MM for s in moved for tht in tht_copper
+                ):
+                    continue
+                if any(math.hypot(x - ox, y - oy) < _MIN_SPACING_MM for ox, oy in others):
+                    continue
+                sites.append((x, y))
+        if not sites:
+            raise RuntimeError(f"Board02 fiducial {fp.reference} has no site clear of THT pads")
+        old = fp.position
+        site = min(sites, key=lambda p: (math.hypot(p[0] - old[0], p[1] - old[1]), p))
+        if _collinear([*others, site]):
+            raise RuntimeError(f"Board02 fiducial {fp.reference} would make the sites collinear")
+        print(f"   Fiducial {fp.reference} seated clear of THT pads: {old} -> {site}")
+        fp.position = site
+        moves.append((fp.reference, old, site))
+    if not moves:
+        return moves
+    pcb.save(routed_path)
+    refs = {ref for ref, _old, _new in moves}
+    left = [
+        v.message
+        for v in check_tht_smd_spacing(PCB.load(routed_path)).violations
+        if v.rule_id == "tht_smd_spacing" and any(item.split(".")[0] in refs for item in v.items)
+    ]
+    if left:
+        raise RuntimeError(f"Board02 fiducial still inside the tht_smd_spacing band: {left}")
+    return moves
+
+
 def declare_ampacity_targets(output_dir: Path) -> None:
     """Declare the spec's supply currents as ``target_ampacity`` (Issue #7206).
 
@@ -767,6 +872,10 @@ def main() -> int:
 
         if run_add_fiducials(routed_path, sides="populated") != 0:
             raise RuntimeError("pcb add-fiducials failed")
+        # Issue #11381: the placer's bottom-right site sat inside the
+        # ``tht_smd_spacing`` band of J2.5; seat it clear before the board-ID
+        # silkscreen is placed.
+        clear_fiducial_tht_spacing(routed_path)
         if run_add_board_info(routed_path, auto=True) != 0:
             raise RuntimeError("pcb add-board-info failed")
 

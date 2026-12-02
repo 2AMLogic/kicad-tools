@@ -66,6 +66,11 @@ def _relocate_escapes(pcb):
         ("NODE_D", (156.8, 105.0)): (156.625, 105.5),
         # C1-1: move the VCC via onto its diagonal feeder, outside the pad opening.
         ("VCC", (152.8, 117.4)): (152.35, 116.3),
+        # Issue #11381: with C1 moved clear of U1.8 (``tht_smd_spacing``) the
+        # seed-42 route seats C1-1's VCC escape via 0.15 mm from the pad's mask
+        # opening (``mask_to_copper`` same-net pass-through).  Slide it along
+        # the 45-degree feeder both its legs share, clear of the opening.
+        ("VCC", (154.0, 117.4)): (153.7, 117.1),
     }
     # Only a present via activates a relocation. Quantization can create a
     # track-only waypoint at an old escape cell; moving it on a second pass
@@ -966,25 +971,116 @@ def _nudge_corridors(pcb):
     return nudged
 
 
+def _axis_of(seg):
+    """``"h"``, ``"v"`` for an axis-aligned segment, else ``None``."""
+    dx, dy = abs(seg.end[0] - seg.start[0]), abs(seg.end[1] - seg.start[1])
+    if dx < 1e-6 and dy > 1e-6:
+        return "v"
+    if dy < 1e-6 and dx > 1e-6:
+        return "h"
+    return None
+
+
+def _on_interior(point, seg):
+    """True when ``point`` lies strictly inside axis-aligned ``seg``'s run."""
+    lo_x, hi_x = sorted((seg.start[0], seg.end[0]))
+    lo_y, hi_y = sorted((seg.start[1], seg.end[1]))
+    inside = lo_x - 1e-6 <= point[0] <= hi_x + 1e-6 and lo_y - 1e-6 <= point[1] <= hi_y + 1e-6
+    return inside and not (_near(point, seg.start, 1e-3) or _near(point, seg.end, 1e-3))
+
+
+def _square_trunk_taps(pcb):
+    """Let a via's two-leg escape tap its straight trunk perpendicularly.
+
+    Some via escapes leave the router as an axis-aligned L: a first leg that
+    taps the interior of a through-going same-net trunk, and a second leg that
+    turns to the via.  The release cleanup's pull-tight chamfers that L into a
+    45-degree stub off the trunk -- shorter copper, but the acute 3-way
+    junction ``sharp_trace_corner`` reports, and one the publisher's own
+    cleanup pass re-creates if the recipe squares it afterwards.  A single
+    perpendicular leg from the trunk to the via is the shortest route between
+    the two, so nothing is left to chamfer.  Replacements that would cross
+    other-net copper or open a slit against the net's own via are left as
+    routed (Issue #11381).
+    """
+    from shapely.geometry import LineString  # type: ignore[import-untyped]
+
+    squared = 0
+    for via in sorted(pcb.vias, key=lambda v: (v.net_number, v.position)):
+        if not via.net_number:
+            continue
+        for layer in ("F.Cu", "B.Cu"):
+            same = [s for s in pcb.segments if s.layer == layer and s.net_number == via.net_number]
+            ctx = _EscapeContext(pcb)
+            second = next((s for s in same if _touches(s, via.position) and _axis_of(s)), None)
+            if second is None or sum(_touches(s, via.position) for s in same) != 1:
+                continue
+            corner = tuple(second.end if _near(second.start, via.position) else second.start)
+            first = next(
+                (s for s in same if s is not second and _touches(s, corner) and _axis_of(s)),
+                None,
+            )
+            if first is None or sum(_touches(s, corner) for s in same) != 2:
+                continue
+            if _axis_of(first) == _axis_of(second):
+                continue
+            tap = tuple(first.end if _near(first.start, corner) else first.start)
+            trunks = [
+                s
+                for s in same
+                if s is not first
+                and s is not second
+                and _axis_of(s) == _axis_of(second)
+                and _on_interior(tap, s)
+            ]
+            if len(trunks) != 1 or sum(_touches(s, tap) for s in same) != 1:
+                continue
+            vertical = _axis_of(second) == "v"
+            foot = (tap[0], via.position[1]) if vertical else (via.position[0], tap[1])
+            if not _on_interior(foot, trunks[0]):
+                continue
+            width = second.width
+            shape = LineString([foot, via.position]).buffer(
+                width / 2 + _escape_obstacle_clearance(width)
+            )
+            if any(shape.intersects(o) for o in ctx.obstacles(layer, via.net_number)):
+                continue
+            if _opens_own_via_slit(pcb, [foot, via.position], width, layer, via.net_number):
+                continue
+            pcb.remove_segments([first, second])
+            pcb.add_trace(
+                foot,
+                via.position,
+                width=width,
+                layer=layer,
+                net=via.net_number,
+                dedupe=False,
+            )
+            squared += 1
+    return squared
+
+
 def _stabilize_escapes(pcb):
     """Make the recipe's pad escapes survive the release cleanup chain.
 
     Runs after ``_square_pad_escapes``: strip covered spans, collapse
-    avoidable bends, split pass-through pad centres, and nudge corridor legs
-    off their pad's mask-opening band, so ``kct readiness --generate``'s
-    pad-guarded cleanup (dedupe/prune/optimize-traces) finds nothing left to
-    rewrite beside a pad (#9467).
+    avoidable bends, square the trunk taps, split pass-through pad centres,
+    and nudge corridor legs off their pad's mask-opening band, so ``kct
+    readiness --generate``'s pad-guarded cleanup (dedupe/prune/optimize-traces)
+    finds nothing left to rewrite beside a pad (#9467).
     """
     stripped = _strip_covered_spans(pcb)
     minimalized = _minimal_escapes(pcb)
+    tapped = _square_trunk_taps(pcb)
     trimmed = _trim_pass_throughs(pcb)
     nudged = _nudge_corridors(pcb)
     stripped += _strip_covered_spans(pcb)
     print(
         f"Board02: stabilized escapes: covered-stripped={stripped} "
-        f"minimalized={minimalized} pass-throughs-trimmed={trimmed} nudged={nudged}"
+        f"minimalized={minimalized} trunk-taps-squared={tapped} "
+        f"pass-throughs-trimmed={trimmed} nudged={nudged}"
     )
-    return stripped + minimalized + trimmed + nudged
+    return stripped + minimalized + tapped + trimmed + nudged
 
 
 def _square_escapes_file(path):

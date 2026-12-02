@@ -262,7 +262,7 @@ def test_canonicalize_copper_on_board02_routed_copy(
     recipe._canonicalize_copper(copy)
     first_bytes = copy.read_bytes()
     segs = _read_segments(copy)
-    assert len(segs) == 142
+    assert len(segs) == 161  # re-routed from the #11381 placement (was 142)
     keys = [_node_key(s) for s in segs]
     assert keys == sorted(keys)
     for index, (seg_node, seg_key) in enumerate(zip(segs, keys, strict=True)):

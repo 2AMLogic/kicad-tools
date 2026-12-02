@@ -23,7 +23,10 @@ def test_release_copper_clears_the_d9_via_slit_and_c1_mask_opening():
     pcb = PCB.load(path)
     moves = json.loads((output / "readiness/drill-relocations.json").read_text())
     release_moves = {(row["net"], tuple(row["absolute_from"])) for row in moves}
-    assert {("NODE_D", (156.8, 105.0)), ("VCC", (152.8, 117.4))} <= release_moves
+    # Issue #11381: C1 sits clear of U1.8 now; C1-1's VCC escape via, slid
+    # along its feeder out of the pad's mask opening, is the one reviewed
+    # relocation the re-routed release carries.
+    assert release_moves == {("VCC", (154.0, 117.4))}
 
     # The seed-42 D9 returning trace left a 0.117537 mm slit against this floor.
     gaps = check_physical_copper_gap(pcb, 0.127)
