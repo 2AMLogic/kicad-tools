@@ -55,11 +55,11 @@
       "size": 3906
     },
     "assembly-back.pdf": {
-      "sha256": "4f04959a05be26a96954528adbb1bb1910884d45cc4c826c3182ed05280b2e3f",
+      "sha256": "41da13809693446ad9b4166605034b7b41f602517c5ba2e5399a579d9d3b1ea5",
       "size": 21763
     },
     "assembly-front.pdf": {
-      "sha256": "1da39827528f978c52e02b0e18bdf5545d565dbb72cb39a3f99cf96c8405ce16",
+      "sha256": "fa8da66a10383a49409532ab2ac480ce45cae2db3fd773755eec9fea1c2f683f",
       "size": 39816
     },
     "bom_jlcpcb.csv": {
@@ -67,8 +67,8 @@
       "size": 512
     },
     "check-report.json": {
-      "sha256": "7c7faafedeae8e7ca5484dbdb3fb689eb80fbc99094e2cf28ca7bb5ed6c3e4f4",
-      "size": 549795
+      "sha256": "80940e941cc2566350bc9411172fe6fce5cac97a119fa9ca196b3ba0d3089653",
+      "size": 550084
     },
     "cpl_jlcpcb.csv": {
       "sha256": "cd53004603cfefc7146f71b00d3ff72082534c85d7595fc848b2a7e3c7d622f3",
@@ -127,8 +127,8 @@
       "size": 277628
     },
     "kct-check.json": {
-      "sha256": "7c7faafedeae8e7ca5484dbdb3fb689eb80fbc99094e2cf28ca7bb5ed6c3e4f4",
-      "size": 549795
+      "sha256": "80940e941cc2566350bc9411172fe6fce5cac97a119fa9ca196b3ba0d3089653",
+      "size": 550084
     },
     "kicad_project.zip": {
       "sha256": "21fc962de4aaf683e48a0ec37b886bee69667bbdc66eb951aced4a3b8388fb61",
@@ -143,7 +143,7 @@
       "size": 252
     },
     "native-erc.json": {
-      "sha256": "c0195a7740331b282f3f7d10a175959e2ea9789302a9272b4c4f21507ead6cf9",
+      "sha256": "4b396a7775e94dd9ffb054ab4f254c400dfc6292617cba6538b08ffbe583c1ba",
       "size": 988
     },
     "project.kct": {
@@ -179,7 +179,7 @@
       "size": 1817975
     },
     "schematic.pdf": {
-      "sha256": "1181fad3bdcaa635ca68311531e4ff5c9af537a7af8036154c2283d9c7edb851",
+      "sha256": "78ee2b030ff996984433e2466d0c860743a23ff3a505cf90e7dc1b46c31de722",
       "size": 86059
     }
   },
