@@ -258,6 +258,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_voltage_map_merge_parser(subparsers)
     _add_transient_rearm_check_parser(subparsers)
     _add_transient_pair_stress_parser(subparsers)
+    _add_transient_device_stress_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
     _add_lib_parser(subparsers)
@@ -1529,6 +1530,63 @@ def _add_transient_pair_stress_parser(subparsers) -> None:
         action="append",
         metavar="A,B",
         help="Restrict to net pair A,B (repeatable; default: every mapped pair)",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        metavar="PATH",
+        help="Also write the JSON report to PATH (a refusal writes nothing)",
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits the report as one JSON "
+            'document on stdout (refusals surface as {"error": ...}, exit 1)'
+        ),
+    )
+
+
+def _add_transient_device_stress_parser(subparsers) -> None:
+    """Add transient-device-stress parser (simultaneous MOSFET Vds x Id, #11485).
+
+    A read-only sibling of ``transient-pair-stress``: per declared device, the
+    peak forward-quadrant ``Vds x Id`` taken at one capture row, reverse
+    conduction and terminal energy kept apart from channel dissipation, power
+    spans and an optional single-pulse SOA polyline comparison.
+    """
+    p = subparsers.add_parser(
+        "transient-device-stress",
+        help=(
+            "Report simultaneous MOSFET Vds x Id peaks, terminal energy and optional SOA "
+            "witnesses from a CSV transient capture (Issue #11485)"
+        ),
+        description=(
+            "Per device declared in SPEC.json: the peak forward-quadrant Vds x Id taken at "
+            "one capture row (never mixing channels of another device or acquisition), "
+            "reverse conduction and terminal energy kept distinct from channel dissipation, "
+            "time spans above a power level, sample spacing, capture provenance and an "
+            "optional log-log comparison with a single-pulse SOA polyline.  Missing "
+            "temperature or pulse conditions are reported as information gaps (Issue #11485)."
+        ),
+    )
+    p.add_argument(
+        "spec",
+        metavar="SPEC.json",
+        help=(
+            "Device spec: devices[] with drain_voltage_channel, source_voltage_channel, "
+            "drain_current_channel, time_column, time_unit, voltage_unit, current_unit, "
+            "current_sign_convention and case_id; optional power_threshold_w, "
+            "capture_case_temperature_c, model_assumptions and soa"
+        ),
+    )
+    p.add_argument(
+        "--capture",
+        metavar="CAPTURE.csv",
+        default=None,
+        help=(
+            "Default CSV capture for devices that declare none (overrides the spec's "
+            "top-level capture; a device's own capture still wins)"
+        ),
     )
     p.add_argument(
         "-o",

@@ -105,6 +105,10 @@ CONTRACT_ARGV: dict[str, list[str]] = {
         "--class",
         "switching_transient",
     ],
+    # Issue #11485: a deliberately-absent spec walks the JSON error path
+    # ({"command", "error", "success": false}); the real document is exercised in
+    # tests/test_transient_device_stress.py.
+    "transient-device-stress": ["{dir}/missing_spec.json"],
     # -- sch family ---------------------------------------------------------
     "sch summary": ["{sch}"],
     "sch hierarchy": ["{sch}"],
