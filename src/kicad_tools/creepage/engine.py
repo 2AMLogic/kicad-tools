@@ -51,6 +51,7 @@ from kicad_tools.creepage.standards import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from kicad_tools.creepage.package_leads import AssemblyClearanceReport
     from kicad_tools.creepage.standards import CreepageStandard
     from kicad_tools.router.rules import NetClassRouting
     from kicad_tools.schema.pcb import PCB
@@ -1194,6 +1195,14 @@ class CreepageReport:
     # uncertainty the ``kind="edge"`` rows were screened against, or ``None``
     # for an artwork-only census (then omitted from JSON).
     outline_uncertainty: OutlineUncertainty | None = None
+    # Assembly package-lead air clearance (Issue #11438): one row per component
+    # pin pair bridging an audited net pair, measured between the pin solids a
+    # reviewed sidecar maps.  ``None`` (and omitted from JSON) unless ``kct
+    # creepage`` activated it, so every other consumer of the census is
+    # unchanged.  When set, an assessed pin pair below its clearance fails
+    # :attr:`passed` and :attr:`gate_passed` alike; :attr:`board_passed` keeps
+    # the PCB copper verdict on its own.
+    assembly_clearance: AssemblyClearanceReport | None = None
 
     @property
     def is_selected_diagnostic(self) -> bool:
@@ -1209,9 +1218,26 @@ class CreepageReport:
         same-footprint waiver must NEVER flow into it -- an unqualified
         component-internal shortfall still blocks manufacturing by default
         (#4403 safety guard).  Only :attr:`gate_passed` honors waivers, and only
-        the standalone ``kct creepage`` CLI opts into it.
+        the standalone ``kct creepage`` CLI opts into it.  An assembly
+        package-lead failure (#11438) is a raw failure too: no waiver covers it.
+        """
+        return self.board_passed and self.assembly_passed
+
+    @property
+    def board_passed(self) -> bool:
+        """``True`` when every PCB copper pair clears its bounds, assembly aside.
+
+        The raw, waiver-blind census verdict exactly as :attr:`passed`
+        reported it before assembly clearance existed (#11438), so a reviewer
+        can tell a verified board from an unassessed or failing component
+        termination.
         """
         return not self.unresolved_pairs and all(p.passed for p in self.pairs)
+
+    @property
+    def assembly_passed(self) -> bool:
+        """``True`` when no assessed package pin pair falls below its clearance."""
+        return self.assembly_clearance is None or self.assembly_clearance.failing_count == 0
 
     @property
     def gate_passed(self) -> bool:
@@ -1225,7 +1251,8 @@ class CreepageReport:
         out of this exit-code gate so the actionable board-level defects are
         no longer buried under component-rating residuals.
         """
-        return not self.unresolved_pairs and all(p.gate_row_passed for p in self.pairs)
+        board_gate = not self.unresolved_pairs and all(p.gate_row_passed for p in self.pairs)
+        return board_gate and self.assembly_passed
 
     @property
     def gate_waived_count(self) -> int:
@@ -1267,6 +1294,9 @@ class CreepageReport:
                 "requested_pairs": [list(p) for p in self.selected_pairs],
             }
             d["unresolved_pairs"] = list(self.unresolved_pairs)
+        if self.assembly_clearance is not None:
+            d["board_passed"] = self.board_passed
+            d["assembly_clearance"] = self.assembly_clearance.to_dict()
         return d
 
     def _census_dict(self) -> dict[str, Any]:
