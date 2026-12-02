@@ -1,12 +1,10 @@
 """Board 04's public ``mask_to_copper`` verdict after the repair (Issue #10664).
 
-The committed routed PCB is ``kct fix-drc --only mask-copper``'s output on the
-revision the issue measured (sha256 ``ab4c0289...``, ten errors).  The receipt
-is published by the board's registered producer, whose ``tier_check`` gate
-judges the generic ``kct check --mfr jlcpcb-tier1`` report exactly as ``kct
-readiness --verify`` does; these tests read that evidence and re-judge it with
-the verifier's own function, so the controls below show the exact exception
-match was not loosened to let the board through.
+The original board had ten mask errors. The #10752 reissue runs the repair
+after routing the Power-class ground welds. The registered producer writes
+the generic ``kct check --mfr jlcpcb-tier1`` report. These tests pass that
+report through the same ``tier_check`` gate as ``kct readiness --verify``
+and exercise its exact exception matching with the controls below.
 """
 
 from __future__ import annotations
@@ -28,10 +26,10 @@ TIER_CHECK = OUTPUT / "readiness" / "tier-check.json"
 KNOWN_ISSUES = OUTPUT / "readiness" / "known-issues.json"
 RECIPE = BOARD / "generate_design.py"
 
-#: The revision the issue measured (ten errors) and the repaired board.
+#: The original ten-error revision and the reviewed ground-via reissue (#10752).
 UNREPAIRED_REVISION = "b0a248c9e"
 UNREPAIRED_SHA256 = "ab4c02899b71e0a248d8133692f06c2e630135870b08364d6813fbe83fd592c6"
-REPAIRED_SHA256 = "bd9d473e0fc34ef7ece57a6456aa22d3d92d5a3866c8f320b3c8b28f0aba7281"
+REPAIRED_SHA256 = "b92288d10955caaf238f0d36bcce0b7e373046b25675185a397d3dd35e597a09"
 PAID_DRILL_RULES = frozenset(
     {
         "dimension_via_drill",

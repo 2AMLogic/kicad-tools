@@ -75,8 +75,9 @@ from kicad_tools.geometry.copper import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
+    from kicad_tools.schema.pcb import PCB, Segment
     from kicad_tools.validate.connectivity import ConnectivityValidator
 
 # Endpoint/centre coincidence radius (mm); mirrors ``POSITION_TOLERANCE``.
@@ -378,6 +379,25 @@ def _edge_contact(a: Any, b: Any) -> bool:
     return bool(a.distance(b) <= _TOUCH)
 
 
+def _straight_track_item(index: int, seg: Segment) -> CopperItem | None:
+    from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
+
+    poly = segment_copper_polygon(seg.start, seg.end, seg.width)
+    if poly is None:
+        return None
+    line = Point(seg.start) if seg.start == seg.end else LineString([seg.start, seg.end])
+    return CopperItem(
+        kind=TRACK,
+        key=("segment", index),
+        net=seg.net_number,
+        layers=frozenset({seg.layer}),
+        geom=poly,
+        line=line,
+        half_width=max(seg.width or 0.0, 0.0) / 2.0,
+        endpoints=(seg.start, seg.end),
+    )
+
+
 def collect_copper_items(
     cv: ConnectivityValidator,
     net_number: int | None = None,
@@ -393,7 +413,7 @@ def collect_copper_items(
     with its modeled land on each resolved layer (Issue #11465). Layers
     without a modeled land use the pad's front outline.
     """
-    from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
+    from shapely.geometry import LineString, Point
     from shapely.ops import unary_union
 
     pcb = cv.pcb
@@ -456,22 +476,9 @@ def collect_copper_items(
     for index, seg in enumerate(pcb.segments):
         if not wanted(seg.net_number):
             continue
-        poly = segment_copper_polygon(seg.start, seg.end, seg.width)
-        if poly is None:
-            continue
-        line = Point(seg.start) if seg.start == seg.end else LineString([seg.start, seg.end])
-        items.append(
-            CopperItem(
-                kind=TRACK,
-                key=("segment", index),
-                net=seg.net_number,
-                layers=frozenset({seg.layer}),
-                geom=poly,
-                line=line,
-                half_width=max(seg.width or 0.0, 0.0) / 2.0,
-                endpoints=(seg.start, seg.end),
-            )
-        )
+        item = _straight_track_item(index, seg)
+        if item is not None:
+            items.append(item)
 
     # Duck-typed boards (tests, adapters) may carry no arcs attribute.
     for index, arc in enumerate(getattr(pcb, "arcs", None) or ()):
@@ -523,11 +530,54 @@ def collect_copper_items(
     return items
 
 
+def track_replacement_keeps_contacts(
+    pcb: PCB, removed: Sequence[Segment], replacement: Sequence[Segment]
+) -> bool:
+    """Check direct copper bonds before replacing a connected, single-layer run.
+
+    The removed segments are from this board. Find their contacts with the
+    connectivity graph's predicates, including mid-track landings and pad edges.
+    """
+    from kicad_tools.validate.connectivity import ConnectivityValidator
+
+    if not removed or not replacement:
+        return False
+    net, layer = removed[0].net_number, removed[0].layer
+    if any(seg.net_number != net or seg.layer != layer for seg in (*removed, *replacement)):
+        return False
+    removed_ids = {id(seg) for seg in removed}
+    removed_keys = {("segment", i) for i, seg in enumerate(pcb.segments) if id(seg) in removed_ids}
+    items = collect_copper_items(ConnectivityValidator(pcb), net, include_all_pads=True)
+    old_tracks = [item for item in items if item.key in removed_keys]
+    if len(old_tracks) != len(removed):
+        return False
+    new_tracks = []
+    for index, seg in enumerate(replacement):
+        track = _straight_track_item(index, seg)
+        if track is None:
+            return False
+        new_tracks.append(track)
+    for item in items:
+        if item.key in removed_keys or layer not in item.layers:
+            continue
+        if not any(_bonded(track, item) for track in old_tracks):
+            continue
+        if item.kind == TRACK:
+            # Tangent track caps can become an open on the saved board (#10781).
+            # Require copper penetration at a new landing, as for pads and vias.
+            kept = any(_track_reaches(track, item.line, item.half_width) for track in new_tracks)
+        else:
+            kept = any(_bonded(track, item) for track in new_tracks)
+        if not kept:
+            return False
+    return True
+
+
 def _track_reaches(track: CopperItem, target: Any, extra: float) -> bool:
     """Track centreline within ``half_width + extra - 1 um`` of ``target``.
 
-    ``extra`` is 0 for a pad outline (the track must reach into the copper)
-    and the via radius when ``target`` is the via centre point.
+    ``extra`` is zero for a pad outline, the radius for a via centre point,
+    or the other track's half-width for its centreline.
     """
     dist = track.line.distance(target)
     if dist == 0.0 and extra == 0.0:
