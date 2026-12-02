@@ -2217,11 +2217,11 @@ class TestPadstackLands:
             ),
             pytest.param(
                 "\n      (padstack (mode custom)"
-                '\n        (layer "F.Cu" (shape oval) (size 5.4 4))'
+                '\n        (layer "F.Cu" (shape oval) (size 0 4))'
                 '\n        (layer "In1.Cu" (shape circle) (size 4 4))'
                 '\n        (layer "In2.Cu" (shape circle) (size 4 4))'
                 '\n        (layer "B.Cu" (shape oval) (size 5.4 4)))',
-                id="explicit-front-entry",
+                id="unresolvable-front-entry",
             ),
         ],
     )
@@ -2231,6 +2231,33 @@ class TestPadstackLands:
         assert result.status == "unresolved"
         assert result.reason == "unsupported physical pad contact at J2.1"
         assert not result.segments
+
+    @pytest.mark.parametrize(
+        "stack",
+        [
+            pytest.param(
+                "\n      (padstack (mode custom)"
+                '\n        (layer "F.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "In1.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "In2.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape circle) (size 4 4)))',
+                id="custom-fully-specified",
+            ),
+            pytest.param(
+                "\n      (padstack (mode front_inner_back)"
+                '\n        (layer "F.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "Inner" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape circle) (size 4 4)))',
+                id="front_inner_back-fully-specified",
+            ),
+        ],
+    )
+    def test_fully_specified_padstack_naming_the_front_layer_resolves(self, tmp_path, stack):
+        """Issue #11465 review: an explicit F.Cu entry is a modeled front land."""
+        pcb = _padstack_pcb(
+            tmp_path, stack=stack, tracks=(("B.Cu", 10, 10, 28.5, 10),)
+        )  # inside the 4 mm back land
+        assert resolve_current_path(pcb, _terminal_spec()).status == "resolved"
 
     def test_bare_normal_padstack_is_the_pads_own_land(self, tmp_path):
         pcb = _padstack_pcb(

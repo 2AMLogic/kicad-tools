@@ -432,6 +432,16 @@ _COMPLETE_STACKS = {
         '(padstack (mode custom) (layer "In1.Cu" (shape circle) (size 4 4)) '
         '(layer "In2.Cu" (shape rect) (size 4 4)) (layer "B.Cu" (shape oval) (size 5.4 4)))'
     ),
+    # An explicit, resolvable F.Cu entry supplies the front land (Issue #11465 review).
+    "custom-with-an-explicit-front-entry": (
+        '(padstack (mode custom) (layer "F.Cu" (shape oval) (size 5.4 4)) '
+        '(layer "In1.Cu" (shape circle) (size 4 4)) (layer "In2.Cu" (shape circle) (size 4 4)) '
+        '(layer "B.Cu" (shape oval) (size 5.4 4)))'
+    ),
+    "front_inner_back-with-an-explicit-front-entry": (
+        '(padstack (mode front_inner_back) (layer "F.Cu" (shape circle) (size 4 4)) '
+        '(layer "Inner" (shape circle) (size 4 4)) (layer "B.Cu" (shape oval) (size 5.4 4)))'
+    ),
 }
 
 
@@ -525,6 +535,32 @@ def test_a_complete_standard_padstack_is_modeled(tmp_path: Path, stack):
     assert padstack_is_modeled(pad, _STACK_LAYERS)
 
 
+def test_an_explicit_front_entry_is_the_front_land(tmp_path: Path):
+    """The authored F.Cu entry is the front land, and the gate agrees with
+    ``padstack_layer_pads`` about it."""
+    from kicad_tools.geometry.copper import padstack_layer_pads
+
+    footprint, pad = _stack_pad(
+        tmp_path, stack=_COMPLETE_STACKS["custom-with-an-explicit-front-entry"]
+    )
+    lands = padstack_layer_pads(pad, _STACK_LAYERS)
+    assert lands is not None and (lands["F.Cu"].shape, lands["F.Cu"].size) == ("oval", (5.4, 4.0))
+
+
+def test_an_unresolvable_front_entry_does_not_supply_the_front_land(tmp_path: Path):
+    from kicad_tools.geometry.copper import padstack_is_modeled
+
+    footprint, pad = _stack_pad(
+        tmp_path,
+        stack=(
+            '(padstack (mode custom) (layer "F.Cu" (shape oval) (size 0 4)) '
+            '(layer "In1.Cu" (shape circle) (size 4 4)) (layer "In2.Cu" (shape circle) (size 4 4)) '
+            '(layer "B.Cu" (shape oval) (size 5.4 4)))'
+        ),
+    )
+    assert not padstack_is_modeled(pad, _STACK_LAYERS)
+
+
 def test_a_pad_without_layer_specific_copper_is_modeled(tmp_path: Path):
     from kicad_tools.geometry.copper import padstack_is_modeled
 
@@ -556,12 +592,6 @@ def test_a_pad_without_layer_specific_copper_is_modeled(tmp_path: Path):
             '(layer "In2.Cu" (shape circle) (size 4 4)) (layer "In3.Cu" (shape circle) (size 4 4)) '
             '(layer "B.Cu" (shape oval) (size 5.4 4)))',
             id="custom-naming-a-layer-the-pad-is-not-on",
-        ),
-        pytest.param(
-            '(padstack (mode custom) (layer "F.Cu" (shape oval) (size 5.4 4)) '
-            '(layer "In1.Cu" (shape circle) (size 4 4)) (layer "In2.Cu" (shape circle) (size 4 4)) '
-            '(layer "B.Cu" (shape oval) (size 5.4 4)))',
-            id="custom-with-an-explicit-front-entry",
         ),
         pytest.param(
             '(padstack (mode custom) (layer "Inner" (shape circle) (size 4 4)) '

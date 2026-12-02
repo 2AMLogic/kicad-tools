@@ -499,8 +499,9 @@ def padstack_is_modeled(pad: Any, layers: Collection[str]) -> bool:
     of ``layers`` has no entry: KiCad plots the front land on a layer a
     padstack leaves out (measured on kicad-cli 10.0.8), which is not inferred
     here. A ``front_inner_back`` padstack defines ``Inner`` and ``B.Cu``; a
-    ``custom`` one defines every other copper layer of the pad, the front land
-    staying on the pad.
+    ``custom`` one defines every other copper layer of the pad. The front land
+    is the pad itself, or an explicit resolvable ``F.Cu`` entry, which is
+    honoured as :func:`padstack_layer_pads` honours it.
     """
     stack = _padstack(pad)
     if stack is None:
@@ -508,14 +509,22 @@ def padstack_is_modeled(pad: Any, layers: Collection[str]) -> bool:
     name, entries = _padstack_mode(stack)
     if name == "normal" and not entries:
         return True
-    if name not in PADSTACK_MODES or not pad_outline_is_exact(pad):
+    if name not in PADSTACK_MODES:
+        return False
+    # An explicit, resolvable F.Cu entry supplies the front land (the pad's own
+    # outline need not be standard); otherwise the pad itself must be.
+    front = any(
+        e.get_string(0) == "F.Cu" and _padstack_layer_pad(pad, e) is not None for e in entries
+    )
+    if not (front or pad_outline_is_exact(pad)):
         return False
     wanted = set(layers) - {"F.Cu"}
     if name == "front_inner_back":
-        allowed = {"Inner", "B.Cu"}
+        allowed = {"Inner", "B.Cu", "F.Cu"}
         named = {"Inner" if layer.startswith("In") else layer for layer in wanted}
     else:
-        allowed = named = wanted
+        allowed = wanted | {"F.Cu"}
+        named = wanted
     seen: set[str] = set()
     for entry in entries:
         layer = entry.get_string(0)
