@@ -1110,10 +1110,28 @@ kct creepage usbc_pd_power.kicad_pcb --standard iec60664 --pollution-degree 2 \
 
 The report gives the schematic and PCB net for each pin. Optional `force_net` and `sense_net` check the caller's intended assignment. For each polarity, the checker verifies routed pad connectivity and reports gaps, governing voltages, requirements and copper or edge witnesses. An unresolved terminal or comparison makes that case return a failing gate. The other verified comparisons remain in the report. Ordinary current-path declarations supply no fault voltage.
 
+To screen the exposed leads of the fitted component as well as the copper, pass `--assembly-clearance` with a package-lead declaration (`--package-leads FILE`, or `<board>.package-leads.json` beside the board, which activates the screen on its own). The declaration names, per package, the STEP solids that belong exclusively to each pin. Nothing is inferred from pad proximity. The model path must be project-relative.
+
+```json
+{
+  "version": 1,
+  "packages": [{
+    "references": ["Q1"],
+    "model": "${KIPRJMOD}/to247_leads.step",
+    "geometry_basis": "nominal_step",
+    "source": "ST STW70N60DM2 rev 4, figure 19 and table 8",
+    "pin_solids": {"1": "pin1", "2": ["pin2_shoulder", "pin2_shank"], "3": "pin3"}
+  }]
+}
+```
+
+The report keeps the PCB copper verdict (`board_passed`) apart from `assembly_clearance`. Each component pin pair on an audited net pair is either assessed, with the through-air distance between its mapped solids, the closest points and the model provenance, or `unassessed` with a reason: no declaration, a single fused solid, a missing or non-portable model, or curved STEP geometry. `geometry_basis` distinguishes a `nominal_step` body from a `manufacturer_min` model built at the guaranteed worst-case dimensions. An assessed pin pair below the derived clearance, or below `--min` without a standard, fails the run even when every copper row clears and under `--waive-same-footprint`. An unassessed pin pair never counts as a pass. The screen measures through-air distance between mapped conductor solids only; molded-package surface creepage requires separate evidence.
+
 | Option | Effect |
 | --- | --- |
 | `--pair`, `--pair-groups` | Repeat either option. Explicit pairs come first, followed by group files in command-line order. Each unordered pair is measured once. The receipt names unresolved pairs and the command exits nonzero. |
 | `--open-shunt-faults` | Read the fault declaration from a JSON file. Evaluate each declared force/sense polarity against its comparison nets and optional board edge. The report includes both terminal bindings and a spacing census per polarity. |
+| `--assembly-clearance`, `--package-leads` | Add the separate assembly lead screen: the through-air distance between the lead solids each pin is mapped to, per component pin pair on an audited net pair. `--package-leads` reads the declaration from JSON and implies the screen; `<board>.package-leads.json` beside the board is picked up automatically. A malformed declaration, or a selector naming a footprint, pad or STEP solid that does not exist, exits nonzero. |
 | `--net-class`, `--net-class-map` | Set the high-voltage class for the census (default `HV`) and optionally supply net-to-class assignments. |
 | `--min` | Set a creepage minimum in mm. When combined with a standard, the higher creepage requirement governs each pair. |
 | `--standard`, `--pollution-degree` | Select `iec60664` or `iec62368` and pollution degree 1, 2 or 3 for table-derived requirements. |
