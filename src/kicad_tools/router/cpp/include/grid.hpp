@@ -42,11 +42,22 @@ public:
         std::map<int, std::vector<size_t>> rows;
         std::map<std::pair<int, int>, std::vector<size_t>> bins;
     };
-    void clear_fixed_fills() { fixed_fills_.clear(); }
+    void clear_fixed_fills() {
+        note_routing_change();
+        fixed_fills_.clear();
+    }
     void add_fixed_fill(int layer, double clearance, const std::vector<FillRing>& rings);
     bool fixed_fill_clear(double ax, double ay, double bx, double by,
                           int layer, double half, double reach) const;
     bool has_fixed_fills() const { return !fixed_fills_.empty(); }
+
+    // Zero means native state cannot be certified. A Python GridCell reference
+    // can outlive this call and change any field without going through Grid3D.
+    uint64_t routing_revision() const { return routing_revision_; }
+    GridCell& writable_cell(int x, int y, int layer) {
+        routing_revision_ = 0;
+        return at(x, y, layer);
+    }
 
     // Cell access - inline for performance
     inline GridCell& at(int x, int y, int layer) {
@@ -345,7 +356,10 @@ public:
             return false;
         }
     };
-    void clear_rule_area_keepouts() { rule_areas_.clear(); }
+    void clear_rule_area_keepouts() {
+        note_routing_change();
+        rule_areas_.clear();
+    }
     void add_rule_area_keepout(bool blocks_tracks, bool blocks_vias,
                                const std::vector<int>& layers,
                                int x0, int y0, int w, int h,
@@ -353,6 +367,7 @@ public:
                                bool has_only,
                                const std::vector<int>& only,
                                const std::vector<int>& exempt) {
+        note_routing_change();
         RuleAreaKeepout area;
         area.blocks_tracks = blocks_tracks;
         area.blocks_vias = blocks_vias;
@@ -389,7 +404,10 @@ public:
         return false;
     }
 
-    void set_component_holes_known(bool known) { component_holes_known_ = known; }
+    void set_component_holes_known(bool known) {
+        if (component_holes_known_ != known) note_routing_change();
+        component_holes_known_ = known;
+    }
     void clear_component_holes();
     void add_component_hole(float x1, float y1, float x2, float y2, float radius);
     bool component_holes_clear(float x, float y, float drill, float clearance) const;
@@ -753,6 +771,13 @@ public:
                                       const std::vector<uint32_t>& clamp_ref_hashes) const;
 
 private:
+    // Every public mutation of search or validation state must advance this
+    // revision, including stored copper, cell costs, geometry and keepouts.
+    // Advancing conservatively on a redundant write can only miss a replay.
+    // Unsigned wrap also permanently disables certification for this grid.
+    uint64_t routing_revision_ = 1;
+    void note_routing_change() { if (routing_revision_) ++routing_revision_; }
+
     inline size_t index(int x, int y, int layer) const {
         return static_cast<size_t>(layer) * rows_ * cols_ +
                static_cast<size_t>(y) * cols_ +

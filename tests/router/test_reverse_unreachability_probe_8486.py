@@ -220,11 +220,6 @@ def test_a_wall_clock_stop_arms_the_request() -> None:
     # Unbounded, the start-side search answers for itself: nothing is recorded.
     assert [s["failure_reason"] for s in drained["searches"]] == ["no_path"]
     assert pathfinder._native_timed_out == {}
-    # Issue #8486 (December 2026): that drain is itself a replayable verdict,
-    # at any budget (less time cannot turn a drain into a route).  Clear it so
-    # the wall-clock stop below is observed on its own.
-    pathfinder.reset_fallback_for_net(start.net)
-    assert pathfinder._native_drained == {}
 
     stop = 0.6 * drained["native_search_seconds"]  # too short for that drain
     assert pathfinder.route(start, end, per_net_timeout=stop) is None
@@ -241,9 +236,8 @@ def test_a_wall_clock_stop_arms_the_request() -> None:
     assert _probes(unprobed) == []
 
     # Once a search is on record as having run out of that larger budget, the
-    # next call at it is proven from the goal side.  (That call drained within
-    # the budget, which since issue #8486's drained-verdict memo is itself the
-    # stronger, earlier answer; clear it so the armed timeout is what acts.)
+    # next call at it is proven from the goal side. Clear any earlier proof
+    # at this same budget before installing the synthetic timeout.
     pathfinder.reset_fallback_for_net(start.net)
     _armed(pathfinder, start, end, budget=larger)
     assert pathfinder.route(start, end, per_net_timeout=larger) is None

@@ -1249,9 +1249,8 @@ def test_negotiated_entry_point_backs_off_the_partial_net_and_keeps_its_pads(mon
     point on the three-pad board assigns the partial net's ordinary reroutes a
     backing-off budget and never drops its connected pads.
 
-    December 2026 scope: the sealed pair's exact repeat -- the same request on
-    a byte-identical grid -- is the one repeated native search the measured run
-    still paid; it is now replayed, and the run's connected pads are the same.
+    The negotiated retries restore the Python raster while changing native
+    stored copper and search costs. These requests still run a real search.
     """
     _repeat_skips_on(monkeypatch)
     router = _three_pad_board(gap=False)
@@ -1283,12 +1282,9 @@ def test_negotiated_entry_point_backs_off_the_partial_net_and_keeps_its_pads(mon
     sealed = [r for r in cpp.get_and_clear_per_call_timings() if r["net"] == 1]
     searched = [r for r in sealed if r["searches"]]
     replays = [r for r in sealed if "drained_repeat" in r]
-    assert replays, "the sealed pair's exact repeat was searched again"
-    for replay in replays:
-        assert (replay["start_pad"], replay["end_pad"]) == ("AUX.1", "U1.2")
-        assert replay["drained_repeat"]["failure_reason"] == "no_path"
-        assert replay["python_fallback"]["action"] == "skipped_proven_unreachable"
-    assert cpp.fallback_stats["native_drained_skips"] == len(replays)
+    assert replays == []
+    assert cpp.fallback_stats["native_drained_skips"] == 0
+    assert any((r["start_pad"], r["end_pad"]) == ("AUX.1", "U1.2") for r in searched)
     # Every other net-1 call was a distinct request or a changed grid.
     assert all(r["succeeded"] or r["searches"][-1]["failure_reason"] == "no_path" for r in searched)
 
@@ -1933,19 +1929,7 @@ def test_removing_a_drill_restores_the_budget_only_within_its_search_reach(remov
         )
 
 
-# --- the same native request is not re-drained on an unchanged grid (December 2026) ---
-#
-# Measured on the public three-pad control (``route_all_negotiated``, 30 s cap,
-# 5 iterations): 19 native searches, of which 4 repeat an identical request on
-# a byte-identical grid (``_py_grid_state_stamp``).  Three are ~8 ms successful
-# re-searches of a connected pair whose copper differs with the iteration's
-# cost knobs, so they are left alone; the fourth is the sealed pair re-draining
-# its open set (0.285 s, 49,793 expansions).  That native drain had no memo:
-# #6098 / #8370 skip only the Python fallback behind it.  A DRAINED start-side
-# verdict (open set exhausted) is the search's own answer -- independent of the
-# cost knobs the stamp leaves out and of machine load -- so the identical
-# request on the identical grid replays it.  The hand-off is what the search
-# would have produced, so every Python-side memo and recovery keeps its say.
+# --- Reuse after matching native and Python searches both drained (#8486) ---
 
 
 def _native_launches(cpp):
@@ -2044,21 +2028,18 @@ def test_ripping_up_the_blocker_opens_the_connection_with_the_same_copper(monkey
 
 
 @pytest.mark.requires_router_cpp
-def test_a_tree_goal_keeps_its_full_python_fallback_after_a_replayed_drain(monkeypatch):
-    """The maintainer's retained control under the memo.  The native search
-    never sees Steiner goals, so the tree-goal call's native search is the
-    identical drained request and is replayed; its Python fallback -- a
-    different request -- still runs at the full budget and routes."""
+def test_a_tree_goal_runs_both_searches_after_an_ordinary_drain(monkeypatch):
+    """A changed tree goal must retain the search and the available fallback budget."""
     _repeat_skips_on(monkeypatch)
     pathfinder = _via_pathfinder()
     _drain_once(pathfinder)
     with _native_launches(pathfinder) as launch:
         route = pathfinder.route(*_via_pads(), per_net_timeout=30.0, extra_goal_cells=_tree_cells())
-    assert launch.call_count == 0
+    assert launch.call_count == 1
     assert route is not None and route.vias == []
     (tree,) = pathfinder.get_and_clear_per_call_timings()
-    assert tree["searches"] == []
-    assert tree["drained_repeat"]["failure_reason"] == "via_via_blocked"
+    assert [search["failure_reason"] for search in tree["searches"]] == ["via_via_blocked"]
+    assert "drained_repeat" not in tree
     assert tree["python_fallback"]["request"] == "changed_request"
     assert tree["python_fallback"]["action"] == "ran"
     assert tree["python_fallback"]["outcome"] == "found"
@@ -2143,17 +2124,16 @@ def test_only_a_drained_open_set_is_recorded_as_a_proof(reason, recorded):
             failure_y=0.0,
         ),
         elapsed=0.1,
+        options=(0.0, 1.0, 30.0, pathfinder._effective_search_iterations),
+        revision=pathfinder._grid._impl.routing_revision,
+        stamp=pathfinder._py_grid_state_stamp(pathfinder._grid._py_grid),
     )
     assert bool(pathfinder._native_drained) is recorded
 
 
 @pytest.mark.requires_router_cpp
 def test_a_wall_clock_stop_is_not_replayed(monkeypatch):
-    """Drained vs deadline on the native side.  A search the per-net deadline
-    ended is no verdict on reachability: a board with only such stops never
-    replays.  A drain is: the same request at a smaller budget on the same
-    grid replays, because less time cannot turn a drained search into a route
-    (the #10544 timeout record, by contrast, needs its budget re-earned)."""
+    """A timed-out search or a native drain without a Python proof always searches."""
     _repeat_skips_on(monkeypatch)
     pads_by_board = []
     for _ in range(2):
@@ -2189,34 +2169,29 @@ def test_a_wall_clock_stop_is_not_replayed(monkeypatch):
             assert (
                 drained_board.route(start, end, negotiated_mode=True, per_net_timeout=stop) is None
             )
-        assert launch.call_count == 0
-        (replay,) = drained_board.get_and_clear_per_call_timings()
-        assert replay["searches"] == []
-        assert replay["drained_repeat"]["failure_reason"] == "no_path"
-        assert "python_fallback" in replay  # handed off, as the drain would have
+        assert launch.call_count >= 1
+        (repeat,) = drained_board.get_and_clear_per_call_timings()
+        assert repeat["searches"]
+        assert "drained_repeat" not in repeat
 
 
 @pytest.mark.requires_router_cpp
-def test_a_request_drained_on_alternating_grid_states_replays_on_each(monkeypatch):
-    """The public control's actual shape: the sealed pair is re-presented on
-    two alternating grid states (the ordinary reroute and the targeted fallback
-    each leave the net's own copper differently), so one slot per request
-    would have forgotten the first state's proof by the time it returned."""
+def test_only_the_grid_state_which_both_searches_drained_can_replay(monkeypatch):
     _repeat_skips_on(monkeypatch)
     pathfinder = _via_pathfinder()
-    _drain_once(pathfinder)  # state A
+    _drain_once(pathfinder)
     _flip_an_irrelevant_cell(pathfinder)
-    _drain_once(pathfinder)  # state B
-    for _ in range(2):
-        _flip_an_irrelevant_cell(pathfinder)  # back to A, then to B again
+    changed = _drain_once(pathfinder)
+    assert changed["python_fallback"]["action"] == "skipped_drained_repeat"
+
+    for expected_launches in (0, 1):
+        _flip_an_irrelevant_cell(pathfinder)
         with _native_launches(pathfinder) as launch:
             assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
-        assert launch.call_count == 0
-        (replay,) = pathfinder.get_and_clear_per_call_timings()
-        assert replay["drained_repeat"]["failure_reason"] == "via_via_blocked"
-    assert pathfinder.fallback_stats["native_drained_skips"] == 2
-    (verdicts,) = pathfinder._native_drained.values()
-    assert len(verdicts) == 2
+        assert launch.call_count == expected_launches
+        (record,) = pathfinder.get_and_clear_per_call_timings()
+        assert ("drained_repeat" in record) is (expected_launches == 0)
+    assert pathfinder.fallback_stats["native_drained_skips"] == 1
 
 
 @pytest.mark.requires_router_cpp
@@ -2242,6 +2217,9 @@ def test_the_memo_keeps_a_bounded_number_of_grid_states_per_request():
             failure_y=0.0,
         ),
         elapsed=0.1,
+        options=(0.0, 1.0, 30.0, pathfinder._effective_search_iterations),
+        revision=pathfinder._grid._impl.routing_revision,
+        stamp=pathfinder._py_grid_state_stamp(pathfinder._grid._py_grid),
     )
     verdicts = pathfinder._native_drained[key]
     assert len(verdicts) == NATIVE_DRAINED_STAMPS_PER_REQUEST
@@ -2262,3 +2240,79 @@ def test_tracing_does_not_change_the_replay(monkeypatch):
         assert launch.call_count == 0
         results.append(pathfinder.fallback_stats["native_drained_skips"])
     assert results == [1, 1]
+
+
+@pytest.mark.requires_router_cpp
+@pytest.mark.parametrize("replace_vias", [False, True], ids=["remove", "same_count_replacement"])
+def test_native_only_via_removal_after_both_searches_drained_opens_the_connection(replace_vias):
+    pathfinder = _via_pathfinder()
+    _drain_once(pathfinder)
+    assert pathfinder._native_drained
+    native = pathfinder._grid._impl
+    count = native.stored_via_count
+    assert count > 0
+    native.clear_stored_routes()
+    if replace_vias:
+        for i in range(count):
+            native.add_stored_via(30.0 + i, 30.0, 0.25, 0.5, _VIA_FOREIGN)
+        assert native.stored_via_count == count
+
+    route = pathfinder.route(*_via_pads(), per_net_timeout=30.0)
+
+    assert route is not None and route.vias
+    (record,) = pathfinder.get_and_clear_per_call_timings()
+    assert record["searches"][0]["succeeded"]
+    assert "python_fallback" not in record
+    assert pathfinder.fallback_stats["native_drained_skips"] == 0
+
+
+@pytest.mark.requires_router_cpp
+def test_native_stored_segment_replacement_with_the_same_count_searches():
+    pathfinder = _via_pathfinder()
+    native = pathfinder._grid._impl
+    native.add_stored_segment(20.0, 20.0, 21.0, 20.0, 0.2, 0, _VIA_FOREIGN)
+    _drain_once(pathfinder)
+    assert pathfinder._native_drained
+    counts = (native.stored_segment_count, native.stored_via_count)
+    pathfinder._grid.invalidate_stored_routes()
+    pathfinder._sync_stored_routes(pathfinder._grid._py_grid)
+    native.add_stored_segment(21.0, 20.0, 22.0, 20.0, 0.2, 0, _VIA_FOREIGN)
+    assert (native.stored_segment_count, native.stored_via_count) == counts
+
+    _drain_once(pathfinder)
+    assert pathfinder.fallback_stats["native_drained_skips"] == 0
+
+
+@pytest.mark.requires_router_cpp
+def test_exposed_mutable_native_cell_cannot_certify_future_searches():
+    pathfinder = _via_pathfinder()
+    native = pathfinder._grid._impl
+    cell = native.at(0, 0, 0)
+    _drain_once(pathfinder)
+    cell.usage_count += 1
+    _drain_once(pathfinder)
+    assert native.routing_revision == 0
+    assert pathfinder._native_drained == {}
+
+
+@pytest.mark.requires_router_cpp
+@pytest.mark.parametrize("changed", ["present_factor", "weight", "budget", "python_cost"])
+def test_a_changed_cost_or_budget_uses_a_fresh_native_search(changed):
+    pathfinder = _via_pathfinder()
+    _drain_once(pathfinder)
+    assert pathfinder._native_drained
+    options = {"per_net_timeout": 30.0}
+    if changed == "python_cost":
+        pathfinder._grid._py_grid._history_cost[0, 0, 0] += 1
+    else:
+        name = {
+            "present_factor": "present_cost_factor",
+            "weight": "weight",
+            "budget": "per_net_timeout",
+        }[changed]
+        options[name] = 2.0
+
+    assert pathfinder.route(*_via_pads(), **options) is None
+    (record,) = pathfinder.get_and_clear_per_call_timings()
+    assert [s["failure_reason"] for s in record["searches"]] == ["via_via_blocked"]
+    assert "drained_repeat" not in record
