@@ -564,6 +564,29 @@ def test_stale_copper_of_a_rerouted_net_does_not_block_a_site() -> None:
     assert seen_through.stubs[0].pad == "R1.1"
 
 
+@pytest.mark.parametrize(
+    ("kept", "expected"),
+    [(set(), {7, 12}), ({12}, {7}), ({7, 12}, set())],
+)
+def test_router_entry_point_excludes_kept_preserved_nets_from_transient(kept, expected) -> None:
+    """Preserved copper that survives the run is fixed, not transient (#11375)."""
+    from unittest.mock import patch as _patch
+
+    router = _fake_router(_lqfp_row_grid())
+    router.nets = {7: [], 12: []}
+    router.kept_preserved_net_ids = lambda: set(kept)
+    seen: dict = {}
+    real = reserve_plane_via_sites
+
+    def spy(*args, **kwargs):
+        seen["transient"] = set(kwargs.get("transient_nets") or ())
+        return real(*args, **kwargs)
+
+    with _patch("kicad_tools.router.plane_via_sites.reserve_plane_via_sites", spy):
+        reserve_router_plane_via_sites(router, [PLANE])
+    assert seen["transient"] == expected
+
+
 # ---------------------------------------------------------------------------
 # 6. The nets that box a stranded pad in (Issue #11375).
 # ---------------------------------------------------------------------------

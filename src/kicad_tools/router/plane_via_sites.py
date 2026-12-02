@@ -1752,6 +1752,20 @@ def reserve_plane_via_sites(
     return result
 
 
+def _transient_router_nets(router: Any) -> set[int]:
+    """Net ids this run re-routes whose existing copper will be replaced.
+
+    Excludes nets whose preserved copper is kept (``kept_preserved_net_ids``:
+    stub terminals, ``--complete`` / preserve-existing) -- that copper is a
+    fixed obstacle in the output (Issue #11375).
+    """
+    nets = set(getattr(router, "nets", None) or ())
+    kept_fn = getattr(router, "kept_preserved_net_ids", None)
+    if callable(kept_fn):
+        nets -= set(kept_fn() or ())
+    return nets
+
+
 def reserve_router_plane_via_sites(
     router: Any,
     nets: Iterable[str],
@@ -1883,8 +1897,11 @@ def reserve_router_plane_via_sites(
             pads=pads,
             # The nets this run routes own whatever copper of theirs is
             # already on the grid (``--nets`` re-routes it); it is replaced,
-            # so it must not cost a site (Issue #11375).
-            transient_nets=set(getattr(router, "nets", None) or ()),
+            # so it must not cost a site (Issue #11375).  Nets whose
+            # preserved copper survives the re-route (stub terminals,
+            # ``--complete`` / preserve-existing) are fixed obstacles, not
+            # transient: mirror ``Autorouter._is_fixed_copper_net``.
+            transient_nets=_transient_router_nets(router),
         )
         areas = plane_via_keepout_areas(
             reservation,
