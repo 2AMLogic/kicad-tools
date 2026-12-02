@@ -1429,6 +1429,53 @@ def _wkt_bearing_provenance():
     }
 
 
+def test_readiness_binds_the_native_fingerprint_and_refuses_a_different_plotter(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import sys
+
+    from kicad_tools.validate.mask_copper_geometry import _bind_receipt_tools
+
+    geometry, _, _ = toy_geometry()
+    cli = tmp_path / "kicad-cli"
+    cli.write_bytes(b"plot tool used for the export")
+    expected = hashlib.sha256(cli.read_bytes()).hexdigest()
+    # The real probe still executes in a separate interpreter.
+    extension = tmp_path / "_pcbnew.py"
+    extension.write_text("")
+    (tmp_path / "pcbnew.py").write_text("import _pcbnew\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setattr("kicad_tools.cli.runner.find_kicad_cli", lambda: cli)
+    identity = geometry.exported.export_identity
+    identity.update(command=["kicad-cli"], command_file_sha256=expected)
+    reader = {}
+    _bind_receipt_tools(geometry.exported, reader, [sys.executable], 10)
+    assert identity["command_file_sha256"] == expected
+    assert reader["pcbnew_extension_sha256"] == hashlib.sha256(extension.read_bytes()).hexdigest()
+
+    cli.write_bytes(b"different executable after the export")
+    with pytest.raises(ValueError, match="differs from the mask plotter"):
+        _bind_receipt_tools(geometry.exported, reader, [sys.executable], 10)
+
+
+def test_readiness_wkt_binds_the_contour_independent_of_ring_order():
+    from shapely.geometry import Polygon
+
+    geometry, _, _ = toy_geometry()
+    exported = geometry.exported
+    points = [(0, 0), (0.1, 0), (0, 0.2)]
+    original = Polygon(points)
+    reversed_ring = Polygon(points[::-1])
+    assert exported.geometry_wkt(original) != exported.geometry_wkt(reversed_ring)
+
+    exported.export_identity["evidence_wkt_decimal_places_mm"] = 12
+    recorded = exported.geometry_wkt(original)
+    assert exported.geometry_wkt(reversed_ring) == recorded
+    # A one-nanometre change in the input film still changes the evidence.
+    assert exported.geometry_wkt(Polygon([(0, 0), (0.100001, 0), (0, 0.2)])) != recorded
+
+
 def test_committed_provenance_ships_wkt_digests_not_raw_strings():
     """``to_dict`` replaces every raw WKT string with a hash+length record (#9575)."""
     import hashlib

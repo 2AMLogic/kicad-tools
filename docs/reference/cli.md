@@ -1318,6 +1318,65 @@ instance, reference, pin or field, and expected and observed values. A missing
 component produces one `Reference` finding per affected source. JSON represents
 a missing observation as `null`.
 
+#### Firmware target pins
+
+Use `--firmware-target NAME` when two layouts share a revision letter and a
+KiCad basename but wire the same MCU pins differently, so the image built for
+one must not be run on the other (#11159). It checks the pins a `.kct` spec
+declares for the named target against the schematic netlist and the PCB
+independently. The target is always named; nothing is inferred from the
+project basename or the revision letter. Schematic input requires `kicad-cli`
+to export the design; an existing exported netlist can be checked without it.
+
+```bash
+kct validate --firmware-target relay-free project.kct
+kct validate --firmware-target k1-diagnostic project.kct other.kicad_sch other.kicad_pcb
+kct validate --firmware-target relay-free project.kct --netlist board.net --pcb board.kicad_pcb --format json
+```
+
+Without explicit paths the spec's `project.artifacts` name the schematic and
+the board (`pcb_routed` is preferred over `pcb`). In the spec, `firmware.targets`
+each carry a `name` and `pins`; `firmware.shared_pins` apply to every target,
+so both images can share identical ADC, fault and gate assignments:
+
+```yaml
+firmware:
+  shared_pins:
+    - {ref: U1, pin: 10, net: ADC_SENSE}
+  targets:
+    - name: relay-free
+      pins:
+        - {ref: U1, pin: 20, no_connect: true}
+        - {ref: U1, pin: 1, no_connect: true}
+    - name: k1-diagnostic
+      pins:
+        - {ref: U1, pin: 20, net: CHARGE_REQ}
+        - {ref: U1, pin: 1, net: BUS_CONTACT_N}
+```
+
+Each pin declares a `net` or `no_connect: true`, never both. Net names are
+exact KiCad strings, including a leading `/` for a root-sheet local label.
+An intentional no-connect is established only by the native node's electrical
+type carrying `no_connect`; a generated `unconnected-(...)` net name, or the
+board pad's copied `pintype`, never establishes one. KiCad may assign the
+isolated PCB pad the same generated no-connect net as the schematic. The
+check accepts that representation when the net belongs to that pad alone
+and has no assigned tracks, arcs, vias or copper pours. Exit code 0 means every
+declared pin agreed on both artifacts, 1 means mismatches, and 2 means an
+input or declaration error. Each finding reports the target, reference, pin,
+native pin function, expected net or `no-connect`, the separately observed
+schematic and board values, and one `reason`:
+
+| `reason` | Meaning |
+|----------|---------|
+| `missing_symbol` | The schematic has no component with that reference |
+| `missing_pin` | The symbol has no pin with that number |
+| `missing_footprint` | The board has no footprint with that reference |
+| `missing_pad` | The footprint has no pad with that number |
+| `no_connect_marked` | A signal is required, but the schematic marks the pin no-connect |
+| `net_mismatch` | A required net, or a required no-connect, is not what the design has on either artifact |
+| `floating_unmarked` | The target expects no-connect, but the pin floats without an intentional marker |
+
 ---
 
 ### `audit`
