@@ -794,7 +794,8 @@ std::pair<double, double> outward_normal(const std::pair<double, double>& a,
 // ---------------------------------------------------------------------------
 
 KPad make_pad(const std::string& shape, double w, double h, double rratio,
-              double rotation_deg, double cx, double cy, int layer, double drill)
+              double rotation_deg, double cx, double cy, int layer, double drill,
+              double offset_x, double offset_y)
 {
     const auto [core_local, radius] = pad_core_local(shape, w, h, rratio);
 
@@ -804,10 +805,15 @@ KPad make_pad(const std::string& shape, double w, double h, double rratio,
     pad.cy = cy;
     pad.drill = drill;
     pad.layer = layer;
+    pad.offset_x = offset_x;
+    pad.offset_y = offset_y;
+    const auto [copper_dx, copper_dy] = rotate_pad_offset(offset_x, offset_y, rotation_deg);
+    const double copper_cx = cx + copper_dx;
+    const double copper_cy = cy + copper_dy;
     pad.core.reserve(core_local.size());
     for (const auto& v : core_local) {
         const auto [rx, ry] = rotate_pad_offset(v.first, v.second, rotation_deg);
-        pad.core.emplace_back(cx + rx, cy + ry);
+        pad.core.emplace_back(copper_cx + rx, copper_cy + ry);
     }
     return pad;
 }
@@ -1088,17 +1094,21 @@ void register_clearance_kernel(nb::module_& m)
         .def(nb::init<>())
         .def("__init__",
              [](KPad* self, std::vector<std::pair<double, double>> core,
-                double corner_radius, double cx, double cy, double drill, int layer) {
-                 new (self) KPad{std::move(core), corner_radius, cx, cy, drill, layer};
+                double corner_radius, double cx, double cy, double drill, int layer,
+                double offset_x, double offset_y) {
+                 new (self) KPad{std::move(core), corner_radius, cx, cy, drill, layer,
+                                 offset_x, offset_y};
              },
              "core"_a, "corner_radius"_a, "cx"_a, "cy"_a, "drill"_a = 0.0,
-             "layer"_a = router::clearance::ALL_LAYERS)
+             "layer"_a = router::clearance::ALL_LAYERS, "offset_x"_a = 0.0, "offset_y"_a = 0.0)
         .def_rw("core", &KPad::core)
         .def_rw("corner_radius", &KPad::corner_radius)
         .def_rw("cx", &KPad::cx)
         .def_rw("cy", &KPad::cy)
         .def_rw("drill", &KPad::drill)
-        .def_rw("layer", &KPad::layer);
+        .def_rw("layer", &KPad::layer)
+        .def_rw("offset_x", &KPad::offset_x)
+        .def_rw("offset_y", &KPad::offset_y);
 
     nb::class_<KZonePoly>(m, "KZonePoly",
                           "Filled copper pour: an outer ring plus interior "
@@ -1118,9 +1128,12 @@ void register_clearance_kernel(nb::module_& m)
           &router::clearance::make_pad,
           "shape"_a, "w"_a, "h"_a, "rratio"_a = 0.25, "rotation_deg"_a = 0.0,
           "cx"_a = 0.0, "cy"_a = 0.0, "layer"_a = router::clearance::ALL_LAYERS,
-          "drill"_a = 0.0,
+          "drill"_a = 0.0, "offset_x"_a = 0.0, "offset_y"_a = 0.0,
           "Build a KPad from KiCad pad parameters (the _pad_polygon model, as "
-          "a Minkowski core + radius).");
+          "a Minkowski core + radius). offset_x/offset_y is the pad's "
+          "(drill ... (offset X Y)) in its local frame: the copper core moves "
+          "off the anchor by its rotation through rotation_deg, while cx/cy "
+          "stay the hole.");
 
     m.def("pad_outline",
           &router::clearance::pad_outline,

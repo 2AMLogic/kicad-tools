@@ -490,7 +490,10 @@ record: its hand-soldered contact lands (`ref`, `pad`, a bounded `contact`
 polygon and the physical `tail` polyline that terminates on it,
 sheet-absolute), which `kct check`'s `mask_to_copper` verifies against the
 native design and measures as their own contact (Issue #11294; see the
-mask-to-copper guide). `--clear` / `--replace` remove
+mask-to-copper guide). A top-level `surface_strips` list, beside `wires`, declares a
+surface-soldered mask strip between two occupied lands (`layer`,
+`graphic_uuid`, two `pads`); it is never a wire record and confers no anchor or
+ampacity credit (Issue #11472; see the mask-to-copper guide). `--clear` / `--replace` remove
 exactly the recorded copy tracks and stitching vias (under the same
 connectivity guard as anchors) and the record, and `reinforcement_incomplete`
 does not ask such a leg -- nor its copy -- for anchors or a mask opening, once

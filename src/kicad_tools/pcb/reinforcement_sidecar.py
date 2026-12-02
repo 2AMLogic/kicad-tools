@@ -263,6 +263,12 @@ def _parse_wires(raw: bytes, path: Path) -> list[dict[str, Any]]:
     return wires
 
 
+def _parse_surface_strips(raw: bytes) -> Any:
+    """The ``surface_strips`` value of sidecar ``raw`` as written, ``None`` when absent."""
+    data = json.loads(raw.decode("utf-8"))
+    return data.get("surface_strips") if isinstance(data, dict) else None
+
+
 def prepare_record_update(
     seed: Path,
     dest: Path,
@@ -318,6 +324,8 @@ def prepare_record_update(
         source_path = dest
 
     current_wires: list[dict[str, Any]] | None = None
+    # Issue #11472: the owner's declared surface strips ride along verbatim.
+    current_strips: Any = None
     content: bytes | None = None
     dropped = 0
 
@@ -326,6 +334,7 @@ def prepare_record_update(
         if (removed or removed_copies) and source_path is not None:
             raw = source_bytes if source_bytes is not None else source_path.read_bytes()
             wires = _parse_wires(raw, source_path)
+            current_strips = _parse_surface_strips(raw)
             gone = wires_with_anchors(wires, net, removed)
             keys = set(removed_copies)
             gone += [w for w in wires_for_net(wires, net) if is_parallel(w) and wire_key(w) in keys]
@@ -333,7 +342,7 @@ def prepare_record_update(
             if dropped:
                 gone_ids = {id(w) for w in gone}
                 current_wires = sort_wires([w for w in wires if id(w) not in gone_ids])
-                content = render_sidecar(current_wires).encode("utf-8")
+                content = render_sidecar(current_wires, current_strips).encode("utf-8")
                 dirty = True
             else:
                 current_wires = wires
@@ -343,10 +352,11 @@ def prepare_record_update(
             if source_path is not None:
                 raw = source_bytes if source_bytes is not None else source_path.read_bytes()
                 current_wires = _parse_wires(raw, source_path)
+                current_strips = _parse_surface_strips(raw)
             else:
                 current_wires = []
         merged = merge_wires(current_wires, new_wires)
-        content = render_sidecar(merged).encode("utf-8")
+        content = render_sidecar(merged, current_strips).encode("utf-8")
         dirty = True
 
     if dirty and content is None:
@@ -623,10 +633,7 @@ def drop_wires(
         return 0
     gone_ids = {id(w) for w in gone}
     kept = [w for w in wires if id(w) not in gone_ids]
-    text = json.dumps(
-        {"version": SIDECAR_VERSION, "wires": sort_wires(kept)}, indent=2, sort_keys=True
-    )
-    path.write_text(text + "\n", encoding="utf-8")
+    path.write_text(render_sidecar(sort_wires(kept), load_surface_strips(path)), encoding="utf-8")
     return len(gone)
 
 
@@ -732,10 +739,54 @@ def _shift_point_or_same(point: Any, dx_mm: float, dy_mm: float) -> Any:
     return _shift_pt(point, dx_mm, dy_mm)
 
 
-def render_sidecar(wires: list[dict[str, Any]]) -> str:
-    """The deterministic sidecar file text for ``wires``."""
-    text = json.dumps({"version": SIDECAR_VERSION, "wires": wires}, indent=2, sort_keys=True)
-    return text + "\n"
+def render_sidecar(wires: list[dict[str, Any]], surface_strips: Any = None) -> str:
+    """The deterministic sidecar file text for ``wires``.
+
+    ``surface_strips`` (Issue #11472) is the owner's declared surface-soldered
+    mask strips, written back as given under the top-level ``surface_strips``
+    key; ``None`` writes no such key, so a sidecar that never carried one is
+    unchanged.
+    """
+    data: dict[str, Any] = {"version": SIDECAR_VERSION, "wires": wires}
+    if surface_strips is not None:
+        data["surface_strips"] = surface_strips
+    return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+
+def load_surface_strips(path: Path) -> Any:
+    """The sidecar's ``surface_strips`` value exactly as written (Issue #11472).
+
+    ``None`` when the key is absent (or ``null``): such a sidecar declares
+    none, and a writer that passes this to :func:`render_sidecar` leaves it
+    without the key. Raises ``OSError``/``ValueError`` like :func:`load_wires`.
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("version") != SIDECAR_VERSION:
+        raise ValueError(f"{path}: not a version {SIDECAR_VERSION} reinforcement sidecar")
+    return data.get("surface_strips")
+
+
+def load_surface_strips_if_present(board: Path) -> list[Any]:
+    """The board sidecar's ``surface_strips`` entries as written; empty when none.
+
+    Read-only, like :func:`load_wires_if_present`, and kept apart from
+    ``wires`` on purpose: a declared strip is never a wire record, so no wire,
+    ampacity, courtyard or export consumer can read it as an anchor or as
+    current-carrying credit. Entries come back untouched, so the mask check
+    can audit a malformed one; a value that is not a list is returned as one
+    invalid entry for the same reason. An absent or unreadable file, or one
+    without the key, yields ``[]`` (Issue #11472).
+    """
+    path = sidecar_path(board)
+    if not path.is_file():
+        return []
+    try:
+        strips = load_surface_strips(path)
+    except (OSError, ValueError):
+        return []
+    if strips is None:
+        return []
+    return list(strips) if isinstance(strips, list) else [strips]
 
 
 def load_wires_if_present(board: Path) -> list[dict[str, Any]]:
@@ -766,9 +817,9 @@ def write_sidecar(board: Path, new_wires: list[dict[str, Any]], record: Path | N
     """
     path = record if record is not None else sidecar_path(board)
     existing = load_wire_records(path) if path.is_file() else []
+    strips = load_surface_strips(path) if path.is_file() else None
     wires = merge_wires(existing, new_wires)
-    text = json.dumps({"version": SIDECAR_VERSION, "wires": wires}, indent=2, sort_keys=True)
-    path.write_text(text + "\n", encoding="utf-8")
+    path.write_text(render_sidecar(wires, strips), encoding="utf-8")
     return path
 
 

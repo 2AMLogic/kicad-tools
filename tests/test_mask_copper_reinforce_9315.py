@@ -855,3 +855,364 @@ def test_land_audit_round_trips_with_the_assessment():
     assert restored.measurements == assessment.measurements
     assert restored.intent_audit == assessment.intent_audit
     assert restored.measurements[0].owner_land == "pad:J1/2"
+
+
+# ------------------------------------------------- surface strips (#11472)
+#
+# Q2B/3 and Q2A/3 are two occupied through-hole lands of one net (SRC_NEG)
+# joined on the back by two same-net segments; a 1.4 mm B.Mask ``gr_line`` runs
+# from one pad centre to the other. Without a declaration the strip's own
+# opening reports four errors (both pads and both segments); a verified
+# ``surface_strips`` entry turns exactly those into ``within_surface_strip``.
+
+STRIP_UUID = "72aa04a6-05d0-4a28-beef-27e9b3a63731"
+PAD_B, PAD_A = (10.0, 20.0), (27.0, 20.0)
+
+
+def strip_declaration(**overrides):
+    declaration = {
+        "layer": "B.Mask",
+        "graphic_uuid": STRIP_UUID,
+        "pads": [{"ref": "Q2B", "pad": "3"}, {"ref": "Q2A", "pad": "3"}],
+    }
+    declaration.update(overrides)
+    return declaration
+
+
+def strip_geometry(variant=None):
+    """The Rev E shape: two occupied lands, two backing segments, one mask strip."""
+    from kicad_tools.validate.mask_copper_geometry import AttributedMaskGeometry
+    from kicad_tools.validate.mask_export_geometry import ExportedMaskGeometry
+
+    strip = box(10.0, 19.3, 27.0, 20.7)
+    net_a = net_b = "SRC_NEG"
+    segments = [box(10.0, 19.25, 18.5, 20.75), box(18.5, 19.25, 27.0, 20.75)]
+    extra = []
+    errors = []
+    if variant == "widen":
+        strip = box(10.0, 18.8, 27.0, 21.2)
+    elif variant == "shift":
+        strip = box(14.0, 19.3, 27.0, 20.7)
+    elif variant == "disconnect":
+        segments = [box(10.0, 19.25, 17.0, 20.75), box(20.0, 19.25, 27.0, 20.75)]
+    elif variant == "foreign_under":
+        extra.append(("segment", "OTHER", {"B.Cu": box(14.0, 19.5, 15.0, 20.5)}, None, None))
+    elif variant == "foreign_beside":
+        extra.append(("segment", "OTHER", {"B.Cu": box(14.0, 20.78, 16.0, 21.4)}, None, None))
+    elif variant == "bridge":
+        third = _disk(18.5, 21.5, 1.0)
+        extra.append(
+            (
+                "pad:circle",
+                "OTHER",
+                {"B.Cu": _disk(18.5, 21.5, 0.6), "B.Mask": third},
+                "Q9",
+                "1",
+            )
+        )
+    elif variant == "net_mismatch":
+        net_a = "OTHER"
+    elif variant == "unnamed":
+        net_a = ""
+        net_b = ""
+    elif variant == "ambiguous":
+        extra.append(("pad:circle", "SRC_NEG", {"B.Cu": _disk(40.0, 40.0, 1.0)}, "Q2A", "3"))
+    elif variant == "incomplete":
+        errors = ["B.Mask: unattributed native mask region"]
+    elif variant == "own_pad_pass_through":
+        extra.append(("segment", "SRC_NEG", {"B.Cu": box(9.9, 14.0, 10.1, 26.0)}, None, None))
+    pieces = [
+        (
+            "pad:circle",
+            net_b,
+            {"B.Cu": _disk(*PAD_B, 1.5), "B.Mask": _disk(*PAD_B, 1.6)},
+            "Q2B",
+            "3",
+        ),
+        (
+            "pad:circle",
+            net_a,
+            {"B.Cu": _disk(*PAD_A, 1.5), "B.Mask": _disk(*PAD_A, 1.6)},
+            "Q2A",
+            "3",
+        ),
+        *[("segment", "SRC_NEG", {"B.Cu": seg}, None, None) for seg in segments],
+        *extra,
+    ]
+    objects = {}
+    mask_union = copper_union = None
+    # The strip is object 100 so its UUID is declared separately from the pads.
+    entries = [("gr_line", "", {"B.Mask": strip}, None, None, STRIP_UUID)]
+    for index, (kind, net, layers, ref, number) in enumerate(pieces, start=1):
+        entries.append((kind, net, layers, ref, number, f"00000000-0000-0000-0000-{index:012d}"))
+    for kind, net, layers, ref, number, identity in entries:
+        objects[identity] = {
+            "kind": kind,
+            "net": net,
+            "layers_geometry": layers,
+            "margin_mm": {side: 0.0 for side in layers if side.endswith(".Mask")},
+            "paste_layers": [],
+            "footprint_ref": ref,
+            "pad_number": number,
+            "pad_ref": f"{ref}/{number}" if ref else None,
+            "parent_uuid": "fp-uuid" if ref else "",
+        }
+        for side, shape in layers.items():
+            if side.endswith(".Mask"):
+                mask_union = shape if mask_union is None else mask_union.union(shape)
+            else:
+                copper_union = shape if copper_union is None else copper_union.union(shape)
+    exported = ExportedMaskGeometry(
+        "a" * 64,
+        None,
+        None,
+        "10.0.5",
+        {},
+        layers={"B.Mask": mask_union, "B.Cu": copper_union},
+    )
+    return AttributedMaskGeometry(exported, objects, errors)
+
+
+def _strip_ids(geometry, number="3"):
+    return [i for i, item in geometry.objects.items() if item.get("pad_number") == number]
+
+
+def _strip_audit(result):
+    entries = [e for e in result.intent_audit if e.get("kind") == "surface_strip"]
+    assert len(entries) == 1, result.intent_audit
+    return entries[0]
+
+
+def _strip_findings(result):
+    return [
+        v
+        for v in assessment_results(result).violations
+        if v.rule_id == "mask_to_copper_surface_strip"
+    ]
+
+
+def _on_strip(result):
+    return [m for m in result.measurements if m.opening_uuids == (STRIP_UUID,)]
+
+
+def _assess_strip(variant=None, strips="default"):
+    geometry = strip_geometry(variant)
+    declared = [strip_declaration()] if strips == "default" else strips
+    return geometry, assess_attributed_geometry(geometry, POLICY, (), [], declared)
+
+
+def test_undeclared_strip_reports_four_errors():
+    geometry, result = _assess_strip(strips=None)
+    on_strip = _on_strip(result)
+    assert sorted(m.conductor_kind for m in on_strip) == [
+        "pad:circle",
+        "pad:circle",
+        "segment",
+        "segment",
+    ]
+    assert all(m.disposition == "violation" for m in on_strip)
+    assert not any(e.get("kind") == "surface_strip" for e in result.intent_audit)
+    assert not _strip_findings(result)
+
+
+def test_verified_strip_turns_its_four_errors_into_info_evidence():
+    geometry, result = _assess_strip()
+    assert result.coverage == "complete"
+    on_strip = _on_strip(result)
+    assert len(on_strip) == 4
+    assert all(m.disposition == "within_surface_strip" for m in on_strip)
+    assert all(m.relation == "overlap" and m.same_net is True for m in on_strip)
+    assert all(m.owner_strip == f"strip:{STRIP_UUID[:8]}" for m in on_strip)
+    assert all(m.owner_nets == ("SRC_NEG",) for m in on_strip)
+    audit = _strip_audit(result)
+    assert audit["accepted"] is True
+    assert audit["pads"] == ["pad:Q2B/3", "pad:Q2A/3"]
+    assert audit["net"] == "SRC_NEG"
+    assert audit["unsupported_area_mm2"] == pytest.approx(0.0, abs=1e-9)
+    (finding,) = _strip_findings(result)
+    assert finding.severity == "info"
+    assert "verified between pad:Q2B/3 and pad:Q2A/3 on net SRC_NEG" in finding.message
+    assert "unsupported 0 mm²" in finding.message
+    assert "no wire-anchor or ampacity credit" in finding.message
+    strip_errors = [
+        v
+        for v in assessment_results(result).violations
+        if v.rule_id == "mask_to_copper" and v.severity == "error" and STRIP_UUID in v.items
+    ]
+    assert not strip_errors
+    assert any(
+        "surface strip strip:72aa04a6" in v.message for v in assessment_results(result).violations
+    )
+
+
+def test_verified_strip_leaves_the_pads_own_openings_unchanged():
+    undeclared = _assess_strip("own_pad_pass_through", strips=None)[1]
+    declared = _assess_strip("own_pad_pass_through")[1]
+    assert _strip_audit(declared)["accepted"] is True
+
+    def own(result):
+        return [
+            (m.opening_uuids, m.conductor_uuid, m.disposition, m.owner_strip)
+            for m in result.measurements
+            if m.opening_uuids != (STRIP_UUID,)
+        ]
+
+    assert own(declared) == own(undeclared)
+    assert all(owner_strip is None for *_, owner_strip in own(declared))
+    assert any(disposition == "violation" for _, _, disposition, _ in own(declared))
+
+
+@pytest.mark.parametrize(
+    "variant,physical,reason_fragment",
+    [
+        ("foreign_under", True, "exposes copper not on net SRC_NEG"),
+        ("widen", True, "extends beyond its same-net copper backing"),
+        ("shift", True, "does not join pad:Q2B/3"),
+        ("bridge", True, "bridged to a third mask opening"),
+        ("disconnect", True, "does not connect pad:Q2B/3 to pad:Q2A/3 continuously"),
+        ("net_mismatch", False, "pads are on SRC_NEG and OTHER"),
+        ("unnamed", False, "pads are on no named net"),
+        ("ambiguous", False, "pad pad:Q2A/3 is ambiguous"),
+        ("incomplete", False, "coverage is incomplete"),
+    ],
+)
+def test_refuted_strip_clears_nothing_and_reports_why(variant, physical, reason_fragment):
+    geometry, result = _assess_strip(variant)
+    audit = _strip_audit(result)
+    assert audit["accepted"] is False, audit
+    assert audit["physical_defect"] is physical
+    assert reason_fragment in audit["reason"]
+    on_strip = _on_strip(result)
+    assert on_strip
+    assert all(m.disposition != "within_surface_strip" for m in on_strip)
+    assert all(m.owner_strip is None for m in on_strip)
+    (finding,) = _strip_findings(result)
+    assert finding.severity == ("error" if physical else "warning")
+    assert "its ordinary mask_to_copper findings stand" in finding.message
+
+
+def test_foreign_copper_beside_a_verified_strip_keeps_its_verdict():
+    geometry, result = _assess_strip("foreign_beside")
+    assert _strip_audit(result)["accepted"] is True
+    foreign = [m for m in _on_strip(result) if m.conductor_net == "OTHER"]
+    assert len(foreign) == 1
+    assert foreign[0].disposition == "violation"
+    assert foreign[0].same_net is False
+    assert foreign[0].owner_strip == f"strip:{STRIP_UUID[:8]}"
+    assert sum(m.disposition == "within_surface_strip" for m in _on_strip(result)) == 4
+
+
+@pytest.mark.parametrize(
+    "declaration,reason_fragment",
+    [
+        ("not an object", "is not a JSON object"),
+        (strip_declaration(layer="F.Cu"), "is not F.Mask or B.Mask"),
+        (strip_declaration(graphic_uuid=None), "names no graphic_uuid"),
+        (strip_declaration(pads=[{"ref": "Q2B", "pad": "3"}]), "exactly two distinct pads"),
+        (
+            strip_declaration(pads=[{"ref": "Q2B", "pad": "3"}, {"ref": "Q2B", "pad": 3}]),
+            "exactly two distinct pads",
+        ),
+        (strip_declaration(pads=[{"ref": "Q2B"}, {"ref": "Q2A", "pad": "3"}]), "exactly two"),
+        (strip_declaration(graphic_uuid="dead-beef"), "no native graphic dead-beef"),
+        (
+            strip_declaration(pads=[{"ref": "Q2B", "pad": "3"}, {"ref": "Q9", "pad": "3"}]),
+            "no native pad pad:Q9/3",
+        ),
+    ],
+)
+def test_strip_declaration_that_does_not_hold_is_a_warning(declaration, reason_fragment):
+    geometry, result = _assess_strip(strips=[declaration])
+    audit = _strip_audit(result)
+    assert audit["accepted"] is False
+    assert audit["physical_defect"] is False
+    assert reason_fragment in audit["reason"]
+    assert all(m.disposition == "violation" for m in _on_strip(result))
+    (finding,) = _strip_findings(result)
+    assert finding.severity == "warning"
+
+
+def test_graphic_declared_twice_is_a_conflict_and_clears_nothing():
+    geometry, result = _assess_strip(strips=[strip_declaration(), strip_declaration()])
+    audits = [e for e in result.intent_audit if e.get("kind") == "surface_strip"]
+    assert len(audits) == 2
+    assert all("conflicting declarations" in e["reason"] for e in audits)
+    assert all(m.disposition == "violation" for m in _on_strip(result))
+    assert [f.severity for f in _strip_findings(result)] == ["warning", "warning"]
+
+
+def test_text_or_footprint_graphic_cannot_be_a_strip():
+    geometry = strip_geometry()
+    geometry.objects[STRIP_UUID]["kind"] = "gr_text"
+    result = assess_attributed_geometry(geometry, POLICY, (), [], [strip_declaration()])
+    assert "not a board-level mask graphic" in _strip_audit(result)["reason"]
+    geometry = strip_geometry()
+    geometry.objects[STRIP_UUID]["parent_uuid"] = "some-footprint"
+    result = assess_attributed_geometry(geometry, POLICY, (), [], [strip_declaration()])
+    assert "not a board-level mask graphic" in _strip_audit(result)["reason"]
+
+
+def test_strip_attributed_to_a_reinforce_run_is_refused():
+    geometry = strip_geometry()
+    record = reinforce_record(
+        net="SRC_NEG",
+        layer="B.Cu",
+        leg_start={"x": 10.0, "y": 20.0},
+        leg_end={"x": 27.0, "y": 20.0},
+        anchors=[{"x": 10.0, "y": 20.0}, {"x": 27.0, "y": 20.0}],
+    )
+    result = assess_attributed_geometry(geometry, POLICY, (), [record], [strip_declaration()])
+    audit = _strip_audit(result)
+    assert audit["accepted"] is False
+    assert "already attributed to reinforce run" in audit["reason"]
+    assert audit["physical_defect"] is False
+    assert all(m.disposition != "within_surface_strip" for m in result.measurements)
+    assert all(m.owner_strip is None for m in result.measurements)
+    (finding,) = _strip_findings(result)
+    assert finding.severity == "warning"
+
+
+def test_strip_audit_round_trips_with_the_assessment():
+    from kicad_tools.validate.mask_copper import MaskCopperAssessment
+
+    geometry, result = _assess_strip()
+    loaded = MaskCopperAssessment.from_dict(json.loads(json.dumps(result.to_dict())))
+    assert [m.disposition for m in loaded.measurements] == [
+        m.disposition for m in result.measurements
+    ]
+    assert any(m.owner_strip for m in loaded.measurements)
+    assert _strip_audit(loaded)["accepted"] is True
+
+
+def test_surface_strip_confers_no_wire_record():
+    from kicad_tools.pcb.reinforcement_sidecar import load_surface_strips_if_present
+
+    # A strip is not a wire record, so passing it as ``reinforce_wires`` finds nothing.
+    geometry = strip_geometry()
+    result = assess_attributed_geometry(geometry, POLICY, (), [strip_declaration()], [])
+    assert all(m.owner_run is None for m in result.measurements)
+    assert not any(e.get("kind") == "surface_strip" for e in result.intent_audit)
+    assert callable(load_surface_strips_if_present)
+
+
+def test_check_mask_to_copper_loads_surface_strips_from_the_sidecar(tmp_path, monkeypatch):
+    from kicad_tools.validate import mask_copper
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text("(kicad_pcb)")
+    (tmp_path / "board.kicad_pcb.reinforcement.json").write_text(
+        json.dumps({"version": 1, "wires": [], "surface_strips": [strip_declaration()]})
+    )
+    seen = {}
+
+    def fake_assess(geometry, policy, intents, reinforce_wires, surface_strips):
+        seen["wires"], seen["strips"] = reinforce_wires, surface_strips
+        return mask_copper.MaskCopperAssessment(coverage="incomplete")
+
+    import kicad_tools.validate.mask_copper_geometry as geometry_module
+
+    monkeypatch.setattr(geometry_module, "inspect_attributed_mask_geometry", lambda *a, **k: None)
+    monkeypatch.setattr(mask_copper, "assess_attributed_geometry", fake_assess)
+    mask_copper.check_mask_to_copper(board, POLICY)
+    assert seen["wires"] == []
+    assert seen["strips"] == [strip_declaration()]

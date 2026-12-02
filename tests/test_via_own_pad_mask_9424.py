@@ -302,7 +302,7 @@ def test_cli_resolves_the_advisory_tier_and_needs_a_uniform_margin() -> None:
 def test_native_build_carries_the_guard() -> None:
     from kicad_tools.router import cpp_backend, router_cpp
 
-    assert router_cpp.BUILD_VERSION >= cpp_backend._REQUIRED_CPP_BUILD_VERSION == 82
+    assert router_cpp.BUILD_VERSION >= cpp_backend._REQUIRED_CPP_BUILD_VERSION == 83
     assert hasattr(router_cpp.DesignRules(), "same_net_pad_mask_clearance_mm")
 
 
