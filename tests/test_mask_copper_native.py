@@ -2121,3 +2121,238 @@ def test_native_land_cli_reports_the_land_under_jlcpcb(tmp_path, native_options,
         # Its own type, not the fuzzy fallback's solder-mask bridge (#11294).
         assert [v["type"] for v in lands] == ["mask_to_copper_solder_land"]
         assert not data["summary"]["passed"]
+
+
+# ------------------------------------------------- surface strips (#11472)
+#
+# The Rev E softstart shape: two component lands of one net (Q2B/3, Q2A/3, plated
+# bores the MOSFET leads occupy) joined on the back by two same-net segments,
+# with a 1.4 mm B.Mask ``gr_line`` between them. Explicit UUIDs: footprints
+# c1/c3, references c2/c4, pads d1/d2, segments d3/d4, strip e1.
+
+_STRIP_PAD_B = "00000000-0000-0000-0000-0000000000d1"
+_STRIP_PAD_A = "00000000-0000-0000-0000-0000000000d2"
+_STRIP_SEG_1 = "00000000-0000-0000-0000-0000000000d3"
+_STRIP_SEG_2 = "00000000-0000-0000-0000-0000000000d4"
+_STRIP_GRAPHIC = "72aa04a6-05d0-4a28-beef-27e9b3a63731"
+
+
+def _surface_strip_board(strip_end=117.0, extra="", seg_gap=False):
+    """*strip_end* is the strip's far end (x); *seg_gap* breaks the backing copper."""
+    second = (
+        '(segment (start 112 100) (end 117 100) (width 1.5) (layer "B.Cu") (net 1)'
+        f' (uuid "{_STRIP_SEG_2}"))'
+        if seg_gap
+        else f'(segment (start 108.5 100) (end 117 100) (width 1.5) (layer "B.Cu") (net 1) (uuid "{_STRIP_SEG_2}"))'
+    )
+    first_end = 104 if seg_gap else 108.5
+    pad = (
+        '(pad "3" thru_hole circle (at 0 0) (size 3 3) (drill 1.2) (layers "*.Cu" "*.Mask")'
+        ' (net 1 "SRC_NEG") (uuid "{uuid}"))'
+    )
+    return f"""(kicad_pcb (version 20241229) (generator "pcbnew")
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "B.SilkS" user) (37 "F.SilkS" user)
+        (38 "B.Mask" user) (39 "F.Mask" user) (44 "Edge.Cuts" user))
+      (setup (pad_to_mask_clearance 0))
+      (net 0 "") (net 1 "SRC_NEG") (net 2 "OTHER")
+      (footprint "Test:Lead" (layer "F.Cu") (at 100 100)
+        (uuid "00000000-0000-0000-0000-0000000000c1")
+        (property "Reference" "Q2B" (at 0 -4) (layer "F.SilkS")
+          (uuid "00000000-0000-0000-0000-0000000000c2"))
+        {pad.format(uuid=_STRIP_PAD_B)})
+      (footprint "Test:Lead" (layer "F.Cu") (at 117 100)
+        (uuid "00000000-0000-0000-0000-0000000000c3")
+        (property "Reference" "Q2A" (at 0 -4) (layer "F.SilkS")
+          (uuid "00000000-0000-0000-0000-0000000000c4"))
+        {pad.format(uuid=_STRIP_PAD_A)})
+      (segment (start 100 100) (end {first_end} 100) (width 1.5) (layer "B.Cu") (net 1)
+        (uuid "{_STRIP_SEG_1}"))
+      {second}
+      (gr_line (start 100 100) (end {strip_end} 100) (stroke (width 1.4) (type solid))
+        (layer "B.Mask") (uuid "{_STRIP_GRAPHIC}"))
+      {extra}
+      (gr_rect (start 90 90) (end 130 110) (stroke (width 0.1) (type default)) (fill none)
+        (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-0000000000d9"))
+    )
+    """
+
+
+_STRIP_DECLARATION = {
+    "layer": "B.Mask",
+    "graphic_uuid": _STRIP_GRAPHIC,
+    "pads": [{"ref": "Q2B", "pad": "3"}, {"ref": "Q2A", "pad": "3"}],
+}
+
+
+def _strip_board(tmp_path, name="strip", **board):
+    path = tmp_path / f"{name}.kicad_pcb"
+    path.write_text(_surface_strip_board(**board))
+    return path
+
+
+def _strip_audit_entries(result):
+    return [e for e in result.intent_audit if e.get("kind") == "surface_strip"]
+
+
+def _error_findings(result):
+    return [
+        v
+        for v in assessment_results(result).violations
+        if v.rule_id == "mask_to_copper" and v.severity == "error"
+    ]
+
+
+@pytest.mark.parametrize("mfr", ["jlcpcb", "jlcpcb-tier1"])
+def test_native_declared_strip_clears_exactly_its_own_net_exposure(tmp_path, native_options, mfr):
+    """With and without the declaration, on one board (#11472).
+
+    The undeclared strip reports four ``mask_to_copper`` errors on its own
+    graphic (both lands, both segments); the declaration turns exactly those
+    into ``within_surface_strip`` at info and leaves no error behind.
+    """
+    path = _strip_board(tmp_path)
+    policy = default_request_for_manufacturer(mfr).policy
+    bare = check_mask_to_copper(
+        path, policy, reinforce_wires=[], surface_strips=[], **native_options
+    )
+    assert bare.coverage == "complete", bare.reasons
+    on_strip = _on_opening(bare, _STRIP_GRAPHIC)
+    assert sorted(m.conductor_uuid for m in on_strip) == sorted(
+        [_STRIP_PAD_B, _STRIP_PAD_A, _STRIP_SEG_1, _STRIP_SEG_2]
+    )
+    assert all(m.disposition == "violation" for m in on_strip)
+    assert len(_error_findings(bare)) == 4
+    assert not _strip_audit_entries(bare)
+
+    result = check_mask_to_copper(
+        path, policy, reinforce_wires=[], surface_strips=[_STRIP_DECLARATION], **native_options
+    )
+    assert result.coverage == "complete", result.reasons
+    (audit,) = _strip_audit_entries(result)
+    assert audit["accepted"] is True, audit
+    assert audit["pads"] == ["pad:Q2B/3", "pad:Q2A/3"]
+    assert audit["pad_uuids"] == [_STRIP_PAD_B, _STRIP_PAD_A]
+    assert audit["net"] == "SRC_NEG"
+    assert audit["unsupported_area_mm2"] == pytest.approx(0.0, abs=1e-6)
+    assert audit["foreign_exposed_mm2"] == pytest.approx(0.0, abs=1e-6)
+    on_strip = _on_opening(result, _STRIP_GRAPHIC)
+    assert len(on_strip) == 4
+    assert all(m.disposition == "within_surface_strip" for m in on_strip)
+    assert all(m.owner_strip == f"strip:{_STRIP_GRAPHIC[:8]}" for m in on_strip)
+    assert _error_findings(result) == []
+    (finding,) = [
+        v
+        for v in assessment_results(result).violations
+        if v.rule_id == "mask_to_copper_surface_strip"
+    ]
+    assert finding.severity == "info"
+    assert "no wire-anchor or ampacity credit" in finding.message
+
+
+def test_native_strip_loads_its_declaration_from_the_sidecar(tmp_path, native_options):
+    """The default path reads ``surface_strips`` from ``<board>.reinforcement.json``."""
+    path = _strip_board(tmp_path)
+    path.with_name(path.name + ".reinforcement.json").write_text(
+        json.dumps({"version": 1, "wires": [], "surface_strips": [_STRIP_DECLARATION]})
+    )
+    result = check_mask_to_copper(path, POLICY, **native_options)
+    assert result.coverage == "complete", result.reasons
+    (audit,) = _strip_audit_entries(result)
+    assert audit["accepted"] is True, audit
+    assert _error_findings(result) == []
+
+
+_STRIP_DEFECTS = {
+    # (board kwargs, expected reason fragment, physical defect)
+    "short": ({"strip_end": 112.0}, "does not join pad:Q2A/3", True),
+    "disconnected": ({"seg_gap": True}, "does not connect pad:Q2B/3 to pad:Q2A/3", True),
+    "foreign_under": (
+        {
+            "extra": (
+                '(footprint "Test:Foreign" (layer "F.Cu") (at 108.5 100)'
+                ' (uuid "00000000-0000-0000-0000-0000000000e2")'
+                ' (property "Reference" "J2" (at 0 0) (layer "F.SilkS")'
+                ' (uuid "00000000-0000-0000-0000-0000000000e3"))'
+                ' (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu" "B.Mask") (net 2 "OTHER")'
+                ' (uuid "00000000-0000-0000-0000-0000000000e4")))'
+            )
+        },
+        "exposes copper not on net SRC_NEG",
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("defect", sorted(_STRIP_DEFECTS))
+def test_native_refuted_strip_clears_nothing(tmp_path, native_options, defect):
+    board, reason, physical = _STRIP_DEFECTS[defect]
+    path = _strip_board(tmp_path, defect, **board)
+    result = check_mask_to_copper(
+        path, POLICY, reinforce_wires=[], surface_strips=[_STRIP_DECLARATION], **native_options
+    )
+    assert result.coverage == "complete", result.reasons
+    (audit,) = _strip_audit_entries(result)
+    assert audit["accepted"] is False, audit
+    assert reason in audit["reason"]
+    assert audit["physical_defect"] is physical
+    on_strip = _on_opening(result, _STRIP_GRAPHIC)
+    assert on_strip and all(m.disposition != "within_surface_strip" for m in on_strip)
+    assert all(m.owner_strip is None for m in on_strip)
+    (finding,) = [
+        v
+        for v in assessment_results(result).violations
+        if v.rule_id == "mask_to_copper_surface_strip"
+    ]
+    assert finding.severity == "error"
+    assert "its ordinary mask_to_copper findings stand" in finding.message
+    assert not result.passed
+
+
+def test_native_strip_cli_reports_the_strip_under_jlcpcb(tmp_path, native_options, capsys):
+    """``kct check <board> --mfr jlcpcb --drc-only`` reads the sidecar's strip (#11472)."""
+    from kicad_tools.cli.check_cmd import main
+
+    path = _strip_board(tmp_path, "cli")
+    sidecar = path.with_name(path.name + ".reinforcement.json")
+    argv = [
+        str(path),
+        "--drc-only",
+        "--only",
+        "mask_to_copper",
+        "--mfr",
+        "jlcpcb",
+        "--format",
+        "json",
+    ]
+    # Without the declaration: four errors, and the check fails.
+    capsys.readouterr()
+    assert main(argv) == 2
+    data = json.loads(capsys.readouterr().out)
+    errors = [
+        v
+        for v in data["violations"]
+        if v["rule_id"] == "mask_to_copper" and v["severity"] == "error"
+    ]
+    assert len(errors) == 4
+    # With it: no mask_to_copper error, a strip finding at info and its own type.
+    sidecar.write_text(
+        json.dumps({"version": 1, "wires": [], "surface_strips": [_STRIP_DECLARATION]})
+    )
+    assert main(argv) == 0
+    data = json.loads(capsys.readouterr().out)
+    assessment = data["mask_copper_assessments"][0]
+    assert assessment["coverage"] == "complete", assessment["reasons"]
+    strips = [e for e in assessment["intent_audit"] if e.get("kind") == "surface_strip"]
+    assert len(strips) == 1 and strips[0]["accepted"] is True
+    on_strip = [m for m in assessment["measurements"] if m["opening_uuids"] == [_STRIP_GRAPHIC]]
+    assert [m["disposition"] for m in on_strip] == ["within_surface_strip"] * 4
+    assert not [
+        v
+        for v in data["violations"]
+        if v["rule_id"] == "mask_to_copper" and v["severity"] == "error"
+    ]
+    findings = [v for v in data["violations"] if v["rule_id"] == "mask_to_copper_surface_strip"]
+    assert [v["severity"] for v in findings] == ["info"]
+    assert [v["type"] for v in findings] == ["mask_to_copper_surface_strip"]
+    assert data["summary"]["passed"]

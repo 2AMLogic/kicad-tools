@@ -1877,3 +1877,143 @@ def test_cli_reports_a_malformed_point_and_exits_1(tmp_path, capsys):
     assert captured.out == ""
     assert captured.err == f"Error: {sidecar}: wires[1].anchors[0] is a string, expected {_POINT}\n"
     assert _tree_bytes(tmp_path) == before
+
+
+# ------------------------------------------------- surface strips (#11472)
+
+_STRIPS = [
+    {
+        "layer": "B.Mask",
+        "graphic_uuid": "72aa04a6-05d0-4a28-beef-27e9b3a63731",
+        "pads": [{"ref": "Q2B", "pad": "3"}, {"ref": "Q2A", "pad": "3"}],
+    }
+]
+
+
+def _wire(net="NET_A", x=20.0):
+    return {
+        "net": net,
+        "layer": "F.Cu",
+        "kind": "track",
+        "path": "P",
+        "paths": ["P"],
+        "leg_start": {"x": x, "y": 30.0},
+        "leg_end": {"x": x + 50.0, "y": 30.0},
+        "anchors": [{"x": x, "y": 30.0}, {"x": x + 50.0, "y": 30.0}],
+        "length_mm": 50.0,
+        "straight_line_mm": 50.0,
+        "wire_gauge_awg": 16,
+        "bare_diameter_mm": 1.291,
+        "mask_opening": None,
+        "status": "full",
+        "reason": "",
+    }
+
+
+def _strip_sidecar(tmp_path, strips=_STRIPS, wires=None):
+    from kicad_tools.pcb.reinforcement_sidecar import render_sidecar
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text("(kicad_pcb)")
+    sidecar_path(board).write_text(render_sidecar(wires or [], strips))
+    return board
+
+
+def test_surface_strips_are_never_returned_as_wires(tmp_path):
+    from kicad_tools.pcb.reinforcement_sidecar import load_surface_strips_if_present
+
+    board = _strip_sidecar(tmp_path)
+    assert load_wires_if_present(board) == []
+    assert load_wires(sidecar_path(board)) == []
+    assert load_surface_strips_if_present(board) == _STRIPS
+    # An empty wire list with strips is a valid version 1 sidecar.
+    assert json.loads(sidecar_path(board).read_text())["version"] == 1
+
+
+def test_surface_strips_absent_or_unreadable_yield_nothing(tmp_path):
+    from kicad_tools.pcb.reinforcement_sidecar import load_surface_strips_if_present, render_sidecar
+
+    board = tmp_path / "board.kicad_pcb"
+    assert load_surface_strips_if_present(board) == []
+    sidecar_path(board).write_text(render_sidecar([_wire()]))
+    assert load_surface_strips_if_present(board) == []
+    sidecar_path(board).write_text("{not json")
+    assert load_surface_strips_if_present(board) == []
+
+
+def test_surface_strips_non_list_value_surfaces_as_one_invalid_entry(tmp_path):
+    from kicad_tools.pcb.reinforcement_sidecar import load_surface_strips_if_present
+
+    board = tmp_path / "board.kicad_pcb"
+    sidecar_path(board).write_text(
+        json.dumps({"version": 1, "wires": [], "surface_strips": {"layer": "B.Mask"}})
+    )
+    assert load_surface_strips_if_present(board) == [{"layer": "B.Mask"}]
+    sidecar_path(board).write_text(json.dumps({"version": 1, "wires": [], "surface_strips": "x"}))
+    assert load_surface_strips_if_present(board) == ["x"]
+
+
+def test_render_sidecar_omits_the_key_unless_given_strips():
+    from kicad_tools.pcb.reinforcement_sidecar import render_sidecar
+
+    assert "surface_strips" not in json.loads(render_sidecar([_wire()]))
+    assert json.loads(render_sidecar([_wire()], _STRIPS))["surface_strips"] == _STRIPS
+
+
+def test_write_sidecar_keeps_declared_strips(tmp_path):
+    board = _strip_sidecar(tmp_path, wires=[_wire("NET_B", 60.0)])
+    write_sidecar(board, [_wire("NET_A")])
+    data = json.loads(sidecar_path(board).read_text())
+    assert data["surface_strips"] == _STRIPS
+    assert [w["net"] for w in data["wires"]] == ["NET_A", "NET_B"]
+
+
+def test_write_sidecar_adds_no_key_to_a_sidecar_without_strips(tmp_path):
+    board = tmp_path / "board.kicad_pcb"
+    write_sidecar(board, [_wire()])
+    assert "surface_strips" not in json.loads(sidecar_path(board).read_text())
+
+
+def test_drop_wires_keeps_declared_strips(tmp_path):
+    board = _strip_sidecar(tmp_path, wires=[_wire("NET_A"), _wire("NET_B", 60.0)])
+    assert drop_wires(sidecar_path(board), "NET_A", [(20.0, 30.0)]) == 1
+    data = json.loads(sidecar_path(board).read_text())
+    assert data["surface_strips"] == _STRIPS
+    assert [w["net"] for w in data["wires"]] == ["NET_B"]
+
+
+def test_drop_wires_without_strips_writes_none(tmp_path):
+    from kicad_tools.pcb.reinforcement_sidecar import render_sidecar
+
+    board = tmp_path / "board.kicad_pcb"
+    sidecar_path(board).write_text(render_sidecar([_wire("NET_A")]))
+    assert drop_wires(sidecar_path(board), "NET_A", [(20.0, 30.0)]) == 1
+    assert json.loads(sidecar_path(board).read_text()) == {"version": 1, "wires": []}
+
+
+def test_prepare_record_update_keeps_declared_strips(tmp_path):
+    from kicad_tools.pcb.reinforcement_sidecar import prepare_record_update
+
+    board = _strip_sidecar(tmp_path, wires=[_wire("NET_A")])
+    record = sidecar_path(board)
+    merged = prepare_record_update(record, record, new_wires=[_wire("NET_B", 60.0)])
+    data = json.loads(merged.content)
+    assert data["surface_strips"] == _STRIPS
+    assert [w["net"] for w in data["wires"]] == ["NET_A", "NET_B"]
+    dropped = prepare_record_update(
+        record, record, drop=("NET_A", [(20.0, 30.0)], []), new_wires=[_wire("NET_C", 90.0)]
+    )
+    data = json.loads(dropped.content)
+    assert data["surface_strips"] == _STRIPS
+    assert [w["net"] for w in data["wires"]] == ["NET_C"]
+    assert dropped.dropped == 1
+
+
+def test_prepare_record_update_adds_no_key_without_strips(tmp_path):
+    from kicad_tools.pcb.reinforcement_sidecar import prepare_record_update, render_sidecar
+
+    board = tmp_path / "board.kicad_pcb"
+    record = sidecar_path(board)
+    record.write_text(render_sidecar([_wire("NET_A")]))
+    merged = prepare_record_update(record, record, new_wires=[_wire("NET_B", 60.0)])
+    assert "surface_strips" not in json.loads(merged.content)
