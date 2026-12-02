@@ -1355,6 +1355,7 @@ _EXPORT_PASS_THROUGH_CASES = {
         ["F.Cu", "B.Cu"],
     ),
     "include_tht": (["--include-tht"], True),
+    "smt_only": (["--smt-only"], True),
     "via_land_overlap": (["--via-land-overlap"], True),
     "verify_reviewed_copper": (["--verify-reviewed-copper"], True),
     # Issue #10995: the exposed space screen's four inputs, all or none.

@@ -39,7 +39,7 @@ from kicad_tools.exceptions import KiCadToolsError
 from kicad_tools.parts.lcsc import LCSCDependencyMissingError
 from kicad_tools.sexp import parse_file
 
-from .assembly import AssemblyConfig, AssemblyPackage, AssemblyPackageResult
+from .assembly import CUSTOMER_FIT_FILENAME, AssemblyConfig, AssemblyPackage, AssemblyPackageResult
 from .preflight import (
     PreflightChecker,
     PreflightConfig,
@@ -324,6 +324,8 @@ class ManufacturingResult:
         if self.assembly_result:
             if self.assembly_result.bom_path:
                 files.append(self.assembly_result.bom_path)
+            if self.assembly_result.customer_fit_path:
+                files.append(self.assembly_result.customer_fit_path)
             if self.assembly_result.pnp_path:
                 files.append(self.assembly_result.pnp_path)
             if self.assembly_result.gerber_path:
@@ -355,6 +357,8 @@ class ManufacturingResult:
         if self.assembly_result:
             if self.assembly_result.bom_path:
                 lines.append(f"  BOM: {self.assembly_result.bom_path.name}")
+            if self.assembly_result.customer_fit_path:
+                lines.append(f"  Customer-fit parts: {self.assembly_result.customer_fit_path.name}")
             if self.assembly_result.pnp_path:
                 lines.append(f"  CPL: {self.assembly_result.pnp_path.name}")
             if self.assembly_result.gerber_path:
@@ -404,10 +408,12 @@ class _PackageOutputs:
         purchasing: bool,
         harness: bool = False,
         inspection: bool = False,
+        customer_fit: bool = False,
         simulation_files: Iterable[Path] = (),
     ) -> None:
         from kicad_tools.manufacturers import get_fab_family
 
+        manifest_path = out_dir / config.manifest_name
         config = copy(config)
         family = get_fab_family(manufacturer)
         bom = config.bom_filename.format(manufacturer=family)
@@ -432,6 +438,8 @@ class _PackageOutputs:
             path = live_bundle / name
             targets[field_name] = path.parent.resolve() / path.name
         reserved: dict[str, str] = {}
+        if customer_fit:
+            reserved[CUSTOMER_FIT_FILENAME] = "the customer-fit parts list"
         if purchasing:
             reserved[PURCHASING_FILENAME] = "the purchasing list"
         if harness:
@@ -476,6 +484,8 @@ class _PackageOutputs:
             relative = os.path.relpath(key, bundle_key)
             if Path(relative) != Path(configured[field_name]):
                 setattr(config, field_name, relative)
+        if customer_fit:
+            members.add(bundle_key / CUSTOMER_FIT_FILENAME)
         if purchasing:
             members.add(bundle_key / PURCHASING_FILENAME)
         if harness:
@@ -501,6 +511,21 @@ class _PackageOutputs:
         # is also recorded in the README and in the returned merge report.
         if config.merge_lcsc and config.merge_lcsc_from is None and (out_dir / bom).is_file():
             config.merge_lcsc_from = out_dir / bom
+            if customer_fit and (out_dir / CUSTOMER_FIT_FILENAME).is_file():
+                manifest = json.loads(manifest_path.read_bytes())
+                record = manifest.get("customer_fit") if isinstance(manifest, dict) else None
+                if isinstance(record, dict) and record.get("file") == CUSTOMER_FIT_FILENAME:
+                    rows = record.get("lcsc_assignments", [])
+                    if not isinstance(rows, list) or not all(
+                        isinstance(row, list)
+                        and len(row) == 4
+                        and all(isinstance(s, str) for s in row)
+                        for row in rows
+                    ):
+                        raise ValueError(f"Invalid customer-fit assignments in {manifest_path}")
+                    config._customer_fit_assignments = {
+                        (ref, value, footprint): code for ref, value, footprint, code in rows
+                    }
         self.config = config
 
     def live_path(self, key: str | Path) -> Path:
@@ -1180,6 +1205,11 @@ def _build_manifest(
         manifest["assembly_variant"] = result.assembly_variant
 
     assembly = result.assembly_result
+    if assembly and assembly.customer_fit_path:
+        manifest["customer_fit"] = {
+            "file": result.bundle_relpath(assembly.customer_fit_path),
+            "lcsc_assignments": assembly.customer_fit_assignments,
+        }
     if assembly and assembly.rotation_review and assembly.rotation_review.uncalibrated_centers:
         manifest["uncalibrated_placement_centers"] = assembly.rotation_review.uncalibrated_centers
 
@@ -1362,27 +1392,26 @@ def _previous_harness_digest(out_dir: Path) -> str | None:
     return hashlib.sha256(data).hexdigest()
 
 
-def _previous_inspection_digest(out_dir: Path, manifest_name: str) -> str | None:
-    """Identify the prior export's inspection sheet before replacing or withdrawing it (Issue #11453).
-
-    The sheet is a CSV the inspector fills in by hand, so it carries no
-    checksum of its own; the previous export's manifest names it instead. A
-    file the manifest does not record is the inspector's and is never touched;
-    one the manifest records but no longer matches was filled in or edited,
-    and is refused rather than overwritten.
-    """
-    path = out_dir / PLATED_HOLE_INSPECTION_FILENAME
+def _previous_sheet_digest(out_dir: Path, manifest_name: str, filename: str) -> str | None:
+    """Verify ownership of an optional CSV before replacing or withdrawing it."""
+    path = out_dir / filename
     if not path.is_file() or path.is_symlink():
         return None
-    data = path.read_bytes()
     try:
         manifest = json.loads((out_dir / manifest_name).read_bytes())
     except (FileNotFoundError, ValueError):
-        manifest = None
-    files = manifest.get("files") if isinstance(manifest, dict) else None
-    entry = files.get(PLATED_HOLE_INSPECTION_FILENAME) if isinstance(files, dict) else None
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    if filename == CUSTOMER_FIT_FILENAME:
+        record = manifest.get("customer_fit")
+        if not isinstance(record, dict) or record.get("file") != filename:
+            return None
+    files = manifest.get("files")
+    entry = files.get(filename) if isinstance(files, dict) else None
     if not isinstance(entry, dict):
         return None
+    data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     if entry.get("sha256") != digest or entry.get("size") != len(data):
         raise ValueError(
@@ -1979,6 +2008,7 @@ class ManufacturingPackage:
         # Issue #11453: the digest of a previous export's inspection sheet that
         # this run replaces or withdraws.
         self._prior_inspection_digest: str | None = None
+        self._prior_customer_fit_digest: str | None = None
         # Issue #10468: previously exported simulation evidence paths (verified
         # against the prior manifest) and the current export's collected
         # simulation evidence, kept file-scoped so unrelated files under
@@ -2047,9 +2077,22 @@ class ManufacturingPackage:
                 out_dir, self.config.manifest_name
             )
             self._prior_harness_digest = _previous_harness_digest(out_dir)
-            self._prior_inspection_digest = _previous_inspection_digest(
-                out_dir, self.config.manifest_name
+            self._prior_inspection_digest = _previous_sheet_digest(
+                out_dir, self.config.manifest_name, PLATED_HOLE_INSPECTION_FILENAME
             )
+            self._prior_customer_fit_digest = _previous_sheet_digest(
+                out_dir, self.config.manifest_name, CUSTOMER_FIT_FILENAME
+            )
+            write_customer_fit = self.config.include_customer_fit
+            manage_customer_fit = write_customer_fit or self._prior_customer_fit_digest is not None
+            if (
+                write_customer_fit
+                and self._prior_customer_fit_digest is None
+                and os.path.lexists(out_dir / CUSTOMER_FIT_FILENAME)
+            ):
+                raise ValueError(
+                    f"Customer-fit parts list conflicts with {out_dir / CUSTOMER_FIT_FILENAME}"
+                )
             self._load_assembly_inputs(result)
             self._prior_simulation_files = _previous_simulation_files(
                 out_dir, self.config.manifest_name
@@ -2074,11 +2117,13 @@ class ManufacturingPackage:
                     purchasing=manage_purchasing,
                     harness=manage_harness,
                     inspection=manage_inspection,
+                    customer_fit=manage_customer_fit,
                     simulation_files=simulation_paths,
                 )
                 if self.config.include_project_zip
                 or manage_purchasing
                 or manage_harness
+                or manage_customer_fit
                 or manage_inspection
                 or simulation_paths
                 else None
@@ -2294,6 +2339,14 @@ class ManufacturingPackage:
                 work_bundle = candidate / layout.bundle_key
                 work_bundle.mkdir()
                 existing, before = layout.seed(candidate)
+                if self.config.include_customer_fit or self._prior_customer_fit_digest is not None:
+                    key = layout.bundle_key / CUSTOMER_FIT_FILENAME
+                    if before.get(key.as_posix()) != self._prior_customer_fit_digest:
+                        raise RuntimeError(
+                            f"{CUSTOMER_FIT_FILENAME} changed while preparing the export"
+                        )
+                    if self._prior_customer_fit_digest and not self.config.include_customer_fit:
+                        (candidate / key).unlink()
                 writer = copy(self)
                 writer.config = layout.config
                 result.output_dir = work_bundle
@@ -2357,6 +2410,7 @@ class ManufacturingPackage:
             assembly.output_dir = out_dir
             assembly.bom_path = published(assembly.bom_path)
             assembly.pnp_path = published(assembly.pnp_path)
+            assembly.customer_fit_path = published(assembly.customer_fit_path)
             assembly.gerber_path = published(assembly.gerber_path)
 
     def _write_package(
@@ -2737,6 +2791,8 @@ class ManufacturingPackage:
                 config,
                 self.manufacturer,
                 purchasing=bool(self._purchasing or self._prior_purchasing_digest),
+                customer_fit=config.include_customer_fit
+                or self._prior_customer_fit_digest is not None,
                 simulation_files=self._simulation_member_paths(),
             )
         except (KiCadToolsError, OSError, ValueError) as exc:
@@ -4164,13 +4220,21 @@ class ManufacturingPackage:
         # without writing the sidecars.
         if self.config.emit_drc_constraints:
             self._write_drc_constraints(result, dry_run=True)
-        bom_name = self.config.bom_filename.format(manufacturer=self.manufacturer)
-        pnp_name = self.config.pnp_filename.format(manufacturer=self.manufacturer)
+        manufacturer = self.manufacturer
+        if self.config.smt_only:
+            from kicad_tools.manufacturers import get_fab_family
+
+            manufacturer = get_fab_family(manufacturer)
+        bom_name = self.config.bom_filename.format(manufacturer=manufacturer)
+        pnp_name = self.config.pnp_filename.format(manufacturer=manufacturer)
 
         result.assembly_result = AssemblyPackageResult(
             output_dir=out_dir,
             bom_path=out_dir / bom_name if self.config.include_bom else None,
             pnp_path=out_dir / pnp_name if self.config.include_pnp else None,
+            customer_fit_path=out_dir / CUSTOMER_FIT_FILENAME
+            if self.config.include_customer_fit
+            else None,
             gerber_path=(
                 out_dir / self.config.gerbers_subdir / "gerbers.zip"
                 if self.config.include_gerbers
@@ -5204,7 +5268,9 @@ class ManufacturingPackage:
             "bom": ("BOM (Bill of Materials)", "Component list for PCB assembly ordering"),
             "pnp": (
                 "CPL (Component Placement List)",
-                "Pick-and-place coordinates for SMT/THT assembly",
+                "Pick-and-place coordinates for factory SMT assembly"
+                if self.config.smt_only
+                else "Pick-and-place coordinates for SMT/THT assembly",
             ),
             "gerber": (
                 "Gerber files",
@@ -5259,6 +5325,15 @@ class ManufacturingPackage:
                         f" after SMT assembly: {refs}"
                     )
                 lines.append("")
+            if result.assembly_result.customer_fit_path:
+                lines.extend(
+                    [
+                        f"  {result.assembly_result.customer_fit_path.name}",
+                        "    Loose parts for customer fitting, with quantities for one board.",
+                        "    Upload the factory BOM and CPL for SMT assembly.",
+                        "",
+                    ]
+                )
             if result.assembly_result.gerber_path:
                 desc = file_descriptions["gerber"]
                 lines.append(f"  {result.bundle_relpath(result.assembly_result.gerber_path)}")

@@ -1241,6 +1241,8 @@ def _run_export_command(args) -> int:
         sub_argv.extend(["--bom-source", bom_source])
     for layer in getattr(args, "export_vscore_layer", None) or []:
         sub_argv.extend(["--vscore-layer", layer])
+    if getattr(args, "export_smt_only", False):
+        sub_argv.append("--smt-only")
     if getattr(args, "export_include_tht", False):
         sub_argv.append("--include-tht")
     if getattr(args, "export_via_land_overlap", False):

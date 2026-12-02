@@ -126,6 +126,12 @@ PLATED_HOLE_INSPECTION_HELP = (
 )
 
 
+SMT_ONLY_HELP = (
+    "Quote factory assembly of surface-mount parts and write customer_fit.csv "
+    "with the remaining fitted parts and their quantities per board"
+)
+
+
 # Keep the existing import available to callers of the standalone export module.
 export_manufacturer_name = normalize_manufacturer_name
 
@@ -431,7 +437,13 @@ def build_parser() -> argparse.ArgumentParser:
             "cannot prove; detected score layers are still added"
         ),
     )
-    parser.add_argument(
+    assembly_scope = parser.add_mutually_exclusive_group()
+    assembly_scope.add_argument(
+        "--smt-only",
+        action="store_true",
+        help=SMT_ONLY_HELP,
+    )
+    assembly_scope.add_argument(
         "--include-tht",
         action="store_true",
         help="Include through-hole components in CPL (only needed for fabs whose CPL excludes them by default; JLCPCB includes them)",
@@ -566,6 +578,7 @@ def build_manufacturing_config(
     strict_preflight: bool = False,
     allow_unbuildable_bom: bool = False,
     include_tht: bool = False,
+    smt_only: bool = False,
     keep_gerber_files: bool = False,
     vscore_layers: list[str] | None = None,
     keep_versions: bool = False,
@@ -637,6 +650,7 @@ def build_manufacturing_config(
         strict_preflight=strict_preflight,
         block_on_unbuildable_bom=not allow_unbuildable_bom,
         pnp_config=pnp_config,
+        smt_only=smt_only,
         gerber_config=gerber_config,
         latest_report_only=not keep_versions,
         keep_build_artifacts=keep_build_artifacts,
@@ -798,6 +812,7 @@ def run_export(args: argparse.Namespace) -> int:
         boards=getattr(args, "boards", 5),
         strict_preflight=getattr(args, "strict_preflight", False),
         allow_unbuildable_bom=getattr(args, "allow_unbuildable_bom", False),
+        smt_only=getattr(args, "smt_only", False),
         include_tht=getattr(args, "include_tht", False),
         keep_gerber_files=getattr(args, "keep_gerber_files", False),
         vscore_layers=list(getattr(args, "vscore_layer", None) or []),
@@ -915,6 +930,8 @@ def run_export(args: argparse.Namespace) -> int:
         if result.assembly_result:
             if result.assembly_result.bom_path:
                 print(f"  [ok] BOM: {result.assembly_result.bom_path.name}")
+            if result.assembly_result.customer_fit_path:
+                print(f"  [ok] Customer-fit parts: {result.assembly_result.customer_fit_path.name}")
             if result.assembly_result.pnp_path:
                 print(f"  [ok] CPL: {result.assembly_result.pnp_path.name}")
                 for line in result.assembly_result.rotation_review_lines():
