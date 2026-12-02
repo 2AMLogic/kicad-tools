@@ -19,6 +19,38 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-02
 
+- **PR #11532**: fix: retain mandatory series vias across ambiguous plated junctions
+- **PR #11524**: ci: publish verified KiCad images from bump branches
+- **PR #11527**: fix(router): keep fixed pad halos in plane-via reservation
+- **PR #11522**: fix: reproduce Board 03 readiness mask evidence across pinned KiCad launchers
+- **PR #10774**: fix(boards): match Board 04 pad identities and rules to its schematic
+- **PR #10767**: fix(board04): restore the reviewed STM32 ground stitch vias
+- **PR #11520**: fix: detect off-land feed contact at a shared terminal center
+- **PR #11179**: feat: validate firmware-target pin assignments against schematic and board
+- **PR #11511**: docs: document the current-paths sidecar's barrel_plating section
+- **PR #11469**: chore(loom): resync installed Loom to v0.20.70
+- **PR #11475**: ci: move the CodeQL daily scan off the top of the hour
+- **PR #11449**: ci: run the container jobs on the derived KiCad image and verify its base digest
+- **PR #11394**: ci: run the pinned Champion title-prefix suites in CI
+- **PR #11370**: ci: give slow-tests scheduled runs their own queue and a failure signal
+- **PR #11249**: Recognize isolated KiCad no-connect nets in firmware target validation
+- **Issue #11530** (closed): Retain provable upstream series vias when a downstream plated-terminal current split is ambiguous
+- **Issue #10447** (closed): Registered evidence producers refuse boards 00, 04, 06 and 07 on main
+- **Issue #11461** (closed): Nightly Board 05 unattended route failed
+- **Issue #10770** (closed): Build/runtime failure on main: Board 04 staircase compression can disconnect a pad at a tapped track
+- **Issue #10766** (closed): Board 04 STM32 pads and project rules disagree with the schematic netlist
+- **Issue #10781** (closed): Board 04 fragment cleanup disconnects a tap when it shortens the neighbouring track
+- **Issue #10752** (closed): board 04: committed artifact predates #10627's router change (0.5 mm pour welds, stock-size LQFP VSS stitch vias)
+- **Issue #11516** (closed): Current-path audit accepts off-land copper sharing when feed and parallel rail end at the same pad center
+- **Issue #11248** (closed): Firmware pin check rejects an isolated pad carrying its native KiCad no-connect net
+- **Issue #11159** (closed): Check target-specific firmware pin assignments and intentional no-connects against the board and schematic
+- **Issue #11500** (closed): Open CASCADE package-lead backend has no CI coverage (models extra absent) and no non-unit-scale test
+- **Issue #11160** (closed): CI flake: Test job cancelled at the 120-min cap at 95% with two partial xdist stalls and no failing test
+- **Issue #11377** (closed): CI: derived job image for container jobs (apt packages, uv, actionlint baked in)
+- **Issue #11502** (closed): Document the current-paths sidecar's `barrel_plating` section in docs/reference/cli.md
+- **Issue #11384** (closed): CI: adopt derived CI image in container jobs and measure (stage 2 of #11377)
+- **Issue #11386** (closed): Pinned repo-owned Champion regression suites are never run by CI
+- **Issue #11505** (closed): Confirm the first real run of nightly-models-ocp and record its cold-install time
 - **Issue #10575** (closed): Preserve Board 03’s connector and MCU USB widths in the routed KiCad project
 - **Issue #11438** (closed): Screen exposed package lead-to-lead air clearance separately from PCB land spacing
 - **Issue #11441** (closed): kct check clearance still measures an offset through-hole pad's copper at its anchor (clearance kernel KPad has no hole/copper split)

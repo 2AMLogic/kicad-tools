@@ -3349,7 +3349,8 @@ class PathResolution:
     segments: tuple[Segment, ...] = ()
     length_mm: float = 0.0
     sense_taps: tuple[Segment, ...] = ()
-    #: Ordered layer changes (via / via array) on a resolved path (#8745).
+    #: Ordered layer changes. A plated-junction ambiguity retains only independently
+    #: proved series vias for the declared terminal-to-terminal contribution.
     layer_changes: tuple[LayerChange, ...] = ()
     #: For a loop/parallel ambiguity (issue #8368): the closing edge that
     #: proves the cycle, as ``{"kind": "segment"|"via", "layer", "start",
@@ -7556,8 +7557,26 @@ def resolve_current_path(
             for change in pad_changes:
                 barrel_hops.append((change.position, change.from_layer, change.to_layer))
     if pad_reason:
+        from kicad_tools.analysis.trace_length import physical_series_vias
+
+        series = []
+        for index, from_layer, to_layer in physical_series_vias(
+            pcb, physical_contacts(), spec.net_name, source_pin, sink_pin
+        ):
+            via = pcb.vias[index]
+            series.append(
+                LayerChange(
+                    via.position, from_layer, to_layer, ((via.position, via.drill, via.size),)
+                )
+            )
         return PathResolution(
-            spec=spec, status=STATUS_AMBIGUOUS, source=source, sink=sink, reason=pad_reason
+            spec=spec,
+            status=STATUS_AMBIGUOUS,
+            source=source,
+            sink=sink,
+            reason=pad_reason,
+            layer_changes=tuple(series),
+            layer_change_directions=(1,) * len(series),
         )
     layer_changes = _layer_changes(
         pcb, spec.net_name, path_segments, [*arrays, *on_path_groups], design_rules

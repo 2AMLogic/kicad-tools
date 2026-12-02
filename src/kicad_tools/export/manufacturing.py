@@ -207,6 +207,12 @@ class ManufacturingConfig(AssemblyConfig):
     # missing archive records an unmeasured ``WARN`` and writes no sheet.
     # Appended last to preserve positional constructor order.
     plated_hole_inspection: bool = False
+    plated_slot_inspection: bool = False
+
+    @property
+    def inspection_requested(self) -> bool:
+        """Whether this export owns a first-article inspection sheet."""
+        return self.plated_hole_inspection or self.plated_slot_inspection
 
 
 @dataclass
@@ -1955,8 +1961,6 @@ class _ReviewedCopper:
     workspace: ReviewedCopperExport
     #: Copper layers both plots must carry, in plot order.
     layers: list[str]
-    #: The package is always built as a candidate, never written to the destination first.
-    layout: _PackageOutputs
     live_pcb: Path
     live_schematic: Path | None
     live_config: ManufacturingConfig
@@ -2107,7 +2111,7 @@ class ManufacturingPackage:
             manage_harness = self._harness is not None or self._prior_harness_digest is not None
             # Issue #11453: a sheet this export writes, or an earlier one it withdraws.
             manage_inspection = (
-                self.config.plated_hole_inspection or self._prior_inspection_digest is not None
+                self.config.inspection_requested or self._prior_inspection_digest is not None
             )
             layout = (
                 _PackageOutputs(
@@ -2120,7 +2124,8 @@ class ManufacturingPackage:
                     customer_fit=manage_customer_fit,
                     simulation_files=simulation_paths,
                 )
-                if self.config.include_project_zip
+                if self.config.verify_reviewed_copper
+                or self.config.include_project_zip
                 or manage_purchasing
                 or manage_harness
                 or manage_customer_fit
@@ -2149,7 +2154,7 @@ class ManufacturingPackage:
             # Issue #11453: a sheet this exporter did not write is the inspector's.
             inspection_path = out_dir / PLATED_HOLE_INSPECTION_FILENAME
             if (
-                self.config.plated_hole_inspection
+                self.config.inspection_requested
                 and self._prior_inspection_digest is None
                 and os.path.lexists(inspection_path)
             ):
@@ -2199,7 +2204,10 @@ class ManufacturingPackage:
         if self.config.verify_reviewed_copper and not self._open_reviewed_copper(result, out_dir):
             return result
         if self._reviewed is not None:
-            layout = self._reviewed.layout
+            # Keep the same set of public members, including withdrawals. Only
+            # the project inputs move to the reviewed working copy.
+            assert layout is not None
+            layout.config.project_root = self._reviewed.workspace.dir
         try:
             return self._export_prepared(out_dir, result, selected_stackup_source_hash, layout)
         finally:
@@ -2784,17 +2792,6 @@ class ManufacturingPackage:
             )
             config = copy(self.config)
             config.project_root = workspace.dir
-            # Always staged: with --no-project-zip the ordinary path writes the
-            # destination directly, which a verification must never do first.
-            layout = _PackageOutputs(
-                out_dir,
-                config,
-                self.manufacturer,
-                purchasing=bool(self._purchasing or self._prior_purchasing_digest),
-                customer_fit=config.include_customer_fit
-                or self._prior_customer_fit_digest is not None,
-                simulation_files=self._simulation_member_paths(),
-            )
         except (KiCadToolsError, OSError, ValueError) as exc:
             workspace.close()
             result.errors.append(
@@ -2809,7 +2806,6 @@ class ManufacturingPackage:
         self._reviewed = _ReviewedCopper(
             workspace=workspace,
             layers=layers,
-            layout=layout,
             live_pcb=live,
             live_schematic=self.schematic_path,
             live_config=self.config,
@@ -4260,7 +4256,7 @@ class ManufacturingPackage:
         if self._harness is not None:
             result.harness_path = out_dir / HARNESS_FILENAME
             result.harness_wires = len(self._harness["wires"])
-        if self.config.plated_hole_inspection and self.config.include_gerbers:
+        if self.config.inspection_requested and self.config.include_gerbers:
             result.plated_hole_inspection_path = out_dir / PLATED_HOLE_INSPECTION_FILENAME
         return result
 
@@ -4600,7 +4596,7 @@ class ManufacturingPackage:
         """
         path = out_dir / PLATED_HOLE_INSPECTION_FILENAME
         text: str | None = None
-        if self.config.plated_hole_inspection:
+        if self.config.inspection_requested:
             text = self._measure_plated_hole_inspection(result)
         if text is None and self._prior_inspection_digest is None:
             # Nothing to write, and a file of that name is not this exporter's to touch.
@@ -4643,7 +4639,11 @@ class ManufacturingPackage:
                 spec_path = self.config.spec_path or find_spec_file(self.pcb_path.parent)
                 if spec_path is not None:
                     dnp = {fp.reference for fp in board.footprints if fp.dnp}
-                    declarations = load_declared_pairs(spec_path, dnp=dnp)
+                    declarations = load_declared_pairs(
+                        spec_path,
+                        dnp=dnp,
+                        slot_board=board if self.config.plated_slot_inspection else None,
+                    )
             except Exception as exc:  # noqa: BLE001 - an optional input never fails the export
                 logger.warning("Plated-hole pairs not read from the project spec: %s", exc)
         return declarations, board.revision or declarations.revision
@@ -4676,11 +4676,15 @@ class ManufacturingPackage:
             logger.exception("Plated-hole inspection: declarations not read")
             declarations, revision = Declarations((), ""), ""
 
+        pairs = declarations.pairs if self.config.plated_hole_inspection else ()
+        slots = declarations.slots if self.config.plated_slot_inspection else None
+
         def unmeasured(reasons: list[str]) -> None:
             result.preflight_results.append(
                 unmeasured_plated_hole_inspection(
                     reasons,
-                    declarations.pairs,
+                    pairs,
+                    slots=slots,
                     board_revision=revision,
                     use_aux_origin=use_aux_origin,
                     archive_name=name,
@@ -4693,7 +4697,8 @@ class ManufacturingPackage:
         try:
             measurement = measure_plated_hole_inspection(
                 archive,
-                declarations.pairs,
+                pairs,
+                slots=slots,
                 board_revision=revision,
                 board_name=self.pcb_path.stem,
                 use_aux_origin=use_aux_origin,
@@ -5299,7 +5304,11 @@ class ManufacturingPackage:
             ),
             "inspection": (
                 "Plated-hole inspection sheet",
-                "Declared through-hole pairs located on the shipped artwork, for first-article inspection",
+                (
+                    "Declared inspection sites on the shipped artwork. Slot rows report overall length, tool width and front-view axis"
+                    if self.config.plated_slot_inspection
+                    else "Declared through-hole pairs located on the shipped artwork, for first-article inspection"
+                ),
             ),
         }
 

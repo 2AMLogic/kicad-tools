@@ -2,7 +2,7 @@
 title: "charlieplex_3x3_routed"
 subtitle: "Design Report"
 author: "kicad-tools 0.29.0"
-date: "Rev B | 2026-12-01 | jlcpcb"
+date: "Rev B | 2026-12-02 | jlcpcb"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
@@ -20,8 +20,8 @@ header-includes:
 | Layers | 2 copper (F.Cu, B.Cu) |
 | Footprints | 22 (19 SMD, 3 THT, 0 other) |
 | Nets | 12 |
-| Traces | 142 segments |
-| Vias | 29 |
+| Traces | 161 segments |
+| Vias | 41 |
 | Board Size | 50.0 x 55.0 mm |
 
 ## Design Overview
@@ -109,7 +109,7 @@ ATtiny85 Charlieplex LED Grid
 | Errors | 0 |
 | Errors: kct (`--mfr jlcpcb` rules) | 0 |
 | Errors: kicad-cli (geometric) | 0 |
-| Warnings | 1 |
+| Warnings | 0 |
 | Blocking | 0 |
 
 **Status**: PASS
@@ -118,8 +118,7 @@ ATtiny85 Charlieplex LED Grid
 
 | Violation Type | Count |
 |----------------|-------|
-| silk_hole_overlap | 5 |
-| sharp_trace_corner | 1 |
+| silk_hole_overlap | 3 |
 
 
 
@@ -127,11 +126,10 @@ ATtiny85 Charlieplex LED Grid
 
 ## Manufacturing Readiness
 
-**Verdict**: WARNING
+**Verdict**: READY
 
 ### Action Items
 
-- **[OPTIONAL]** Review 1 DRC warnings
 - **[OPTIONAL]** Analog net: LINE_A — audio signal; keep short, away from digital/switching nets
 - **[OPTIONAL]** Analog net: LINE_B — audio signal; keep short, away from digital/switching nets
 - **[OPTIONAL]** Analog net: LINE_C — audio signal; keep short, away from digital/switching nets
