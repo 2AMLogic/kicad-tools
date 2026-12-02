@@ -201,6 +201,10 @@ class SoaCurve:
 
     def limit_a(self, vds: float) -> float:
         """Log-log linear SOA current limit at ``vds`` (within the curve's domain only)."""
+        if not math.isfinite(vds) or vds < self.v_min or vds > self.v_max:
+            raise ValueError(
+                f"vds {vds!r} is outside SOA curve domain [{self.v_min:g}, {self.v_max:g}] V"
+            )
         volts = [p[0] for p in self.points]
         k = bisect.bisect_right(volts, vds) - 1
         if k >= len(self.points) - 1:
@@ -324,14 +328,17 @@ def _device(
     if not _object(record, _DEVICE_FIELDS, label, problems):
         return None
     before = len(problems)
-    device_id = record.get("id")
-    if not _text(device_id):
+    raw_id = record.get("id")
+    device_id: str | None = None
+    if not _text(raw_id):
         problems.append(f"{label}: id must be a non-empty string")
-    elif device_id in ids:
-        problems.append(f"{label}: duplicate device id {device_id!r}")
     else:
-        ids.add(device_id)
-        label = f"device {device_id!r}"
+        device_id = raw_id.strip()
+        if device_id in ids:
+            problems.append(f"{label}: duplicate device id {device_id!r}")
+        else:
+            ids.add(device_id)
+            label = f"device {device_id!r}"
     for field in _REQUIRED_TEXT:
         if not _text(record.get(field)):
             problems.append(f"{label}: {field} must be a non-empty string")
@@ -341,7 +348,8 @@ def _device(
         ("current_unit", CURRENT_UNITS),
         ("current_sign_convention", SIGN_CONVENTIONS),
     ):
-        if record.get(field) not in table:
+        value = record.get(field)
+        if not isinstance(value, str) or value not in table:
             problems.append(f"{label}: {field} must be one of {', '.join(table)}")
     channels = [record.get(f) for f in _REQUIRED_TEXT]
     if all(_text(c) for c in channels) and len({c.strip() for c in channels}) != len(channels):
@@ -376,10 +384,10 @@ def _device(
     soa = None
     if record.get("soa") is not None:
         soa = _soa(record["soa"], f"{label}: soa", problems)
-    if len(problems) > before or capture is None:
+    if len(problems) > before or capture is None or device_id is None:
         return None
     return DeviceSpec(
-        id=device_id.strip(),
+        id=device_id,
         capture=capture,
         drain_voltage_channel=record["drain_voltage_channel"].strip(),
         source_voltage_channel=record["source_voltage_channel"].strip(),
