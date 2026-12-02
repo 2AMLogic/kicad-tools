@@ -336,6 +336,8 @@ from kicad_tools.geometry.copper import (
     collinear_interval_overlap,
     collinear_overlap_length,
     extends_collinear,
+    padstack_is_modeled,
+    padstack_layer_pads,
 )
 from kicad_tools.manufacturers.base import TraceWidthTolerance
 from kicad_tools.router.pad_geometry import routing_pad_chamfer
@@ -2458,6 +2460,15 @@ def _pad_centre(fp: Footprint, pad: Pad) -> tuple[float, float]:
     return (fp.position[0] + offset[0], fp.position[1] + offset[1])
 
 
+def _pad_copper_centre(fp: Footprint, land: Pad) -> tuple[float, float]:
+    """A pad land's copper centre: its anchor plus the land's offset, turned by its angle."""
+    from kicad_tools.core.geometry import rotate_pad_offset
+
+    x, y = _pad_centre(fp, land)
+    ox, oy = rotate_pad_offset(land.drill_offset[0], land.drill_offset[1], land.rotation)
+    return (x + ox, y + oy)
+
+
 def _via_row_geometry(
     pcb: PCB,
     net: Net | None,
@@ -2559,18 +2570,23 @@ def _via_row_geometry(
                     rest.remove(piece)
                     grown = True
 
-        layer_pads = [(fp, pad) for fp, pad in pads if copper_on(pad, layer)]
-        for fp, pad in layer_pads:
-            if any(_physical_pad_covers(fp, pad, point_at(s)) for s, _ in barrels):
+        layer_pads = [
+            (fp, land)
+            for fp, pad in pads
+            if copper_on(pad, layer) and (land := _pad_land_on(pad, layer)) is not None
+        ]
+        for fp, land in layer_pads:
+            if any(_physical_pad_covers(fp, land, point_at(s)) for s, _ in barrels):
                 return None, f"the row runs under a pad on {layer}"
-            # The pad's inscribed disc: where it covers a rail piece's
+            # The land's inscribed disc: where it covers a rail piece's
             # interior, without reaching either of its ends, the rail runs
             # through the pad and the current leaves it over that stretch.
-            offset_pad = offset(_pad_centre(fp, pad))
-            radius = min(float(pad.size[0]), float(pad.size[1])) / 2.0
+            copper_centre = _pad_copper_centre(fp, land)
+            offset_pad = offset(copper_centre)
+            radius = min(float(land.size[0]), float(land.size[1])) / 2.0
             if offset_pad > radius:
                 continue
-            centre = station(_pad_centre(fp, pad))
+            centre = station(copper_centre)
             half = math.sqrt(radius * radius - offset_pad * offset_pad)
             for lo, hi, _ in connected:
                 covered = (max(centre - half, lo), min(centre + half, hi))
@@ -2585,7 +2601,7 @@ def _via_row_geometry(
         ports: set[float] = set()
         for lo, hi, _ in connected:
             for end in (lo, hi):
-                if any(_physical_pad_covers(fp, pad, point_at(end)) for fp, pad in layer_pads):
+                if any(_physical_pad_covers(fp, land, point_at(end)) for fp, land in layer_pads):
                     ports.add(end)
         for seg in segments:
             if seg.layer != layer:
@@ -3908,8 +3924,9 @@ def _build_graph(
 
     Supported contacts are same-layer track endpoints (including a T landing
     in a segment interior), via centers on a track, round track endpoints
-    covering the drilled via barrel, nodes inside supported pad copper, and a
-    single bonded end cap covering a round terminal barrel. A packed pair of
+    covering the drilled via barrel, nodes inside supported pad copper on the
+    node's own layer (a padstack's land there, Issue #11465), and a single
+    bonded end cap covering a round terminal barrel. A packed pair of
     vias physically bonded to two common bars may also attach at the nearest
     track stations on those bars. Collinear
     end caps on a bonded run join at their measured copper neck. Other
@@ -4113,11 +4130,13 @@ def _build_graph(
             occurrences[pad.number] = occurrence + 1
             if pad.net_name != net_name or pad.type == "np_thru_hole":
                 continue
+            lands = padstack_layer_pads(pad, layers)
             nodes = [
                 node
                 for node in parents
                 if (node[2] in pad.layers or "*.Cu" in pad.layers)
-                and _physical_pad_covers(fp, pad, node[:2])
+                and (land := pad if lands is None else lands.get(node[2])) is not None
+                and _physical_pad_covers(fp, land, node[:2])
             ]
             if not nodes:
                 terminal = _single_barrel_contact(pad, (fp_index, pad_index), physical_contacts)
@@ -4794,7 +4813,9 @@ def _endpoint_via_array(
         if seg is None or seg.layer != hub[2] or top in nodes or len(graph.adjacency[top]) != 2:
             return None
         anchors = [
-            p for p in (seg.start, seg.end) if _pad_covers(pcb, endpoint.ref, endpoint.pad, p)
+            p
+            for p in (seg.start, seg.end)
+            if _pad_covers(pcb, endpoint.ref, endpoint.pad, p, seg.layer)
         ]
         if len(anchors) != 1:
             return None
@@ -6560,14 +6581,20 @@ def _blocking_branches_witness(blockers: list[list[Segment]]) -> list[dict[str, 
     return witness
 
 
-def _pad_covers(pcb: PCB, ref: str, pad_number: str, point: tuple[float, float]) -> bool:
+def _pad_covers(
+    pcb: PCB,
+    ref: str,
+    pad_number: str,
+    point: tuple[float, float],
+    layer: str | None = None,
+) -> bool:
     """Test a uniquely authored endpoint; ambiguous selectors cannot pick a pad."""
     footprints = [fp for fp in pcb.footprints if fp.reference == ref]
     if len(footprints) != 1:
         return False
     fp = footprints[0]
     pads = [pad for pad in fp.pads if pad.number == pad_number]
-    return len(pads) == 1 and _physical_pad_covers(fp, pads[0], point)
+    return len(pads) == 1 and _physical_pad_covers(fp, pads[0], point, layer)
 
 
 def _custom_land_supports_contacts(
@@ -6617,7 +6644,34 @@ def _custom_land_supports_contacts(
     return False
 
 
-def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) -> bool:
+def _pad_copper_layers(pad: Pad, board_layers: Iterable[str]) -> frozenset[str]:
+    """The copper layers a pad is on: every board layer for ``*.Cu``, else its named ones."""
+    layers: set[str] = set()
+    for name in pad.layers:
+        if name == "*.Cu":
+            layers.update(board_layers)
+        elif name == "F&B.Cu":
+            layers.update(("F.Cu", "B.Cu"))
+        elif name.endswith(".Cu"):
+            layers.add(name)
+    return frozenset(layers)
+
+
+def _pad_land_on(pad: Pad, layer: str) -> Pad | None:
+    """The pad's land on ``layer``: its own, or the one its padstack defines there.
+
+    ``None`` when a padstack neither names nor models that layer, which then
+    cannot be covered (Issue #11465).
+    """
+    lands = padstack_layer_pads(pad, (layer,))
+    if lands is None:
+        return pad
+    return lands.get(layer)
+
+
+def _physical_pad_covers(
+    fp: Footprint, pad: Pad, point: tuple[float, float], layer: str | None = None
+) -> bool:
     """True if ``point`` lies on the named pad's copper.
 
     Exact extent test in the pad's own rotated frame rather than a fixed
@@ -6630,9 +6684,20 @@ def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) ->
     ``pad.rotation`` is absolute (it already includes the footprint's
     rotation -- see :class:`~kicad_tools.schema.pcb.Pad`), so the point is
     un-rotated by that angle alone.
+
+    With ``layer``, the copper is the pad's land on that layer
+    (:func:`_pad_land_on`): a padstack gives its back and inner layers lands
+    of their own, so a track ending on an enlarged back land is on the pad
+    while one in that land's shadow off the smaller front land is not
+    (Issue #11465).
     """
     from kicad_tools.core.geometry import rotate_pad_offset
 
+    if layer is not None:
+        land = _pad_land_on(pad, layer)
+        if land is None:
+            return False
+        pad = land
     offset = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
     center = (fp.position[0] + offset[0], fp.position[1] + offset[1])
     if pad.shape == "custom":
@@ -6914,28 +6979,34 @@ def resolve_current_path(
 
         return build_copper_contact_graph(ConnectivityValidator(pcb), net_number, with_bonds=True)
 
-    # Unknown shapes or repeated physical pad numbers might hide alternate
-    # routes. Refuse the net rather than silently ignoring their copper.
+    # Unknown shapes, an unmodelled padstack or repeated physical pad numbers
+    # might hide alternate routes. Refuse the net rather than silently
+    # ignoring their copper.
+    layers = {layer.name for layer in pcb.copper_layers}
     unsupported = None
     for fp_index, fp in enumerate(pcb.footprints):
         seen_numbers: set[str] = set()
         for pad_index, pad in enumerate(fp.pads):
             if pad.net_name != spec.net_name or pad.type == "np_thru_hole":
                 continue
-            supported = pad.shape in {
-                "rect",
-                "roundrect",
-                "circle",
-                "oval",
-            }
+            modeled = padstack_is_modeled(pad, _pad_copper_layers(pad, layers))
+            supported = (
+                pad.shape
+                in {
+                    "rect",
+                    "roundrect",
+                    "circle",
+                    "oval",
+                }
+                and modeled
+            )
             if pad.shape == "custom":
-                supported = _custom_land_supports_contacts(
+                supported = modeled and _custom_land_supports_contacts(
                     fp, pad, (fp_index, pad_index), physical_contacts()
                 )
             if pad.number in seen_numbers or not supported:
                 unsupported = f"unsupported physical pad contact at {fp.reference}.{pad.number}"
             seen_numbers.add(pad.number)
-    layers = {layer.name for layer in pcb.copper_layers}
     if any(seg.layer not in layers for seg in net_segments):
         unsupported = "routed copper uses a layer absent from the board stackup"
     if unsupported:

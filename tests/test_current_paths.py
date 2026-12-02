@@ -11,6 +11,7 @@ mirroring the pattern already established in ``tests/test_pcb_reinforce.py``.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 from pathlib import Path
@@ -23,6 +24,8 @@ from kicad_tools.router.current_paths import (
     THERMAL_BASIS_RMS,
     CurrentPathSpec,
     PathEndpoint,
+    _build_graph,
+    _unmodeled_bonds,
     audit_current_paths,
     describe_witness,
     dump_current_path_specs,
@@ -1822,6 +1825,481 @@ def test_thin_loop_on_an_arm_of_a_doubled_trunk():
     result = resolve_current_path(pcb, _j_spec())
     assert result.ok and len(result.parallel_groups) == 1 and len(result.off_path_loops) == 1
     assert all(s.width != 0.2 for s in result.segments)
+
+
+# --------------------------------------------------------------------------
+# Padstack lands (Issue #11465)
+# --------------------------------------------------------------------------
+
+_PADSTACK_BOARD = """(kicad_pcb (version 20240108) (generator "t") (generator_version "8.0")
+  (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "POWER")
+  (footprint "T:J1" (layer "F.Cu") (uuid "j1") (at {j1})
+    (property "Reference" "J1" (at 0 -3 0) (layer "F.SilkS") (uuid "r1"))
+    (pad "1" thru_hole circle (at 0 0) (size 4 4) (drill 2) (layers "*.Cu" "*.Mask")
+      (net 1 "POWER") (uuid "p1")))
+  (footprint "T:J2" (layer "F.Cu") (uuid "j2") (at {j2})
+    (property "Reference" "J2" (at 0 -3 0) (layer "F.SilkS") (uuid "r2"))
+    (pad "1" thru_hole {shape} (at 0 0 {angle}) (size {size}) (drill 2) (layers "*.Cu" "*.Mask")
+      (net 1 "POWER") (uuid "p2"){stack}))
+  {segments}
+)
+"""
+
+_BACK_OVAL = """
+      (padstack (mode front_inner_back)
+        (layer "Inner" (shape circle) (size 4 4))
+        (layer "B.Cu" (shape oval) (size 5.4 4)))"""
+
+
+_BACK_ONLY = '(padstack (mode front_inner_back) (layer "B.Cu" (shape oval) (size 5.4 4)))'
+
+
+def _padstack_pcb(
+    tmp_path: Path,
+    *,
+    stack: str = _BACK_OVAL,
+    shape: str = "circle",
+    size: str = "4 4",
+    j1: str = "10 10",
+    j2: str = "30 10",
+    angle: str = "",
+    tracks: tuple[tuple[str, float, float, float, float], ...] = (("B.Cu", 10, 10, 27.6, 10),),
+):
+    """A four-layer board with 2 mm drilled 4 mm terminals J1 and J2 on POWER.
+
+    ``tracks`` are 0.5 mm segments ``(layer, x1, y1, x2, y2)``. J2 carries
+    ``stack``, a ``(padstack ...)`` whose front land stays the pad's own.
+    """
+    from kicad_tools.schema.pcb import PCB
+
+    segments = "".join(
+        f'(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.5) (layer "{layer}") '
+        f'(net 1) (uuid "s{index}"))'
+        for index, (layer, x1, y1, x2, y2) in enumerate(tracks)
+    )
+    path = tmp_path / "padstack.kicad_pcb"
+    path.write_text(
+        _PADSTACK_BOARD.format(
+            j1=j1, j2=j2, shape=shape, size=size, angle=angle, stack=stack, segments=segments
+        )
+    )
+    return PCB.load(str(path))
+
+
+def _terminal_spec() -> CurrentPathSpec:
+    return CurrentPathSpec(
+        name="terminal-contact",
+        net_name="POWER",
+        source=PathEndpoint("J1", "1"),
+        sink=PathEndpoint("J2", "1"),
+        continuous_a=1.0,
+    )
+
+
+class TestPadstackLands:
+    """A track attaches to the pad's land on its own layer, not to the front land.
+
+    Issue #11465: a through-hole terminal with a larger back land than front
+    land was audited against the front circle on both faces, so KiCad's own
+    connected board (kicad-cli 10.0.8: 0 unconnected) read ``unresolved``.
+    """
+
+    @pytest.mark.parametrize(
+        ("tracks", "shape", "size", "status", "reason"),
+        [
+            pytest.param(
+                (("B.Cu", 10, 10, 27.6, 10),),
+                "circle",
+                "4 4",
+                "resolved",
+                "",
+                id="back-track-ends-0.30mm-inside-the-back-oval",
+            ),
+            pytest.param(
+                (("F.Cu", 10, 10, 27.6, 10),),
+                "circle",
+                "4 4",
+                "unresolved",
+                "sink pad J2.1 has no routed copper touching it",
+                id="front-track-end-cap-stops-0.15mm-short-of-the-front-circle",
+            ),
+            pytest.param(
+                (("B.Cu", 10, 10, 27.6, 10),),
+                "oval",
+                "5.4 4",
+                "resolved",
+                "",
+                id="uniform-oval-control",
+            ),
+        ],
+    )
+    def test_reproduction_matrix(self, tmp_path, tracks, shape, size, status, reason):
+        pcb = _padstack_pcb(
+            tmp_path,
+            shape=shape,
+            size=size,
+            stack=_BACK_OVAL if shape == "circle" else "",
+            tracks=tracks,
+        )
+        result = resolve_current_path(pcb, _terminal_spec())
+        assert result.status == status
+        assert result.reason == reason
+
+    @pytest.mark.parametrize(
+        ("tracks", "shape", "size", "status", "reason"),
+        [
+            (("B.Cu", 10, 10, 27.6, 10), "circle", "4 4", "resolved", ""),
+            (
+                ("F.Cu", 10, 10, 27.6, 10),
+                "circle",
+                "4 4",
+                "unresolved",
+                "sink pad J2.1 has no routed copper touching it",
+            ),
+            (("B.Cu", 10, 10, 27.6, 10), "oval", "5.4 4", "resolved", ""),
+        ],
+    )
+    def test_reproduction_matrix_through_the_audit_cli(
+        self, tmp_path, tracks, shape, size, status, reason
+    ):
+        """``kct pcb current-paths-audit --format json`` with the issue's sidecar."""
+        import contextlib
+        import io
+
+        from kicad_tools.cli.commands.pcb import run_pcb_command
+
+        _padstack_pcb(
+            tmp_path,
+            shape=shape,
+            size=size,
+            stack=_BACK_OVAL if shape == "circle" else "",
+            tracks=(tracks,),
+        )
+        sidecar = tmp_path / "current_paths.json"
+        sidecar.write_text(
+            '{"paths":[{"name":"terminal-contact","net":"POWER",'
+            '"source":{"ref":"J1","pad":"1"},"sink":{"ref":"J2","pad":"1"},"continuous_a":1.0}]}'
+        )
+        args = argparse.Namespace(
+            pcb_command="current-paths-audit",
+            pcb=str(tmp_path / "padstack.kicad_pcb"),
+            current_paths=str(sidecar),
+            format="json",
+        )
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            assert run_pcb_command(args) == 0
+        (resolution,) = json.loads(buffer.getvalue())["resolutions"]
+        assert (resolution["name"], resolution["status"], resolution["reason"]) == (
+            "terminal-contact",
+            status,
+            reason,
+        )
+
+    def test_larger_front_land_lends_no_copper_to_a_back_track(self, tmp_path):
+        """The reverse asymmetry: a back track in the front oval's shadow, but
+        0.3 mm clear of the back circle, is open; on the front it is attached."""
+        stack = """
+      (padstack (mode front_inner_back)
+        (layer "Inner" (shape oval) (size 5.4 4))
+        (layer "B.Cu" (shape circle) (size 4 4)))"""
+        back = _padstack_pcb(
+            tmp_path, stack=stack, shape="oval", size="5.4 4", tracks=(("B.Cu", 10, 10, 27.6, 10),)
+        )
+        assert resolve_current_path(back, _terminal_spec()).status == "unresolved"
+        front = _padstack_pcb(
+            tmp_path, stack=stack, shape="oval", size="5.4 4", tracks=(("F.Cu", 10, 10, 27.6, 10),)
+        )
+        assert resolve_current_path(front, _terminal_spec()).status == "resolved"
+
+    @pytest.mark.parametrize(
+        ("layer", "end_x", "status"),
+        [
+            ("B.Cu", 27.6, "resolved"),
+            ("In1.Cu", 27.3, "resolved"),
+            ("In2.Cu", 29.0, "resolved"),
+            ("In2.Cu", 28.2, "unresolved"),
+        ],
+    )
+    def test_custom_mode_resolves_each_layer_against_its_authored_land(
+        self, tmp_path, layer, end_x, status
+    ):
+        """``In1.Cu`` is a 6 x 2 rectangle wider than the front circle; ``In2.Cu``
+        a 3 x 5 oval narrower than it. Each track ends on a vertical line the
+        front circle reaches (28.0) but the named land may not."""
+        stack = """
+      (padstack (mode custom)
+        (layer "In1.Cu" (shape rect) (size 6 2))
+        (layer "In2.Cu" (shape oval) (size 3 5))
+        (layer "B.Cu" (shape oval) (size 5.4 4)))"""
+        pcb = _padstack_pcb(tmp_path, stack=stack, tracks=((layer, 10, 10, end_x, 10),))
+        assert resolve_current_path(pcb, _terminal_spec()).status == status
+
+    @pytest.mark.parametrize(
+        "stack",
+        [
+            pytest.param(
+                '\n      (padstack (mode custom) (layer "B.Cu" (shape oval) (size 5.4 4)))',
+                id="custom-with-omitted-inner-layers",
+            ),
+            pytest.param(
+                '\n      (padstack (mode front_inner_back) (layer "B.Cu" (shape oval) (size 5.4 4)))',
+                id="front_inner_back-with-omitted-inner",
+            ),
+        ],
+    )
+    def test_padstack_leaving_a_layer_out_is_refused_rather_than_guessed(self, tmp_path, stack):
+        """KiCad plots the front land on a layer a padstack leaves out (measured
+        on kicad-cli 10.0.8), so the layer is neither modelled as the front land
+        nor as no copper: the net fails closed."""
+        for track in (("B.Cu", 10, 10, 27.6, 10), ("In1.Cu", 10, 10, 29, 10)):
+            pcb = _padstack_pcb(tmp_path, stack=stack, tracks=(track,))
+            result = resolve_current_path(pcb, _terminal_spec())
+            assert result.status == "unresolved"
+            assert result.reason == "unsupported physical pad contact at J2.1"
+            assert not result.segments
+
+    @pytest.mark.parametrize(
+        ("tracks", "ratio", "status"),
+        [
+            pytest.param(
+                (("B.Cu", 30, 25, 30, 12.1),), "", "resolved", id="inside-the-offset-land-only"
+            ),
+            pytest.param(
+                (("B.Cu", 30, 25, 30, 12.4),), "", "unresolved", id="beyond-the-offset-land"
+            ),
+            pytest.param(
+                (("B.Cu", 30, 25, 28.15, 20), ("B.Cu", 28.15, 20, 28.15, 12.05)),
+                "",
+                "resolved",
+                id="in-the-square-corner-of-an-unrounded-land",
+            ),
+            pytest.param(
+                (("B.Cu", 30, 25, 28.15, 20), ("B.Cu", 28.15, 20, 28.15, 12.05)),
+                " (roundrect_rratio 0.25)",
+                "unresolved",
+                id="outside-a-rounded-corner",
+            ),
+        ],
+    )
+    def test_rotated_land_honours_its_offset_and_its_own_corner_ratio(
+        self, tmp_path, tracks, ratio, status
+    ):
+        """J2 is turned 90 degrees. Its back land, a 5.4 x 4 roundrect offset
+        0.5 mm along the pad's local x, sits at x 28..32 and y 6.8..12.2: a
+        4 mm square above the front circle's top at y 12.0. A layer that
+        omits ``(roundrect_rratio ...)`` is square (Issue #11060)."""
+        stack = (
+            "\n      (padstack (mode front_inner_back)"
+            '\n        (layer "Inner" (shape circle) (size 4 4))'
+            f'\n        (layer "B.Cu" (shape roundrect) (size 5.4 4) (offset 0.5 0){ratio}))'
+        )
+        pcb = _padstack_pcb(
+            tmp_path,
+            stack=stack,
+            j1="30 25",
+            j2="30 10 90",
+            angle="90",
+            tracks=tracks,
+        )
+        assert resolve_current_path(pcb, _terminal_spec()).status == status
+
+    def test_end_cap_touching_the_back_land_is_reported_as_partial_contact(self, tmp_path):
+        """The centrelines end 0.2 mm short of the back oval, so only the round
+        cap reaches it: physical copper touches, but the graph cannot model it."""
+        pcb = _padstack_pcb(tmp_path, tracks=(("B.Cu", 10, 10, 27.1, 10),))
+        result = resolve_current_path(pcb, _terminal_spec())
+        assert result.status == "unresolved"
+        assert result.reason == (
+            "sink pad J2.1 touches routed copper but has no modeled terminal attachment: "
+            "its single bonded track segment misses the single-cap full-barrel overlap "
+            "(partial barrel contact, not an open circuit)"
+        )
+
+    @pytest.mark.parametrize(
+        ("shape", "stack", "layer", "track_end"),
+        [
+            (
+                "custom",
+                "(options (clearance outline) (anchor circle))"
+                "(primitives (gr_poly (pts (xy -2 -2) (xy 2 -2) (xy 2 2) (xy -2 2))"
+                " (width 0) (fill yes)))" + _BACK_OVAL,
+                "F.Cu",
+                28,
+            ),
+            ("circle", _BACK_ONLY, "In1.Cu", 29),
+            ("circle", _BACK_ONLY, "B.Cu", 27.6),
+        ],
+        ids=["custom-front", "omitted-inner", "modeled-back"],
+    )
+    def test_connectivity_with_partially_modeled_padstack(
+        self, tmp_path, shape, stack, layer, track_end
+    ):
+        from kicad_tools.validate.connectivity import ConnectivityValidator
+
+        pcb = _padstack_pcb(
+            tmp_path, shape=shape, stack=stack, tracks=((layer, 10, 10, track_end, 10),)
+        )
+        assert not ConnectivityValidator(pcb).validate().issues
+
+    @pytest.mark.parametrize("layer", ["B.Cu", "F.Cu"])
+    def test_off_path_track_bonding_to_the_back_land_is_an_unmodeled_return(self, tmp_path, layer):
+        """The declared path is on F.Cu. A second track on ``layer`` ends where
+        only the back oval's copper is: on B.Cu its cap bonds to J2 behind the
+        graph's back, on F.Cu nothing touches J2."""
+        from kicad_tools.validate.connectivity import ConnectivityValidator
+        from kicad_tools.validate.copper_contact import PAD, TRACK, build_copper_contact_graph
+
+        pcb = _padstack_pcb(
+            tmp_path,
+            tracks=(("F.Cu", 10, 10, 29, 10), (layer, 10, 10, 27.1, 10)),
+        )
+        contacts = build_copper_contact_graph(ConnectivityValidator(pcb), 1, with_bonds=True)
+        pad = next(
+            i for i, item in enumerate(contacts.items) if item.kind == PAD and item.key == (1, 0)
+        )
+        stub = next(
+            i
+            for i, item in enumerate(contacts.items)
+            if item.kind == TRACK and item.key == ("segment", 1)
+        )
+        assert ((min(pad, stub), max(pad, stub)) in contacts.bonds) is (layer == "B.Cu")
+        result = resolve_current_path(pcb, _terminal_spec())
+        assert result.status == "resolved"
+        adjacency = _build_graph(
+            list(pcb.segments), pcb, "POWER", physical_contacts=lambda: contacts
+        )
+        missing = _unmodeled_bonds(pcb, adjacency, contacts, [])
+        assert bool(missing) is (layer == "B.Cu")
+
+    @pytest.mark.parametrize(
+        "stack",
+        [
+            pytest.param("\n      (padstack (mode front))", id="unsupported-mode"),
+            pytest.param(
+                '\n      (padstack (layer "B.Cu" (shape oval) (size 5.4 4)))', id="no-mode"
+            ),
+            pytest.param(
+                "\n      (padstack (mode front_inner_back)"
+                '\n        (layer "Inner" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape custom) (size 5.4 4)'
+                "\n          (options (clearance outline) (anchor rect))"
+                "\n          (primitives (gr_rect (start -2.7 -2) (end 2.7 2) (fill yes)))))",
+                id="custom-shape-layer",
+            ),
+            pytest.param(
+                "\n      (padstack (mode front_inner_back)"
+                '\n        (layer "Inner" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape trapezoid) (size 5.4 4) (rect_delta 0.2 0)))',
+                id="trapezoid-layer",
+            ),
+            pytest.param(
+                "\n      (padstack (mode front_inner_back)"
+                '\n        (layer "Inner" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape roundrect) (size 5.4 4) (chamfer top_left)))',
+                id="chamfered-layer",
+            ),
+            pytest.param(
+                "\n      (padstack (mode front_inner_back)"
+                '\n        (layer "Inner" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape oval) (size 0 4)))',
+                id="zero-size",
+            ),
+            pytest.param(
+                "\n      (padstack (mode front_inner_back)"
+                '\n        (layer "Inner" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape oval) (size 5.4 4))'
+                '\n        (layer "B.Cu" (shape oval) (size 5.4 4)))',
+                id="duplicate-layer",
+            ),
+            pytest.param(
+                "\n      (padstack (mode custom)"
+                '\n        (layer "F.Cu" (shape oval) (size 0 4))'
+                '\n        (layer "In1.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "In2.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape oval) (size 5.4 4)))',
+                id="unresolvable-front-entry",
+            ),
+        ],
+    )
+    def test_unsupported_padstack_fails_closed(self, tmp_path, stack):
+        pcb = _padstack_pcb(tmp_path, stack=stack)
+        result = resolve_current_path(pcb, _terminal_spec())
+        assert result.status == "unresolved"
+        assert result.reason == "unsupported physical pad contact at J2.1"
+        assert not result.segments
+
+    @pytest.mark.parametrize(
+        "stack",
+        [
+            pytest.param(
+                "\n      (padstack (mode custom)"
+                '\n        (layer "F.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "In1.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "In2.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape circle) (size 4 4)))',
+                id="custom-fully-specified",
+            ),
+            pytest.param(
+                "\n      (padstack (mode front_inner_back)"
+                '\n        (layer "F.Cu" (shape circle) (size 4 4))'
+                '\n        (layer "Inner" (shape circle) (size 4 4))'
+                '\n        (layer "B.Cu" (shape circle) (size 4 4)))',
+                id="front_inner_back-fully-specified",
+            ),
+        ],
+    )
+    def test_fully_specified_padstack_naming_the_front_layer_resolves(self, tmp_path, stack):
+        """Issue #11465 review: an explicit F.Cu entry is a modeled front land."""
+        pcb = _padstack_pcb(
+            tmp_path, stack=stack, tracks=(("B.Cu", 10, 10, 28.5, 10),)
+        )  # inside the 4 mm back land
+        assert resolve_current_path(pcb, _terminal_spec()).status == "resolved"
+
+    def test_bare_normal_padstack_is_the_pads_own_land(self, tmp_path):
+        pcb = _padstack_pcb(
+            tmp_path, stack="\n      (padstack (mode normal))", shape="oval", size="5.4 4"
+        )
+        assert resolve_current_path(pcb, _terminal_spec()).status == "resolved"
+
+    @pytest.mark.parametrize(
+        ("layer", "x", "covered"),
+        [
+            ("B.Cu", 27.6, True),
+            ("B.Cu", 27.2, False),
+            ("F.Cu", 27.6, False),
+            ("F.Cu", 28.2, True),
+            ("In1.Cu", 28.2, True),
+            ("In2.Cu", 28.2, True),
+        ],
+    )
+    def test_pad_coverage_is_the_land_on_the_node_layer(self, tmp_path, layer, x, covered):
+        from kicad_tools.router.current_paths import _physical_pad_covers
+
+        pcb = _padstack_pcb(tmp_path)
+        fp = pcb.get_footprint("J2")
+        assert _physical_pad_covers(fp, fp.pads[0], (x, 10), layer) is covered
+
+
+def test_padstack_layer_left_out_covers_nothing_on_its_layer(tmp_path):
+    """An authored back land is that layer's copper; a layer the padstack leaves
+    out is nobody's, whatever the front land covers there."""
+    from kicad_tools.router.current_paths import _physical_pad_covers
+
+    stack = '\n      (padstack (mode custom) (layer "B.Cu" (shape oval) (size 5.4 4)))'
+    pcb = _padstack_pcb(tmp_path, stack=stack)
+    fp = pcb.get_footprint("J2")
+    assert _physical_pad_covers(fp, fp.pads[0], (27.6, 10), "B.Cu")
+    assert not _physical_pad_covers(fp, fp.pads[0], (29, 10), "In1.Cu")
+    assert _physical_pad_covers(fp, fp.pads[0], (29, 10), "F.Cu")
+    stack = "\n      (padstack (mode front))"
+    pcb = _padstack_pcb(tmp_path, stack=stack)
+    fp = pcb.get_footprint("J2")
+    assert not _physical_pad_covers(fp, fp.pads[0], (29, 10), "B.Cu")
+    assert _physical_pad_covers(fp, fp.pads[0], (29, 10))
 
 
 class TestBarrelOverlapWitness:
