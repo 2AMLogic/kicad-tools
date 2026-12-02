@@ -168,10 +168,12 @@ class TestBoard02PartialRouteFastFail:
         # copper cleanup the recipe now runs after routing.  The optimizer
         # fixed-point loop (#9467) would equally run on a stub board.
         monkeypatch.setattr(module, "stabilize_release_copper", lambda *a, **k: None)
-        # Fiducials/board-ID steps also operate on the routed PCB (#8759).
+        # Fiducials/board-ID steps also operate on the routed PCB (#8759),
+        # as does the fiducial seating clear of THT pads (#11381).
         monkeypatch.setattr(
             "kicad_tools.cli.pcb_add_fiducials.run_add_fiducials", lambda *a, **k: 0
         )
+        monkeypatch.setattr(module, "clear_fiducial_tht_spacing", lambda *a, **k: [])
         monkeypatch.setattr(
             "kicad_tools.cli.pcb_add_board_info.run_add_board_info", lambda *a, **k: 0
         )

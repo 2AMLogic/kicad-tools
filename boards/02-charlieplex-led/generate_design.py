@@ -19,6 +19,7 @@ Usage:
 If no output directory is specified, files are written to ./output/
 """
 
+import math
 import os
 import shutil
 import subprocess
@@ -62,6 +63,10 @@ REVIEWED_NETCLASSES = {
     "Digital": (SIGNAL_TRACK_WIDTH_MM, 0.15, ("NODE_A", "NODE_B", "NODE_C", "NODE_D")),
     "Power": (POWER_TRACK_WIDTH_MM, 0.2, ("GND", "VCC")),
 }
+#: Copper-edge gap ``tht_smd_spacing`` warns below (the observed JLC band,
+#: Issue #9421); a fiducial seated closer to a through-hole pad ships as a
+#: reviewed warning, so the recipe seats its fiducials outside it (#11381).
+FIDUCIAL_THT_SPACING_MM = 3.05
 
 
 # =============================================================================
@@ -360,74 +365,8 @@ def _restamp_uuids(routed_path: Path) -> None:
     routed_path.write_text(serialize_sexp(doc))
 
 
-def stabilize_release_copper(routed_path: Path) -> None:
-    """Step 5.5 (#9467): ship the release cleanup chain's fixed point.
-
-    ``kct readiness --generate`` re-runs ``dedupe -> prune -> optimize-traces
-    --drc-aware`` and ``kicad-cli pcb drc --refill-zones --save-board`` on
-    the shipped board (the refill re-serializes the file and stamps uuids on
-    uuid-less nodes, so the shipped board must already be in that form or
-    the package's renders gate sees it as changed).  The recipe first
-    iterates the python-side cleanup chain to a byte-stable fixed point,
-    then normalizes through one refill, re-derives the uuids the refill
-    minted, and refills once more -- packaging's own run then rewrites
-    nothing and the committed renders stay valid.  The optimizer runs on a
-    scratch copy and only its copper is grafted back, because its serializer
-    re-mints unrelated uuids each run.
-    """
-    import hashlib
-    import os
-    import shutil
-    import tempfile
-
-    from kicad_tools.cli.runner import run_refill_zones
-    from kicad_tools.pcb_prune import cleanup_copper
-
-    env = {**os.environ, "PYTHONHASHSEED": "42"}
-    for _ in range(4):
-        before = hashlib.sha256(routed_path.read_bytes()).hexdigest()
-        print(f"   Copper cleanup: {cleanup_copper(routed_path)}")
-        with tempfile.TemporaryDirectory(prefix="board02-optimize-") as scratch:
-            donor = Path(scratch) / routed_path.name
-            shutil.copy2(routed_path, donor)
-            for suffix in (".kicad_pro", ".kicad_dru"):
-                sidecar = routed_path.with_suffix(suffix)
-                if sidecar.exists():
-                    shutil.copy2(sidecar, donor.with_suffix(suffix))
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "kicad_tools.cli",
-                    "optimize-traces",
-                    str(donor),
-                    "--drc-aware",
-                    "--mfr",
-                    "jlcpcb",
-                    "--project",
-                    str(donor.with_suffix(".kicad_pro")),
-                    "--format",
-                    "json",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=300,
-                env=env,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(
-                    f"optimize-traces failed ({result.returncode}): {result.stdout}{result.stderr}"
-                )
-            _graft_copper(routed_path, donor)
-        _canonicalize_copper(routed_path)
-        after = hashlib.sha256(routed_path.read_bytes()).hexdigest()
-        if after == before:
-            break
-    else:
-        raise RuntimeError("Board02 release copper cleanup did not reach a fixed point in 4 passes")
-    # Phase 2: adopt the optimizer's own serialization (footprint order and
-    # uuid stamps the release's in-run pass will reproduce), then make its
-    # uuids deterministic and normalize through one refill.
+def _optimize_release_traces(routed_path: Path) -> None:
+    """Run the same seeded DRC-aware optimizer on the candidate and its scratch copy."""
     result = subprocess.run(
         [
             sys.executable,
@@ -446,16 +385,49 @@ def stabilize_release_copper(routed_path: Path) -> None:
         capture_output=True,
         text=True,
         timeout=300,
-        env=env,
+        env={**os.environ, "PYTHONHASHSEED": "42"},
     )
     if result.returncode != 0:
         raise RuntimeError(
             f"optimize-traces failed ({result.returncode}): {result.stdout}{result.stderr}"
         )
-    _restamp_uuids(routed_path)
-    refill = run_refill_zones(routed_path)
-    if not refill.success:
-        raise RuntimeError(f"zone refill failed: {refill.stderr}")
+
+
+def stabilize_release_copper(routed_path: Path) -> None:
+    """Ship the fixed point of the release cleanup, serialization and native refill (#9467, #11381).
+
+    The publisher optimizes the saved, refilled board. Its KiCad ordering can
+    expose another legal simplification, so compare the bytes after the refill.
+    The scratch pass grafts only copper because the optimizer can re-mint
+    unrelated UUIDs. The in-place pass adopts the publisher's serialization
+    before assigning deterministic UUIDs.
+    """
+    import tempfile
+
+    from kicad_tools.cli.runner import run_refill_zones
+    from kicad_tools.pcb_prune import cleanup_copper
+
+    for _ in range(4):
+        before = routed_path.read_bytes()
+        print(f"   Copper cleanup: {cleanup_copper(routed_path)}")
+        with tempfile.TemporaryDirectory(prefix="board02-optimize-") as scratch:
+            donor = Path(scratch) / routed_path.name
+            shutil.copy2(routed_path, donor)
+            for suffix in (".kicad_pro", ".kicad_dru"):
+                sidecar = routed_path.with_suffix(suffix)
+                if sidecar.exists():
+                    shutil.copy2(sidecar, donor.with_suffix(suffix))
+            _optimize_release_traces(donor)
+            _graft_copper(routed_path, donor)
+        _canonicalize_copper(routed_path)
+        _optimize_release_traces(routed_path)
+        _restamp_uuids(routed_path)
+        refill = run_refill_zones(routed_path)
+        if not refill.success:
+            raise RuntimeError(f"zone refill failed: {refill.stderr}")
+        if routed_path.read_bytes() == before:
+            return
+    raise RuntimeError("Board02 release copper cleanup did not reach a fixed point in 4 passes")
 
 
 #: What ``kct route`` leaves beside the routed board (#8156 stem-keyed
@@ -479,6 +451,106 @@ def drop_router_sidecars(routed_path: Path) -> None:
     """Remove ``kct route``'s byproduct sidecars next to ``routed_path`` (#9467)."""
     for suffix in ROUTER_SIDECAR_SUFFIXES:
         routed_path.with_name(routed_path.stem + suffix).unlink(missing_ok=True)
+
+
+def clear_fiducial_tht_spacing(
+    routed_path: Path,
+) -> list[tuple[str, tuple[float, float], tuple[float, float]]]:
+    """Step 5.6 (Issue #11381): seat every fiducial clear of through-hole pads.
+
+    ``kct pcb add-fiducials`` sites are copper-free, but its search never
+    looks at ``tht_smd_spacing``: on this board the bottom-right site sat
+    2.65 mm from J2.5, inside the rule's observed JLC band, and shipped as a
+    reviewed warning. A fiducial inside the band moves to the nearest site
+    that is free by the placer's own model (its copper keepout, edge margin
+    and 0.5 mm grid) and keeps its copper at least ``FIDUCIAL_THT_SPACING_MM``
+    from every through-hole pad. Nothing else on the board moves, and the
+    board-ID silkscreen placed afterwards sees the fiducial at its new site.
+    Returns ``(reference, old site, new site)`` for each fiducial moved.
+    """
+    from shapely.affinity import translate
+    from shapely.geometry import Point, Polygon
+    from shapely.strtree import STRtree
+
+    from kicad_tools.cli.pcb_add_fiducials import (
+        _GRID_STEP_MM,
+        _MIN_SPACING_MM,
+        DEFAULT_EDGE_MARGIN_MM,
+        DEFAULT_KEEPOUT_MM,
+        _build_obstacles,
+        _collinear,
+        _is_fiducial,
+    )
+    from kicad_tools.geometry.copper import pad_copper_outline
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.rules.tht_smd_spacing import WARNING_MM, check_tht_smd_spacing
+
+    if WARNING_MM != FIDUCIAL_THT_SPACING_MM:
+        raise RuntimeError("Board02 fiducial seating band drifted from tht_smd_spacing; re-review")
+    pcb = PCB.load(routed_path)
+    board = Polygon(pcb.get_board_outline()).buffer(0)
+    inner = board.buffer(-DEFAULT_EDGE_MARGIN_MM)
+    x0, y0, x1, y1 = board.bounds
+    fiducials = [fp for fp in pcb.footprints if _is_fiducial(fp)]
+    # Pad outlines are built in the footprint frame, so a fiducial's own copper
+    # translates with its origin and the THT copper stays absolute.
+    tht_copper = [
+        pad_copper_outline(pad, fp.position, fp.rotation)
+        for fp in pcb.footprints
+        for pad in fp.pads
+        if pad.type == "thru_hole"
+    ]
+    moves = []
+    for fp in fiducials:
+        copper = [pad_copper_outline(pad, fp.position, fp.rotation) for pad in fp.pads]
+        if all(s.distance(tht) >= FIDUCIAL_THT_SPACING_MM for s in copper for tht in tht_copper):
+            continue
+        side = "front" if fp.layer == "F.Cu" else "back"
+        seated = Point(fp.position).buffer(0.5)  # how the placer registers an existing fiducial
+        obstacles = [
+            g for g in _build_obstacles(pcb, side, DEFAULT_KEEPOUT_MM) if not g.equals(seated)
+        ]
+        tree = STRtree(obstacles)
+        others = [other.position for other in fiducials if other is not fp]
+        relative = [translate(s, -fp.position[0], -fp.position[1]) for s in copper]
+        sites = []
+        for i in range(int((x1 - x0) / _GRID_STEP_MM) + 2):
+            for j in range(int((y1 - y0) / _GRID_STEP_MM) + 2):
+                x, y = x0 + i * _GRID_STEP_MM, y0 + j * _GRID_STEP_MM
+                disc = Point(x, y).buffer(DEFAULT_KEEPOUT_MM)
+                if not inner.contains(Point(x, y)) or any(
+                    disc.intersects(obstacles[k]) for k in tree.query(disc)
+                ):
+                    continue
+                moved = [translate(s, x, y) for s in relative]
+                if any(
+                    s.distance(tht) < FIDUCIAL_THT_SPACING_MM for s in moved for tht in tht_copper
+                ):
+                    continue
+                if any(math.hypot(x - ox, y - oy) < _MIN_SPACING_MM for ox, oy in others):
+                    continue
+                sites.append((x, y))
+        if not sites:
+            raise RuntimeError(f"Board02 fiducial {fp.reference} has no site clear of THT pads")
+        old = fp.position
+        site = min(sites, key=lambda p: (math.hypot(p[0] - old[0], p[1] - old[1]), p))
+        if _collinear([*others, site]):
+            raise RuntimeError(f"Board02 fiducial {fp.reference} would make the sites collinear")
+        print(f"   Fiducial {fp.reference} seated clear of THT pads: {old} -> {site}")
+        fp.position = site
+        moves.append((fp.reference, old, site))
+    if not moves:
+        return moves
+    pcb.save(routed_path)
+    refs = {ref for ref, _old, _new in moves}
+    left = [
+        v.message
+        for v in check_tht_smd_spacing(PCB.load(routed_path)).violations
+        if v.rule_id == "tht_smd_spacing" and any(item.split(".")[0] in refs for item in v.items)
+    ]
+    if left:
+        raise RuntimeError(f"Board02 fiducial still inside the tht_smd_spacing band: {left}")
+    return moves
 
 
 def declare_ampacity_targets(output_dir: Path) -> None:
@@ -767,6 +839,10 @@ def main() -> int:
 
         if run_add_fiducials(routed_path, sides="populated") != 0:
             raise RuntimeError("pcb add-fiducials failed")
+        # Issue #11381: the placer's bottom-right site sat inside the
+        # ``tht_smd_spacing`` band of J2.5; seat it clear before the board-ID
+        # silkscreen is placed.
+        clear_fiducial_tht_spacing(routed_path)
         if run_add_board_info(routed_path, auto=True) != 0:
             raise RuntimeError("pcb add-board-info failed")
 
