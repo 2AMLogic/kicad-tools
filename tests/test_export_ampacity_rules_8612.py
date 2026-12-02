@@ -112,12 +112,16 @@ def test_project_rewrite_reported_when_dru_write_fails(tmp_path: Path) -> None:
     ],
 )
 def test_rules_export_refusal_leaves_sidecars_intact(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch, project: str, valid_dru: bool
+    minimal_pcb: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch,
+    project: str,
+    valid_dru: bool,
 ) -> None:
     from kicad_tools.cli import main
     from kicad_tools.manufacturers import dru_generator
 
-    pcb = _stage(tmp_path)
+    pcb = minimal_pcb
     _export(pcb)
     pro, dru = pcb.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_dru")
     expected = b'{"text_variables": {"authored": "keep me"}}'
@@ -130,7 +134,7 @@ def test_rules_export_refusal_leaves_sidecars_intact(
         if project == "editor_creates":
             pro.unlink()
         expected = b'{"text_variables": {"editor": "newer save"}}'
-        editor_save = tmp_path / "editor-save.tmp"
+        editor_save = pcb.parent / "editor-save.tmp"
         editor_save.write_bytes(expected)
         if project == "editor_replaces_read_only":
             editor_save.chmod(0o444)
@@ -157,7 +161,7 @@ def test_rules_export_refusal_leaves_sidecars_intact(
                 "--bom-source",
                 "pcb",
                 "--output",
-                str(tmp_path / "out"),
+                str(pcb.parent / "out"),
             ]
         )
     finally:
