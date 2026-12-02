@@ -7572,7 +7572,10 @@ def _add_validate_parser(subparsers) -> None:
     validate_parser.add_argument(
         "validate_files",
         nargs="*",
-        help="Project, schematic or PCB paths. --channel-intent also accepts an exported netlist.",
+        help=(
+            "Project, schematic or PCB paths. --channel-intent also accepts an exported netlist; "
+            "--firmware-target a .kct spec."
+        ),
     )
     validate_parser.add_argument(
         "--channel-intent",
@@ -7581,6 +7584,15 @@ def _add_validate_parser(subparsers) -> None:
     )
     validate_parser.add_argument(
         "--netlist", dest="validate_netlist", help="Exported netlist for --channel-intent"
+    )
+    validate_parser.add_argument(
+        "--firmware-target",
+        metavar="NAME",
+        dest="firmware_target",
+        help=(
+            "Check the named firmware target's pins declared in a .kct spec against the "
+            "schematic and the PCB; the spec's artifacts are used unless paths are given"
+        ),
     )
     validate_parser.add_argument(
         "--sync",

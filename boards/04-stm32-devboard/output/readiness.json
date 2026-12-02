@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-11-28T22:16:00+00:00",
+  "checked_at": "2026-11-29T03:50:35Z",
   "mode": "assembly",
   "status": "ready",
   "blockers": [],
@@ -46,60 +46,60 @@
     "DESIGN_REVIEW.md": "08076e07ddfe0d9ee014e870c1d21d0fd0b756a9df27947f47336e2222dbe6b4",
     "README.md": "c45b02a972642bb12adca3ad0ad9769bcbbbe4113004ef116115dd8006b87182",
     "check_manufacturing.py": "adb726e9fb17542050f0f7448b9aeae3f734e48f79ed268d17326f161660168d",
-    "generate_design.py": "a500c10a0a3902d53d831d2caa7828122f310d85c371ffd683430947b143fd0d",
-    "manufacturing_process.py": "ef4f0c259a93cd234afab7ec0e8d7ff3d530bc5f52a9989f1612adbbbbded2ef",
+    "generate_design.py": "e794fdd67c24ee0eec6abde05e6269bc053a647f557d508628cf1c165ce3762e",
+    "manufacturing_process.py": "79dcfb95d0321075381e1adc370fd1579ce4e2e85e2dd93047c7a85c52e3e6c8",
     "output/kicad_tools_pwr.kicad_sym": "bdc924f0386d4cf4c1e0c766e3b6ec577a96da54bddebab047b13b50b8d85837",
     "output/lvs.json": "e71d3622641c6c865b6b7992165ba4ecd3cfd9efaefc877a8c4ec257a057d1f3",
     "output/manufacturing/DESIGN_REVIEW.md": "08076e07ddfe0d9ee014e870c1d21d0fd0b756a9df27947f47336e2222dbe6b4",
     "output/manufacturing/README.txt": "f7076deaed04f9d1fbc8b0fb3e3a05f391ffee03dc663090afefa8e5cdc1c905",
-    "output/manufacturing/assembly-back.pdf": "e1baaca8a06f7e0bc40e3f71ca1f322679c4dceaa681762c69de5de20870a948",
-    "output/manufacturing/assembly-front.pdf": "9d2aec3d1f31b6ced1b8cd89b9a2226d61b2a551ee5e9c3aee94f48043356854",
+    "output/manufacturing/assembly-back.pdf": "c4ca0943daa9fa6cac1e113661fc0fa1483df30e707ef38c65150b76efd17607",
+    "output/manufacturing/assembly-front.pdf": "128c52830b1e797c2e702deecf4be33d558435e4edc5b8858d9fb22515419e53",
     "output/manufacturing/bom_jlcpcb.csv": "22f4f6e0ae921146268a6a0c94e0267283a7a8d64f24d90be807bb449873b27f",
-    "output/manufacturing/check-report.json": "33956dbe237f6f8a74cef25bcc17f87e248d30cc7730d2af5df30c55b6252cd6",
+    "output/manufacturing/check-report.json": "8955ae269031d102b432e857a91b55b36ba5e9861ca6707d011a03af832ef696",
     "output/manufacturing/cpl_jlcpcb.csv": "5eaab518a18c6cfa01acf43562ca01b76b1649f2d60ec3db735d6aecebd529b2",
     "output/manufacturing/design-source/DESIGN_REVIEW.md": "08076e07ddfe0d9ee014e870c1d21d0fd0b756a9df27947f47336e2222dbe6b4",
     "output/manufacturing/design-source/README.md": "cdcf63b2473322456e32eae0e46afaea602d96edc779f2af6161d2a5616cc958",
     "output/manufacturing/design-source/check_manufacturing.py": "adb726e9fb17542050f0f7448b9aeae3f734e48f79ed268d17326f161660168d",
-    "output/manufacturing/design-source/generate_design.py": "a500c10a0a3902d53d831d2caa7828122f310d85c371ffd683430947b143fd0d",
-    "output/manufacturing/design-source/manufacturing_process.py": "ef4f0c259a93cd234afab7ec0e8d7ff3d530bc5f52a9989f1612adbbbbded2ef",
+    "output/manufacturing/design-source/generate_design.py": "e794fdd67c24ee0eec6abde05e6269bc053a647f557d508628cf1c165ce3762e",
+    "output/manufacturing/design-source/manufacturing_process.py": "79dcfb95d0321075381e1adc370fd1579ce4e2e85e2dd93047c7a85c52e3e6c8",
     "output/manufacturing/design-source/project.kct": "50012fb1eaf5ee3be5ece7c15c6a8833a3c42871a96c05aafcfdb483a96f9603",
     "output/manufacturing/fill-consistency.json": "3369e42a5c0ea40c718cdf6016b83fa85b04260ad66cf757b282ea30ef9561b6",
-    "output/manufacturing/gerbers/gerbers.zip": "797a26298bcebf8772fd7a416bb81a38ef630cd55486d67d5707a204c8a99e27",
-    "output/manufacturing/images/assembly.png": "138bc10754d2d18396381e4c39a18be05705c4db798293d8a92d5000dd055aff",
-    "output/manufacturing/images/layer_B_Cu.png": "cb73e8ff79e91984377a0eead409aacc03dc405e781eb53c4028e465e3189d91",
-    "output/manufacturing/images/layer_F_Cu.png": "1d0e269dca00cb5286e514f939408863aeb8ed4ff6015b8d74593fe61e97880e",
-    "output/manufacturing/images/pcb_back.png": "562b85ac5b483b2d36934531ca2e402b63960c194daeb6b28c96b22f9d107f85",
-    "output/manufacturing/images/pcb_copper.png": "c865840dc07dfcf5a9e9688f9a0508fcb212fe9e9cc55e9b7272866b0f93fcd6",
-    "output/manufacturing/images/pcb_front.png": "a8f99d06e1b882411050717a678825484e80b39cfea9a545dcb0282b4a9882d8",
-    "output/manufacturing/images/schematic_stm32_devboard.png": "e0d58863c7071f9ef5fb2ba4940807a5fbb2a8df6f5321a377cd2f1f2c2f87ba",
-    "output/manufacturing/kicad_project.zip": "f9e837cf4cf4e46a19d29dec1e99c1914a7bdbf8267a876d15435e173a5e3573",
-    "output/manufacturing/manifest.json": "2e0ef9e8a1699d23d68148610b60dc4b8872dec99a0b1c5300e3aa2a5f9ca679",
+    "output/manufacturing/gerbers/gerbers.zip": "3bff6d8d9677a248f60ebb71e8f1fb8149088ecb6d4fcae00c013384e5872a3c",
+    "output/manufacturing/images/assembly.png": "3083d1f85f65ffbd3a3f99418bbf13ce7835b69fcbd5519522e4058d3b62feaa",
+    "output/manufacturing/images/layer_B_Cu.png": "901e763a88d3f4b904e1454efa01b3b22063871ba33d25c2efffc1d3633037bd",
+    "output/manufacturing/images/layer_F_Cu.png": "4312d4b86154c3781c2478952b6e5169ba562b1a70a3e4ada9eb240e35747c1f",
+    "output/manufacturing/images/pcb_back.png": "a826903d7f7d662c12503648654165b3108cd110740aa09dc7f5c35533802f2a",
+    "output/manufacturing/images/pcb_copper.png": "ccd969f62285640d349a2e28862c392e8e4add41627745002996c31cab3d43d5",
+    "output/manufacturing/images/pcb_front.png": "db09c33610e1188a978e109c0a20f99603e6bb94322232327f000518e1f73b33",
+    "output/manufacturing/images/schematic_stm32_devboard.png": "4f216d5bc7746731f20242e856b427db660b8ea8c35623abeaab1770f49a1b2b",
+    "output/manufacturing/kicad_project.zip": "71c7db9a96cb712009da7de7208830be2287672a32a74228dc3065a75ac97401",
+    "output/manufacturing/manifest.json": "ea476d766052ad4a89abf320dba425365353e5b72a8872d086f56ac13aa7b0d9",
     "output/manufacturing/manufacturing-requirements.json": "52ef1e5957c569c120a43b82a63c9dff8d3bf5dee2392e473e2e73f20b8fb199",
     "output/manufacturing/native-drc.json": "98b3e1eea2d868b39295d98fe7d9cc52e971a4e399010b203ca3380e6dc71bf4",
     "output/manufacturing/native-erc.json": "a63705556bc9c62121b86b9ba175962761eddaf7107211dc068c4acba96251ff",
     "output/manufacturing/procurement-review.md": "53636d4836b8bd3f1df3e9a1169c02985b65be1d3e678190cc489fbe01e05bbd",
-    "output/manufacturing/report.md": "0063e266bb9df05d4fa65166c25aeaf67a390816ac82e633ab513769144a3e3e",
-    "output/manufacturing/report.pdf": "0b95047ba92918c901a23e741ff79f8446cc3181e8a3c83791a73d20e293af97",
+    "output/manufacturing/report.md": "e8a95eee3b4f33c2de012aa6c31f4b6723fbc4716706e4b59ab68aa64b21458e",
+    "output/manufacturing/report.pdf": "1209034bca24b01121a2b167192f079eab58b1da02b92085e5bc6c6ce9d179d4",
     "output/manufacturing-requirements.json": "52ef1e5957c569c120a43b82a63c9dff8d3bf5dee2392e473e2e73f20b8fb199",
-    "output/manufacturing.zip": "e90c847d910d3e6000aa60794f04b1b4b5a73c27168b4a2c61c37fbd7bc9ddfb",
+    "output/manufacturing.zip": "8e79d52adc55e049d38dcaa3a07b3bf9a03b8baac671796cedd4283b21def474",
     "output/readiness/fill-consistency.json": "3369e42a5c0ea40c718cdf6016b83fa85b04260ad66cf757b282ea30ef9561b6",
-    "output/readiness/kct-check.json": "33956dbe237f6f8a74cef25bcc17f87e248d30cc7730d2af5df30c55b6252cd6",
+    "output/readiness/kct-check.json": "8955ae269031d102b432e857a91b55b36ba5e9861ca6707d011a03af832ef696",
     "output/readiness/native-drc.json": "98b3e1eea2d868b39295d98fe7d9cc52e971a4e399010b203ca3380e6dc71bf4",
     "output/readiness/native-erc.json": "a63705556bc9c62121b86b9ba175962761eddaf7107211dc068c4acba96251ff",
-    "output/stm32_devboard.kicad_pcb": "fb95a7537d1440f18348b913a20085ac70ad12742394b9dd2a7e7d5caeee99e7",
-    "output/stm32_devboard.kicad_pro": "13e8bbe652a672ea673545b4cbb8f0bbf85f3e58999f58d395527833fa665354",
+    "output/stm32_devboard.kicad_pcb": "dc9bf3793858dc5dede975b9c36fe19bf72c2b911033dd2ccbdf511c8fd8ad98",
+    "output/stm32_devboard.kicad_pro": "79e5336053965262bc4ddaa4782b9c481e1e9435638b1ccf15eca7d12b61e49f",
     "output/stm32_devboard.kicad_sch": "7cd933533d9a8f88f08dbdd353103774427334861394f916cd16f2117bb74d79",
-    "output/stm32_devboard_routed.kicad_dru": "0e76b7ce953bc447602606b9b49f444ce43c5cc851712dd4c716e3fc4c0afefb",
-    "output/stm32_devboard_routed.kicad_pcb": "bd9d473e0fc34ef7ece57a6456aa22d3d92d5a3866c8f320b3c8b28f0aba7281",
-    "output/stm32_devboard_routed.kicad_pro": "5f34d60678805506a8db1564d6790001b261054ebb4062d18a545269372c1b08",
+    "output/stm32_devboard_routed.kicad_dru": "5cacc0c5cccf0ef3e8ee8f1a967e47c312210e503f8dcc79a32eab01db0e04ca",
+    "output/stm32_devboard_routed.kicad_pcb": "b92288d10955caaf238f0d36bcce0b7e373046b25675185a397d3dd35e597a09",
+    "output/stm32_devboard_routed.kicad_pro": "194ff2d797366e2fcc91f3ab244c518906a00890869654bc29f1a90a135aad5c",
     "output/sym-lib-table": "f071d0d282da9663ca1f29a3e2271e6790369eac7ba4f19ad72066c488f47309",
     "project.kct": "50012fb1eaf5ee3be5ece7c15c6a8833a3c42871a96c05aafcfdb483a96f9603",
     "output/board04_symbols.kicad_sym": "551e09f27d91f87826b728b9436e23f38228bd17430c48a83deaa55cd419c396",
     "output/readiness/native-erc-linux.json": "9dd3742f1e9ebf0f5e44a107badabd035a933bf06552201fb0bb6a2f7eea22d8",
     "output/manufacturing/native-erc-linux.json": "9dd3742f1e9ebf0f5e44a107badabd035a933bf06552201fb0bb6a2f7eea22d8",
-    "output/readiness/known-issues.json": "1cdd67dfd712b4d203d0353b8aafaf51c8a52549f69f803270a46f680d71cb8a",
-    "output/net_class_map.json": "68d7dc586f39f5a0fc360a7ba9017fb0c380b5fa1021003d5761087f86129b40",
-    "output/readiness/tier-check.json": "13e217485921238ad23fcdd95dd421c0664351463183b8dc3034718fd8322656"
+    "output/readiness/known-issues.json": "2932fe9565b9d45e77ed38e8af34605031eceed1b8d91e28748cd57c3c1bd13e",
+    "output/net_class_map.json": "bcade62a35ac551b76773ef551c4f7d63b1b8c0a60a3721b5aa586fcb6390453",
+    "output/readiness/tier-check.json": "caa64e49b114077b82e2cb694829a21a28be5dc4ceaf638e4afa5d57bf434f8c"
   },
   "evidence": {
     "kct_check": "output/readiness/kct-check.json",
@@ -160,6 +160,13 @@
         {
           "rule": "dimension_annular_ring",
           "at": [
+            140.8,
+            83.45
+          ]
+        },
+        {
+          "rule": "dimension_annular_ring",
+          "at": [
             141.0,
             85.45
           ]
@@ -167,15 +174,8 @@
         {
           "rule": "dimension_annular_ring",
           "at": [
-            141.8,
-            85.65
-          ]
-        },
-        {
-          "rule": "dimension_annular_ring",
-          "at": [
             145.65,
-            83.1
+            83.25
           ]
         },
         {
@@ -237,7 +237,7 @@
         {
           "rule": "dimension_annular_ring",
           "at": [
-            175.05,
+            174.7,
             96.35
           ]
         },
@@ -286,6 +286,13 @@
         {
           "rule": "dimension_via_diameter",
           "at": [
+            140.8,
+            83.45
+          ]
+        },
+        {
+          "rule": "dimension_via_diameter",
+          "at": [
             141.0,
             85.45
           ]
@@ -293,15 +300,8 @@
         {
           "rule": "dimension_via_diameter",
           "at": [
-            141.8,
-            85.65
-          ]
-        },
-        {
-          "rule": "dimension_via_diameter",
-          "at": [
             145.65,
-            83.1
+            83.25
           ]
         },
         {
@@ -363,7 +363,7 @@
         {
           "rule": "dimension_via_diameter",
           "at": [
-            175.05,
+            174.7,
             96.35
           ]
         },
@@ -407,6 +407,13 @@
           "at": [
             139.0,
             84.65
+          ]
+        },
+        {
+          "rule": "dimension_via_drill",
+          "at": [
+            140.8,
+            83.45
           ]
         },
         {
@@ -426,13 +433,6 @@
         {
           "rule": "dimension_via_drill",
           "at": [
-            141.8,
-            85.65
-          ]
-        },
-        {
-          "rule": "dimension_via_drill",
-          "at": [
             143.9,
             90.05
           ]
@@ -441,7 +441,7 @@
           "rule": "dimension_via_drill",
           "at": [
             145.65,
-            83.1
+            83.25
           ]
         },
         {
@@ -573,7 +573,7 @@
         {
           "rule": "dimension_via_drill",
           "at": [
-            175.05,
+            174.7,
             96.35
           ]
         },
@@ -594,7 +594,7 @@
   ],
   "manufacturer": "jlcpcb-tier1",
   "report_sources": {
-    "output/readiness/native-drc.json": "bd9d473e0fc34ef7ece57a6456aa22d3d92d5a3866c8f320b3c8b28f0aba7281",
-    "output/manufacturing/native-drc.json": "bd9d473e0fc34ef7ece57a6456aa22d3d92d5a3866c8f320b3c8b28f0aba7281"
+    "output/readiness/native-drc.json": "b92288d10955caaf238f0d36bcce0b7e373046b25675185a397d3dd35e597a09",
+    "output/manufacturing/native-drc.json": "b92288d10955caaf238f0d36bcce0b7e373046b25675185a397d3dd35e597a09"
   }
 }

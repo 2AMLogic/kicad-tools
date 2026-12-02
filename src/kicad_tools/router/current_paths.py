@@ -3362,7 +3362,7 @@ class PathResolution:
     #: round PTH's whole barrel (kind "barrel_overlap": endpoint, role,
     #: position, track_uuid, layer, start, end, drill_mm, track_width_mm,
     #: center_offset_mm and the signed barrel_overlap_margin_mm, Issue #11457).
-    #: A width-only rail tap reports a point in the shared copper outside
+    #: A terminal rail tap reports a point in the shared copper outside
     #: the terminal land (kind "rail_contact", endpoint, layer and position).
     #: Rendered by :func:`describe_witness`. Empty otherwise.
     witness: dict[str, object] = field(default_factory=dict)
@@ -5450,12 +5450,12 @@ def _terminal_rail_contact(
     rail_ids: set[int],
     contacts: CopperContactGraph,
 ) -> dict[str, object]:
-    """Locate a width-only bond between the terminal feed and a parallel arm.
+    """Locate copper shared by the terminal feed and a parallel arm outside the land.
 
     The contracted hub accounts for copper shared inside the terminal land.
     A second contact outside it can divert current into the rail earlier.
     """
-    from kicad_tools.geometry.copper import padstack_copper_outlines
+    from kicad_tools.geometry.copper import CONTACT_AREA_EPSILON, padstack_copper_outlines
     from kicad_tools.validate.copper_contact import PAD, TRACK
 
     feed_index = None
@@ -5487,11 +5487,9 @@ def _terminal_rail_contact(
         if other not in rails:
             continue
         rail = contacts.items[other]
-        if feed_item.line.intersects(rail.line):
-            continue  # The centrelines themselves already meet.
         overlap = feed_item.geom.intersection(rail.geom)
         outside = overlap.difference(land) if land is not None else overlap
-        if not outside.is_empty:
+        if outside.area > CONTACT_AREA_EPSILON:
             point = outside.representative_point()
             return {
                 "kind": "rail_contact",
@@ -7417,7 +7415,7 @@ def resolve_current_path(
         )
 
     # Include proved rails pruned from the terminal path: their shared pad
-    # hub masks a width-only tap from the ordinary missing-bond check below.
+    # hub masks off-land feed contacts from the ordinary missing-bond check below.
     if rail_ids and route_steps:
         for endpoint, hub, edge in (
             (spec.source, start, route_steps[0][2]),
