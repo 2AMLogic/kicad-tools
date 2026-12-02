@@ -555,6 +555,86 @@ With `witness` removed, the JSON is identical to the pre-#8301 shape, except
 that a conductor row with an inner binding layer keeps the three outer-face
 keys above (Issue #10984).
 
+### `kct creepage`: the `assembly_clearance` block
+
+With `--assembly-clearance`, `--package-leads FILE`, or a
+`<board>.package-leads.json` beside the board (Issue #11438), the document
+gains two top-level keys and nothing else changes: `pairs` keeps the PCB
+copper measurement, `passed` and `gate_passed` now also require that no
+assessed package pin pair fell below its clearance, and `board_passed` is the
+copper verdict on its own (the raw, waiver-blind result `passed` reported
+before the lead screen existed).
+
+```json
+"board_passed": true,
+"assembly_clearance": {
+  "status": "fail",
+  "basis": "assembly_clearance evaluates through-air distance between mapped conductor solids only; molded-package surface creepage requires separate evidence.",
+  "point_frame": "board mm in the pairs[].witness frame; z above the footprint's copper face",
+  "pin_pair_count": 2,
+  "assessed_count": 2,
+  "failing_count": 2,
+  "unassessed_count": 0,
+  "pin_pairs": [
+    {
+      "footprint": "Q1",
+      "pin_pair": ["1", "2"],
+      "nets": ["OUTER1", "HV_MID"],
+      "status": "fail",
+      "applicable_clearance_mm": 3.0,
+      "clearance_source": "derived",
+      "air_clearance_mm": 2.75,
+      "margin_mm": -0.25,
+      "point_a_mm": [15.65, 11.0, 1.0],
+      "point_b_mm": [18.4, 11.0, 1.0],
+      "solid_a": "pin1_shoulder",
+      "solid_b": "pin2_shoulder",
+      "pass": false,
+      "model": {
+        "path": "${KIPRJMOD}/to247_leads.step",
+        "sha256": "…64 hex digits…",
+        "geometry_basis": "nominal_step",
+        "description": "STEP FILE_DESCRIPTION text",
+        "source": "the declaration's source citation"
+      }
+    }
+  ]
+}
+```
+
+- **One row per component pin pair** whose pads bridge an audited net pair
+  (a `conductor` row of `pairs`), in both the full census and a `--pair` /
+  `--pair-groups` selection. `pin_pair` and `nets` follow the pin order;
+  `nets` is the pair's two distinct net names.
+- **`applicable_clearance_mm`** is the pair's derived
+  `required_clearance_mm` (`clearance_source: "derived"`), or `min_mm` when
+  no `--standard` was given (`"manual (--min)"`). The creepage requirement
+  never screens the leads: the measurement is through air.
+- **An assessed row** carries `air_clearance_mm` (the exact minimum distance
+  between the two pins' mapped solids, 4 decimals), `margin_mm`,
+  `point_a_mm` / `point_b_mm` (the closest points on `solid_a` / `solid_b`),
+  and `pass`. `status` is `"pass"` or `"fail"`; a failing row sets
+  `status`, `passed`, `gate_passed` and the exit code, whatever the copper
+  rows say and whatever `--waive-same-footprint` waived.
+- **An unassessed row** has `status: "unassessed"`, `pass`, `air_clearance_mm`
+  and `margin_mm` null, no points or solids, and a `reason` with a `detail`:
+  `missing_pin_assignments`, `single_fused_solid`, `no_model`,
+  `non_portable_model`, `model_missing`, `model_unreadable`, or
+  `non_planar_step_geometry`. It never fails the exit code and never counts
+  as a pass: with no failing row and at least one unassessed, the block's
+  `status` is `"unassessed"` while `board_passed` stays `true`.
+- **`model`** is present whenever the declared model was read (assessed or
+  not): a project-relative `path`, the file's SHA-256, the declared
+  `geometry_basis` (`nominal_step` for a nominal body, `manufacturer_min` for
+  one built at the guaranteed worst-case dimensions), the STEP header
+  `description` when present, and the declaration's `source` when given.
+- **`point_frame`** states where the points live: the same board millimetres
+  as `pairs[].witness`, with `z` measured from the footprint's copper face
+  (positive in front of `F.Cu`, negative behind `B.Cu`).
+
+Without the flag and the sidecar the document carries neither key, and a run
+is byte-identical to before Issue #11438.
+
 ### `--lint-gate` verdict (`kct route`, `kct route-auto`)
 
 With `--lint-gate` (Issue #6054) the command's single document gains

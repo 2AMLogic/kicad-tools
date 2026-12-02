@@ -1072,6 +1072,46 @@ def _add_creepage_parser(subparsers) -> None:
             "block per edge row, plus the resolved 'outline' provenance."
         ),
     )
+    # Assembly package-lead air clearance (Issue #11438): the fitted
+    # component's exposed leads, screened apart from the PCB copper census.
+    creepage_parser.add_argument(
+        "--assembly-clearance",
+        dest="assembly_clearance",
+        action="store_true",
+        help=(
+            "Add a separate assembly_clearance result: the through-air distance "
+            "between the exposed lead solids of every component whose pads bridge "
+            "an audited net pair, next to the unchanged PCB copper census. Pin "
+            "solids come from a reviewed package-lead declaration (--package-leads "
+            "or <board>.package-leads.json, which also activates this on its own); "
+            "a component with no trustworthy pin-to-solid mapping is reported "
+            "'unassessed' with a reason, never as a pass. An assessed pin pair "
+            "below its applicable clearance (the derived required_clearance_mm, "
+            "else --min) fails the run even when every PCB copper row clears and "
+            "even under --waive-same-footprint. JSON gains 'board_passed' and "
+            "'assembly_clearance'; an unassessed component leaves board_passed "
+            "true so a verified board stays distinguishable from an unassessed "
+            "termination. Molded-package surface creepage needs separate evidence."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--package-leads",
+        dest="package_leads",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to a JSON package-lead declaration: "
+            '{"version": 1, "packages": [{"references": ["Q1"], "model": '
+            '"${KIPRJMOD}/to247_leads.step", "geometry_basis": "nominal_step", '
+            '"source": "datasheet citation", "pin_solids": {"1": "pin1", "2": '
+            '["pin2_shoulder", "pin2_shank"]}}]}. Each pin names the STEP solid(s) '
+            "belonging exclusively to it; geometry_basis is nominal_step or "
+            "manufacturer_min. Implies --assembly-clearance. The same file is "
+            "picked up automatically as <board>.package-leads.json beside the "
+            "board. Malformed declarations, and selectors naming a footprint, pad "
+            "or STEP solid that does not exist, fail closed (exit 1)."
+        ),
+    )
 
 
 def _add_creepage_export_rules_parser(subparsers) -> None:
