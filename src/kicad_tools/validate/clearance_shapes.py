@@ -138,8 +138,17 @@ def pad_shape(pad: Pad, footprint: Footprint) -> KPad:
     hole queries (:func:`~kicad_tools.router.clearance_kernel.hole_gap`) have
     something to read.  ``np_thru_hole`` keeps its drill too: it is a bare hole
     with pad-sized copper in the file, and the hole rules are the ones that care.
+
+    A pad's ``(drill ... (offset X Y))`` separates its hole from its copper:
+    the hole stays at the anchor ``cx``/``cy`` and the copper lands at the
+    anchor plus the offset rotated through the pad's absolute angle -- the
+    convention ``_pad_polygon`` already applies (#11437) and the KiCad image
+    pins (``tests/test_fix_vias.py``).  The offset is handed to
+    :func:`make_pad` so the kernel measures the copper where it is and the hole
+    where it is (Issue #11441); without one every argument is what it was.
     """
     cx, cy = pad_center(pad, footprint)
+    offset_x, offset_y = getattr(pad, "drill_offset", (0.0, 0.0)) or (0.0, 0.0)
     return make_pad(
         pad.shape,
         pad.size[0],
@@ -150,6 +159,8 @@ def pad_shape(pad: Pad, footprint: Footprint) -> KPad:
         cy,
         ALL_LAYERS,
         pad.drill,
+        offset_x,
+        offset_y,
     )
 
 

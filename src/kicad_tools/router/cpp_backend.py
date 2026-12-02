@@ -200,10 +200,13 @@ REVERSE_PROBE_MAX_S: float = 5.0
 # v79 (Issue #9851): native pad-stub emission uses the serialized coordinate grid.
 # v80 (Issue #9424): the A* via check refuses a ring that crosses its own pad's
 # mask opening; a v79 .so seats it as the slit band's copper union.
-_REQUIRED_CPP_BUILD_VERSION = 82
+_REQUIRED_CPP_BUILD_VERSION = 83
 # v81 (Issue #9424): the mask guard measures in the pad's own rotated frame.
 # v82 (Issue #9424): built with ``-ffp-contract=off``; a v81 .so contracts
 # multiply-adds on FMA targets (arm64) and routes a different board.
+# v83 (Issue #11441): ``make_pad`` / ``KPad`` carry a drill offset that moves
+# the copper core off the anchor while ``cx``/``cy`` stay the hole; a v82 .so
+# measures an offset pad's copper where its hole is.
 
 
 # Issue #5599: human-readable names for the ``ValidationResult::violation_type``

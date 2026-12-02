@@ -57,16 +57,18 @@ def _pad_kernel_shape(pad: Pad, footprint: Footprint):
     """This pad's exact kernel shape, for the board-edge gap.
 
     Mirrors :func:`kicad_tools.validate.clearance_shapes.pad_shape`, the
-    canonical board-file pad translation, but reads ``shape`` /
-    ``roundrect_rratio`` / ``rotation`` / ``drill`` through ``getattr`` with
-    the same defaults a plain rectangle pad would have.  A real
-    :class:`~kicad_tools.schema.pcb.Pad` always carries every one of these
-    fields, so this is a no-op there; several of this rule's own regression
-    tests drive it with a bare ``SimpleNamespace`` carrying only
-    ``position``/``size``, and this is what keeps those fixtures valid
-    without requiring them to restate KiCad's own defaults.
+     canonical board-file pad translation, but reads ``shape`` /
+     ``roundrect_rratio`` / ``rotation`` / ``drill`` / ``drill_offset`` through
+     ``getattr`` with the same defaults a plain rectangle pad would have.  A real
+     :class:`~kicad_tools.schema.pcb.Pad` always carries every one of these
+     fields, so this is a no-op there; several of this rule's own regression
+     tests drive it with a bare ``SimpleNamespace`` carrying only
+     ``position``/``size``, and this is what keeps those fixtures valid
+     without requiring them to restate KiCad's own defaults.  The drill offset
+     moves the copper off the anchor, never the hole (Issue #11441).
     """
     cx, cy = _kernel_pad_center(pad, footprint)
+    offset_x, offset_y = getattr(pad, "drill_offset", (0.0, 0.0)) or (0.0, 0.0)
     return _kernel_make_pad(
         getattr(pad, "shape", "rect"),
         pad.size[0],
@@ -77,6 +79,8 @@ def _pad_kernel_shape(pad: Pad, footprint: Footprint):
         cy,
         ALL_LAYERS,
         getattr(pad, "drill", 0.0),
+        offset_x,
+        offset_y,
     )
 
 

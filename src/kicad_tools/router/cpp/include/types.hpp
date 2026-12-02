@@ -419,7 +419,12 @@ namespace router {
 // v82 (Issue #9424): built with ``-ffp-contract=off``.  A v81 .so contracts
 // multiply-adds wherever the target has FMA (arm64) and routes a different
 // board than x86-64; the costs and tie-breaks are ``float``.
-constexpr int ROUTER_CPP_BUILD_VERSION = 82;
+// v83 (Issue #11441): ``make_pad`` / ``KPad`` carry a through-hole pad's drill
+// offset (``offset_x``/``offset_y``), which translates the copper core off the
+// anchor by its rotation through the pad angle while ``cx``/``cy`` stay the
+// hole.  A v82 .so builds the core around the anchor and measures an offset
+// pad's copper where its hole is.
+constexpr int ROUTER_CPP_BUILD_VERSION = 83;
 
 
 // Issue #4071: fixed-capacity owner-set size for per-cell corridor
