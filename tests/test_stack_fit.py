@@ -1,6 +1,7 @@
 """Mechanical stack-fit regressions through the public analysis command."""
 
 import json
+import math
 import re
 import shutil
 from pathlib import Path
@@ -52,6 +53,55 @@ def test_separated_tall_parts_and_negative_gap(cavity, capsys):
     assert run_report(cavity, capsys)["overlaps"][0]["gap_mm"] < 0
     spec["board_b"]["transform"]["translate_mm"] = [300, 400]
     assert run_report(cavity, capsys)["overlaps"] == []
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "left_radius"),
+    [("circle", "circle", 10), ("wire", "circle", 4), ("wire", "wire", 10)],
+)
+@pytest.mark.parametrize("distance", [19.997, 20.001])
+def test_round_envelopes_resolve_shallow_contacts(
+    cavity, capsys, left, right, left_radius, distance
+):
+    spec, _ = cavity
+    spec["face_to_face_mm"] = 10
+    # Halfway between vertices of a 128-sided approximation of a 10 mm circle.
+    angle = math.pi / 128
+    offset = (distance * math.cos(angle), distance * math.sin(angle))
+    right_radius = 20 - left_radius
+    for side, kind, radius, flip, shift, direction in (
+        ("board_a", left, left_radius, "none", [0, 0], -1),
+        ("board_b", right, right_radius, "x", offset, 1),
+    ):
+        board = spec[side]
+        board.update(pcb="lower.kicad_pcb", facing_surface="F.Cu", wires=[])
+        board["transform"] = {"origin_mm": [94, 53], "flip_axis": flip, "translate_mm": shift}
+        board["envelopes"] = [
+            {
+                "references": ["R6"],
+                "shape": "circle",
+                "radius_mm": radius,
+                "projection_mm": 6 if kind == "circle" else 0,
+            }
+        ]
+        if kind == "wire":
+            # Each horizontal wire extends away from its opposing cap.
+            board["wires"] = [
+                {
+                    "name": "lead",
+                    "radius_mm": radius,
+                    "samples": [[94, 53, 6 - radius], [94 + direction, 53, 6 - radius]],
+                }
+            ]
+    report = run_report(cavity, capsys)
+    assert report["coverage"]["status"] == "complete"
+    if distance > 20:
+        assert report["overlaps"] == []
+    else:
+        (pair,) = report["overlaps"]
+        assert pair["gap_mm"] == pytest.approx(-2)
+        assert math.dist(pair["xy_mm"], (0, 0)) <= left_radius
+        assert math.dist(pair["xy_mm"], offset) <= right_radius
 
 
 def test_improper_flip_is_invalid(cavity, capsys):

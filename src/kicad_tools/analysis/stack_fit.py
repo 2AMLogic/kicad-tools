@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from shapely import STRtree, affinity, multipoints  # type: ignore[import-untyped]
+from shapely import STRtree, affinity, multipoints, shortest_line  # type: ignore[import-untyped]
 from shapely.geometry import LineString, Point, Polygon, box  # type: ignore[import-untyped]
 from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
 
@@ -37,6 +37,27 @@ class Piece:
     kind: str
     xy: BaseGeometry
     projection: float
+    # The projected footprint is every point within this radius of xy.
+    radius_mm: float = 0
+
+    def search_bounds(self) -> BaseGeometry:
+        if not self.radius_mm:
+            return self.xy
+        x0, y0, x1, y1 = self.xy.bounds
+        r = self.radius_mm
+        return box(x0 - r, y0 - r, x1 + r, y1 + r)
+
+    def overlap_witness(self, other: Piece) -> Point | None:
+        total_radius = self.radius_mm + other.radius_mm
+        if not total_radius:
+            overlap = self.xy.intersection(other.xy)
+            return None if overlap.is_empty else overlap.representative_point()
+        # The shortest connector joins the two unexpanded geometries. Dividing
+        # it in proportion to their radii gives a point inside both footprints.
+        connector = shortest_line(self.xy, other.xy)
+        if connector.length > total_radius:
+            return None
+        return connector.interpolate(self.radius_mm / total_radius, normalized=True)
 
 
 @dataclass
@@ -60,14 +81,18 @@ class Board:
         xy = affinity.rotate(xy, t.rotate_deg, origin=(0, 0))
         return affinity.translate(xy, *t.translate_mm)
 
-    def component(self, fp: Footprint, local: BaseGeometry, height: float) -> None:
+    def component(
+        self, fp: Footprint, local: BaseGeometry, height: float, radius_mm: float = 0
+    ) -> None:
         if height <= 0:
             return
         # Footprint-local sheet axes already include the back-side pad mirror.
         xy = affinity.rotate(local, -fp.rotation, origin=(0, 0))
         ox, oy = self.pcb.board_origin
         sheet = affinity.translate(xy, ox + fp.position[0], oy + fp.position[1])
-        self.pieces.append(Piece(fp.reference, "component", self.assembly(sheet), height))
+        self.pieces.append(
+            Piece(fp.reference, "component", self.assembly(sheet), height, radius_mm)
+        )
 
     def finding(self, target: list[dict[str, str]], reference: str, reason: str) -> None:
         target.append({"board": self.label, "reference": reference, "reason": reason})
@@ -84,7 +109,7 @@ def _envelope_shape(env: Envelope, fp: Footprint) -> BaseGeometry:
         )
     shape: BaseGeometry
     if env.radius_mm is not None:
-        shape = Point(0, 0).buffer(env.radius_mm, quad_segs=32)
+        shape = Point(0, 0)
     elif env.size_mm is not None:
         w, h = env.size_mm
         shape = box(-w / 2, -h / 2, w / 2, h / 2)
@@ -141,7 +166,7 @@ def _components(board: Board, pcb_path: Path, inputs: set[Path]) -> None:
                 elif not opposite:
                     height = env.body_height_mm
             if height is not None:
-                board.component(fp, _envelope_shape(env, fp), height)
+                board.component(fp, _envelope_shape(env, fp), height, env.radius_mm or 0)
                 declared_bound = True
                 replaces_model |= env.mode == "replace"
         if replaces_model:
@@ -231,9 +256,8 @@ def _segments(board: Board, name: str, path: list[XYZ], radius: float) -> None:
                 p = cross
             else:
                 q = cross
-        line = LineString([p[:2], q[:2]])
-        xy = line.buffer(radius, quad_segs=32)
-        board.pieces.append(Piece(name, "wire", board.assembly(xy), height))
+        xy = Point(p[:2]) if p[:2] == q[:2] else LineString([p[:2], q[:2]])
+        board.pieces.append(Piece(name, "wire", board.assembly(xy), height, radius))
 
 
 def _formed(board: Board, wire: Wire, root: Path, inputs: set[Path]) -> None:
@@ -371,15 +395,17 @@ def analyze_stack(path: Path, *, output: Path | None = None) -> dict[str, Any]:
     ):
         raise ValueError("output path aliases a stack input")
     pairs: dict[tuple[str, ...], dict[str, Any]] = {}
-    index = STRtree([part.xy for part in b.pieces])
+    index = STRtree([part.search_bounds() for part in b.pieces])
     for left in a.pieces:
-        for match in sorted(index.query(left.xy, predicate="intersects")):
+        for match in sorted(index.query(left.search_bounds())):
             right = b.pieces[match]
             key = left.kind, left.reference, right.kind, right.reference
             gap = spec.face_to_face_mm - (left.projection + right.projection)
             if key in pairs and pairs[key]["gap_mm"] <= gap:
                 continue
-            witness = left.xy.intersection(right.xy).representative_point()
+            witness = left.overlap_witness(right)
+            if witness is None:
+                continue
             pairs[key] = {
                 "a": {"board": a.label, "reference": left.reference, "kind": left.kind},
                 "b": {"board": b.label, "reference": right.reference, "kind": right.kind},
