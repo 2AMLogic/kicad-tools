@@ -207,6 +207,8 @@ class PaymentUnconfirmed(DriverAbort):
 class CheckoutPage(SitePage, Protocol):
     def pcb_cart_rows(self, selector: str) -> Sequence[tuple[str, str]]: ...
 
+    def cart_text_rows(self, selector: str) -> Sequence[str]: ...
+
     def fill(self, selector: str, value: str) -> None: ...
 
 
@@ -649,7 +651,7 @@ class StepRun:
         """Read one visible obligation. Never choose a row by amount or by position."""
         self.check_url("supplement")
         try:
-            lines = list(self.page.options(self.need("supplement_lines")))
+            lines = list(self.page.cart_text_rows(self.need("supplement_lines")))
             if lines != [line.reference]:
                 raise CheckoutAbort(
                     "supplement", f"expected exactly pre-order line {line.reference}"
@@ -698,7 +700,7 @@ class StepRun:
         self.check_url(step)
         reference = quote.line.reference
         try:
-            rows = [row.strip() for row in self.page.options(self.need("cart_items"))]
+            rows = [row.strip() for row in self.page.cart_text_rows(self.need("cart_items"))]
         except CheckoutAbort:
             raise
         except Exception:
@@ -710,6 +712,8 @@ class StepRun:
 
     def recheck_approval(self, approved: Money, quote: SupplementQuote | None) -> None:
         self.check_url("pay")
+        if quote:
+            self.verify_supplement_checkout(quote, "re-check-supplement")
         try:
             final = self.read_total()
         except CheckoutAbort:
@@ -723,8 +727,6 @@ class StepRun:
                 "re-check-total",
                 f"the total changed to {final} after {approved} was approved; nothing was paid",
             )
-        if quote:
-            self.verify_supplement_checkout(quote, "re-check-supplement")
 
 
 def check_not_ordered(
@@ -850,9 +852,9 @@ def _pay_once(
     run.confirm_unverified("pay", f"The pay button will charge {approved}.")
     # Re-read immediately before the click, after any operator pause.
     run.sleep(HUMAN_PACE_S)
-    run.recheck_approval(approved, supplement_quote)
     if verify_checkout is not None:
         verify_checkout()
+    run.recheck_approval(approved, supplement_quote)
     pay_selector = run.need("pay_button")
     run.check_url("pay")
 
@@ -1082,9 +1084,9 @@ def pay_for_cart(
 
     approved = _approve(quoted, approval, ask, approve_prompt or _approve_prompt)
     if not pay:
-        run.recheck_approval(approved, supplement_quote)
         if not supplement_quote:
             run.step("re-check-cart", lambda: check_cart("re-check-cart"))
+        run.recheck_approval(approved, supplement_quote)
         run.need("pay_button")  # a rehearsal reaches the pay button, and stops there
         say(
             f"REHEARSAL: stopped before the pay button with {approved} approved. "

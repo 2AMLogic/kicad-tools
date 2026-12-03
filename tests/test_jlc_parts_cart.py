@@ -602,6 +602,29 @@ def test_unreadable_factory_rows_stop_before_a_parts_payment(tmp_path, selector)
     assert not list(OrderLedger(tmp_path / "ledger").events())
 
 
+@pytest.mark.parametrize("pay_now", [False, True])
+def test_final_parts_row_read_precedes_the_last_total_check(tmp_path, pay_now):
+    page = FakePartsPage()
+    original_rows = page.cart_text_rows
+    reads = 0
+
+    def update_fee_after_final_rows(selector):
+        nonlocal reads
+        rows = original_rows(selector)
+        if selector == S["cart_items"]:
+            reads += 1
+            if reads == 2:
+                page.total = "USD 45.61"
+        return rows
+
+    page.cart_text_rows = update_fee_after_final_rows
+    with pytest.raises(pay.CheckoutAbort, match="45.61") as stopped:
+        _run(tmp_path, page, pay_=pay_now)
+    assert stopped.value.step == "re-check-total"
+    assert S["pay_button"] not in page.clicks
+    assert not list(OrderLedger(tmp_path / "ledger").events())
+
+
 def test_search_result_that_is_another_part_aborts_before_adding(tmp_path):
     page = FakePartsPage(wrong_part="C1234")
     ledger = OrderLedger(tmp_path / "ledger")

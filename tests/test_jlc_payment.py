@@ -91,6 +91,9 @@ class FakeCheckoutPage:
     def options(self, sel):
         return self.state["elements"][sel]["options"]
 
+    def cart_text_rows(self, sel):
+        return self.state["elements"][sel]["options"]
+
     def pcb_cart_rows(self, sel):
         return self.state["elements"][sel]["options"]
 
@@ -270,11 +273,12 @@ def test_auto_requires_typing_the_exact_total(tmp_path):
     assert any("cannot be cancelled" in line for line in said)  # JLC terms shown
 
 
-def test_total_changed_between_quote_and_payment_aborts(tmp_path):
+@pytest.mark.parametrize("pay_now", [False, True])
+def test_total_changed_between_quote_and_payment_aborts(tmp_path, pay_now):
     page = FakeCheckoutPage(_state(), total_after_quote="$130.00")
     ledger = OrderLedger(tmp_path / "ledger")
     with pytest.raises(pay.CheckoutAbort) as exc:
-        _run(tmp_path, page, ledger=ledger)
+        _run(tmp_path, page, ledger=ledger, pay_=pay_now)
     assert exc.value.step == "re-check-total"
     assert "USD 130.00" in exc.value.reason and "USD 123.45" in exc.value.reason
     assert S["pay_button"] not in page.clicks
