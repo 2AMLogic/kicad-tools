@@ -388,8 +388,10 @@ other PR; nothing special is needed from you.
   exception to "nothing special" for fork PRs: a fork PR's `GITHUB_TOKEN`
   cannot upload results, so the job is skipped there and the code is scanned
   by the daily `main` run once it merges. `main` is **not** scanned on push;
-  it is scanned at 02:00 UTC each day and on `workflow_dispatch`, so the code
-  scanning alert baseline on `main` lags the tip by up to a day.
+  the daily scan is scheduled for 02:23 UTC and supports `workflow_dispatch`.
+  The alert baseline on `main` reflects its most recent successful scan. When
+  scans run on time, the baseline can lag the tip by up to a day. A delayed
+  or missed run can extend that lag.
 
 #### Maintainer fallback: running the `Test` bulk selection locally
 
