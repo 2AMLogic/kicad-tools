@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T22:01:01Z (snapshot; compare against live labels)_
+_Generated: 2026-12-03T01:16:03Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,21 +18,19 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors)
+_None._
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
+_None._
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors)
-- **#11538**: Screen declared available fault current against the fitted fuse interrupting rating
-- **#11539**: Report isolated converter working-voltage evidence separately from dielectric withstand
+- **#11350**: Main verification CI has been red since 2026-11-09: make it green and make a red main visible
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -45,30 +43,20 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board
-- **#10827**: Board 04: drop the transitional legacy net-name fallbacks once #10752 reissues the board
-- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
+- **#9800**: Boards 02/03/05: drop per-board silk wiring and retire silk tolerances (#9795 phase 4)
 - **#11517**: Check routed copper against project.kct manufacturing.min_space even when the local clearance rule is lower
-- **#11518**: Export a matched SMT BOM and CPL with a separate loose-parts list for mixed first articles
-- **#11521**: Check delivered CPL rotations against part-specific terminal geometry on the plotted copper
-- **#11523**: Give the end-to-end unsatisfiable auto-pour regression headroom under the existing CI deadline
-- **#11525**: Locate individual plated slots from shipped Excellon geometry for first-article inspection
-- **#11534**: Repair Board 05 released copper to the declared 0.127 mm spacing and reissue its manufacturing package
-- **#11535**: Screen mandatory load-side trace widths when a terminal rail split is ambiguous
-- **#11540**: Update the firmware floating-pin control for the reissued Board 04 native pad net
+- **#11543**: Measure facing components and formed wires across a PCB stack
+- **#11554**: Report the measured pad clearance of protected silkscreen marks left by the shared repair
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11452**: perf(router): replay a drained native search's verdict instead of re-searching the identical request
-- **#11515**: fix(board02): seat R5/C1/C2 and FID2 clear of THT pads and re-issue the warning-free package *(held)*
-- **#11526**: test: give the real unsatisfiable auto-pour route its own footprint library *(held)*
-- **#11528**: feat: check routed copper against the project spacing minimum *(held)*
-- **#11529**: feat: check delivered CPL angles against catalog terminals and X2 flashes
-- **#11531**: feat: split SMT quote exports into factory and customer-fit parts
-- **#11536**: fix(board04): require the reissued PCB fingerprint and net names
-- **#11537**: fix: screen mandatory load-side traces at ambiguous rail junctions
-- **#11541**: test(firmware): require the reissued Board 04 isolated pad net
+- **#11528**: feat: check routed copper against the project spacing minimum
+- **#11551**: feat: measure mechanical gaps between facing PCB assemblies
+- **#11552**: perf(router): reuse drained searches for identical tree goals
+- **#11553**: fix(board05): publish the shared silkscreen repair on the reviewed copper *(held)*
+- **#11555**: fix(silkscreen): report the measured gap of retained assembly marks
 
 ## Approved (Awaiting Merge)
 
@@ -81,35 +69,26 @@ _None._
 Issues carrying `loom:curated`.
 
 - **#7487**: Re-rule or remove board 03 usb_geometry via-in-pad window exception by 2027-10-19 (#7457 / #7084 Q10) *(curated)* *(held)*
+- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(curated)* *(held)*
 - **#7856**: [Epic #6441] Phase 5 measurement: coupled-trunk retention >= 95% on boards 03, 06b, 06rf, 07 *(curated)* *(held)*
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)*
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
-- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors) *(curated)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#9093**: submit-jlcpcb: attended, exact-total-approved JLC parts purchase leg *(curated)* *(held)*
 - **#9298**: Repository moved to the 2AMLogic organization: update hard-coded owner slug and the PyPI trusted publisher *(curated)* *(held)*
-- **#9454**: No migration path for evidence-bound waivers across the ev3 -> ev4 bump: every consumer waiver goes stale *(curated)* *(held)*
-- **#9748**: optimize-traces --drc-aware --mfr jlcpcb introduces mask_to_copper errors at pad entries that the un-optimised board does not have *(curated)* *(held)*
-- **#9800**: Boards 02/03/05: drop per-board silk wiring and retire silk tolerances (#9795 phase 4) *(curated)* *(held)*
+- **#9800**: Boards 02/03/05: drop per-board silk wiring and retire silk tolerances (#9795 phase 4) *(curated)*
 - **#9893**: docs: surface JLCPCB assembly and submission automation on kicad-tools.org and in the README *(curated)* *(held)*
-- **#10827**: Board 04: drop the transitional legacy net-name fallbacks once #10752 reissues the board *(curated)*
 - **#11008**: Evaluate Gerber spacing against net classes with an absolute opposing-edge etch allowance *(curated)* *(held)*
-- **#11041**: Board 04 bundle refresh refused by the schematic-parity gate (52 findings; nightly bundle drift red) *(curated)*
+- **#11041**: Board 04 bundle refresh refused by the schematic-parity gate (52 findings; nightly bundle drift red) *(curated)* *(held)*
+- **#11350**: Main verification CI has been red since 2026-11-09: make it green and make a red main visible *(curated)*
 - **#11352**: Slow Tests has not passed since 2026-10-27 and its push trigger starves the scheduled runs *(curated)* *(held)*
 - **#11353**: Move the slowest non-required PR tests into the existing ci_extended lane (after main is green) *(curated)* *(held)*
 - **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan *(curated)* *(held)*
 - **#11363**: Confirm the nightly failure-issue jobs fire once and dedupe on a real post-merge run *(curated)* *(held)*
-- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories *(curated)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11517**: Check routed copper against project.kct manufacturing.min_space even when the local clearance rule is lower *(curated)*
-- **#11518**: Export a matched SMT BOM and CPL with a separate loose-parts list for mixed first articles *(curated)*
-- **#11521**: Check delivered CPL rotations against part-specific terminal geometry on the plotted copper *(curated)*
-- **#11523**: Give the end-to-end unsatisfiable auto-pour regression headroom under the existing CI deadline *(curated)*
-- **#11525**: Locate individual plated slots from shipped Excellon geometry for first-article inspection *(curated)*
-- **#11535**: Screen mandatory load-side trace widths when a terminal rail split is ambiguous *(curated)*
-- **#11538**: Screen declared available fault current against the fitted fuse interrupting rating *(curated)*
-- **#11539**: Report isolated converter working-voltage evidence separately from dielectric withstand *(curated)*
-- **#11540**: Update the firmware floating-pin control for the reissued Board 04 native pad net *(curated)*
+- **#11543**: Measure facing components and formed wires across a PCB stack *(curated)*
+- **#11554**: Report the measured pad clearance of protected silkscreen marks left by the shared repair *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -126,14 +105,14 @@ _None._
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 0 |
-| Very important | 1 |
-| Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
-| In Progress (`loom:building`) | 11 |
-| Held, no other bucket | 19 |
-| PRs awaiting review | 9 |
+| Very important | 0 |
+| Important | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 5 |
+| Held, no other bucket | 16 |
+| PRs awaiting review | 5 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 30 |
+| Curated | 21 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
