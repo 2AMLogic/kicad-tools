@@ -282,11 +282,14 @@ def test_output_silk_uses_source_fabricator(
 def test_route_reports_no_unresolved_for_via_only_crossing(routed_silk_witness):
     _, out, text = routed_silk_witness
     unresolved = [line for line in text.splitlines() if "unresolved [" in line]
-    (pth_arc,) = unresolved
-    assert "unresolved [silk_over_hole]" in pth_arc and "U9 (fp_arc)" in pth_arc
-    assert "via" not in pth_arc
+    hole, pad = unresolved
+    assert "unresolved [silk_over_hole]" in hole and "U9 (fp_arc)" in hole
+    assert all("via" not in line for line in unresolved)
     # Check both physical witnesses on the board the route command wrote.
     routed = PCB.load(out)
+    pth = next(fp for fp in routed.footprints if fp.reference == "U9")
+    (arc,) = [g for g in pth.graphics if g.graphic_type == "arc"]
+    assert f"unresolved [pad_clearance] U9 arc {{{arc.uuid}}} / U9-1" in pad
     origin_x, origin_y = routed.board_origin
     center = (148.0 - origin_x, 57.0 - origin_y)
     (via,) = [v for v in routed.vias if v.net_name == "GND" and v.position == pytest.approx(center)]
@@ -654,7 +657,7 @@ def test_route_auto_legalizes_published_output(tmp_path: Path, capsys):
     doc = json.loads(capsys.readouterr().out)
     assert doc["silk_fix"]["applied"] is True
     assert doc["silk_fix"]["total_fixed"] >= 1
-    assert [u["kind"] for u in doc["silk_fix"]["unresolved"]] == ["silk_over_hole"]
+    assert [u["kind"] for u in doc["silk_fix"]["unresolved"]] == ["silk_over_hole", "pad_clearance"]
     assert all(w >= 0.15 for w in _silk_widths(out))
 
 
@@ -834,7 +837,10 @@ def test_readiness_generate_legalizes_staged_candidate(tmp_path: Path):
     assert report["status"] == "ready"
     assert report["metrics"]["silk_fix"]["applied"] is True
     assert report["metrics"]["silk_fix"]["total_fixed"] >= 1
-    assert [u["kind"] for u in report["metrics"]["silk_fix"]["unresolved"]] == ["silk_over_hole"]
+    assert [u["kind"] for u in report["metrics"]["silk_fix"]["unresolved"]] == [
+        "silk_over_hole",
+        "pad_clearance",
+    ]
     # The published board carries the repaired geometry the checks, plots and
     # hashes consumed.
     assert all(w >= 0.15 for w in _silk_widths(pcb))
