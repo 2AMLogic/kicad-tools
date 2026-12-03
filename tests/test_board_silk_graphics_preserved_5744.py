@@ -129,15 +129,9 @@ def _assert_board02_shared_silk(unrouted: Path, routed: Path, tmp_path: Path) ->
 
 
 def _assert_board03_shared_silk(unrouted: Path, routed: Path, tmp_path: Path) -> None:
-    """Replay Board 03's two silk steps on the original graphics (Issue #8900).
-
-    The recipe clips silk off drilled holes (#9065) and then runs the shared
-    legalisation pass (#9799) on the routed board, so the shipped graphics
-    are the source graphics after those two tools, not the source graphics.
-    """
+    """Replay the shared finalizer on the source graphics at their routed positions."""
     replay, actual = _source_silk_on_routed_board(unrouted, routed, tmp_path)
     recipe = runpy.run_path(str(BOARD_03 / "generate_design.py"))
-    recipe["repair_silk_over_holes"](replay)
     recipe["finalize_silk"](replay)
     for ref, footprint in _footprints_by_reference(parse_file(replay)).items():
         assert actual[ref] == _silk_geometry(footprint), ref
@@ -170,21 +164,26 @@ def test_saved_plan_replay_still_applies_reviewed_silk_text_placement(routing, t
     by hand) is the whole reason the plan carries a ``"silkscreen"`` section,
     so the fix for #5744 must not throw it away along with the delete-all.
     """
+    # Placement and the reviewed plan now agree. Restore the library offset
+    # on a copy so failing to replay the reviewed text remains observable.
+    displaced = tmp_path / "displaced.kicad_pcb"
+    doc = parse_file(UNROUTED_03)
+    u1 = _footprints_by_reference(doc)["U1"]
+    reference = next(
+        node for node in u1.find_children("property") if node.get_string(0) == "Reference"
+    )
+    reference.find_child("at").set_atom(1, -7.35)
+    displaced.write_text(serialize_sexp(doc))
     replayed = tmp_path / "replayed.kicad_pcb"
-    assert routing["apply_plan"](UNROUTED_03, replayed)
+    assert routing["apply_plan"](displaced, replayed)
 
     def reference_text_offset(pcb_path: Path, reference: str) -> tuple[float, float]:
         footprint = next(f for f in PCB.load(pcb_path).footprints if f.reference == reference)
         text = next(t for t in footprint.texts if t.text_type == "reference")
         return (round(text.position[0], 5), round(text.position[1], 5))
 
-    # The generator puts U1's designator at a library offset; the plan moves
-    # it to the reviewed spot just outside the TQFP body (Issue #7228: the
-    # old reviewed offset (-1.5, 0) printed it under the package).
-    assert reference_text_offset(UNROUTED_03, "U1") == (0.0, -7.35)
-    # Issue #8900: the plan now records where the shared silk pass (#9799) put
-    # it on the reissued board, below the body, instead of the hand-reviewed
-    # (-7.4, 0.0); ``test_silk_ref_obscured_7228`` holds it clear of the package.
+    assert reference_text_offset(displaced, "U1") == (0.0, -7.35)
+    assert reference_text_offset(UNROUTED_03, "U1") == (0.0, -7.65)
     assert reference_text_offset(replayed, "U1") == (0.0, -7.65)
 
 
@@ -339,8 +338,7 @@ def test_repair_pass_clears_violations_without_losing_graphics(silk_repair, tmp_
 
     Re-running it on the already-repaired committed board must find nothing
     left to do (no drift on every regeneration), and the graphic count must
-    stay at the unrouted artifact's 139 -- J3's pin-1 marker is *nudged*
-    0.045 mm outward rather than clipped away.
+    stay at the unrouted artifact's 135. J3's pin-1 marker stays joined.
     """
     board = tmp_path / "board.kicad_pcb"
     board.write_text(UNROUTED_03.read_text())
@@ -351,4 +349,4 @@ def test_repair_pass_clears_violations_without_losing_graphics(silk_repair, tmp_
     assert result.residual == []
     assert not result.changed, "committed artifact should already be repaired"
     assert silk_graphics_per_footprint(board) == before
-    assert sum(before.values()) == 139
+    assert sum(before.values()) == 135

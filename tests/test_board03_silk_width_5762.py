@@ -28,9 +28,9 @@ def test_board03_artifacts_have_no_undersized_silk(name: str):
     result = SilkscreenRepairer(path).repair_line_widths(FLOOR, dry_run=True)
     assert result.total_fixed == 0, result.fixes[:3]
     widths = [float(m.group(2)) for m in _SILK_WIDTH.finditer(path.read_text())]
-    # Issue #8900: the routed board's silk steps (hole clip #9065, shared
-    # legalisation #9799) take six graphics off R3, R4, R5 and R16.
-    assert len(widths) == (133 if "routed" in name else 139)
+    # The shared placement pass clears the four R3/R4 lines over the pads.
+    # The routed pass retains the R5 and R16 lines over filled vias (#9800).
+    assert len(widths) == 135
     assert min(widths) >= FLOOR
 
 

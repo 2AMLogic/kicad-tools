@@ -1,12 +1,12 @@
 {
   "file": "output/usb_joystick_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "pcb_sha256": "05441562b6d369ff5b91684ee51f84915cdf3e33b81e5bc14dd41dfe1d45136b",
+  "pcb_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
   "layers": 4,
   "summary": {
     "errors": 0,
     "warnings": 97,
-    "infos": 278,
+    "infos": 282,
     "waived": 0,
     "rules_checked": 94,
     "rules_checked_by_rule": {
@@ -562,6 +562,114 @@
       "waived": false,
       "key": "bypass_distance_unassociated|C5|VCC|",
       "evidence_hash": "ev4:2b17465342209c5f"
+    },
+    {
+      "rule_id": "silk_hole_overlap",
+      "type": "silk_overlap",
+      "severity": "info",
+      "message": "Silkscreen R16 (fp_line) overlaps drilled hole of via at (164.500, 93.900)",
+      "location": [
+        164.5,
+        94.5
+      ],
+      "layer": "F.SilkS",
+      "actual_value": 0.0,
+      "required_value": 0.0,
+      "items": [
+        "R16 (fp_line)",
+        "via at (164.500, 93.900)"
+      ],
+      "nets": [],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "margin_status": null,
+      "status": "info",
+      "waived": false,
+      "key": "silk_hole_overlap|R16 (fp_line),via at (164.500, 93.900)||F.SilkS",
+      "evidence_hash": "ev4:4741c890e7a56fd4"
+    },
+    {
+      "rule_id": "silk_hole_overlap",
+      "type": "silk_overlap",
+      "severity": "info",
+      "message": "Silkscreen R4 (reference) overlaps drilled hole of via at (146.100, 73.900)",
+      "location": [
+        146.53,
+        73.57
+      ],
+      "layer": "F.SilkS",
+      "actual_value": 0.0,
+      "required_value": 0.0,
+      "items": [
+        "R4 (reference)",
+        "via at (146.100, 73.900)"
+      ],
+      "nets": [],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "margin_status": null,
+      "status": "info",
+      "waived": false,
+      "key": "silk_hole_overlap|R4 (reference),via at (146.100, 73.900)||F.SilkS",
+      "evidence_hash": "ev4:c852a2c0cc4ae5fc"
+    },
+    {
+      "rule_id": "silk_hole_overlap",
+      "type": "silk_overlap",
+      "severity": "info",
+      "message": "Silkscreen R5 (fp_line) overlaps drilled hole of via at (158.500, 87.900)",
+      "location": [
+        158.5,
+        88.5
+      ],
+      "layer": "F.SilkS",
+      "actual_value": 0.0,
+      "required_value": 0.0,
+      "items": [
+        "R5 (fp_line)",
+        "via at (158.500, 87.900)"
+      ],
+      "nets": [],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "margin_status": null,
+      "status": "info",
+      "waived": false,
+      "key": "silk_hole_overlap|R5 (fp_line),via at (158.500, 87.900)||F.SilkS",
+      "evidence_hash": "ev4:af031955a8aac07d"
+    },
+    {
+      "rule_id": "silk_hole_overlap",
+      "type": "silk_overlap",
+      "severity": "info",
+      "message": "Silkscreen U1 (fp_poly) overlaps drilled hole of via at (151.500, 79.890)",
+      "location": [
+        146.5,
+        85.5
+      ],
+      "layer": "F.SilkS",
+      "actual_value": 0.0,
+      "required_value": 0.0,
+      "items": [
+        "U1 (fp_poly)",
+        "via at (151.500, 79.890)"
+      ],
+      "nets": [],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "margin_status": null,
+      "status": "info",
+      "waived": false,
+      "key": "silk_hole_overlap|U1 (fp_poly),via at (151.500, 79.890)||F.SilkS",
+      "evidence_hash": "ev4:b3bc1b5e4f95dd66"
     },
     {
       "rule_id": "mask_to_copper",
@@ -10935,10 +11043,10 @@
         "warning_clearance_mm": 0.15
       },
       "binding": {
-        "source_sha256": "05441562b6d369ff5b91684ee51f84915cdf3e33b81e5bc14dd41dfe1d45136b",
+        "source_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
         "project_sha256": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf",
         "rules_sha256": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
-        "export_profile_sha256": "487b9d27a3ce855c717e0b911396237fc6d5c484b703b2342a1b6b5e82fa59a1"
+        "export_profile_sha256": "a95f5412852490314532d96c60b085cb59cc9849b8af3604213aaa3b44dd4f39"
       },
       "measurements": [
         {
@@ -25833,7 +25941,7 @@
       "intent_audit": [],
       "geometry_provenance": {
         "export": {
-          "source_sha256": "05441562b6d369ff5b91684ee51f84915cdf3e33b81e5bc14dd41dfe1d45136b",
+          "source_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
           "project_sha256": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf",
           "rules_sha256": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
           "native_version": "10.0.6",
@@ -25855,7 +25963,7 @@
             "profile": "macro-free-native-gerber",
             "board_plot_params": false,
             "variables": [],
-            "plot_profile_source_sha256": "05441562b6d369ff5b91684ee51f84915cdf3e33b81e5bc14dd41dfe1d45136b",
+            "plot_profile_source_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
             "stdout": "Plotted to '<scratch>/gerbers/usb_joystick_routed-F_Cu.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-B_Cu.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-F_Mask.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-B_Mask.gbr'.\n",
             "stderr": "",
             "command_file_sha256": "170493658ffb66d554137711b4e1a8c760de23a5056267424f0148d3e3323f68",
@@ -38456,7 +38564,7 @@
             "python3"
           ],
           "native_version": "10.0.6",
-          "objects_sha256": "b8e361958369af9fa4cb6a167005c04c8cacf78ab1bd1dab129f0365c9f8480f",
+          "objects_sha256": "5018dcfc7c9cad7aa9a5f533699e339b7662e3cddd9b5674e800b8d0f896dde3",
           "max_error_mm_per_construction": 0.005,
           "attribution": "native full-board object UUID; no neighbor removal",
           "python_sha256": "889c603f0d17cb54060951bcf4c4f9b8c9ebd9e52b392c70209bbb9755d797d9",
@@ -54901,6 +55009,70 @@
       ],
       "bbox": null,
       "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "silk_hole_overlap",
+      "severity": "info",
+      "message": "Silkscreen R16 (fp_line) overlaps drilled hole of via at (164.500, 93.900)",
+      "refs": [],
+      "pads": [],
+      "nets": [],
+      "point": [
+        164.5,
+        94.5
+      ],
+      "bbox": null,
+      "layer": "F.SilkS",
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "silk_hole_overlap",
+      "severity": "info",
+      "message": "Silkscreen R4 (reference) overlaps drilled hole of via at (146.100, 73.900)",
+      "refs": [],
+      "pads": [],
+      "nets": [],
+      "point": [
+        146.53,
+        73.57
+      ],
+      "bbox": null,
+      "layer": "F.SilkS",
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "silk_hole_overlap",
+      "severity": "info",
+      "message": "Silkscreen R5 (fp_line) overlaps drilled hole of via at (158.500, 87.900)",
+      "refs": [],
+      "pads": [],
+      "nets": [],
+      "point": [
+        158.5,
+        88.5
+      ],
+      "bbox": null,
+      "layer": "F.SilkS",
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "silk_hole_overlap",
+      "severity": "info",
+      "message": "Silkscreen U1 (fp_poly) overlaps drilled hole of via at (151.500, 79.890)",
+      "refs": [],
+      "pads": [],
+      "nets": [],
+      "point": [
+        146.5,
+        85.5
+      ],
+      "bbox": null,
+      "layer": "F.SilkS",
       "waived": false
     },
     {
