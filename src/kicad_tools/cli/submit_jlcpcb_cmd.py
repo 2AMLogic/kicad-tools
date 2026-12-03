@@ -12,6 +12,7 @@ under the same opt-ins and attended check, by :mod:`kicad_tools.manufacturers.jl
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -26,10 +27,13 @@ from ..export.submission_workflow import (
     format_stock_failures,
     run_submission,
 )
-from ..manufacturers.jlc_pcb_cart import PcbCartBinding, pcb_gerber_upload
 from .format_options import add_format_flag
 
 if TYPE_CHECKING:
+    from ..export.factory_selection import ExpectedPart, SelectionMapping
+    from ..export.submission_workflow import WorkflowResult
+    from ..manufacturers.jlc_ledger import OrderLedger
+    from ..manufacturers.jlc_pcb_cart import PcbCartBinding
     from ..manufacturers.jlc_supplement import SupplementLine
 
 
@@ -87,7 +91,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     site.add_argument("--has-tht", action="store_true", help="BOM has THT lines (Standard PCBA)")
     site.add_argument(
         "--match-mapping",
-        help="JSON file giving the column schema (SelectionMapping fields) of JLC's part-matching CSV; supplied up front, while the CSV itself is requested mid-run",
+        help=(
+            "JSON column mapping for JLC's part-matching CSV. Download the CSV manually "
+            "and enter its path when prompted."
+        ),
     )
     pay = parser.add_argument_group(
         "checkout leg (opt-in, attended only, off by default; issue #8935)",
@@ -135,8 +142,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--buy-parts",
         action="store_true",
         help=(
-            "Apply the checkout to the JLC Parts Cart instead: buy the stock gate's short lines "
-            "(issue #9093; needs --checkout; the run ends after this purchase)"
+            "Buy the stock gate's short lines in a separate attended Parts Cart checkout "
+            "(needs --checkout, a signed fab review, and --match-mapping for any new purchase)"
         ),
     )
     pay.add_argument(
@@ -173,15 +180,58 @@ def _attached_browser(args: argparse.Namespace):
             close()
 
 
-def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
-    import json as _json
+def _read_factory_csv() -> bytes:
+    path = input("Download JLC's part-matching export, then enter its path: ").strip()
+    return Path(path).read_bytes()
 
+
+def _factory_match_inputs(
+    result: WorkflowResult, mapping_path: str | None, *, review_for: str | None = None
+) -> tuple[list[ExpectedPart], SelectionMapping]:
+    """Load the frozen expectations. An existing quote or a parts purchase must match before attach."""
     from ..export.factory_selection import ExpectedPart, SelectionMapping, compare_factory_selection
-    from ..export.submission_review import render_review_page
-    from ..manufacturers import jlc_site_driver as drv
+
+    if review_for and result.fab_review_signoff is None:
+        raise WorkflowError(f"the {review_for} needs the signed fab review for this bundle")
+    if not mapping_path:
+        raise WorkflowError("--website needs --match-mapping")
+    try:
+        mapping = SelectionMapping(**json.loads(Path(mapping_path).read_text()))
+    except (OSError, ValueError, TypeError):
+        raise WorkflowError("cannot read the factory part-matching column mapping") from None
 
     plan = result.plan
-    core = _json.loads(plan.plan_bytes)
+    name = "expected-matches.json"
+    try:
+        data = (plan.directory / name).read_bytes()
+    except OSError:
+        raise WorkflowError("cannot read the frozen expected factory matches") from None
+    if hashlib.sha256(data).hexdigest() != json.loads(plan.plan_bytes)["outputs"][name]["sha256"]:
+        raise WorkflowError("the expected factory matches differ from the frozen plan")
+    expected = [
+        ExpectedPart(reference=m["reference"], catalog_id=m["catalog_id"]) for m in json.loads(data)
+    ]
+    if review_for:
+        try:
+            matches = compare_factory_selection(
+                expected, _read_factory_csv(), mapping, source_kind="factory_selected_csv"
+            )
+        except (EOFError, OSError, TypeError, ValueError):
+            raise WorkflowError(
+                "the factory part-matching export or its column mapping could not be read"
+            ) from None
+        if not matches["comparison_matches"]:
+            raise WorkflowError("the factory part selection differs from the signed plan")
+    return expected, mapping
+
+
+def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
+    from ..export.submission_review import render_review_page
+    from ..manufacturers import jlc_site_driver as drv
+    from ..manufacturers.jlc_pcb_cart import PcbCartBinding, pcb_gerber_upload
+
+    plan = result.plan
+    core = json.loads(plan.plan_bytes)
     sides = core["settings"]["assembly_sides"]
     side = "both" if len(sides) > 1 else sides[0]
     spec = drv.SiteOrderSpec(
@@ -209,50 +259,20 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
         for line in JLCContact.from_env().guided_lines(show_values=sys.stdout.isatty()):
             print(f"  {line}")
         return 0
-    if not args.match_mapping:
-        print("REFUSED: --website needs --match-mapping", file=sys.stderr)
-        return 2
+    supplement_line = getattr(args, "supplement_line", None)
     try:
-        mapping = SelectionMapping(**_json.loads(Path(args.match_mapping).read_text()))
-    except (OSError, ValueError, TypeError):
-        print("REFUSED: cannot read the factory part-matching column mapping", file=sys.stderr)
+        expected, mapping = _factory_match_inputs(
+            result, args.match_mapping, review_for="supplement" if supplement_line else None
+        )
+    except WorkflowError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
-    expected = [
-        ExpectedPart(reference=m["reference"], catalog_id=m["catalog_id"])
-        for m in _json.loads((plan.directory / "expected-matches.json").read_text())
-    ]
-
-    def get_match_csv() -> bytes:
-        path = input("Download JLC's part-matching export, then enter its path: ").strip()
-        return Path(path).read_bytes()
-
     supplement = None
-    if getattr(args, "supplement_line", None):
+    if supplement_line:
         from ..manufacturers.jlc_supplement import SupplementLine
 
-        if result.fab_review_signoff is None:
-            print(
-                "REFUSED: the supplement needs the signed fab review for this bundle",
-                file=sys.stderr,
-            )
-            return 2
-        try:
-            matches = compare_factory_selection(
-                expected, get_match_csv(), mapping, source_kind="factory_selected_csv"
-            )
-        except (OSError, ValueError):
-            print(
-                "REFUSED: the factory part-matching export or its column mapping could not be read",
-                file=sys.stderr,
-            )
-            return 2
-        if not matches["comparison_matches"]:
-            print(
-                "REFUSED: the factory part selection differs from the signed plan", file=sys.stderr
-            )
-            return 2
         supplement = SupplementLine(
-            args.supplement_line, frozenset(part.catalog_id for part in expected)
+            supplement_line, frozenset(part.catalog_id for part in expected)
         )
 
     checkout_rc: int | None = None
@@ -277,7 +297,7 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
                     replace(inputs, gerber=gerber),
                     expected,
                     mapping,
-                    get_match_csv,
+                    _read_factory_csv,
                     out / "site-screenshots",
                     fab_review_signed=result.fab_review_signoff is not None,
                 )
@@ -522,8 +542,6 @@ def _parts_preflight(args: argparse.Namespace) -> str | None:
 
 def _checkout_preflight(args: argparse.Namespace) -> str | None:
     """Refusal text for an inconsistent or unattended checkout request, else None."""
-    from ..manufacturers import jlc_payment as pay
-
     supplement = getattr(args, "supplement_line", None)
     wants = args.auto or args.approve_total or args.pay or args.card_file or supplement is not None
     if not args.checkout:
@@ -554,6 +572,8 @@ def _checkout_preflight(args: argparse.Namespace) -> str | None:
             return "--supplement-line applies to an existing pre-order and cannot be combined with --upload"
     if not (args.auto or args.approve_total) and (not supplement or args.pay or args.card_file):
         return "--checkout needs an approval: --auto (type the total) or --approve-total"
+    from ..manufacturers import jlc_payment as pay
+
     if args.approve_total:
         try:
             pay.parse_approval(args.approve_total)
@@ -597,23 +617,20 @@ def _clear_unconfirmed(args: argparse.Namespace) -> int:
     return 2
 
 
-def _ordered_parts(result, ledger=None) -> list[str]:
-    """Short or unknown lines the ledger records as ordered for this plan (issue #9093).
-
-    Best effort: a ledger this run cannot read gives no hint and never fails a
-    run that did not ask to buy anything. The purchase leg itself fails closed.
-    """
-    from ..manufacturers import jlc_parts_cart as cart
-    from ..manufacturers.jlc_ledger import LedgerError, OrderLedger
-
+def _ordered_parts(result: WorkflowResult, ledger: OrderLedger | None = None) -> list[str]:
+    """Only short or unknown lines with a confirmed order can be suggested as covered."""
     blocked = {
         line.catalog_id for line in result.stock.lines if line.status in ("short", "unknown")
     }
+    if not blocked:
+        return []
+    from ..manufacturers.jlc_ledger import LedgerError, OrderLedger, covered_from_ledger
+
     try:
-        ordered = cart.covered_from_ledger(ledger or OrderLedger(), result.plan.sha256)
+        ordered = covered_from_ledger(ledger or OrderLedger(), result.plan.sha256)
     except LedgerError:
         return []
-    return sorted(blocked & set(ordered))
+    return sorted(blocked.intersection(ordered))
 
 
 def _print_stock_state(result, ordered: list[str]) -> None:
@@ -699,7 +716,12 @@ def _parts_leg(args: argparse.Namespace, result) -> int:
 
 
 def _parts_purchase(args: argparse.Namespace, result, purchase, ledger) -> int:
-    """Attach to the browser, run the leg, and report its outcome before anything else."""
+    """Authorize the new parts cart before opening it, then report its checkout outcome."""
+    try:
+        _factory_match_inputs(result, args.match_mapping, review_for="parts purchase")
+    except WorkflowError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
     from ..manufacturers import jlc_site_driver as drv
 
     try:
@@ -805,7 +827,7 @@ def run(args: argparse.Namespace) -> int:
                     "stock_failures": failures,
                     "review_page": str(result.page.directory),
                     "stock_blocked": bool(result.stock.blocked),
-                    "parts_ordered": ordered,
+                    **({"parts_ordered": ordered} if ordered else {}),
                 },
                 indent=2,
             )

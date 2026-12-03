@@ -644,12 +644,31 @@ def _fresh_out(env, name):
 
 
 def _parts_harness(env, monkeypatch, tmp_path, *, stock=None):
-    """The site harness with C1 short (need 20, stock 5) and C2 in stock (need 10)."""
+    """A reviewed synthetic plan with C1 short, C2 in stock, and a matching factory export."""
+    from kicad_tools.export.submission_workflow import sign_off_bundle
     from kicad_tools.manufacturers import jlc_payment as pay
 
     args = _site_harness(env, monkeypatch, tmp_path)
     _stock(monkeypatch, stock or {"C1": 5, "C2": 100})
     monkeypatch.setattr(pay, "require_attended_checkout", lambda **k: None)
+    sign_off_bundle(
+        env["bundle"],
+        env["src"] / "b.kicad_pcb",
+        "Test reviewer",
+        stage="fab-review",
+        signed_at="2026-12-01T12:00:00Z",
+    )
+    mapping = tmp_path / "mapping.json"
+    schema = json.loads(mapping.read_text())
+    mapping.write_text(json.dumps({**schema, "catalog_id": "Catalog", "identity": "catalog_id"}))
+    csv = tmp_path / "factory.csv"
+    csv.write_text("Refs,Selected,Catalog\nR1,yes,C1\nR2,yes,C1\nC1,yes,C2\n")
+
+    def choose_export(prompt):
+        assert prompt.startswith("Download JLC")
+        return str(csv)
+
+    monkeypatch.setattr("builtins.input", choose_export)
     return args
 
 

@@ -2,7 +2,7 @@
 name: submit-jlcpcb
 invocation: /kct:submit-jlcpcb
 suggestedModel: sonnet
-description: Prepare a JLCPCB PCBA submission from a signed-off tapeout bundle — offline preflight, frozen plan, live stock gate, optional API upload and a review page. By default never checks out, pays or purchases parts and never sets "ordered"; the only exception is the opt-in, attended `--checkout` leg, which the operator runs in their own terminal and which pays only a total they approve exactly (the PCB/PCBA cart, or with `--buy-parts` the JLC Parts Cart).
+description: Prepare a JLCPCB PCBA submission from a signed-off tapeout bundle — offline preflight, frozen plan, live stock gate, optional API upload and a review page. By default never checks out, pays or purchases parts and never sets "ordered"; the only exception is the opt-in, attended `--checkout` leg, which the operator runs in their own terminal and which pays only a total they approve exactly (a PCB/PCBA cart, a Parts Cart with `--buy-parts`, or an existing pre-order line with `--supplement-line`).
 ---
 
 # Submit to JLCPCB (prepare; opt-in attended checkout)
@@ -104,20 +104,20 @@ The buyer must confirm each unverified page. Both rehearsal and payment verify t
 
 ## Parts purchase leg (opt-in, attended, operator only; issue #9093)
 
-Off by default. When the stock gate reports short lines, the operator can have kct buy them from JLC's Parts Cart in an attended run instead of by hand. It is the checkout leg applied to another cart: the same opt-ins (`--website --checkout` plus `--auto` or `--approve-total`), attended check, card handling, ledger lock, single pay click and confirmation-page recognition all live in `manufacturers/jlc_payment.py`; `manufacturers/jlc_parts_cart.py` only decides what to buy and builds the cart. Agents never pass `--buy-parts`, `--buy-parts-list` or `--parts-attrition`.
+When the stock gate reports short lines, the buyer can rehearse or place a separate Parts Cart order. The buyer first signs the fab review of the released Gerber bundle and downloads the complete factory part-matching CSV from JLC by hand. Pass its column mapping with `--match-mapping`. At the prompt, enter the path to the downloaded CSV. Every reference and LCSC code must match the frozen plan, including parts already in stock. kct verifies this before opening the Parts Cart.
 
 ```bash
-# First run: rehearsal. Puts the short lines in the Parts Cart, shows the subtotal and the
-# final total, and stops BEFORE the pay button.
-kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o <out> \
-    --website --checkout --auto --buy-parts
-# Only after a clean rehearsal: pay. Give the second run a fresh -o directory.
-kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o <out> \
-    --website --checkout --approve-total 'USD 45.60' --pay --buy-parts
+# Rehearse the parts order and inspect its total, including fees.
+kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o <rehearsal-out> \
+    --website --checkout --buy-parts --match-mapping mapping.json --auto
+
+# In a fresh run, type the exact final currency and charge at the approval prompt.
+kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o <payment-out> \
+    --website --checkout --buy-parts --match-mapping mapping.json --auto --pay
 ```
 
 - **What is bought.** Every line the stock gate reports `short` (never one whose stock is merely unknown), at the gate's `need` (`per_board × quantity`, or the catalog order minimum when that is larger) plus attrition: `--parts-attrition PCT` (0 to 100, default 0, rounded up), shown per line as `need 20 + attrition 2 = buy 22`. `--buy-parts-list C123,C456` buys exactly those catalog ids instead: they must be BOM lines of this plan (the quantity always comes from the plan, never a guess) and must not be in `--inventory-covered`, which is never bought. Each line is searched by its LCSC code and the leg aborts unless the result names exactly that code; the quantity is typed and read back. The saved Parts Cart, checkout and final payment review must each show exactly one readable row per requested LCSC code and quantity. A changed or ambiguous row stops the purchase.
-- **One purchase per run.** A `--buy-parts` run is the parts purchase and nothing else: the PCB/PCBA website leg does not run in it, and it needs neither `--match-mapping` nor the board fields. The approval is per purchase, so `--approve-total` names the parts total here, and the PCB cart is checked out in a later run.
+- **One purchase per run.** The buyer approves the Parts Cart total for this purchase. PCB fabrication settings such as copper weight belong to the later PCB checkout. If stock, explicit inventory coverage or the order ledger leaves nothing to buy, kct reports the result without requesting the CSV or opening a cart.
 - **Same rules as the checkout leg.** Attended only (you type `parts` to start). The Parts Cart subtotal is shown; the total on the payment step is what the approval must name exactly, compared again right before the single pay click. JLC's terms (in-stock and global-sourcing parts cannot be cancelled once paid) are printed inside the approval prompt. `ordered` is recorded only from the confirmation page; anything else is `payment-unconfirmed`, exit 3.
 - **Unverified selectors.** Every Parts Cart selector in `manufacturers/jlc_parts_cart.py` (search, result, quantity, add to cart, cart, subtotal) is unverified against the live site (#8629, #8478), so the leg stops at each step and asks you to confirm the page before it acts.
 - **Never twice.** The purchase has its own ledger identity (the plan and the lines bought) and its own `kind` (`parts_cart`), so it neither blocks nor is blocked by the PCB checkout of the same plan. A line already recorded ordered for this plan is not bought again, and an unresolved parts payment for this plan stops the leg until you have checked your account and cleared it (`--clear-unconfirmed-payment <purchase key>`, named in the message).

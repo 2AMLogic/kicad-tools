@@ -49,20 +49,20 @@ import os
 import re
 import stat
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..export._fsutil import open_nofollow
-from .jlc_site_driver import printable
 
 try:  # pragma: no cover - platform dependent
     import fcntl
 except ImportError:  # pragma: no cover - Windows: no flock, so no checkout
     fcntl = None  # type: ignore[assignment]
 
+PARTS_CART_KIND = "parts_cart"
 LEDGER_NAME = "jlc-orders.jsonl"
 LOCK_NAME = "jlc-orders.lock"
 EVENTS = ("payment-attempted", "ordered", "payment-unconfirmed", "cleared-by-operator")
@@ -267,6 +267,8 @@ class OrderLedger:
             yield record
 
     def append(self, event: str, plan_sha256: str, **fields: Any) -> dict[str, Any]:
+        from .jlc_site_driver import printable
+
         if event not in EVENTS:
             raise LedgerError(f"unknown ledger event {event!r}")
         record: dict[str, Any] = {
@@ -325,6 +327,76 @@ class OrderLedger:
             elif event == "cleared-by-operator":
                 status = PlanStatus("not-ordered")
         return status
+
+
+@dataclass(frozen=True)
+class PartsOrder:
+    """A confirmed parts order, as the ledger records it."""
+
+    order_id: str
+    charged_total: str
+    time: str
+    #: catalog id -> quantity bought
+    parts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class PartsHistory:
+    """What earlier parts purchases did for one plan."""
+
+    #: catalog id -> the confirmed order that bought it
+    ordered: dict[str, PartsOrder]
+    #: when an unresolved parts payment for this plan was attempted ("" when none)
+    unresolved: str = ""
+    #: the ledger key of that unresolved purchase, to clear it by hand
+    unresolved_key: str = ""
+
+
+def _bought(records: Sequence[Mapping[str, Any]], key: str) -> dict[str, int]:
+    """The parts of a purchase's ``ordered`` event, read back under the same rule
+    that wrote it. A malformed record fails closed: it may hide a bought line."""
+    for record in records:
+        if record.get("plan_sha256") != key or record.get("event") != "ordered":
+            continue
+        if not isinstance(record.get("parts"), list):
+            raise LedgerError(
+                f"parts purchase {key[:12]} has no parts record; fix the ledger by hand "
+                "before any parts purchase"
+            )
+        return {entry["catalog_id"]: entry["quantity"] for entry in checked_parts(record["parts"])}
+    return {}
+
+
+def parts_history(ledger: OrderLedger, plan_sha256: str) -> PartsHistory:
+    """What earlier parts purchases did for this plan, folded by the ledger's own rules.
+
+    Reads only ``kind: parts_cart`` events recorded ``for_plan_sha256``: the
+    PCB/PCBA checkout of the same plan is a different purchase and is ignored.
+    """
+    records = [
+        record
+        for record in ledger.events()
+        if record.get("kind") == PARTS_CART_KIND and record.get("for_plan_sha256") == plan_sha256
+    ]
+    ordered: dict[str, PartsOrder] = {}
+    unresolved, unresolved_key = "", ""
+    for key in sorted({str(record.get("plan_sha256")) for record in records}):
+        status = ledger.plan_status(key)
+        if status.state == "ordered":
+            order = PartsOrder(
+                status.order_id, status.charged_total, status.time, _bought(records, key)
+            )
+            for code in order.parts:
+                ordered[code] = order
+        elif status.state == "unresolved":
+            unresolved, unresolved_key = status.time, key
+    return PartsHistory(ordered, unresolved, unresolved_key)
+
+
+def covered_from_ledger(ledger: OrderLedger, plan_sha256: str) -> dict[str, PartsOrder]:
+    """The parts recorded ``ordered`` for this plan: what a later run may pass as
+    ``--inventory-covered``. An unresolved payment is never coverage."""
+    return parts_history(ledger, plan_sha256).ordered
 
 
 def describe_block(

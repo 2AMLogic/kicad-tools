@@ -85,11 +85,12 @@ website handoff. A real factory acceptance test has not been performed.
 
 The only payment path in kicad-tools is the website's opt-in, attended checkout
 leg (issue #8935, `manufacturers/jlc_payment.py`), never the API. The parts
-purchase leg (issue #9093, `kct submit-jlcpcb --checkout --buy-parts`,
+purchase leg (issue #9093, `kct submit-jlcpcb --website --checkout --buy-parts --match-mapping mapping.json`,
 `manufacturers/jlc_parts_cart.py`) is that same core applied to the JLC Parts
-Cart under the ruling of 2026-12-03 on #8935; it adds no second payment path.
-Under the
-operator rulings of 2026-11-16 and 2026-11-17 on #8935 it may request
+Cart under the ruling of 2026-12-03 on #8935. Before opening a new Parts Cart,
+kct checks the signed fab review and asks the buyer for the CSV they downloaded
+from JLC by hand. The selected part must match the frozen plan at every reference.
+Under the operator rulings of 2026-11-16 and 2026-11-17 on #8935 it may request
 `/user-center/` and the cart host **only inside an attended session in which the
 operator approves the exact total for that order**; `/api` and the part-matching
 exports stay disallowed. No monthly budget, unattended, scheduled or batch

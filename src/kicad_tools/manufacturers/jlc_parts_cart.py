@@ -48,20 +48,29 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ..export.submission_workflow import StockLine, StockReport
 from . import jlc_payment as payment
-from .jlc_ledger import LedgerError, OrderLedger, PlanStatus, checked_parts, describe_block
+from .jlc_ledger import PARTS_CART_KIND as KIND
+from .jlc_ledger import (
+    LedgerError,
+    OrderLedger,
+    PartsOrder,
+    PlanStatus,
+    describe_block,
+    parts_history,
+)
+from .jlc_ledger import PartsHistory as PartsHistory
+from .jlc_ledger import covered_from_ledger as covered_from_ledger
 from .jlc_payment import CHECKOUT_SELECTORS, Approval, CheckoutAbort, CheckoutPage, Money
 from .jlc_site_driver import printable
 
 PARTS_CART_VERSION = "jlc-parts-cart-1"
 #: The ledger ``kind`` of every event this leg writes.
-KIND = "parts_cart"
 
 #: Flip to True only after an attended run has confirmed every selector, path
 #: and format below against the live site (and recorded fixtures, #8478).
@@ -121,29 +130,6 @@ class PartLine:
 
     def ledger_dict(self) -> dict[str, Any]:
         return {"catalog_id": self.catalog_id, "quantity": self.quantity}
-
-
-@dataclass(frozen=True)
-class PartsOrder:
-    """A confirmed parts order, as the ledger records it."""
-
-    order_id: str
-    charged_total: str
-    time: str
-    #: catalog id -> quantity bought
-    parts: dict[str, int]
-
-
-@dataclass(frozen=True)
-class PartsHistory:
-    """What earlier parts purchases did for one plan."""
-
-    #: catalog id -> the confirmed order that bought it
-    ordered: dict[str, PartsOrder]
-    #: when an unresolved parts payment for this plan was attempted ("" when none)
-    unresolved: str = ""
-    #: the ledger key of that unresolved purchase, to clear it by hand
-    unresolved_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -291,53 +277,6 @@ def purchase_key(plan_sha256: str, lines: Sequence[PartLine]) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(document.encode("utf-8")).hexdigest()
-
-
-def _bought(records: Sequence[Mapping[str, Any]], key: str) -> dict[str, int]:
-    """The parts of a purchase's ``ordered`` event, read back under the same rule
-    that wrote it. A malformed record fails closed: it may hide a bought line."""
-    for record in records:
-        if record.get("plan_sha256") != key or record.get("event") != "ordered":
-            continue
-        if not isinstance(record.get("parts"), list):
-            raise LedgerError(
-                f"parts purchase {key[:12]} has no parts record; fix the ledger by hand "
-                "before any parts purchase"
-            )
-        return {entry["catalog_id"]: entry["quantity"] for entry in checked_parts(record["parts"])}
-    return {}
-
-
-def parts_history(ledger: OrderLedger, plan_sha256: str) -> PartsHistory:
-    """What earlier parts purchases did for this plan, folded by the ledger's own rules.
-
-    Reads only ``kind: parts_cart`` events recorded ``for_plan_sha256``: the
-    PCB/PCBA checkout of the same plan is a different purchase and is ignored.
-    """
-    records = [
-        record
-        for record in ledger.events()
-        if record.get("kind") == KIND and record.get("for_plan_sha256") == plan_sha256
-    ]
-    ordered: dict[str, PartsOrder] = {}
-    unresolved, unresolved_key = "", ""
-    for key in sorted({str(record.get("plan_sha256")) for record in records}):
-        status = ledger.plan_status(key)
-        if status.state == "ordered":
-            order = PartsOrder(
-                status.order_id, status.charged_total, status.time, _bought(records, key)
-            )
-            for code in order.parts:
-                ordered[code] = order
-        elif status.state == "unresolved":
-            unresolved, unresolved_key = status.time, key
-    return PartsHistory(ordered, unresolved, unresolved_key)
-
-
-def covered_from_ledger(ledger: OrderLedger, plan_sha256: str) -> dict[str, PartsOrder]:
-    """The parts recorded ``ordered`` for this plan: what a later run may pass as
-    ``--inventory-covered``. An unresolved payment is never coverage."""
-    return parts_history(ledger, plan_sha256).ordered
 
 
 def describe(status: PlanStatus, ledger: OrderLedger, key: str = "") -> str:
