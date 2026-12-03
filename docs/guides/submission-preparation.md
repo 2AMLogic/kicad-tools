@@ -37,13 +37,16 @@ before saving a cart. An optional `--website` driver assists in a signed-in
 browser with the buyer present. The live quote page has differed from the
 driver's selectors. [Submission skill](../../.claude/commands/kct/submit-jlcpcb.md) · [Live driver report](https://github.com/2AMLogic/kicad-tools/issues/8629)
 
-**Version details.** The dry run above ships in v0.29.0. On `main`, a reviewer
-can also compare JLCDFM category counts with the board's `kct check` JSON
-report using `kct tapeout-sign-off --stage fab-dfm`, and records a separate
-`--stage fab-review` approval before saving the cart. The optional checkout
-on `main` requires the buyer to run it and approve the exact total before
-payment. End-to-end live cart and payment verification is pending.
-[v0.29.0](https://github.com/2AMLogic/kicad-tools/releases/tag/v0.29.0) · [Cart verification](https://github.com/2AMLogic/kicad-tools/issues/8478) · [Checkout verification](https://github.com/2AMLogic/kicad-tools/issues/9240)
+**Version details.** v0.30.0 includes the dry run above. A reviewer can
+compare JLCDFM category counts with the board's `kct check` JSON report
+and record the results with `kct tapeout-sign-off --stage fab-dfm`.
+Before saving the cart, the reviewer checks the factory's Gerber rendering
+and records a separate `--stage fab-review` approval. For optional PCB/PCBA
+checkout, the buyer runs `kct submit-jlcpcb --website --checkout` in an
+attended session and approves the exact amount and currency. The default is
+a rehearsal. Payment also requires `--pay`. End-to-end live cart and payment
+verification is pending.
+[v0.30.0 release](https://github.com/2AMLogic/kicad-tools/releases/tag/v0.30.0) · [Cart verification](https://github.com/2AMLogic/kicad-tools/issues/8478) · [Checkout verification](https://github.com/2AMLogic/kicad-tools/issues/9240)
 
 ## Offline assembly submission preparation
 
