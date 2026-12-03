@@ -38,12 +38,8 @@ OPTIONS = {
 # HC49-4H courtyard clears C2's; no other pad, net or footprint changed.
 # Re-pinned for Issue #10194: C15/C16 moved beside U2 pin 1 (rotated 180 deg)
 # and C11 moved 0.9 mm north; no other pad, net or footprint changed.
-# Both the published project and its schematic-qualified pad names are reviewed.
-# Each digest covers every numbered pad and its precise placement.
-PHYSICAL_FINGERPRINTS = {
-    "a8d82db272ea0b7a560e939e8bd26318bf63bec11f63e8fa65c099b02f0e75f5",
-    "a21b6dbd37e0279b827eabbb40d372373419695f2d2336a8264621b2f056ed78",
-}
+# The reissued board uses the schematic-qualified names on every signal pad.
+PHYSICAL_SHA256 = "a21b6dbd37e0279b827eabbb40d372373419695f2d2336a8264621b2f056ed78"
 # ref.pad, net, reviewed original via center, reviewed off-pad center (board relative).
 MOVES = [
     ("U1.2", "GND", (10.24, 11.61), (10.24, 12.55)),
@@ -51,17 +47,17 @@ MOVES = [
     ("U2.23", "GND", (33.25, 25.838), (33.25, 24.95)),
     ("U2.47", "GND", (28.75, 17.838), (28.75, 19.0)),
     ("U2.8", "GND", (26.837, 22.75), (25.8, 22.75)),
-    ("U2.6", "OSC_OUT", (26.8375, 21.75), (27.95, 21.75)),
-    ("U2.39", "SWO", (32.75, 17.8375), (32.75, 19.0)),
-    ("U2.7", "NRST", (27.3375, 22.25), (28.65, 22.25)),
+    ("U2.6", "/OSC_OUT", (26.8375, 21.75), (27.95, 21.75)),
+    ("U2.39", "/SWO", (32.75, 17.8375), (32.75, 19.0)),
+    ("U2.7", "/NRST", (27.3375, 22.25), (28.65, 22.25)),
 ]
 INSET_ROUTE_MOVES = [
     # The inset pad seeds (#5004) route OSC_OUT beside C11.1: move its
     # ordinary 0.30 mm drill another 0.10 mm east to clear the SMT land.
-    ("C11.1", "OSC_OUT", (24.7, 15.75), (24.8, 15.75)),
+    ("C11.1", "/OSC_OUT", (24.7, 15.75), (24.8, 15.75)),
     # The ordinary through-via OSC_IN escape needs 0.10 mm drill-to-land
     # clearance at C10.1; the original 0.075 mm gap is insufficient.
-    ("C10.1", "OSC_IN", (17.95, 15.20), (17.95, 15.15)),
+    ("C10.1", "/OSC_IN", (17.95, 15.20), (17.95, 15.15)),
 ]
 # Issue #6425: the reserved route (``kct route`` with its plane-via
 # reservation on, the recipe default since #6425) welds every stranded GND pad
@@ -125,7 +121,7 @@ _MASK_ESCAPE_PATHS = {
     ),
     # Leave U2.25 along its long axis, then rejoin the existing diagonal before
     # the SWO and BOOT0 vias. Moving that entire diagonal would crowd both vias.
-    "USER_LED": (
+    "/USER_LED": (
         [
             (35.1625, 24.75),
             (35.1625, 25.45),
@@ -139,7 +135,7 @@ _MASK_ESCAPE_PATHS = {
     ),
     # A straight exit 0.05 mm north of U2.5's centre clears the neighbouring
     # OSC_OUT via and keeps the trace inside the 0.30 mm wide SMT land.
-    "OSC_IN": (
+    "/OSC_IN": (
         [
             (26.8375, 21.25),
             (26.1375, 21.25),
@@ -174,8 +170,8 @@ def repair_bypass_mask_escapes(pcb_path):
         for node in doc.find_children(kind)
     }
     changed = False
-    for label, (old, new) in _MASK_ESCAPE_PATHS.items():
-        net = _project_signal_name(pcb, label)
+    for net, (old, new) in _MASK_ESCAPE_PATHS.items():
+        _require_net(pcb, net)
         local = [seg for seg in pcb.segments if seg.net_name == net]
         edges = {
             frozenset((point(s.start), point(s.end))): s
@@ -220,7 +216,7 @@ def repair_bypass_mask_escapes(pcb_path):
 # same pad or join the existing copper. Widths are the actual finished widths.
 _REVIEWED_SIGNAL_RUNS = {
     # Exit U2.44 to the north so BOOT0 does not pass back through its mask opening.
-    "BOOT0": (
+    "/BOOT0": (
         (
             "F.Cu",
             0.2,
@@ -231,7 +227,7 @@ _REVIEWED_SIGNAL_RUNS = {
         ("F.Cu", 0.2, [(39.5, 22), (46, 22)], [(42.8, 18.8), (46, 22)]),
     ),
     # These two debug paths and BOOT0 leave the 3.3 V front pour continuous.
-    "SWCLK": (
+    "/SWCLK": (
         (
             "F.Cu",
             0.2,
@@ -252,12 +248,12 @@ _REVIEWED_SIGNAL_RUNS = {
             [(40.2, 17), (51.2, 17), (54.1, 19.9)],
         ),
     ),
-    "SWDIO": (
+    "/SWDIO": (
         ("B.Cu", 0.2, [(39.7, 20.2), (41.3, 20.2)], [(39.7, 20.2), (45, 20.2)]),
         ("F.Cu", 0.2, [(41.3, 20.2), (52.99, 20.2)], [(45, 20.2), (52.99, 20.2)]),
     ),
     # Land the finished through via west of C11.1, clear of its F.Mask opening.
-    "OSC_OUT": (
+    "/OSC_OUT": (
         (
             "F.Cu",
             0.2,
@@ -347,8 +343,8 @@ def repair_reviewed_routes(pcb_path):
             additions.append((net, layer, width, a, b))
         affected.update((net, p) for p in set(old) - set(new))
 
-    for label, runs in _REVIEWED_SIGNAL_RUNS.items():
-        net = _project_signal_name(pcb, label)
+    for net, runs in _REVIEWED_SIGNAL_RUNS.items():
+        _require_net(pcb, net)
         for index, (layer, width, old, new) in enumerate(runs):
             if index:
                 edits[hole(net, 0.6, old[0])] = {"at": new[0]}
@@ -465,10 +461,9 @@ def validate_bypass_mask_escapes(pcb_path):
             )
 
 
-def _project_signal_name(pcb, label):
-    """Resolve a reviewed root-sheet signal on legacy or schematic-qualified boards."""
-    scoped = "/" + label
-    return scoped if pcb.get_net_by_name(scoped) is not None else label
+def _require_net(pcb, net):
+    if pcb.get_net_by_name(net) is None:
+        raise ValueError(f"Board04 missing reviewed net {net}")
 
 
 def physical_fingerprint(path):
@@ -701,7 +696,7 @@ def _zone_fills_detached(doc):
 def _repair_staged(pcb_path):
     """Move reviewed escapes/route vias and add a tail on every used layer."""
     pcb_path = Path(pcb_path)
-    if physical_fingerprint(pcb_path) not in PHYSICAL_FINGERPRINTS:
+    if physical_fingerprint(pcb_path) != PHYSICAL_SHA256:
         raise ValueError("Board04 physical design changed: review new via escapes")
     pcb, doc = PCB.load(pcb_path), parse_file(pcb_path)
     ox, oy = pcb.board_origin
@@ -731,8 +726,8 @@ def _apply_moves(pcb_path, doc, ox, oy):
         pcb = PCB(copy.deepcopy(doc))
         for zone in pcb.zones:
             zone.filled_polygons.clear()
-        ref, label, old, new = move
-        net = _project_signal_name(pcb, label)
+        ref, net, old, new = move
+        _require_net(pcb, net)
         choices = [
             (i, v)
             for i, v in enumerate(pcb.vias)
@@ -963,8 +958,8 @@ def trim_obsolete_nrst_tail(pcb_path):
 
     pcb_path = Path(pcb_path)
     pcb = PCB.load(pcb_path)
-    old = next(old for ref, _, old, _ in MOVES if ref == "U2.7")
-    net = _project_signal_name(pcb, "NRST")
+    _, net, old, _ = next(move for move in MOVES if move[0] == "U2.7")
+    _require_net(pcb, net)
     pad_end = (old[0] - 0.5, old[1])
     candidates = [
         segment
@@ -1041,7 +1036,7 @@ def apply_native_floors(pcb_path):
 
 def validate_process(pcb_path, *, check_native=True):
     pcb_path = Path(pcb_path)
-    if physical_fingerprint(pcb_path) not in PHYSICAL_FINGERPRINTS:
+    if physical_fingerprint(pcb_path) != PHYSICAL_SHA256:
         raise ValueError("Board04 physical design changed")
     if json.loads((pcb_path.parent / "manufacturing-requirements.json").read_text()) != OPTIONS:
         raise ValueError("Select the reviewed paid 0.15 mm drilling option")

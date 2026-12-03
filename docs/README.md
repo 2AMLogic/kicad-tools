@@ -43,6 +43,7 @@ Step-by-step guides for common tasks:
 | [Drive Budget](guides/drive-budget.md) | Weak-source and gate-drive budget review |
 | [Diagnostic Discrimination](guides/diagnostic-discrimination.md) | Healthy-vs-fault corner overlap across tolerances for a diagnostic window |
 | [Resistor Rating](guides/resistor-rating.md) | Resistor operating budgets from a reviewed sidecar |
+| [Fuse Rating](guides/fuse-rating.md) | Screen declared available fault current against documented fuse breaking capacity |
 | [Factory Selection](guides/factory-selection.md) | Compare factory-selected component evidence |
 | [Submission Preparation](guides/submission-preparation.md) | Offline assembly submission preparation |
 

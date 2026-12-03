@@ -1,4 +1,7 @@
-"""Trim footprint silkscreen lines back to the fabricator's silk-to-pad floor.
+"""Board 03 silkscreen entry point and standalone footprint geometry helpers.
+
+The placement and routing recipes run the shared manufacturer pass through
+:func:`finalize_silk`. The standalone trim functions retain their direct API.
 
 Why this exists (Issue #5744)
 -----------------------------
@@ -47,7 +50,7 @@ Scope is deliberately narrow:
   is a different (and here unneeded) problem.  Anything still violating after
   the pass -- including such a primitive -- lands in
   :pyattr:`SilkPadTrimResult.residual`, which the caller fails loud on.
-* Placement stage only.  :func:`repair_board_silk_pad_clearance` is called
+* The standalone placement repair was originally called
   from ``generate_pcb.write_pcb()``, i.e. the moment the unrouted board is
   written, so every entry point that generates this board inherits the repair
   and the routed replay inherits identical silk -- routing must never change
@@ -72,6 +75,28 @@ from typing import Any
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string, serialize_sexp
 from kicad_tools.validate.rules.base import DRC_TOLERANCE
+
+
+def finalize_silk(
+    pcb_path: Path, *, manufacturer: str = "jlcpcb-tier1", verbose: bool = True
+) -> dict:
+    """Apply the shared pass before consumers read the saved placement or routed board."""
+    from kicad_tools.cli.silk_default_pass import run_default_silk_pass
+
+    if verbose:
+        print(f"\nFinalizing silkscreen with the shared {manufacturer} pass (issue #9799)...")
+    report = run_default_silk_pass(pcb_path, mfr=manufacturer, quiet=True)
+    if report is None or not report.get("applied"):
+        reason = "no manufacturer profile resolved" if report is None else report.get("error")
+        raise RuntimeError(f"shared silk legalisation pass did not run: {reason}")
+    if report.get("unresolved"):
+        raise RuntimeError(
+            f"shared silk legalisation pass left unresolved findings: {report['unresolved']}"
+        )
+    if verbose:
+        print(f"   {report['total_fixed']} repair(s), {report['total_moved']} reference move(s)")
+    return report
+
 
 SILK_LAYERS = frozenset({"F.SilkS", "B.SilkS", "F.Silkscreen", "B.Silkscreen"})
 

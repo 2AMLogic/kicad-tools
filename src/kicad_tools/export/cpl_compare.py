@@ -510,7 +510,7 @@ def _layer(value: str) -> str:
     return ""
 
 
-def _parse_cpl(path: Path) -> dict[str, _PreviousRow]:
+def _parse_cpl(path: Path, *, delivered: bool = False) -> dict[str, _PreviousRow]:
     header, rows = _read_csv(path)
     ref_col = _column(header, ("designator", "reference", "ref"))
     rot_col = _column(header, ("rotation", "rot"))
@@ -523,14 +523,22 @@ def _parse_cpl(path: Path) -> dict[str, _PreviousRow]:
     placements: dict[str, _PreviousRow] = {}
     for index, row in enumerate(rows):
         reference = row.get(header[ref_col], "")
+        if delivered and (not reference or reference in placements):
+            raise CplCompareError(f"{path}: empty or duplicate designator on row {index + 2}")
         if not reference:
             continue
         try:
-            angle = _tenths(float(row[header[rot_col]]))
+            angle = float(row[header[rot_col]])
+            if not math.isfinite(angle):
+                raise ValueError("non-finite angle")
+            if not delivered:
+                angle = _tenths(angle)
             x = float(row[header[x_col]].removesuffix("mm")) if x_col is not None else None
             y = float(row[header[y_col]].removesuffix("mm")) if y_col is not None else None
         except (KeyError, ValueError) as exc:
             raise CplCompareError(f"{path}: row {index + 2} has no numeric angle: {exc}") from exc
+        if delivered and (x is None or y is None or not all(map(math.isfinite, (x, y)))):
+            raise CplCompareError(f"{path}: missing or non-finite CPL center for {reference}")
         placements[reference] = _PreviousRow(
             reference=reference,
             angle=angle,
@@ -541,12 +549,14 @@ def _parse_cpl(path: Path) -> dict[str, _PreviousRow]:
     return placements
 
 
-def _parse_bom(path: Path) -> dict[str, str]:
+def _parse_bom(path: Path, *, delivered: bool = False) -> dict[str, str]:
     """Reference -> LCSC part from a JLCPCB-style BOM CSV."""
     header, rows = _read_csv(path)
     ref_col = next((i for i, h in enumerate(header) if h.startswith("designator")), None)
     lcsc_col = next((i for i, h in enumerate(header) if h.startswith("lcsc")), None)
     if ref_col is None or lcsc_col is None:
+        if delivered:
+            raise CplCompareError(f"{path}: expected Designator and LCSC part columns")
         return {}
     parts: dict[str, str] = {}
     for row in rows:
@@ -554,7 +564,10 @@ def _parse_bom(path: Path) -> dict[str, str]:
         if lcsc:
             for reference in re.split(r"[,;\s]+", designators):
                 if reference:
-                    parts[reference] = normalize_lcsc(lcsc)
+                    part = normalize_lcsc(lcsc)
+                    if delivered and reference in parts and parts[reference] != part:
+                        raise CplCompareError(f"{path}: conflicting BOM parts for {reference}")
+                    parts[reference] = part
     return parts
 
 

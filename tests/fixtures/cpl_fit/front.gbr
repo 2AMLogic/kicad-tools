@@ -1,0 +1,13 @@
+%TF.FileFunction,Copper,L1,Top*%
+%FSLAX46Y46*%
+%MOMM*%
+%LPD*%
+%ADD10C,0.3*%
+D10*
+%TO.P,D1,1,K*%
+X5000000Y4000000D03*
+%TD*%
+%TO.P,D1,2,A*%
+X7000000Y4000000D03*
+%TD*%
+M02*

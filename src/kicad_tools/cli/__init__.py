@@ -661,6 +661,11 @@ def _dispatch_command(args) -> int:
 
         return run_export_formats(args)
 
+    elif args.command == "cpl-fit":
+        from .cpl_fit_cmd import run as run_cpl_fit
+
+        return run_cpl_fit(args)
+
     elif args.command == "cpl-compare":
         from .cpl_compare_cmd import run as run_cpl_compare
 
