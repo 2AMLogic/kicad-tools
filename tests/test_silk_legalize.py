@@ -315,6 +315,64 @@ def test_protected_mark_beside_npth_retains_ink_and_measured_residual(
     assert residual.required_mm == pytest.approx(limit)
 
 
+@pytest.mark.parametrize(
+    ("pad", "tip", "outer", "radius"),
+    [
+        pytest.param(
+            'oval (at 0 0) (size 1.6 0.8) (drill oval 1.6 0.8 (offset 0.2 0)) (layers "*.Cu")',
+            (0.876, 0),
+            (3, 0),
+            0.8,
+            id="offset-slot",
+        ),
+        pytest.param(
+            'circle (at 0 0 30) (size 0.8 0.8) (drill oval 2 0.8 (offset 0.25 0)) (layers "*.Cu")',
+            (1.01758, -0.5875),
+            (2.598076, -1.5),
+            1.0,
+            id="rotated-slot-larger-than-land",
+        ),
+        pytest.param(
+            'circle (at 0 0) (size 1 1) (drill 1) (layers "*.Cu" "F.Mask") (solder_mask_margin 0.2)',
+            (0.726, 0),
+            (3, 0),
+            0.7,
+            id="expanded-front-mask",
+        ),
+    ],
+)
+def test_npth_repair_clears_both_tips_and_repeats_without_edits(tmp_path, pad, tip, outer, radius):
+    # Both strokes point along the drill's major axis. For the masked pad the
+    # larger mask opening sets the radius against which the ink must clear.
+    board = _write(
+        tmp_path,
+        _fp(
+            "130 115",
+            '(property "Reference" "H1" (at 0 -3) (layer "F.Fab"))'
+            + _line(-outer[0], -outer[1], -tip[0], -tip[1], uid="left")
+            + _line(*tip, *outer, uid="right")
+            + f' (pad "" np_thru_hole {pad})',
+        ),
+    )
+    rules = _jlcpcb_rules()
+    assert sum(rule == "silk_pad_clearance" for rule, _ in _silk_findings(board)) == 2
+    first = legalize_silk(board, rules)
+    assert first.pads.total_fixed == 2
+    assert not first.unresolved
+    assert _silk_findings(board) == []
+    for line in PCB.load(board).footprints[0].graphics:
+        tip_distance = min(math.hypot(*point) for point in (line.start, line.end))
+        assert tip_distance - radius - line.stroke_width / 2 >= 0.18
+
+    repaired = board.read_bytes()
+    for dry_run in (True, False):
+        repeat = legalize_silk(board, rules, dry_run=dry_run)
+        assert repeat.total_fixed == 0
+        assert not repeat.unresolved
+        assert not repeat.output_sha256
+        assert board.read_bytes() == repaired
+
+
 def test_idempotent_second_run_changes_nothing(tmp_path: Path):
     path = _write(tmp_path, MAIN_BODY)
     legalize_silk(path, _jlcpcb_rules())

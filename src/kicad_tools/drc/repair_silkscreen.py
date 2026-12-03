@@ -480,8 +480,8 @@ class SilkscreenRepairer:
         from shapely.ops import unary_union  # type: ignore[import-untyped]
         from shapely.strtree import STRtree  # type: ignore[import-untyped]
 
-        from kicad_tools.schema.pcb import Footprint, FootprintGraphic
-        from kicad_tools.validate.mask_geometry import board_mask_margin_from_sexp
+        from kicad_tools.schema.pcb import PCB, FootprintGraphic
+        from kicad_tools.validate.mask_geometry import board_mask_margin
         from kicad_tools.validate.rules.factory_clearance import silk_pad_apertures
         from kicad_tools.validate.rules.pin1_marker import Pin1MarkerRule
         from kicad_tools.validate.rules.silkscreen import (
@@ -492,19 +492,15 @@ class SilkscreenRepairer:
 
         result = PadClearanceRepairResult(min_clearance_mm=min_clearance_mm)
 
-        board_margin, board_declared = board_mask_margin_from_sexp(self.doc)
-        version = self.doc.find_child("version")
-        footprints = []
-        for fp_node in _find_all_footprints(self.doc):
-            fp = Footprint.from_sexp(fp_node)
-            fp._sexp_node = fp_node  # pad_mask_margin reads the footprint override here.
-            footprints.append((fp_node, fp))
-
+        # The linked pad nodes carry oval drill dimensions and copper offsets.
+        pcb = PCB(self.doc)
+        board_margin, board_declared = board_mask_margin(pcb)
+        footprints = pcb.footprints
         apertures = silk_pad_apertures(
-            (fp for _, fp in footprints),
+            footprints,
             board_margin,
             board_declared=board_declared,
-            board_version=(version.get_int(0) or 0) if version else 0,
+            board_version=pcb._file_version(),
         )
         per_side = {side: [shape for shape, _ in entries] for side, entries in apertures.items()}
         trees = {side: STRtree(geoms) for side, geoms in per_side.items() if geoms}
@@ -512,7 +508,10 @@ class SilkscreenRepairer:
             return result
 
         rule = Pin1MarkerRule()
-        for fp_node, fp in footprints:
+        for fp in footprints:
+            fp_node = fp._sexp_node
+            if fp_node is None:
+                continue
             nodes = [
                 n
                 for n in fp_node.children
@@ -530,9 +529,9 @@ class SilkscreenRepairer:
             theta = math.radians(fp.rotation)  # inverse of the -rotation forward map
             cos_t, sin_t = math.cos(theta), math.sin(theta)
 
-            def inverse(pt, fp=fp, cos_t=cos_t, sin_t=sin_t):
+            def file_point(pt, fp=fp, cos_t=cos_t, sin_t=sin_t):
                 dx, dy = pt[0] - fp.position[0], pt[1] - fp.position[1]
-                return (dx * cos_t - dy * sin_t, dx * sin_t + dy * cos_t)
+                return (round(dx * cos_t - dy * sin_t, 6), round(dx * sin_t + dy * cos_t, 6))
 
             markers: set[int] | None = None
             fp_ref = self._footprint_reference(fp_node)
@@ -581,7 +580,10 @@ class SilkscreenRepairer:
                 )
                 # A sliver shorter than the stroke prints as a blob, not a line.
                 parts = [g for g in parts if not g.is_empty and g.length >= width]
-                new_length = sum(g.length for g in parts)
+                pieces = [[file_point(g.coords[0]), file_point(g.coords[-1])] for g in parts]
+                # A clip smaller than file precision is already represented by these endpoints.
+                if pieces == [[graphic.start, graphic.end]]:
+                    continue
                 result.fixes.append(
                     PadClearanceFix(
                         footprint_ref=fp_ref,
@@ -589,13 +591,13 @@ class SilkscreenRepairer:
                         layer=graphic.layer,
                         action="trimmed" if parts else "removed",
                         old_length=line.length,
-                        new_length=new_length,
+                        new_length=sum(math.dist(start, end) for start, end in pieces),
                         pieces=len(parts),
                     )
                 )
                 if dry_run:
                     continue
-                self._rewrite_line(fp_node, node, [[inverse(c) for c in g.coords] for g in parts])
+                self._rewrite_line(fp_node, node, pieces)
         return result
 
     def repair_hole_clearance(
@@ -1266,10 +1268,10 @@ class SilkscreenRepairer:
             (sx, sy), (ex, ey) = coords[0], coords[-1]
             start, end = target.find("start"), target.find("end")
             assert start is not None and end is not None
-            start.set_atom(0, round(sx, 6))
-            start.set_atom(1, round(sy, 6))
-            end.set_atom(0, round(ex, 6))
-            end.set_atom(1, round(ey, 6))
+            start.set_atom(0, sx)
+            start.set_atom(1, sy)
+            end.set_atom(0, ex)
+            end.set_atom(1, ey)
         for offset, clone in enumerate(originals, start=1):
             uid = clone.find("uuid")
             if uid is not None:
