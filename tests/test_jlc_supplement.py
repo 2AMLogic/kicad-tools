@@ -22,6 +22,7 @@ def page_for(line=LINE):
     state = _state(total="USD 5.25", charged="USD 5.25")
     state["elements"].update(
         {
+            S["cart_items"]: {"options": [f"Pre-order {line.reference}"]},
             S["supplement_lines"]: {"options": [line.reference]},
             S["supplement_catalog"]: {"text": "C1"},
             S["supplement_estimate"]: {"text": "USD 12.00"},
@@ -54,7 +55,9 @@ def checkout(
     outcome = pay.run_checkout(
         page,
         plan_sha256=plan,
-        approval=pay.Approval(pay.parse_approval(approval)) if approval else None,
+        approval=pay.Approval(pay.parse_approval(approval))
+        if isinstance(approval, str)
+        else approval,
         ledger=OrderLedger(tmp_path / "orders"),
         ask=answers or Answers(),
         say=messages.append,
@@ -169,6 +172,76 @@ def test_rechecks_total_and_obligation_after_final_pause(tmp_path, attended, key
 
     with pytest.raises(pay.CheckoutAbort):
         checkout(tmp_path, page, answers=Answers(on_step={"pay": change_page}))
+    assert S["pay_button"] not in page.clicks and not list(
+        OrderLedger(tmp_path / "orders").events()
+    )
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [f"Pre-order {LINE.reference}", "PCB/PCBA gerbers.zip x10"],
+        [f"Pre-order {LINE.reference}", f"Pre-order {LINE.reference}"],
+        ["PCB/PCBA gerbers.zip x10"],
+        ["Pre-order PO-12345/10"],
+        [f"Pre-order {LINE.reference} and unrelated PCB"],
+    ],
+)
+def test_whole_cart_must_identify_only_that_supplement(tmp_path, attended, rows):
+    page = page_for()
+    page.state["elements"][S["cart_items"]]["options"] = rows
+    with pytest.raises(pay.CheckoutAbort, match="contain only pre-order"):
+        checkout(tmp_path, page, clicks=False)
+    assert S["saved_payment_method"] not in page.clicks
+    assert S["pay_button"] not in page.clicks and not list(
+        OrderLedger(tmp_path / "orders").events()
+    )
+
+
+@pytest.mark.parametrize("clicks", [False, True])
+@pytest.mark.parametrize(
+    "mutation",
+    ["mixed-cart", "wrong-line", "changed-quote", "changed-final-total", "changed-currency"],
+)
+def test_both_modes_recheck_complete_obligation_and_final_total_after_approval(
+    tmp_path, attended, clicks, mutation
+):
+    page = page_for()
+    elems = page.state["elements"]
+    answers = Answers(typed_total="USD 5.25")
+
+    def ask(prompt):
+        if prompt.startswith("To approve"):
+            if mutation == "mixed-cart":
+                elems[S["cart_items"]]["options"].append("Unrelated PCB/PCBA")
+            elif mutation == "wrong-line":
+                elems[S["supplement_lines"]]["options"] = ["PO-12345/2"]
+            elif mutation == "changed-quote":
+                elems[S["supplement_final"]]["text"] = "USD 18.00"
+            elif mutation == "changed-final-total":
+                elems[S["order_total"]]["text"] = "USD 5.26"
+            else:
+                elems[S["order_total"]]["text"] = "EUR 5.25"
+                elems[S["currency"]]["text"] = "EUR"
+        return answers(prompt)
+
+    with pytest.raises(pay.CheckoutAbort):
+        checkout(tmp_path, page, approval=pay.Approval(), clicks=clicks, answers=ask)
+    assert S["pay_button"] not in page.clicks and not list(
+        OrderLedger(tmp_path / "orders").events()
+    )
+
+
+def test_new_pcb_row_at_final_pay_prompt_stops_before_any_journal_entry(tmp_path, attended):
+    page = page_for()
+
+    def add_pcb():
+        page.state["elements"][S["cart_items"]]["options"].append("Unrelated PCB/PCBA")
+        return "y"
+
+    with pytest.raises(pay.CheckoutAbort, match="contain only pre-order"):
+        checkout(tmp_path, page, answers=Answers(on_step={"pay": add_pcb}))
     assert S["pay_button"] not in page.clicks and not list(
         OrderLedger(tmp_path / "orders").events()
     )
