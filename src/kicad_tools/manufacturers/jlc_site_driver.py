@@ -575,7 +575,7 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
     def exists(self, selector: str) -> bool:
         return bool(self._p.query_selector(selector))
 
-    def _checkout_rows(self, selector: str, read_row: str) -> list[Any]:
+    def _cart_rows(self, selector: str, read_row: str) -> list[Any]:
         """Read all line records in one DOM snapshot with a fixed JS row projector.
 
         A projector receives (row, flat_list, visible) and returns null for an
@@ -631,12 +631,12 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
 
     def pcb_cart_rows(self, selector: str) -> Sequence[tuple[str, str]]:
         """Read the visible Gerber name and board count from the same physical cart line."""
-        rows = self._checkout_rows(
+        rows = self._cart_rows(
             selector,
             """(row, flat, visible) => {
                 const name = '[data-kct=pcb-gerber-name]';
                 const count = '[data-kct=pcb-board-quantity]';
-                // Unlabelled wrappers may contain multiple purchases.
+                // Unlabelled wrappers may contain multiple line records.
                 if (flat && (!row.matches('div, [role=row]') || looseText(row) ||
                     children(row).some(cell => !cell.matches(`${name}, ${count}, [role=cell]`))))
                     return null;
