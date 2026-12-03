@@ -666,6 +666,49 @@ def test_native_drc_gate_runs_the_fill_identity_gate(mod, tmp_path, monkeypatch)
         mod.gate_native_drc(board, cfg)
 
 
+@pytest.mark.parametrize(
+    "bad_copy", ["output/readiness/native-drc.json", "output/manufacturing/native-drc.json"]
+)
+@pytest.mark.parametrize("problem", ["library", "wrong_pin", "missing_findings"])
+def test_recipe_native_drc_refuses_before_any_publication(
+    mod, tmp_path, monkeypatch, bad_copy, problem
+):
+    from contextlib import nullcontext
+
+    from kicad_tools.cli.kicad_toolchain import PINNED_KICAD_VERSION
+
+    board = _fake_board(tmp_path).rename(tmp_path / "05-bldc-motor-controller")
+    config = mod.BOARDS[board.name]
+    pcb = board / config.routed_pcb
+    pcb.write_bytes(b"measured PCB")
+    clean = {"pcb_sha256": mod.sha256(pcb), "kicad_version": PINNED_KICAD_VERSION, "violations": []}
+    for name in config.recipe_drc_reports:
+        target = board / name
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(json.dumps(clean))
+    invalid = clean.copy()
+    if problem == "library":
+        invalid["violations"] = [{"type": "lib_footprint_issues", "severity": "warning"}]
+    elif problem == "wrong_pin":
+        invalid["kicad_version"] = "0.0.0"
+    else:
+        del invalid["violations"]
+    (board / bad_copy).write_text(json.dumps(invalid))
+    before = {p: p.read_bytes() for p in board.rglob("*") if p.is_file()}
+    monkeypatch.setattr(mod, "evidence_toolchain", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(
+        mod, "native_erc", lambda *args: pytest.fail("recipe DRC must be checked first")
+    )
+    saved_erc = tmp_path / "saved-erc"
+
+    assert (
+        mod.main([str(board), "--checked-at", "2026-12-02T23:39:00Z", "--save-erc", str(saved_erc)])
+        == 2
+    )
+    assert {p: p.read_bytes() for p in board.rglob("*") if p.is_file()} == before
+    assert not saved_erc.exists()
+
+
 # --------------------------------------------------------------------------- Issue #7283
 @pytest.mark.parametrize("recipe_binding", ["current", "previous", "missing", "malformed"])
 def test_drc_report_copies_are_written_and_recorded_in_report_sources(
@@ -675,7 +718,13 @@ def test_drc_report_copies_are_written_and_recorded_in_report_sources(
     recipe_rel = "output/manufacturing/recipe-drc.json"
     recipe_file = board / recipe_rel
     pcb_sha = mod.sha256(board / "output" / "board_routed.kicad_pcb")
-    recipe_data = {"pcb_sha256": pcb_sha if recipe_binding == "current" else "0" * 64}
+    from kicad_tools.cli.kicad_toolchain import PINNED_KICAD_VERSION
+
+    recipe_data = {
+        "pcb_sha256": pcb_sha if recipe_binding == "current" else "0" * 64,
+        "kicad_version": PINNED_KICAD_VERSION,
+        "violations": [],
+    }
     if recipe_binding != "missing":
         recipe_file.write_text(
             "broken JSON" if recipe_binding == "malformed" else json.dumps(recipe_data)

@@ -118,6 +118,7 @@ def _load_bundle_links():
 bundle_links = _load_bundle_links()
 
 from kicad_tools.cli.kicad_toolchain import (  # noqa: E402
+    PINNED_KICAD_VERSION,
     KiCadEnvironmentError,
     evidence_toolchain,
     require_library_environment,
@@ -687,6 +688,31 @@ def native_erc(board: Path, job: ErcJob, reuse: Path | None, save: Path | None) 
     return data
 
 
+def native_drc_sources(board: Path, cfg: BoardConfig) -> dict[str, str]:
+    """Check each recipe-owned report before binding it to the release PCB."""
+    targets = (*cfg.drc_targets, *cfg.recipe_drc_reports)
+    if not targets:
+        return {}
+    pcb_sha = sha256(board / cfg.routed_pcb)
+    for target in cfg.recipe_drc_reports:
+        try:
+            native = json.loads((board / target).read_bytes())
+        except (OSError, ValueError) as exc:
+            raise GateFailure(f"{target}: cannot read the recipe DRC report") from exc
+        if not isinstance(native, dict) or native.get("pcb_sha256") != pcb_sha:
+            raise GateFailure(f"{target}: recipe DRC report does not match {cfg.routed_pcb}")
+        if native.get("kicad_version") != PINNED_KICAD_VERSION:
+            raise KiCadEnvironmentError(
+                f"{target}: recipe DRC used KiCad {native.get('kicad_version')!r}, "
+                f"expected {PINNED_KICAD_VERSION}"
+            )
+        violations = native.get("violations")
+        if not isinstance(violations, list) or not all(isinstance(v, dict) for v in violations):
+            raise KiCadEnvironmentError(f"{target}: recipe DRC has no valid list of findings")
+        require_library_environment(native, source=target)
+    return dict.fromkeys(targets, pcb_sha)
+
+
 def gate_native_drc(board: Path, cfg: BoardConfig) -> tuple[int, bytes]:
     """Run the refilled native DRC; return the error count and the raw report bytes."""
     with tempfile.TemporaryDirectory(prefix="refresh-readiness-drc-") as tmp:
@@ -1173,6 +1199,8 @@ def repin_staged(
     out = staged / "output"
     mfg = out / "manufacturing"
 
+    drc_sources = native_drc_sources(staged, cfg)
+
     known_rel = None
     if known_issue or resolve_known_issue:
         # Before the gates: the kct check allowance reads the staged known_issues.
@@ -1296,17 +1324,8 @@ def repin_staged(
         report.setdefault("evidence", {})["tier_check"] = cfg.tier_check
         report["inputs"].setdefault(cfg.tier_check, "")
 
-    if cfg.drc_targets or cfg.recipe_drc_reports:
-        pcb_sha = sha256(staged / cfg.routed_pcb)
-        for target in cfg.recipe_drc_reports:
-            try:
-                native = json.loads((staged / target).read_bytes())
-            except (OSError, ValueError) as exc:
-                raise GateFailure(f"{target}: cannot read the recipe DRC report") from exc
-            if not isinstance(native, dict) or native.get("pcb_sha256") != pcb_sha:
-                raise GateFailure(f"{target}: recipe DRC report does not match {cfg.routed_pcb}")
-        sources = dict.fromkeys((*cfg.drc_targets, *cfg.recipe_drc_reports), pcb_sha)
-        report.setdefault("report_sources", {}).update(sources)
+    if drc_sources:
+        report.setdefault("report_sources", {}).update(drc_sources)
     # ``read_readiness`` requires every output rule sidecar to be an input; a
     # sidecar added since the report was issued (Issue #7206) is bound here.
     for p in (staged / "output").iterdir():
