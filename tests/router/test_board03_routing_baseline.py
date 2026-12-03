@@ -593,15 +593,13 @@ def _run_kct_route(unrouted: Path, seed: int, artifacts: Path) -> str:
             )
     proc.stdout = stdout_path.read_text()
     proc.stderr = stderr_path.read_text()
-    # Exit codes from cli/route_cmd.py:
-    #   0 = full route + DRC clean
-    #   2 = partial routing below --min-completion
-    #   3 = >= min-completion but DRC violations remain
-    # Board 03 lands at 2 or 3 (partial + DRC).  Codes 1 and 5 are
-    # fatal (crash / SIGINT).
-    if proc.returncode in (1, 5):
+    # The frozen recipe historically supplies reach evidence with a clean (0),
+    # partial (2) or DRC-failing (3) result. A killed or unverified process
+    # can already have printed a full count. Keep its diagnostics for the retry.
+    if proc.returncode not in (0, 2, 3):
         pytest.fail(
-            f"kct route returned fatal exit code {proc.returncode}\n"
+            f"Historical board03 seed {seed} returned unexpected exit code {proc.returncode}. "
+            f"Route artifacts retained in {artifacts}\n"
             f"stderr (last 2000 chars):\n{proc.stderr[-2000:]}\n"
             f"stdout (last 2000 chars):\n{proc.stdout[-2000:]}"
         )
@@ -881,6 +879,52 @@ def test_seed42_reuses_only_a_successful_fresh_route(initial, monkeypatch, tmp_p
     expected = [] if initial == "standalone" else [(42, fixture_artifacts)]
     matrix_seeds = (1, 99) if initial == "class-pass" else (1, 42, 99)
     assert calls == expected + [(seed, tmp_path / f"seed-{seed}") for seed in matrix_seeds]
+
+
+@pytest.mark.parametrize("first_status", ["killed", 137, 10, 0, 2, 3])
+def test_seed42_checks_child_exit_after_summary_before_sharing(first_status, monkeypatch, tmp_path):
+    """A complete reach line survives a killed child, but must not suppress a fresh retry."""
+    real_run = subprocess.run
+    calls = []
+
+    def run_child(cmd, **kwargs):
+        seed = int(cmd[cmd.index("--seed") + 1])
+        output = Path(cmd[cmd.index("--output") + 1])
+        status = first_status if not calls else 0
+        calls.append((seed, output.parent))
+        script = (
+            "import os, pathlib, signal, sys\n"
+            "pathlib.Path(sys.argv[1]).write_text(sys.argv[2])\n"
+            "print('Nets routed: 13/13', flush=True)\n"
+            "print(sys.argv[2], file=sys.stderr, flush=True)\n"
+            "if sys.argv[2] == 'killed':\n"
+            "    os.kill(os.getpid(), getattr(signal, 'SIGKILL', signal.SIGTERM))\n"
+            "sys.exit(int(sys.argv[2]))\n"
+        )
+        return real_run([sys.executable, "-c", script, str(output), str(status)], **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_child)
+    shared = run_seed42.__wrapped__(UNROUTED_PCB)
+    first = tmp_path / "first"
+    matrix = tmp_path / "matrix"
+    failed = first_status in ("killed", 137, 10)
+    if failed:
+        with pytest.raises(pytest.fail.Exception, match="exit code"):
+            shared(first)
+    else:
+        assert "13/13" in shared(first)
+    test_routing_reach_deterministic_across_seeds(UNROUTED_PCB, matrix, shared)
+
+    matrix_seeds = (1, 42, 99) if failed else (1, 99)
+    assert calls == [(42, first)] + [(seed, matrix / f"seed-{seed}") for seed in matrix_seeds]
+    assert (first / "stdout.log").read_text() == "Nets routed: 13/13\n"
+    assert (first / "stderr.log").read_text().strip() == str(first_status)
+    assert (first / "usb_joystick_routed.kicad_pcb").read_text() == str(first_status)
+    if failed:
+        retry = matrix / "seed-42"
+        assert (retry / "stdout.log").read_text() == "Nets routed: 13/13\n"
+        assert (retry / "stderr.log").read_text().strip() == "0"
+        assert (retry / "usb_joystick_routed.kicad_pcb").read_text() == "0"
 
 
 @pytest.mark.slow
