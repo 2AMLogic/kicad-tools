@@ -238,7 +238,11 @@ NB_MODULE(router_cpp, m) {
              "cols"_a, "rows"_a, "layers"_a, "resolution"_a,
              "origin_x"_a = 0.0f, "origin_y"_a = 0.0f)
         // Cell access
-        .def("at", nb::overload_cast<int, int, int>(&Grid3D::at),
+        .def_prop_ro("routing_revision", &Grid3D::routing_revision)
+        .def("cell_copy", [](const Grid3D& grid, int x, int y, int layer) {
+            return grid.at(x, y, layer);
+        }, "x"_a, "y"_a, "layer"_a)
+        .def("at", &Grid3D::writable_cell,
              "x"_a, "y"_a, "layer"_a, nb::rv_policy::reference)
         .def("is_valid", &Grid3D::is_valid, "x"_a, "y"_a, "layer"_a)
         .def("is_valid_and_free", &Grid3D::is_valid_and_free,

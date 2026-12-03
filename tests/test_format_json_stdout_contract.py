@@ -451,6 +451,16 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     # ({"error": ..., "success": false}); the real document is exercised in
     # tests/test_cpl_compare_11163.py (Issue #11163).
     "cpl-compare": ["{pcb}", "--previous", "{dir}/missing_previous"],
+    # Issue #11521: real CPL/BOM/frames/Gerber fixture exercises the success JSON report.
+    "cpl-fit": [
+        "{fixtures}/cpl_fit/cpl.csv",
+        "--bom",
+        "{fixtures}/cpl_fit/bom.csv",
+        "--frames",
+        "{fixtures}/cpl_fit/frames.json",
+        "--front",
+        "{fixtures}/cpl_fit/front.gbr",
+    ],
     "optim fom-debug": ["{pcb}"],
 }
 
@@ -801,11 +811,24 @@ def _check_footprint_suggestions_doc(doc: dict) -> None:
     assert result["matches"]
 
 
+def _check_cpl_fit_doc(doc: dict) -> None:
+    """Issue #11521: the exercised path is the real fit report, not an error exit."""
+    placements = doc.get("placements")
+    assert isinstance(placements, list) and len(placements) == 1, doc
+    row = placements[0]
+    assert (row.get("reference"), row.get("part"), row.get("status")) == (
+        "D1",
+        "C200",
+        "exported_fit",
+    ), doc
+
+
 # Leaves whose JSON payload must prove the real output path ran (#9803
 # acceptance): an early error, a dry-run, or a narrowed argv that silently
 # stopped generating output would otherwise still parse as one document.
 _CONTENT_CHECKS: dict[str, Callable[[dict], None]] = {
     "analyze adjacent-overlap": _check_adjacent_overlap_doc,
+    "cpl-fit": _check_cpl_fit_doc,
     "datasheet extract-package": _check_package_doc,
     "datasheet suggest-footprint": _check_footprint_suggestions_doc,
     "render": _check_render_doc,

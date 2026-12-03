@@ -125,6 +125,7 @@ def main():
         add_gnd_stitching_vias,
         apply_manufacturing_profile,
         fill_zones_in_routed_pcb,
+        finalize_silk,
         route_pcb,
     )
 
@@ -165,6 +166,7 @@ def main():
     if success:
         add_gnd_stitching_vias(output_path)
         apply_manufacturing_profile(output_path)
+        finalize_silk(output_path)
         fill_zones_in_routed_pcb(output_path)
 
     # Run DRC validation on the resulting routed PCB.  This is in addition

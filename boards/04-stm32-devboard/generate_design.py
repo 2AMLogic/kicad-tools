@@ -1612,7 +1612,7 @@ def paid_process_route_is_complete(pcb_path: Path) -> bool:
     if not pcb_path.is_file():
         return False
     process = runpy.run_path(str(Path(__file__).with_name("manufacturing_process.py")))
-    if process["physical_fingerprint"](pcb_path) not in process["PHYSICAL_FINGERPRINTS"]:
+    if process["physical_fingerprint"](pcb_path) != process["PHYSICAL_SHA256"]:
         return False
     pcb = PCB.load(pcb_path)
     groups: dict[str, set[str]] = {}

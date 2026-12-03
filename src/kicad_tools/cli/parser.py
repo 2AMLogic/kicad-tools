@@ -307,6 +307,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_render_parser(subparsers)
     _add_export_formats_parser(subparsers)
     _add_cpl_compare_parser(subparsers)
+    _add_cpl_fit_parser(subparsers)
     _add_board_metrics_parser(subparsers)
     _add_readiness_parser(subparsers)
     _add_submit_jlcpcb_parser(subparsers)
@@ -9105,6 +9106,26 @@ def _add_export_formats_parser(subparsers) -> None:
     )
     build_parser(sub)
     sub.set_defaults(export_formats_cmd=True)
+
+
+def _add_cpl_fit_parser(subparsers) -> None:
+    from .format_options import FORMAT_JSON, add_format_flag
+
+    sub = subparsers.add_parser(
+        "cpl-fit", help="Check delivered CPL rotations against catalog frames and X2 pad flashes"
+    )
+    sub.add_argument("cpl", help="Delivered JLCPCB-style placement CSV (mm)")
+    sub.add_argument("--bom", required=True, help="Delivered BOM CSV with LCSC part numbers")
+    sub.add_argument("--frames", required=True, help="Part-specific catalog frames JSON")
+    sub.add_argument("--front", help="Submitted front X2 copper Gerber")
+    sub.add_argument("--back", help="Submitted back X2 copper Gerber")
+    sub.add_argument(
+        "--tolerance-mm",
+        type=float,
+        default=0.2,
+        help="Maximum center residual for a fit (default: 0.2 mm)",
+    )
+    add_format_flag(sub, choices=(FORMAT_JSON,), default=FORMAT_JSON)
 
 
 def _add_cpl_compare_parser(subparsers) -> None:

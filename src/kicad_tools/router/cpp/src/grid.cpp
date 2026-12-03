@@ -77,6 +77,7 @@ const std::vector<std::pair<int, int>>& halo_offsets(int radius_cells) {
 }  // namespace
 
 void Grid3D::add_fixed_fill(int layer, double clearance, const std::vector<FillRing>& rings) {
+    note_routing_change();
     if (rings.empty() || rings.front().empty()) return;
     FixedFill fill;
     fill.layer = layer; fill.clearance = clearance; fill.rings = rings;
@@ -188,6 +189,7 @@ Grid3D::Grid3D(int cols, int rows, int layers, float resolution,
 
 void Grid3D::mark_blocked(int x, int y, int layer, int net, bool is_obstacle,
                           bool pad_blocked, bool pad_source, bool shared_pad_halo) {
+    note_routing_change();
     if (!is_valid(x, y, layer)) return;
     auto& cell = at(x, y, layer);
     // Issue #6315: pad provenance survives only while every static marking
@@ -231,6 +233,7 @@ void Grid3D::mark_blocked(int x, int y, int layer, int net, bool is_obstacle,
 
 void Grid3D::mark_rect_blocked(int x1, int y1, int x2, int y2, int layer, int net,
                                bool is_obstacle) {
+    note_routing_change();
     x1 = std::clamp(x1, 0, cols_ - 1);
     y1 = std::clamp(y1, 0, rows_ - 1);
     x2 = std::clamp(x2, 0, cols_ - 1);
@@ -245,6 +248,7 @@ void Grid3D::mark_rect_blocked(int x1, int y1, int x2, int y2, int layer, int ne
 
 void Grid3D::mark_segment(int x1, int y1, int x2, int y2, int layer, int net,
                           int clearance_cells) {
+    note_routing_change();
     record_route_mark(segment_mark_key(x1, y1, x2, y2, layer, net, clearance_cells), true);
     // Issue #4079: fast-path the reservation consult behind the grid-wide
     // flag so unreserved boards pay zero extra cost (byte-identical).
@@ -320,6 +324,7 @@ void Grid3D::mark_segment(int x1, int y1, int x2, int y2, int layer, int net,
 // no cell is reserved (``has_reservations_ == false``) the whole check is
 // skipped, preserving byte-identical behaviour on boards without reservations.
 void Grid3D::mark_via(int x, int y, int net, int radius_cells) {
+    note_routing_change();
     record_route_mark(via_mark_key(x, y, net, radius_cells), true);
     const bool check_reservations = has_reservations_;
     // Issue #5660: exact kernel halo -- the square this replaces is what
@@ -361,6 +366,7 @@ void Grid3D::mark_via(int x, int y, int net, int radius_cells) {
 // reservations REPLACE (last-writer-wins).
 void Grid3D::reserve_cell(int x, int y, int layer,
                           const std::vector<int>& net_ids, bool soft) {
+    note_routing_change();
     if (!is_valid(x, y, layer)) return;
     auto& cell = at(x, y, layer);
     int n = 0;
@@ -381,6 +387,7 @@ void Grid3D::reserve_cell(int x, int y, int layer,
 }
 
 void Grid3D::clear_reservations() {
+    note_routing_change();
     for (auto& cell : cells_) {
         if (cell.reserved_count > 0) {
             cell.reserved_count = 0;
@@ -403,6 +410,7 @@ int Grid3D::reserved_cell_count() const {
 
 void Grid3D::unmark_segment(int x1, int y1, int x2, int y2, int layer, int net,
                             int clearance_cells) {
+    note_routing_change();
     record_route_mark(segment_mark_key(x1, y1, x2, y2, layer, net, clearance_cells), false);
     // Issue #5660: rip-up clears exactly the cells ``mark_segment`` claimed.
     const auto& offsets = halo_offsets(clearance_cells);
@@ -464,6 +472,7 @@ void Grid3D::unmark_segment(int x1, int y1, int x2, int y2, int layer, int net,
 }
 
 void Grid3D::unmark_via(int x, int y, int net, int radius_cells) {
+    note_routing_change();
     record_route_mark(via_mark_key(x, y, net, radius_cells), false);
     // Issue #5660: same kernel halo ``mark_via`` stamped.
     const auto& offsets = halo_offsets(radius_cells);
@@ -506,6 +515,7 @@ float Grid3D::get_congestion(int x, int y, int layer) const {
 }
 
 void Grid3D::update_congestion(int x, int y, int layer, int delta) {
+    note_routing_change();
     int cx = std::min(x / congestion_size_, congestion_cols_ - 1);
     int cy = std::min(y / congestion_size_, congestion_rows_ - 1);
     size_t idx = static_cast<size_t>(layer) * congestion_rows_ * congestion_cols_ +
@@ -515,6 +525,7 @@ void Grid3D::update_congestion(int x, int y, int layer, int delta) {
 
 void Grid3D::boost_region_cost(int center_x, int center_y, int layer,
                                int radius_cells, float amount) {
+    note_routing_change();
     int x1 = std::clamp(center_x - radius_cells, 0, cols_ - 1);
     int y1 = std::clamp(center_y - radius_cells, 0, rows_ - 1);
     int x2 = std::clamp(center_x + radius_cells, 0, cols_ - 1);
@@ -532,9 +543,14 @@ void Grid3D::boost_region_cost(int center_x, int center_y, int layer,
 }
 
 void Grid3D::clear_avoidance_costs() {
+    // The connection wrapper always clears this plane, even on a route
+    // that never boosted it. Only an actual change invalidates a proof.
+    bool changed = false;
     for (auto& cell : cells_) {
+        changed |= cell.avoidance_cost != 0.0f;
         cell.avoidance_cost = 0.0f;
     }
+    if (changed) note_routing_change();
 }
 
 // Issue #9597: zone (copper pour) marking verbs.  ``mark_zone_cells`` bulk-
@@ -545,6 +561,7 @@ void Grid3D::clear_avoidance_costs() {
 // ``RoutingGrid.clear_zones``.  Both mirror the #8999 airwire verbs' shape.
 void Grid3D::mark_zone_cells(const std::vector<int>& xs, const std::vector<int>& ys,
                              const std::vector<int>& layers, const std::vector<int>& nets) {
+    note_routing_change();
     const size_t n = std::min({xs.size(), ys.size(), layers.size(), nets.size()});
     for (size_t i = 0; i < n; ++i) {
         if (!is_valid(xs[i], ys[i], layers[i])) continue;
@@ -555,6 +572,7 @@ void Grid3D::mark_zone_cells(const std::vector<int>& xs, const std::vector<int>&
 }
 
 void Grid3D::clear_zone_cells(int layer) {
+    note_routing_change();
     // Issue #9826: layer-scoped like ``RoutingGrid.clear_zones``, and the
     // zone's net is dropped from former zone cells that carry no blocking
     // copper (a blocked / obstacle cell keeps its authoritative net).
@@ -575,6 +593,7 @@ void Grid3D::clear_zone_cells(int layer) {
 }
 
 void Grid3D::set_plane_layers(const std::vector<int>& layers) {
+    note_routing_change();
     plane_layer_.assign(static_cast<size_t>(std::max(layers_, 0)), 0);
     for (int layer : layers) {
         if (layer >= 0 && layer < layers_) plane_layer_[static_cast<size_t>(layer)] = 1;
@@ -585,6 +604,7 @@ void Grid3D::set_plane_layers(const std::vector<int>& layers) {
 // grid.hpp for the refresh contract (full clear + sparse rewrite, all
 // layers per column).
 void Grid3D::clear_airwire_costs() {
+    note_routing_change();
     for (auto& cell : cells_) {
         cell.airwire_cost = 0.0f;
     }
@@ -592,6 +612,7 @@ void Grid3D::clear_airwire_costs() {
 
 void Grid3D::set_airwire_cells(const std::vector<int>& xs, const std::vector<int>& ys,
                                const std::vector<float>& costs) {
+    note_routing_change();
     const size_t n = std::min({xs.size(), ys.size(), costs.size()});
     for (size_t i = 0; i < n; ++i) {
         const int x = xs[i], y = ys[i];
@@ -603,18 +624,21 @@ void Grid3D::set_airwire_cells(const std::vector<int>& xs, const std::vector<int
 }
 
 void Grid3D::reset_usage() {
+    note_routing_change();
     for (auto& cell : cells_) {
         cell.usage_count = 0;
     }
 }
 
 void Grid3D::increment_usage(int x, int y, int layer) {
+    note_routing_change();
     if (is_valid(x, y, layer)) {
         at(x, y, layer).usage_count++;
     }
 }
 
 void Grid3D::decrement_usage(int x, int y, int layer) {
+    note_routing_change();
     // Issue #3438: rip-up parity with RoutingGrid.unmark_route_usage.
     if (is_valid(x, y, layer)) {
         auto& cell = at(x, y, layer);
@@ -650,6 +674,7 @@ float Grid3D::get_negotiated_cost(int x, int y, int layer, float present_factor,
 }
 
 void Grid3D::update_history_costs(float increment) {
+    note_routing_change();
     for (auto& cell : cells_) {
         if (cell.usage_count > 1) {
             cell.history_cost += increment * (cell.usage_count - 1);
@@ -690,6 +715,7 @@ void Grid3D::add_pad(float x, float y, float width, float height,
                      float clearance_override, bool is_plane_net, float rotation,
                      bool is_circular, float copper_corner_radius,
                      float mask_corner_radius) {
+    note_routing_change();
     pads_.push_back({x, y, width, height, net, layer_idx, ref_hash,
                      clearance_override, is_plane_net, rotation, clearance_override, false, is_circular});
     pads_.back().copper_corner_radius = copper_corner_radius;  // Issue #9424
@@ -727,6 +753,7 @@ void Grid3D::index_pad_bucket(size_t index) {
 
 // Issue #7569: see the declaration.
 void Grid3D::set_pad_class_clearances(const std::vector<float>& clearances) {
+    note_routing_change();
     pad_bucket_max_class_ = 0.0f;
     for (size_t i = 0; i < pads_.size(); ++i) {
         pads_[i].class_clearance = i < clearances.size() ? clearances[i] : 0.0f;
@@ -784,6 +811,7 @@ struct Grid3D::AuthoredIndex {
 
 void Grid3D::set_net_clearance_floors(const std::vector<int>& nets,
                                       const std::vector<double>& floors) {
+    note_routing_change();
     net_floors_.clear();
     const size_t n = std::min(nets.size(), floors.size());
     for (size_t i = 0; i < n; ++i) {
@@ -805,6 +833,7 @@ double Grid3D::authored_pair_floor(int net_a, int net_b) const {
 void Grid3D::set_pad_authored(size_t index, const std::string& shape, double width,
                               double height, double rotation, double x, double y,
                               double drill, double item_floor, double rratio) {
+    note_routing_change();
     if (index >= pads_.size()) return;
     if (authored_pad_specs_.size() < pads_.size()) authored_pad_specs_.resize(pads_.size());
     authored_pad_specs_[index] = {true, shape, width, height, rotation, x, y, drill,
@@ -860,6 +889,7 @@ void Grid3D::authored_index_via(size_t i) {
 }
 
 void Grid3D::rebuild_authored_index() {
+    note_routing_change();
     if (net_floors_.empty() && !authored_items_) {
         authored_index_.reset();
         return;
@@ -920,6 +950,7 @@ bool Grid3D::authored_via_clear(double x, double y, double diameter, int net) co
 }
 
 void Grid3D::set_pad_via_policy(size_t index, float clearance, bool carveout_eligible) {
+    note_routing_change();
     auto& pad = pads_.at(index);
     pad.via_clearance_override = clearance;
     pad.via_carveout_eligible = carveout_eligible;
@@ -1017,12 +1048,14 @@ bool Grid3D::route_geometry_complete() const {
 
 void Grid3D::register_route_mark(int kind, int net, int layer, int x1, int y1,
                                  int x2, int y2, int radius, bool add) {
+    note_routing_change();
     record_route_mark(kind == 1 ? via_mark_key(x1, y1, net, radius)
                                 : segment_mark_key(x1, y1, x2, y2, layer, net, radius),
                       add);
 }
 
 void Grid3D::set_cell_static_blocked(int x, int y, int layer, bool value) {
+    note_routing_change();
     if (!is_valid(x, y, layer)) return;
     at(x, y, layer).static_blocked = value;
     // Issue #6315: a static-state change from outside the pad sync (keepout
@@ -1035,6 +1068,7 @@ void Grid3D::set_cell_static_blocked(int x, int y, int layer, bool value) {
 void Grid3D::set_cells_static_blocked(const std::vector<int>& xs,
                                       const std::vector<int>& ys,
                                       const std::vector<int>& layers, bool value) {
+    note_routing_change();
     const size_t n = std::min({xs.size(), ys.size(), layers.size()});
     for (size_t i = 0; i < n; ++i) {
         if (!is_valid(xs[i], ys[i], layers[i])) continue;
@@ -1101,6 +1135,7 @@ void Grid3D::add_stored_segment(float x1, float y1, float x2, float y2,
                                 float width, int layer_idx, int net,
                                 std::optional<std::tuple<int, int, int, int>> grid_endpoints,
                                 float authored_floor) {
+    note_routing_change();
     index_route_geometry(route_segment_bins_, stored_segments_.size(),
                          std::min(x1, x2) - width / 2, std::min(y1, y2) - width / 2,
                          std::max(x1, x2) + width / 2, std::max(y1, y2) + width / 2);
@@ -1124,6 +1159,7 @@ void Grid3D::add_stored_segment(float x1, float y1, float x2, float y2,
 void Grid3D::add_stored_via(float x, float y, float drill, float diameter, int net,
                            std::optional<std::pair<int, int>> grid_center, int layer_from, int layer_to,
                            float authored_floor) {
+    note_routing_change();
     const float radius = std::max(drill, diameter) / 2;
     index_route_geometry(route_via_bins_, stored_vias_.size(),
                          x - radius, y - radius, x + radius, y + radius);
@@ -1143,6 +1179,7 @@ void Grid3D::add_stored_via(float x, float y, float drill, float diameter, int n
 }
 
 void Grid3D::clear_validation_data() {
+    note_routing_change();
     pads_.clear();
     pad_buckets_.clear();  // Issue #6315
     pad_bucket_max_override_ = 0.0f;
@@ -1159,6 +1196,7 @@ void Grid3D::clear_validation_data() {
 }
 
 void Grid3D::clear_stored_routes() {
+    note_routing_change();
     // Issue #2481: Drop only stored route data (segments + vias).
     // Pads represent board geometry registered once at grid build time
     // and must survive rip-up cycles.
@@ -1177,6 +1215,7 @@ void Grid3D::clear_stored_routes() {
 
 void Grid3D::set_pairwise_domains(const std::vector<int>& net_to_domain,
                                   const std::vector<std::vector<float>>& matrix) {
+    note_routing_change();
     domain_count_ = static_cast<int>(matrix.size());
     net_domain_ = net_to_domain;
     domain_matrix_.clear();
@@ -1205,6 +1244,7 @@ void Grid3D::set_pairwise_domains(const std::vector<int>& net_to_domain,
 }
 
 void Grid3D::set_attach_zones(const std::vector<AttachZone>& zones) {
+    note_routing_change();
     attach_zones_ = zones;
 }
 
@@ -1716,12 +1756,14 @@ bool Grid3D::route_trace_geometry_clear(const Segment& s, float clearance,
 }
 
 void Grid3D::clear_component_holes() {
+    if (!component_holes_known_ || !component_holes_.empty()) note_routing_change();
     component_holes_known_ = true;
     component_holes_.clear();
     component_hole_bins_.clear();
 }
 
 void Grid3D::add_component_hole(float x1, float y1, float x2, float y2, float radius) {
+    note_routing_change();
     index_route_geometry(component_hole_bins_, component_holes_.size(),
         std::min(x1, x2)-radius, std::min(y1, y2)-radius,
         std::max(x1, x2)+radius, std::max(y1, y2)+radius);

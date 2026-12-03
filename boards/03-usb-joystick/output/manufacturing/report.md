@@ -2,7 +2,7 @@
 title: "usb_joystick_routed"
 subtitle: "Design Report"
 author: "kicad-tools 0.29.0"
-date: "Rev B | 2026-12-01 | jlcpcb-tier1"
+date: "Rev B | 2026-12-02 | jlcpcb-tier1"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
@@ -159,6 +159,7 @@ GPIO and ADC map is fixed to Microchip TQFP-44 pinout
 | Violation Type | Count |
 |----------------|-------|
 | hole_to_hole_clearance | 14 |
+| silk_hole_overlap | 4 |
 | diffpair_routing_continuity | 1 |
 
 

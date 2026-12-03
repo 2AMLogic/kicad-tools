@@ -50,10 +50,10 @@
       "returncode": 2,
       "summary": {
         "errors": 265,
-        "warnings": 45,
-        "infos": 190,
+        "warnings": 71,
+        "infos": 193,
         "waived": 0,
-        "rules_checked": 91,
+        "rules_checked": 88,
         "rules_checked_by_rule": {
           "connectivity": 1,
           "copper_sliver": 1,
@@ -84,11 +84,7 @@
           "sch_field_offset": 1,
           "sch_field_overlap": 1,
           "sch_wire_through_symbol": 1,
-          "spec_conformance_dimensions": 1,
           "spec_conformance_layers": 1,
-          "spec_conformance_min_trace": 1,
-          "spec_conformance_min_via": 1,
-          "spec_conformance_min_drill": 1,
           "spec_conformance_target_fab": 1,
           "mask_to_copper": 1,
           "mask_negative_expansion": 1,
@@ -98,7 +94,7 @@
         "stale_waivers": 0,
         "orphan_waivers": 0,
         "coverage_checked": 50,
-        "coverage_skipped": 6,
+        "coverage_skipped": 7,
         "coverage_unknown": [
           "model_coverage"
         ],
