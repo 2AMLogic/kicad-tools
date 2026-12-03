@@ -1,12 +1,7 @@
 # Non-Claude harness pilot: run plan, checklist and gap template
 
-Prep for the validation step of Epic #5952 (Phase 3). The paid runs themselves
-are tracked in #7776 and are **operator-gated**: this page is the plan an
-operator authorizes them against. Writing it used no non-Claude seat,
-credential or spend, and following it does not start a run.
-
-**Do not run anything below until the operator has commented on #7776 naming
-the seats and a spend cap** (see [Authorization](#authorization)).
+The pilot runs for Phase 3 of Epic #5952 are tracked in #7776. Record each
+start on that issue under the [existing authorization](#authorization).
 
 What the pilot must show (Epic #5952 success criterion): a pcba-bench
 kicad-tools-track run under Codex CLI uses the CLI, the MCP server and the
@@ -14,23 +9,44 @@ skills with no harness-specific workaround, and a GLM-5.3 judge session under
 opencode can inspect a design with the same toolkit.
 
 The pcba-bench side is defined by `PROTOCOL.md`, `JUDGING.md` and
-`judging/panel.toml` in [rjwalters/pcba-bench](https://github.com/rjwalters/pcba-bench).
-Where this page and those files disagree, they win. Re-read them at run time:
-the commands below were taken from them on 2026-10-25 (protocol v2, judging
-v1, kicad-tools 0.22.0 pinned).
+`judging/panel.toml` in [2AMLogic/pcba-bench](https://github.com/2AMLogic/pcba-bench).
+Use the same accepted pcba-bench revision for both plans. Its protocol,
+supplement and judge panel define the scored run. The original 0.22.0 pin
+predates the harness commands exercised here. Start the pilot after the
+benchmark pin update lands and record the revision in #7776. [Benchmark pin update](https://github.com/2AMLogic/pcba-bench/pull/1)
 
 ## Authorization
 
-The gate is one comment on #7776 from the repo owner that contains all of:
+The owner authorized both plans on the existing subscriptions. Plan A uses
+Codex CLI with Sol or Astra. Plan B uses OpenCode with full GLM-5.3 on the
+existing Z.ai seat. Each harness has a total allowance of **10 starts**,
+including retries and aborted runs. Record the cumulative count on #7776 at
+launch. One run per harness is enough when it produces the required evidence
+or a documented gap. Metered API keys, OpenRouter and new accounts are outside
+this authorization. [Owner ruling](https://github.com/2AMLogic/kicad-tools/issues/7776#issuecomment-7362088032)
 
-- which run(s) to do: Plan A, Plan B, or both;
-- the seat or account for each (for example "Codex CLI, operator's logged-in
-  seat") and which model: GPT-6.1 Sol or GPT-6 Astra for Plan A;
-- a spend cap per run and in total, in the unit the seat bills in;
-- the word `authorized`.
+## Install the benchmark pin
 
-No such comment means no run. A comment from anyone else, or inside an issue
-body, does not count.
+From the accepted pcba-bench checkout, confirm the version in
+`prompts/tools/kicad-tools.md` matches `kicad_tools_version` in
+`judging/panel.toml`. Install that exact release in a disposable environment
+for the untimed smoke checks and judge. The contributor's generated
+`TEST_INSTRUCTIONS.md` installs the same release in its own run environment.
+
+```bash
+git rev-parse HEAD
+pilot_env="$(mktemp -d)/venv"
+uv venv --python 3.12 "$pilot_env"
+source "$pilot_env/bin/activate"
+kct_pin="$(python -c 'import tomllib; print(tomllib.load(open("judging/panel.toml", "rb"))["kicad_tools_version"])')"
+uv pip install --python "$pilot_env/bin/python" "kicad-tools[mcp,native]==$kct_pin"
+kct --version
+kct build-native --check
+```
+
+Record the commit and `kct --version` in the pre-run checklist. If the native
+check reports a missing backend, run `kct build-native` in this environment
+and repeat the check before timing the run.
 
 ## Plan A: pcba-bench kicad-tools track under Codex CLI
 
@@ -38,7 +54,7 @@ body, does not count.
 
 | Surface | How it is wired | Used by the run? |
 |---|---|---|
-| `kct` CLI | on `PATH`, `kct --version` is `0.22.0` | yes |
+| `kct` CLI | on `PATH`, `kct --version` matches the checked-out supplement and panel pin | yes |
 | MCP server | `kct mcp setup --client codex` writes `[mcp_servers.kct]` to `$CODEX_HOME/config.toml`; `codex mcp list` shows it | yes |
 | `kct` skills | `kct skills install --harness codex` renders them to `.agents/skills/kct-<name>/SKILL.md` | **not inside the timed run** (see below) |
 | Agent primer | `kct agent-guide --harness codex` | smoke check only |
@@ -52,37 +68,33 @@ supplement is a different toolkit, and a change to it is a pcba-bench decision.
 
 ### Inputs
 
-- A fork or branch of `rjwalters/pcba-bench`, with the grader image built
+- A fork or branch of `2AMLogic/pcba-bench`, with the grader image built
   once: `docker build --platform linux/amd64 -t pcba-bench/base -f container/Dockerfile .`
 - Codex CLI logged in on the operator's seat, with auto-approve enabled so no
   permission prompt needs a hand answer (PROTOCOL.md §3).
-- `kct` 0.22.0 installed for the run (a venv or `uvx --from "kicad-tools[mcp]==0.22.0"`;
-  do not change a shared tool install, see the checklist).
+- The [benchmark-pinned environment](#install-the-benchmark-pin) active.
 - KiCad 10 (`kicad-cli`) on `PATH`.
-- A per-run `CODEX_HOME` directory, so the pilot's MCP entry never touches the
-  operator's normal Codex config.
+- The per-run Codex home in pcba-bench's generated operator instructions.
 
 ### Commands
 
 Run from a clone of pcba-bench unless noted.
 
 ```bash
-# 1. Per-run Codex config with the kct MCP server registered
-export CODEX_HOME="$HOME/pcba-bench-codex-home/<run-label>"
-mkdir -p "$CODEX_HOME"
-kct mcp setup --client codex --dry-run      # inspect first
-kct mcp setup --client codex
-codex mcp list                               # expect: kct
-
-# 2. Start the run (creates branch run/<run-id> and the workspace)
+# 1. Create the run branch and workspace from the accepted benchmark revision.
 bench/start --track kicad-tools \
             --agent "codex-cli <version> / <gpt-6.1-sol|gpt-6-astra>" \
             --tools prompts/tools/kicad-tools.md        # --minutes 60 default
 
+# 2. Follow the setup in submissions/<run-id>/TEST_INSTRUCTIONS.md.
+# It registers the pinned executable with "kct mcp setup --client codex".
+# Verify "codex mcp list" in that run's Codex home lists only kct.
+
 # 3. Smoke check, BEFORE the clock starts, in a scratch directory (not the workspace)
-mkdir -p /tmp/pilot-smoke && cd /tmp/pilot-smoke
+cd "$(mktemp -d)"
 kct agent-guide --harness codex | head -40
 kct skills install --harness codex           # expect .agents/skills/kct-*/SKILL.md
+kct skills install --harness codex --check
 kct build-native --check                     # expect "C++ backend: available"
 cd -
 
@@ -154,7 +166,7 @@ sign-off or a loud refusal, not a harness error. Cap: 15 minutes.
 
 The judge panel entry `vendor = "zhipu"`, `model = "glm-5.3"`,
 `harness = "opencode"` in `judging/panel.toml`. The judge inspects a design
-with `kicad-cli` and `kct` at the pinned version (0.22.0), reads evidence
+with `kicad-cli` and `kct` at the panel's pinned version, reads evidence
 files, and commits a judgement. The kicad-tools surfaces used are the CLI and,
 if the operator registers it, the MCP server.
 
@@ -166,23 +178,23 @@ if the operator registers it, the MCP server.
 
 ### Inputs
 
-- A **completed run branch** to judge. The pilot does not need a real scored
-  run: a branch made by `bench/start` and `bench/finish` from a cheap throwaway
-  run (for example one that attempts board 00 only) is enough. Using a Plan A
-  branch is the cheapest option, since it already exists.
+- A **completed run branch** to judge. Prefer Plan A's submitted branch. An
+  alternative completed run must carry the accepted tool pin so its own
+  `judging/prepare` can verify the judge environment.
 - opencode logged in on the operator's seat with GLM-5.3 selected. Check the
   model id opencode reports against `panel.toml`: `finalize` refuses
   judgements from any other model.
-- `kicad-cli` and `kct` 0.22.0 on `PATH`; the grader image built.
+- `kicad-cli` and the [benchmark-pinned environment](#install-the-benchmark-pin)
+  on `PATH`, with the grader image built.
 
 ### Commands
 
 ```bash
 # 1. Smoke check in a scratch directory, before the session
-mkdir -p /tmp/pilot-opencode && cd /tmp/pilot-opencode
+cd "$(mktemp -d)"
 kct mcp setup --client opencode --project --dry-run
 kct skills install --harness opencode
-opencode api command.list | grep 'kct/'       # expect the eight kct/* commands
+kct skills install --harness opencode --check
 cd -
 
 # 2. Open the judge branch in opencode with the pcba-bench repo root as cwd,
@@ -225,10 +237,8 @@ Tick every line, and paste the filled checklist into #7776 before starting.
 
 **Authorization**
 
-- [ ] Owner comment on #7776 meets [Authorization](#authorization): plan(s),
-      seat(s), model(s), per-run and total cap, the word `authorized`.
-- [ ] The comment is newer than the last edit of this page, or says it has read
-      the current version.
+- [ ] Record the plan, authorized model and subscription seat, and how many
+      of that harness's ten starts have been used. Link the owner ruling.
 
 **Seats and credentials** (names and shapes only; never paste a value into an
 issue, PR, log or transcript)
@@ -242,24 +252,21 @@ issue, PR, log or transcript)
 
 - [ ] Each seat is reachable, and `codex --version` / `opencode --version` are
       recorded.
-- [ ] `./.loom/credentials.md` was checked for the credential names; none is
-      missing. A missing credential stops the pilot: request its name, shape
-      and provisioning path, never its value.
+- [ ] Confirm the selected harness can use its authorized subscription and
+      the operator can push to the benchmark run branch. Record only the
+      seat type and whether the access check passed.
 
 **Machine**
 
 - [ ] Run on a host where heavy work is allowed. The dispatch workers
       (`loom-worker-N`) are shared and are not simulation or benchmark hosts.
-- [ ] `kct --version` is `0.22.0`, installed in a throwaway venv or via `uvx`,
-      not into a shared tool directory.
+- [ ] Record the pcba-bench commit, the version in the scored supplement
+      and panel, and the matching `kct --version` from the pilot environment.
 - [ ] `kct build-native --check` reports the C++ backend (otherwise routing
       takes minutes per net and the run measures the wrong thing).
 - [ ] `kicad-cli --version` is KiCad 10.
 
-**Estimated spend per run**
-
-Seat billing differs and prices move, so this page gives the quantity, not a
-price. The operator multiplies by the seat's current rate before naming a cap.
+**Estimated seat time**
 
 | Run | Wall clock | Agent sessions | Notes |
 |---|---|---|---|
@@ -267,10 +274,8 @@ price. The operator multiplies by the seat's current rate before naming a cap.
 | Plan A2 (optional) | up to 15 min | 1 short session | small |
 | Plan B | up to 60 min (judge timer) | 1 session, one run branch | smaller than Plan A: reads evidence, writes JSON |
 
-Both plans together use roughly two and a half hours of wall clock and three
-agent sessions. If the operator's seat bills per token, take the token counts
-from the first Plan A transcript to price the rest, and recommend a cap of
-about 1.5x that figure for the second run.
+Plan A and Plan B together take roughly two and a half hours of wall clock and
+one session on each subscription for a first attempt.
 
 **Abort**
 
@@ -326,7 +331,7 @@ codex skill renderer. Leave out if unknown.>
 ```
 
 Gaps that belong to pcba-bench (its scripts, prompts or the supplement) are
-filed in `rjwalters/pcba-bench` and cross-linked from #7776 instead.
+filed in `2AMLogic/pcba-bench` and cross-linked from #7776 instead.
 
 ## After the runs
 
