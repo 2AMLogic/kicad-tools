@@ -793,7 +793,15 @@ def pad_waiver_polygon(x: float, y: float, w: float, h: float, shape: str, rotat
 
 
 def standard_pad_polygon(
-    cx: float, cy: float, w: float, h: float, shape: str, rotation: float, rratio: float
+    cx: float,
+    cy: float,
+    w: float,
+    h: float,
+    shape: str,
+    rotation: float,
+    rratio: float,
+    *,
+    quad_segs: int = 16,
 ):
     """Board-space standard pad copper used by physical-gap DRC and route shortcuts."""
     import shapely  # type: ignore[import-untyped]
@@ -806,7 +814,7 @@ def standard_pad_polygon(
     if shape == "circle" or (shape in ("oval", "obround") and abs(w - h) < 1e-6):
         # Symmetric disc -- rotation and the (origin) translate are no-ops
         # on a circle, so build it directly at the board position.
-        return Point(cx, cy).buffer(min(w, h) / 2.0)
+        return Point(cx, cy).buffer(min(w, h) / 2.0, quad_segs=quad_segs)
 
     if shape in ("oval", "obround"):
         # Stadium / capsule: a core rectangle shrunk by the minor
@@ -817,14 +825,14 @@ def standard_pad_polygon(
             core = shapely.box(-(w / 2.0 - r), 0.0, (w / 2.0 - r), 0.0)
         else:
             core = shapely.box(0.0, -(h / 2.0 - r), 0.0, (h / 2.0 - r))
-        poly = core.buffer(r)
+        poly = core.buffer(r, quad_segs=quad_segs)
     elif shape == "roundrect":
         r = rratio * min(w, h)
         if r <= 0:
             poly = shapely.box(-w / 2.0, -h / 2.0, w / 2.0, h / 2.0)
         else:
             inner = shapely.box(-(w / 2.0 - r), -(h / 2.0 - r), (w / 2.0 - r), (h / 2.0 - r))
-            poly = inner.buffer(r, join_style=1)  # round joins -> rounded corners
+            poly = inner.buffer(r, quad_segs=quad_segs, join_style=1)  # rounded corners
     else:  # "rect" and any unknown shape -> exact rectangle (no over-approx)
         poly = shapely.box(-w / 2.0, -h / 2.0, w / 2.0, h / 2.0)
 

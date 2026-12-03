@@ -644,7 +644,7 @@ def _pad_copper_offset(pad: Pad) -> tuple[float, float]:
     return _rotate_pad_offset(ox, oy, getattr(pad, "rotation", 0.0))
 
 
-def _pad_polygon(pad: Pad, footprint: Footprint):
+def _pad_polygon(pad: Pad, footprint: Footprint, *, quad_segs: int = 16):
     """Return a shapely polygon of a pad's copper in board coordinates.
 
     Unlike :func:`_transform_pad_dimensions` (which returns only an
@@ -694,6 +694,7 @@ def _pad_polygon(pad: Pad, footprint: Footprint):
         pad.shape,
         getattr(pad, "rotation", 0.0),
         getattr(pad, "roundrect_rratio", 0.25),
+        quad_segs=quad_segs,
     )
 
 

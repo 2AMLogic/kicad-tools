@@ -16,7 +16,8 @@ from kicad_tools.validate.rules.silkscreen import check_silk_hole_overlap  # noq
 _HEAD = """(kicad_pcb (version 20240108) (generator "test") (generator_version "9.0")
   (general (thickness 1.6))
   (paper "A4")
-  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "B.SilkS" user) (37 "F.SilkS" user)
+  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal)
+          (31 "B.Cu" signal) (36 "B.SilkS" user) (37 "F.SilkS" user)
           (44 "Edge.Cuts" user))
   (net 0 "")
 """
@@ -95,17 +96,20 @@ def _npth_board(tmp_path, layers, lines, *, size="1 1", drill="1", margin=0):
         ('"*.Cu"', 0.151, 0.151),
         ('"F&B.Cu"', 0.151, 0.151),
         ('"F.Cu"', 0.151, None),
-        ('"F.Mask"', 0.0, None),
-        ('"B.Mask"', None, 0.0),
+        ('"F.Mask"', 0.151, None),
+        ('"B.Mask"', None, 0.151),
         ('"*.Cu" "F.Mask"', 0.0, 0.151),
-        ('"*.Mask"', 0.0, 0.0),
-        ('"F&B.Mask"', 0.0, 0.0),
+        ('"B.Cu" "F.Mask"', 0.0, 0.151),
+        ('"F.Cu" "B.Mask"', 0.151, 0.0),
+        ('"In1.Cu" "F.Mask"', 0.0, None),
+        ('"*.Mask"', 0.151, 0.151),
+        ('"F&B.Mask"', 0.151, 0.151),
         ("", None, None),
     ],
 )
 def test_npth_clearance_uses_only_the_applicable_side(tmp_path, layers, front, back):
-    # The ink is 0.151 mm from the nominal pad and bore. The +0.20 mm
-    # opening crosses the ink only on the side on which it is plotted.
+    # The ink is 0.151 mm from the nominal pad and bore. KiCad 10.0.6
+    # applies the +0.20 mask margin only if the pad also declares copper.
     x = _gap_x(0.151)
     board = _npth_board(tmp_path, layers, _vline(x) + _vline(x, "B.SilkS"), margin=0.2)
     expected = {side: gap for side, gap in (("F", front), ("B", back)) if gap is not None}
@@ -141,10 +145,11 @@ def test_npth_clearance_measures_the_nearer_pad_or_actual_drill(tmp_path, size, 
         assert finding.severity == "error"
 
 
-def test_npth_mask_margin_expands_the_nominal_pad_without_inflating_its_bore(tmp_path):
-    # KiCad 10.0.6 plots a 1.00 mm mask aperture for size 0.60 + 2*0.20,
-    # concentric with the 1.00 mm drill.
-    board = _npth_board(tmp_path, '"F.Mask"', _vline(_gap_x(0.151)), size="0.6 0.6", margin=0.2)
+@pytest.mark.parametrize("layers", ['"F.Mask"', '"B.Cu" "F.Mask"'])
+def test_npth_mask_margin_does_not_inflate_its_bore(tmp_path, layers):
+    # The 1.00 mm drill sets the outer limit on both boards. The mask-only
+    # opening is 0.60 mm; the copper-bearing pad's opening is 1.00 mm.
+    board = _npth_board(tmp_path, layers, _vline(_gap_x(0.151)), size="0.6 0.6", margin=0.2)
     (finding,) = check_silk_pad_clearance(board, _rules()).violations
     assert finding.actual_value == pytest.approx(0.151, abs=0.0001)
     assert finding.severity == "warning"

@@ -373,6 +373,102 @@ def test_npth_repair_clears_both_tips_and_repeats_without_edits(tmp_path, pad, t
         assert board.read_bytes() == repaired
 
 
+@pytest.mark.parametrize(
+    ("size", "drill", "layers", "margin", "tip", "radius"),
+    [
+        (6.4, 3.2, '"F.Cu"', 0, (3.389812, 0.166531), 3.2),
+        (3.2, 3.2, '"F.Cu" "F.Mask"', 0.2, (1.991498, 0.097836), 1.8),
+    ],
+    ids=["nominal-copper", "expanded-mask"],
+)
+def test_off_axis_npth_grades_and_repairs_the_physical_gap(
+    tmp_path, size, drill, layers, margin, tip, radius
+):
+    from kicad_tools.validate.rules.factory_clearance import check_silk_pad_clearance
+
+    # At 2.8125 degrees the tip points halfway between two of a 64-gon's
+    # vertices. The physical copper or mask is a circle at every angle.
+    end = (6.991568, 0.343474)
+    board = _write(
+        tmp_path,
+        _fp(
+            "130 115",
+            '(property "Reference" "H1" (at 0 -5) (layer "F.Fab"))'
+            + _line(*tip, *end, uid="radial")
+            + f' (pad "" np_thru_hole circle (at 0 0) (size {size} {size})'
+            + f" (drill {drill}) (layers {layers}) (solder_mask_margin {margin}))",
+        ),
+    )
+    rules = _jlcpcb_rules()
+    (finding,) = check_silk_pad_clearance(PCB.load(board), rules).violations
+    assert finding.severity == "error"
+    assert finding.actual_value == pytest.approx(math.hypot(*tip) - radius - 0.075, abs=0.0001)
+
+    report = legalize_silk(board, rules)
+    assert report.pads.total_fixed == 1
+    assert not report.unresolved
+    (line,) = PCB.load(board).footprints[0].graphics
+    assert math.hypot(*line.start) - radius - line.stroke_width / 2 >= 0.18
+    saved = board.read_bytes()
+    for dry_run in (True, False):
+        assert legalize_silk(board, rules, dry_run=dry_run).total_fixed == 0
+        assert board.read_bytes() == saved
+
+
+@pytest.mark.parametrize("gap", [0.1797, 0.1803])
+@pytest.mark.parametrize(
+    ("pad_size", "drill", "layers"),
+    [(6.4, 3.2, '"F.Cu"'), (3.2, 6.4, '"F.Cu"'), (6.4, 3.2, '"F.Mask"')],
+    ids=["land", "larger-drill", "mask-only"],
+)
+def test_tangent_npth_cuts_only_a_failing_line_once(tmp_path, gap, pad_size, drill, layers):
+    from shapely.geometry import LineString, Point
+
+    from kicad_tools.validate.rules.factory_clearance import check_silk_pad_clearance
+
+    # A 0.72 mm stroke crosses the true circular limit at a shallow angle.
+    # Its closest point is inside the segment, away from either round cap.
+    radius, pen = max(pad_size, drill) / 2, 0.075
+    angle = math.radians(2.8125)
+    nx, ny = math.cos(angle), math.sin(angle)
+    reach = radius + pen + gap
+    start = (round(reach * nx + 0.36 * ny, 6), round(reach * ny - 0.36 * nx, 6))
+    end = (round(reach * nx - 0.36 * ny, 6), round(reach * ny + 0.36 * nx, 6))
+    board = _write(
+        tmp_path,
+        _fp(
+            "130 115",
+            '(property "Reference" "H1" (at 0 -5) (layer "F.Fab"))'
+            + _line(*start, *end, uid="tangent")
+            + f' (pad "" np_thru_hole circle (at 0 0) (size {pad_size} {pad_size})'
+            + f" (drill {drill}) (layers {layers}) (solder_mask_margin 0.2))",
+        ),
+    )
+    original = board.read_bytes()
+    rules = _jlcpcb_rules()
+    findings = check_silk_pad_clearance(PCB.load(board), rules).violations
+    fixed = legalize_silk(board, rules)
+    if gap < 0.18:
+        (finding,) = findings
+        assert finding.severity == "warning"
+        assert finding.actual_value == pytest.approx(gap, abs=0.0001)
+        assert fixed.pads.total_fixed == 1
+        lines = PCB.load(board).footprints[0].graphics
+        assert len(lines) == 2
+        for line in lines:
+            center_distance = LineString([line.start, line.end]).distance(Point(0, 0))
+            assert center_distance - radius - pen >= 0.18
+    else:
+        assert not findings
+        assert fixed.total_fixed == 0
+        assert board.read_bytes() == original
+    assert not fixed.unresolved
+    saved = board.read_bytes()
+    for dry_run in (True, False):
+        assert legalize_silk(board, rules, dry_run=dry_run).total_fixed == 0
+        assert board.read_bytes() == saved
+
+
 def test_idempotent_second_run_changes_nothing(tmp_path: Path):
     path = _write(tmp_path, MAIN_BODY)
     legalize_silk(path, _jlcpcb_rules())

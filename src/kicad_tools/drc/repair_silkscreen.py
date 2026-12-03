@@ -482,7 +482,11 @@ class SilkscreenRepairer:
 
         from kicad_tools.schema.pcb import PCB, FootprintGraphic
         from kicad_tools.validate.mask_geometry import board_mask_margin
-        from kicad_tools.validate.rules.factory_clearance import silk_pad_apertures
+        from kicad_tools.validate.rules.base import DRC_TOLERANCE
+        from kicad_tools.validate.rules.factory_clearance import (
+            silk_clearance_buffer,
+            silk_pad_apertures,
+        )
         from kicad_tools.validate.rules.pin1_marker import Pin1MarkerRule
         from kicad_tools.validate.rules.silkscreen import (
             _fp_transform,
@@ -547,11 +551,13 @@ class SilkscreenRepairer:
                 line = LineString([p0, p1])
                 width = graphic.stroke_width
                 reach = min_clearance_mm + width / 2.0
-                near = trees[gside].query(line.buffer(reach + _CLIP_EPSILON_MM))
+                # Only a failing gap needs a cut. The extra clearance left by
+                # the cutter must not make a legal tangent eligible on a repeat.
+                near = trees[gside].query(line, predicate="dwithin", distance=reach + DRC_TOLERANCE)
                 if len(near) == 0:
                     continue
-                keepout = unary_union([per_side[gside][int(i)] for i in near]).buffer(
-                    reach + _CLIP_EPSILON_MM, quad_segs=16
+                keepout = silk_clearance_buffer(
+                    unary_union([per_side[gside][int(i)] for i in near]), reach + _CLIP_EPSILON_MM
                 )
                 crossed = line.intersection(keepout)
                 if crossed.is_empty or crossed.length <= 1e-9:
