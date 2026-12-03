@@ -802,6 +802,7 @@ def _pay_once(
     version: str,
     describe: Callable[[PlanStatus, OrderLedger], str],
     supplement_quote: SupplementQuote | None,
+    verify_checkout: Callable[[], None] | None,
     **fields: Any,
 ) -> tuple[str, str]:
     """The one pay click, then the confirmation that may record ``ordered``.
@@ -829,6 +830,8 @@ def _pay_once(
         raise CheckoutAbort(
             "re-check-supplement", "the pre-order line or quote changed after approval"
         )
+    if verify_checkout is not None:
+        verify_checkout()
     pay_selector = run.need("pay_button")
     run.check_url("pay")
 
@@ -977,6 +980,7 @@ def pay_for_cart(
     approve_prompt: Callable[[Money], str] | None = None,
     describe: Callable[[PlanStatus, OrderLedger], str] = describe_block,
     fields: Mapping[str, Any] | None = None,
+    verify_checkout: Callable[[], None] | None = None,
     supplement_quote: SupplementQuote | None = None,
 ) -> tuple[Money, str, str, str]:
     """From a saved cart to the approved total, then (only with ``pay``) one pay click.
@@ -984,7 +988,9 @@ def pay_for_cart(
     This is the whole of the checkout safety core after the cart exists, shared
     by the PCB/PCBA leg (:func:`run_checkout`) and the parts purchase leg
     (:mod:`.jlc_parts_cart`). ``key`` is the purchase's ledger identity, ``kind``
-    its ledger ``kind``, and ``fields`` any extra ledger fields. Returns
+    its ledger ``kind``, and ``fields`` any extra ledger fields. When provided,
+    ``verify_checkout`` verifies the live cart against the caller's frozen order
+    on entry and again at the pay button, including for a rehearsal. Returns
     ``(approved, order_id, charged_total, payment_method)`` with ``order_id``
     empty for a rehearsal. Raises :class:`CheckoutAbort` for any stop before
     the pay click and :class:`PaymentUnconfirmed` for a click without a
@@ -1013,6 +1019,9 @@ def pay_for_cart(
         run.step("open-checkout", lambda: page.click(run.need("checkout_button")))
 
         def check_lines() -> dict[str, Any]:
+            if verify_checkout is not None:
+                verify_checkout()
+                return {"lines": expected_cart_lines}
             lines = [str(x).strip() for x in page.options(run.need("cart_items"))]
             if len(lines) != expected_cart_lines:
                 raise CheckoutAbort(
@@ -1048,6 +1057,8 @@ def pay_for_cart(
 
     approved = _approve(quoted, approval, ask, approve_prompt or _approve_prompt)
     if not pay:
+        if verify_checkout is not None:
+            verify_checkout()
         run.need("pay_button")  # a rehearsal reaches the pay button, and stops there
         say(
             f"REHEARSAL: stopped before the pay button with {approved} approved. "
@@ -1065,6 +1076,7 @@ def pay_for_cart(
         kind=kind,
         version=CHECKOUT_VERSION if version is None else version,
         describe=describe,
+        verify_checkout=verify_checkout,
         supplement_quote=supplement_quote,
         **extra,
     )

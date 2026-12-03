@@ -622,6 +622,74 @@ def test_stray_cart_line_aborts_before_paying(tmp_path):
     assert S["pay_button"] not in page.clicks
 
 
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ["C999 x20", "C456 x11"],  # wrong identity
+        ["C123 x7", "C456 x11"],  # wrong quantity
+        ["C123 x11", "C456 x20"],  # same codes and quantities, paired differently
+        ["C123 x20", "C123 x20"],  # repeated row masks the missing code
+        ["C123 x20 or C999 x1", "C456 x11"],  # ambiguous
+        ["C123", "C456 x11"],  # quantity missing
+        ["C123 x20.5", "C456 x11"],
+    ],
+)
+@pytest.mark.parametrize(
+    "selector,stop", [(P["cart_lines"], "parts-cart"), (S["cart_items"], "cart-lines")]
+)
+def test_cart_must_match_each_frozen_part_and_quantity(tmp_path, monkeypatch, rows, selector, stop):
+    page = FakePartsPage()
+    original = page.options
+    monkeypatch.setattr(page, "options", lambda key: rows if key == selector else original(key))
+    ledger = OrderLedger(tmp_path / "ledger")
+    with pytest.raises(pay.CheckoutAbort) as exc:
+        _run(tmp_path, page, ledger=ledger, pay_=False)
+    assert exc.value.step == stop
+    assert S["saved_payment_method"] not in page.clicks
+    assert S["pay_button"] not in page.clicks
+    assert not list(ledger.events())
+
+
+def test_same_parts_rows_may_be_presented_in_another_order(tmp_path, monkeypatch):
+    page = FakePartsPage()
+    monkeypatch.setattr(page, "options", lambda key: ["C456 × 11", "C123 x20"])
+    result, _, _ = _run(tmp_path, page, pay_=False)
+    assert result.state == "rehearsed"
+
+
+@pytest.mark.parametrize("pay_click_enabled", [False, True])
+@pytest.mark.parametrize("changed", ["C999 x20", "C123 x7", "unreadable"])
+def test_changed_parts_rows_after_approval_stop_before_the_journal_or_click(
+    tmp_path, monkeypatch, pay_click_enabled, changed
+):
+    page = FakePartsPage()
+    original = page.options
+    answers = Answers()
+    approved = False
+
+    def ask(prompt):
+        nonlocal approved
+        if prompt.startswith("To approve"):
+            approved = True
+            return "USD 45.60"
+        return answers(prompt)
+
+    def options(key):
+        if key == S["cart_items"] and approved:
+            if changed == "unreadable":
+                raise RuntimeError("fixture page stopped exposing the cart")
+            return [changed, "C456 x11"]
+        return original(key)
+
+    monkeypatch.setattr(page, "options", options)
+    ledger = OrderLedger(tmp_path / "ledger")
+    with pytest.raises(pay.CheckoutAbort) as exc:
+        _run(tmp_path, page, ledger=ledger, pay_=pay_click_enabled, approval=None, answers=ask)
+    assert approved and exc.value.step == "cart-lines"
+    assert S["pay_button"] not in page.clicks
+    assert not list(ledger.events())
+
+
 # --- unverified selectors: stop at every step -------------------------------
 
 

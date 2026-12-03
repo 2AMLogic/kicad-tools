@@ -746,6 +746,25 @@ def test_parts_attrition_must_be_a_whole_number(env, capsys):
     assert exc.value.code == 2
 
 
+def test_parts_and_supplement_cannot_share_one_approval(env, monkeypatch, capsys):
+    _no_browser(monkeypatch)
+    monkeypatch.setattr(cmd, "run_submission", lambda **k: pytest.fail("preflight ran"))
+    rc = cmd.main(
+        _argv(
+            env,
+            "--website",
+            "--checkout",
+            "--approve-total",
+            "USD 9.00",
+            "--buy-parts",
+            "--supplement-line",
+            "PO-12345/1",
+        )
+    )
+    assert rc == 2 and "choose one per run" in capsys.readouterr().err
+    assert not env["out"].exists()
+
+
 def test_website_without_buy_parts_never_reaches_the_parts_leg(env, monkeypatch, tmp_path, capsys):
     from kicad_tools.manufacturers import jlc_parts_cart as cart
 

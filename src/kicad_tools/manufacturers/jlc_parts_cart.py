@@ -90,6 +90,7 @@ PARTS_PATH_PREFIXES = ("/parts", "/cart", "/shoppingCart", "/user-center/")
 MAX_ATTRITION_PCT = 100
 
 _CATALOG = re.compile(r"^C\d+$")
+_CART_ROW = re.compile(r"(C[0-9]+)\s*[x×]\s*([1-9][0-9]*)", re.IGNORECASE | re.ASCII)
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SUBJECT = "this plan's parts purchase"
 
@@ -440,6 +441,35 @@ def _add_part(run: payment.StepRun, page: CheckoutPage, line: PartLine) -> None:
     run.step(f"add-{code}", add)
 
 
+def _verify_parts_rows(run: payment.StepRun, lines: Sequence[PartLine], step: str) -> None:
+    """Compare every displayed LCSC code and quantity with this frozen purchase.
+
+    The adapter returns one visible label per row. An unrecognised or ambiguous
+    label must stop the purchase until the attended selector can be verified.
+    """
+    run.check_url(step)
+    try:
+        selector = run.need("cart_lines") if step == "parts-cart" else run.need("cart_items")
+        shown = run.page.options(selector)
+    except CheckoutAbort:
+        raise
+    except Exception:
+        raise CheckoutAbort(step, "the parts and quantities could not be read") from None
+    if len(shown) != len(lines):
+        raise CheckoutAbort(step, f"the cart holds {len(shown)} line(s), expected {len(lines)}")
+    actual = []
+    for row in shown:
+        match = _CART_ROW.fullmatch(row.strip())
+        if match is None:
+            raise CheckoutAbort(
+                step, "a parts row does not identify exactly one LCSC code and quantity"
+            )
+        actual.append((match[1].upper(), match[2]))
+    expected = [(line.catalog_id, str(line.quantity)) for line in lines]
+    if sorted(actual) != sorted(expected):
+        raise CheckoutAbort(step, "the cart's LCSC codes and quantities differ from this purchase")
+
+
 def _read_cart(
     run: payment.StepRun,
     page: CheckoutPage,
@@ -458,14 +488,8 @@ def _read_cart(
     run.step("view-cart", open_cart)
 
     def read_cart() -> dict[str, Any]:
-        shown = [str(x).strip() for x in page.options(run.need("cart_lines"))]
-        if len(shown) != len(lines):
-            raise CheckoutAbort(
-                "parts-cart",
-                f"the Parts Cart holds {len(shown)} line(s), expected {len(lines)}; "
-                "remove anything that is not this purchase",
-            )
-        return {"lines": len(shown), "subtotal": str(run.read_total("cart_subtotal"))}
+        _verify_parts_rows(run, lines, "parts-cart")
+        return {"lines": len(lines), "subtotal": str(run.read_total("cart_subtotal"))}
 
     run.confirm_unverified(
         "parts-cart", "The Parts Cart lists exactly the parts and quantities above."
@@ -557,6 +581,7 @@ def run_parts_purchase(
         pay=pay,
         card_file=card_file,
         expected_cart_lines=len(purchase.lines),
+        verify_checkout=lambda: _verify_parts_rows(run, purchase.lines, "cart-lines"),
         kind=KIND,
         version=PARTS_CART_VERSION,
         open_expectation="The saved Parts Cart is shown with a checkout button.",
