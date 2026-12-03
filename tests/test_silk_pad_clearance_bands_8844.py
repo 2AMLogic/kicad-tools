@@ -79,6 +79,88 @@ def test_back_silk_does_not_hit_front_pad(tmp_path):
     assert not check_silk_pad_clearance(pcb, _rules()).violations
 
 
+def _npth_board(tmp_path, layers, lines, *, size="1 1", drill="1", margin=0):
+    body = f"""(footprint "Test:Mount" (layer "F.Cu") (at 10 10)
+      (property "Reference" "H1" (at 0 -3) (layer "F.Fab")
+        (effects (font (size 1 1) (thickness 0.15))))
+      {lines}
+      (pad "" np_thru_hole oval (at 0 0) (size {size}) (drill {drill})
+        (layers {layers}) (solder_mask_margin {margin})))"""
+    return _load(tmp_path, body)
+
+
+@pytest.mark.parametrize(
+    ("layers", "front", "back"),
+    [
+        ('"*.Cu"', 0.151, 0.151),
+        ('"F&B.Cu"', 0.151, 0.151),
+        ('"F.Cu"', 0.151, None),
+        ('"F.Mask"', 0.0, None),
+        ('"B.Mask"', None, 0.0),
+        ('"*.Cu" "F.Mask"', 0.0, 0.151),
+        ('"*.Mask"', 0.0, 0.0),
+        ('"F&B.Mask"', 0.0, 0.0),
+        ("", None, None),
+    ],
+)
+def test_npth_clearance_uses_only_the_applicable_side(tmp_path, layers, front, back):
+    # The ink is 0.151 mm from the nominal pad and bore. The +0.20 mm
+    # opening crosses the ink only on the side on which it is plotted.
+    x = _gap_x(0.151)
+    board = _npth_board(tmp_path, layers, _vline(x) + _vline(x, "B.SilkS"), margin=0.2)
+    expected = {side: gap for side, gap in (("F", front), ("B", back)) if gap is not None}
+    findings = check_silk_pad_clearance(board, _rules()).violations
+    assert {v.layer[0]: v.actual_value for v in findings} == pytest.approx(expected)
+    assert len(findings) == len(expected)
+    for v in findings:
+        assert v.items[1] == "H1 (NPTH)"
+        assert v.severity == ("warning" if expected[v.layer[0]] else "error")
+
+
+@pytest.mark.parametrize(
+    ("size", "drill", "x", "expected"),
+    [
+        ("1 1", "1", _gap_x(0.001), 0.001),
+        ("1 1", "1", _gap_x(0.181), None),
+        ("2 2", "1", _gap_x(0.001), 0.0),
+        ("0.6 0.6", "1", _gap_x(0.075), 0.075),
+        ("0 0", "1", _gap_x(0.075), 0.075),
+        ("1.2 1.2", "1 (offset 0.4 0)", -_gap_x(0.075), 0.075),
+        ("1.2 1.2", "1 (offset 0.4 0)", _gap_x(0.075), 0.0),
+        ("0.8 0.8", "oval 1.6 0.8", 0.950, 0.075),
+    ],
+)
+def test_npth_clearance_measures_the_nearer_pad_or_actual_drill(tmp_path, size, drill, x, expected):
+    board = _npth_board(tmp_path, '"*.Cu"', _vline(x), size=size, drill=drill)
+    findings = check_silk_pad_clearance(board, _rules()).violations
+    if expected is None:
+        assert not findings
+    else:
+        (finding,) = findings
+        assert finding.actual_value == pytest.approx(expected, abs=0.0001)
+        assert finding.severity == "error"
+
+
+def test_npth_mask_margin_expands_the_nominal_pad_without_inflating_its_bore(tmp_path):
+    # KiCad 10.0.6 plots a 1.00 mm mask aperture for size 0.60 + 2*0.20,
+    # concentric with the 1.00 mm drill.
+    board = _npth_board(tmp_path, '"F.Mask"', _vline(_gap_x(0.151)), size="0.6 0.6", margin=0.2)
+    (finding,) = check_silk_pad_clearance(board, _rules()).violations
+    assert finding.actual_value == pytest.approx(0.151, abs=0.0001)
+    assert finding.severity == "warning"
+
+
+def test_npth_drill_overlap_still_reports_on_the_side_without_copper_or_mask(tmp_path):
+    board = _npth_board(tmp_path, '"F.Mask"', _vline(0, "B.SilkS"))
+    assert not check_silk_pad_clearance(board, _rules()).violations
+    (overlap,) = check_silk_hole_overlap(board, _rules()).violations
+    assert (overlap.rule_id, overlap.severity, overlap.layer) == (
+        "silk_hole_overlap",
+        "error",
+        "B.SilkS",
+    )
+
+
 def test_legacy_single_tier_unchanged(tmp_path):
     from dataclasses import replace
 

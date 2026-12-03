@@ -251,8 +251,8 @@ def test_legalize_silk_report_names_every_edit(tmp_path: Path):
     assert report.width.total_fixed >= 1  # u2-thin widened
     assert report.heights.total_fixed >= 1  # U4 user text rescaled
     assert report.strokes.total_fixed >= 1  # gr_text stroke thickened
-    assert report.pads.total_fixed >= 1  # u1-overpad trimmed (rotated U2 too)
-    assert report.holes.total_fixed >= 1  # u2-overhole clipped off the NPTH
+    assert {(fix.footprint_ref, fix.pieces) for fix in report.pads.fixes} == {("U1", 2), ("U2", 2)}
+    assert report.holes.total_fixed == 0  # The NPTH's pad-stage gap already clears its bore.
     moved = [p.footprint_ref for p in (report.refs.moved if report.refs else [])]
     assert moved == ["U1"]  # only the obscured reference relocates
     assert report.unresolved == []
@@ -277,6 +277,42 @@ def test_legalize_silk_report_names_every_edit(tmp_path: Path):
     u1_ref = next(t for t in u1.texts if t.text_type == "reference")
     assert u1_ref.position != (0.0, 0.0)
     assert _silk_findings(path) == []
+
+
+@pytest.mark.parametrize(
+    ("tip", "grade", "gap", "limit"), [(1.25, "warning", 0.175, 0.18), (1.165, "error", 0.09, 0.12)]
+)
+def test_protected_mark_beside_npth_retains_ink_and_measured_residual(
+    tmp_path, tip, grade, gap, limit
+):
+    from kicad_tools.validate.rules.pin1_marker import Pin1MarkerRule
+
+    source = f"""
+    (footprint "Test:LED_Probe" (layer "F.Cu") (at 120 120)
+      (property "Reference" "D1" (at 0 -3) (layer "F.Fab"))
+      (fp_poly (pts (xy {tip} 0) (xy {tip + 0.5} -0.4) (xy {tip + 0.5} 0.4))
+        (stroke (width 0.15) (type solid)) (fill yes) (layer "F.SilkS") (uuid "polarity"))
+      (pad "1" smd rect (at 2.8 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask"))
+      (pad "2" smd rect (at 4.8 0) (size 0.6 0.6) (layers "F.Cu" "F.Mask")))
+    (footprint "Test:Mount" (layer "F.Cu") (at 120 120)
+      (property "Reference" "H1" (at 0 -3) (layer "F.Fab"))
+      (pad "" np_thru_hole circle (at 0 0) (size 2 2) (drill 2) (layers "*.Cu")))
+    """
+    board = _write(tmp_path, source)
+    diode = next(fp for fp in PCB.load(board).footprints if fp.reference == "D1")
+    assert Pin1MarkerRule().marker_graphic_indices(diode, diode.graphics) == {0}
+    ink = board.read_bytes()
+    report = legalize_silk(board, _jlcpcb_rules())
+    assert board.read_bytes() == ink
+    assert report.total_fixed == 0
+    (residual,) = report.unresolved
+    assert (residual.kind, residual.item, residual.severity) == (
+        "pad_clearance",
+        "D1 poly {polarity} / H1 (NPTH)",
+        grade,
+    )
+    assert residual.actual_mm == pytest.approx(gap, abs=0.0001)
+    assert residual.required_mm == pytest.approx(limit)
 
 
 def test_idempotent_second_run_changes_nothing(tmp_path: Path):
@@ -485,6 +521,8 @@ def test_default_rules_leave_hole_clearance_unset():
 
 
 def test_profile_supplied_hole_clearance_is_honoured(tmp_path: Path):
+    from dataclasses import replace
+
     from shapely.geometry import Point
 
     from kicad_tools.validate.rules.silkscreen import _fp_transform, _stroke_geometry
@@ -500,14 +538,15 @@ def test_profile_supplied_hole_clearance_is_honoured(tmp_path: Path):
     path = _write(tmp_path, body)
     rules = _jlcpcb_rules()
     assert rules.min_silk_to_hole_clearance_mm is None  # omitted in the YAML ...
+    hole_only = legalize_silk(path, replace(rules, min_silk_to_pad_clearance_mm=None), dry_run=True)
+    (fix,) = hole_only.holes.fixes  # The physical-hole stage handles this crossing on its own.
+    assert (fix.footprint_ref, fix.element_type, fix.action) == ("U2", "fp_line", "trimmed")
 
     report = legalize_silk(path, rules)
     assert report.min_hole_clearance_mm == pytest.approx(0.0)  # ... falls back to the rule's
 
     (tmp_path / "again").mkdir()
     path = _write(tmp_path / "again", body, name="board.kicad_pcb")
-    from dataclasses import replace
-
     report = legalize_silk(path, replace(rules, min_silk_to_hole_clearance_mm=0.2))
     assert report.min_hole_clearance_mm == pytest.approx(0.2)
 

@@ -164,30 +164,45 @@ def silk_pad_apertures(
     ``default_margin`` is the board-level margin, the last resort of the
     ``mask_geometry.pad_mask_margin`` precedence (pad, then footprint, then
     board — Issue #10326). An unknown (``None``) board value behaves as the
-    native default of zero.
+    native default of zero. For an NPTH pad, the issued pad rule reaches the
+    outermost of the nominal pad and the actual drill on each copper or mask
+    side. A mask margin expands the nominal pad only, on the side it opens.
     """
-    from ..mask_geometry import pad_mask_margin
+    from shapely import union_all
+
+    from ..mask_geometry import pad_mask_margin, pad_mask_sides
     from .clearance import _pad_polygon
 
     by_side: dict[str, list[tuple[Any, str]]] = {"F": [], "B": []}
     board_margin = default_margin if default_margin is not None else 0.0
     for fp in footprints:
         for pad in fp.pads:
-            if pad.type not in ("smd", "thru_hole", "connect"):
+            if pad.type not in ("smd", "thru_hole", "connect", "np_thru_hole"):
                 continue
-            copper = _pad_polygon(pad, fp)
-            if copper is None or copper.is_empty:
+            npth = pad.type == "np_thru_hole"
+            nominal = _pad_polygon(pad, fp)
+            drill = _hole_geometry(pad, fp) if npth else None
+            # union_all ignores a missing nominal outline or an absent drill.
+            base = union_all((nominal, drill)) if npth else nominal
+            if base is None or base.is_empty:
                 continue
             margin, _source = pad_mask_margin(
                 pad, fp, board_margin, board_declared, board_version=board_version
             )
+            mask_sides = pad_mask_sides(pad)
+            aperture = base
+            if mask_sides and nominal is not None:
+                expanded = nominal.buffer(max(margin or 0, 0))
+                aperture = expanded.union(drill) if drill is not None else expanded
+            label = f"{fp.reference}-{pad.number}" if pad.number else fp.reference
+            if npth and not pad.number:
+                label += " (NPTH)"
             for side in ("F", "B"):
-                if "*.Cu" not in pad.layers and f"{side}.Cu" not in pad.layers:
-                    continue
-                exposed = "*.Mask" in pad.layers or f"{side}.Mask" in pad.layers
-                shape = copper.buffer(max(margin or 0, 0)) if exposed else copper
-                if not shape.is_empty:
-                    by_side[side].append((shape, f"{fp.reference}-{pad.number}"))
+                on_copper = any(layer in pad.layers for layer in ("*.Cu", "F&B.Cu", f"{side}.Cu"))
+                exposed = side in mask_sides
+                shape = aperture if exposed else base
+                if (on_copper or (npth and exposed)) and not shape.is_empty:
+                    by_side[side].append((shape, label))
     return by_side
 
 
