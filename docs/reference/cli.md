@@ -59,6 +59,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `mfr` | Manufacturer tools and rules |
 | | `audit` | Manufacturing readiness audit (ERC, DRC, connectivity) |
 | | `export` | Generate a complete manufacturing package (BOM, CPL, Gerbers) |
+| | `cpl-fit` | Check delivered CPL rotations against part-specific catalog terminals and identified X2 copper flashes (#11521) |
 | | `cpl-compare` | Compare a board's CPL rotations with a previous assembly package: which retained placements changed, and whether the part or only its correction moved (#11163) |
 | | `panel` | Create manufacturing panels from board PCBs |
 | | `estimate` | Manufacturing cost estimation |
@@ -5032,6 +5033,59 @@ defaults (#4109).
 
 See [KiCad lock-marker advisories](kicad-lock-policy.md) for the covered write
 paths and `KCT_KICAD_LOCK_POLICY=warn|error|ignore` configuration.
+
+### Catalog terminal fit (`kct cpl-fit`)
+
+Use the delivered JLCPCB-style CPL and BOM, one or both outer copper Gerbers,
+and a JSON file describing the catalog parts you want to check. The CPL and
+Gerbers must use the same origin. Run the command on the files you plan to
+submit. It writes a JSON report to stdout by default. You can select the same
+output explicitly with `--format json`.
+
+```bash
+kct cpl-fit cpl_jlcpcb.csv --bom bom_jlcpcb.csv --frames frames.json \
+  --front board-F_Cu.gtl --back board-B_Cu.gbl > placement-review.json
+```
+
+This illustrative frame maps physical terminals to the board pad numbers for
+D1. Supply your part's catalog identifier, drawing revision or library record
+in `source`. Measure each pad center in millimeters from the **catalog placement
+origin**, viewed from above the package with X right and Y up.
+
+```json
+{
+  "C123456": {
+    "source": "Example diode catalog drawing, revision A, top view",
+    "terminals": {
+      "cathode": {"pad": "2", "xy_mm": [-1.2, 0]},
+      "anode": {"pad": "1", "xy_mm": [1.2, 0]}
+    },
+    "board_pads": {"D1": {"cathode": "1", "anode": "2"}}
+  }
+}
+```
+
+Without an explicit mapping, the catalog pad number and physical terminal
+name must both match the Gerber X2 pad number and function. Use `board_pads`
+after verifying each terminal against the package drawing when numbering
+differs, function names are missing, or names use different conventions.
+`"requires_mapping": true` requires that verification for every placement of
+the part. C2990386 and C47787 always require it because their numbering has
+documented conflicts.
+
+For each placement the report shows its center and exported angle, the frame
+source, the predicted and plotted center of each matched terminal, and their
+distance in millimeters. On the back the check reflects the catalog offsets
+across the local X axis before applying the CPL rotation. It evaluates the
+delivered angle and offsets of +90°, −90° and 180° about the delivered center.
+A candidate requires at least two distinct identified pads and exactly one
+angle whose maximum center discrepancy is within `--tolerance-mm` (default
+0.2 mm). This threshold screens geometric fit. Confirm packaging zero and
+feeder orientation in the supplier's placement preview.
+
+Exit code 0 means a report was produced. It retains placements with missing
+frames, missing artwork, ambiguous mappings, multiple fitting angles, or no
+fit within tolerance. Exit code 2 indicates an input error.
 
 ### CPL rotation comparison (`kct cpl-compare`)
 
