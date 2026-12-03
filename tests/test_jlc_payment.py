@@ -22,9 +22,11 @@ import pytest
 
 from kicad_tools.manufacturers import jlc_payment as pay
 from kicad_tools.manufacturers.jlc_ledger import OrderLedger
+from kicad_tools.manufacturers.jlc_pcb_cart import PcbCartBinding
 
 S = pay.CHECKOUT_SELECTORS
-PLAN = "p" * 64
+PLAN = "a" * 64
+PCB = PcbCartBinding(PLAN, 10)
 CARD_NUMBER = "4111111111111111"
 CARD_NAME = "SENTINEL-8935 CARDHOLDER"
 CARD_CVC = "987"
@@ -35,12 +37,12 @@ CONFIRMED = "https://jlcpcb.com/user-center/order/success"
 # --- fakes -----------------------------------------------------------------
 
 
-def _state(total="$123.45", charged="$123.45"):
+def _state(total="$123.45", charged="$123.45", *, pcb=PCB):
     return {
         "url": CART,
         "elements": {
             S["checkout_button"]: {},
-            S["cart_items"]: {"options": ["PCB+PCBA gerbers.zip x10"]},
+            S["cart_items"]: {"options": [(pcb.upload_name, str(pcb.quantity))]},
             S["saved_payment_method"]: {"value": "Visa ending 0000"},
             S["card_name"]: {},
             S["card_number"]: {},
@@ -87,6 +89,9 @@ class FakeCheckoutPage:
         return sel in self.state["elements"]
 
     def options(self, sel):
+        return self.state["elements"][sel]["options"]
+
+    def pcb_cart_rows(self, sel):
         return self.state["elements"][sel]["options"]
 
     def select(self, sel, value):  # pragma: no cover - not used by checkout
@@ -176,6 +181,7 @@ def _run(tmp_path, page, *, approval="USD 123.45", pay_=True, answers=None, **kw
     result = pay.run_checkout(
         page,
         plan_sha256=PLAN,
+        pcb_cart=kw.pop("pcb_cart", PCB),
         approval=pay.Approval(pay.parse_approval(approval) if approval else None),
         ledger=ledger,
         ask=answers or Answers(),
@@ -674,6 +680,7 @@ def test_actions_are_paced_and_nothing_is_repeated(tmp_path):
     pay.run_checkout(
         page,
         plan_sha256=PLAN,
+        pcb_cart=PCB,
         approval=pay.Approval(pay.parse_approval("USD 123.45")),
         ledger=OrderLedger(tmp_path / "ledger"),
         ask=Answers(),

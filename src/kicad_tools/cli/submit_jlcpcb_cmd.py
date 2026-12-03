@@ -16,6 +16,7 @@ import json
 import os
 import sys
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,7 @@ from ..export.submission_workflow import (
     format_stock_failures,
     run_submission,
 )
+from ..manufacturers.jlc_pcb_cart import PcbCartBinding, pcb_gerber_upload
 from .format_options import add_format_flag
 
 if TYPE_CHECKING:
@@ -254,6 +256,11 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
         )
 
     checkout_rc: int | None = None
+    pcb_cart = (
+        PcbCartBinding(plan.sha256, spec.quantity)
+        if getattr(args, "checkout", False) and supplement is None
+        else None
+    )
     try:
         with _attached_browser(args) as page:
             if supplement:
@@ -263,22 +270,27 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
                     _checkout_leg(args, plan, page, out, supplement=supplement),
                     existing_preorder=True,
                 )
-            site = drv.run_driver(
-                page,
-                spec,
-                inputs,
-                expected,
-                mapping,
-                get_match_csv,
-                out / "site-screenshots",
-                fab_review_signed=result.fab_review_signoff is not None,
-            )
-            if getattr(args, "checkout", False):
+            with pcb_gerber_upload(inputs.gerber, pcb_cart) as gerber:
+                site = drv.run_driver(
+                    page,
+                    spec,
+                    replace(inputs, gerber=gerber),
+                    expected,
+                    mapping,
+                    get_match_csv,
+                    out / "site-screenshots",
+                    fab_review_signed=result.fab_review_signoff is not None,
+                )
+            if pcb_cart is not None:
+                uploaded = site.uploaded_hashes.get(pcb_cart.upload_name)
+                verified_cart = pcb_cart if uploaded == inputs.sha256["gerber"] else None
                 # Issue #9151: report the outcome before close() and
                 # render_review_page can fail -- after a payment the
                 # ORDERED line (or the unconfirmed instruction) must not
                 # be hidden by a teardown error.
-                checkout_rc = _report_checkout(_checkout_leg(args, plan, page, out))
+                checkout_rc = _report_checkout(
+                    _checkout_leg(args, plan, page, out, pcb_cart=verified_cart)
+                )
     except drv.DriverAbort as exc:
         print(f"ABORTED at {exc.step}: {exc.reason}", file=sys.stderr)  # sanitised by DriverAbort
         if exc.screenshot:
@@ -342,7 +354,13 @@ def _write_private(path: Path, payload: dict) -> None:
 
 
 def _checkout_leg(
-    args: argparse.Namespace, plan, page, out: Path, *, supplement: SupplementLine | None = None
+    args: argparse.Namespace,
+    plan,
+    page,
+    out: Path,
+    *,
+    pcb_cart: PcbCartBinding | None = None,
+    supplement: SupplementLine | None = None,
 ) -> tuple[str, object, Path | None]:
     """Use the saved PCB cart or the factory pre-order the buyer has already opened."""
     from ..manufacturers import jlc_payment as pay
@@ -364,9 +382,15 @@ def _checkout_leg(
         reason = f"cannot create the checkout run directory ({exc.strerror})"
         return ("aborted", pay.CheckoutAbort("run-dir", reason), None)
     try:
+        if supplement is None and pcb_cart is None:
+            raise pay.CheckoutAbort(
+                "saved-cart-binding",
+                "the saved-cart receipt does not identify the frozen Gerber upload",
+            )
         done = pay.run_checkout(
             page,
             plan_sha256=plan.sha256,
+            pcb_cart=pcb_cart,
             approval=approval,
             ledger=ledger,
             ask=input,

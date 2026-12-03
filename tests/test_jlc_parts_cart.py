@@ -951,32 +951,27 @@ def test_unresolved_parts_attempt_for_this_plan_blocks_before_anything(tmp_path)
 
 
 def test_parts_purchase_and_pcb_checkout_never_block_each_other(tmp_path):
+    from tests import test_jlc_payment as pcb_fixture
+
     ledger = OrderLedger(tmp_path / "ledger")
     _run(tmp_path, FakePartsPage(), ledger=ledger)
     assert ledger.plan_status(PLAN).state == "not-ordered"  # the PCB plan is untouched
 
-    class PcbAnswers:
-        def __call__(self, prompt):
-            if prompt.startswith("Attended checkout"):
-                return "checkout"
-            if prompt.startswith("[unverified step"):
-                return "y"
-            raise AssertionError(prompt)
-
-    pcb = FakePartsPage(total="$123.45", charged="$123.45")
-    pcb.url, pcb.added = CART, {"PCB+PCBA": 1}  # the saved PCB cart
+    binding = pay.PcbCartBinding(PLAN, 10)
+    pcb = pcb_fixture.FakeCheckoutPage(pcb_fixture._state(pcb=binding))
     done = pay.run_checkout(
         pcb,
         plan_sha256=PLAN,
+        pcb_cart=binding,
         approval=pay.Approval(pay.parse_approval("USD 123.45")),
         ledger=ledger,
-        ask=PcbAnswers(),
+        ask=pcb_fixture.Answers(),
         say=lambda s: None,
         shots_dir=tmp_path / "pcb-shots",
         pay=True,
         sleep=lambda s: None,
     )
-    assert done.state == "ordered" and done.order_id == "Y2-7654321B"
+    assert done.state == "ordered" and done.order_id == "Y2-1234567A"
     assert ledger.plan_status(cart.purchase_key(PLAN, TWO_LINES)).state == "ordered"
     assert [e["kind"] for e in ledger.events()] == [
         "parts_cart",

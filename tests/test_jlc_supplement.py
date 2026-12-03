@@ -45,6 +45,7 @@ def checkout(
     page,
     *,
     line=LINE,
+    pcb_cart=None,
     plan="a" * 64,
     approval="USD 5.25",
     clicks=True,
@@ -65,6 +66,7 @@ def checkout(
         pay=clicks,
         card_file=card,
         supplement=line,
+        pcb_cart=pcb_cart,
         sleep=lambda _: None,
     )
     return outcome, messages
@@ -76,8 +78,14 @@ def test_one_plan_has_distinct_pcb_parts_and_supplement_obligations(tmp_path, at
     from tests.test_jlc_parts_cart import _run as buy_parts
 
     ledger = OrderLedger(tmp_path / "orders")
+    binding = pay.PcbCartBinding(PLAN, 10)
     pcb, _ = checkout(
-        tmp_path, FakeCheckoutPage(_state()), line=None, plan=PLAN, approval="USD 123.45"
+        tmp_path,
+        FakeCheckoutPage(_state(pcb=binding)),
+        line=None,
+        pcb_cart=binding,
+        plan=PLAN,
+        approval="USD 123.45",
     )
     supplement, _ = checkout(tmp_path, page_for(), plan=PLAN)
     parts, _, _ = buy_parts(tmp_path, FakePartsPage(), ledger=ledger)
@@ -96,7 +104,14 @@ def test_one_plan_has_distinct_pcb_parts_and_supplement_obligations(tmp_path, at
     with pytest.raises(pay.CheckoutAbort, match="already ordered"):
         checkout(tmp_path, page_for(), plan="e" * 64)
     with pytest.raises(pay.CheckoutAbort, match="already ordered"):
-        checkout(tmp_path, FakeCheckoutPage(_state()), line=None, plan=PLAN, approval="USD 123.45")
+        checkout(
+            tmp_path,
+            FakeCheckoutPage(_state(pcb=binding)),
+            line=None,
+            pcb_cart=binding,
+            plan=PLAN,
+            approval="USD 123.45",
+        )
     assert len(list(ledger.events())) == 6
 
 

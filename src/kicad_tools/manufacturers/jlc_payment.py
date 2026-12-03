@@ -100,6 +100,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 
 from .jlc_ledger import LedgerError, OrderLedger, PlanStatus, describe_block
+from .jlc_pcb_cart import PcbCartBinding
 from .jlc_site_driver import ALLOWED_HOSTS, DriverAbort, SitePage
 from .jlc_supplement import SupplementLine
 
@@ -205,6 +206,8 @@ class PaymentUnconfirmed(DriverAbort):
 
 
 class CheckoutPage(SitePage, Protocol):
+    def pcb_cart_rows(self, selector: str) -> Sequence[tuple[str, str]]: ...
+
     def fill(self, selector: str, value: str) -> None: ...
 
 
@@ -695,6 +698,25 @@ class StepRun:
             raise CheckoutAbort("supplement", "the final quote does not show a price increase")
         return SupplementQuote(line, catalog, old, final, due)
 
+    def verify_pcb_cart(self, pcb_cart: PcbCartBinding, step: str) -> dict[str, Any]:
+        try:
+            lines = self.page.pcb_cart_rows(CHECKOUT_SELECTORS["cart_items"])
+        except Exception:
+            # At final review this page may hold card fields. Withhold raw DOM errors.
+            lines = ()
+        if not lines:
+            raise CheckoutAbort(step, "could not read a unique, visible PCB/PCBA cart")
+        if len(lines) != 1:
+            raise CheckoutAbort(
+                step,
+                f"checkout shows {len(lines)} line(s); expected exactly one visible PCB/PCBA line",
+            )
+        if lines[0] != (pcb_cart.upload_name, str(pcb_cart.quantity)):
+            raise CheckoutAbort(
+                step, "the Gerber filename or board quantity does not match the frozen plan"
+            )
+        return {"lines": 1, "gerber": pcb_cart.upload_name, "board_quantity": pcb_cart.quantity}
+
     def verify_supplement_checkout(self, quote: SupplementQuote, step: str) -> None:
         """Bind the entire payment cart and the visible quote to one pre-order line."""
         self.check_url(step)
@@ -998,6 +1020,7 @@ def pay_for_cart(
     pay: bool = False,
     card_file: Path | None = None,
     expected_cart_lines: int = 1,
+    pcb_cart: PcbCartBinding | None = None,
     kind: str = "pcb-pcba",
     version: str | None = None,
     terms: str | None = None,
@@ -1029,6 +1052,18 @@ def pay_for_cart(
     if set(fields or ()) - {"parts", "for_plan_sha256"}:
         raise CheckoutAbort("ledger", "refusing ledger fields the order ledger does not take")
     extra = dict(fields or {})
+
+    def check_cart(step: str) -> dict[str, Any]:
+        if pcb_cart is not None:
+            return run.verify_pcb_cart(pcb_cart, step)
+        if verify_checkout is None:
+            raise CheckoutAbort(step, "checkout has no frozen cart identity")
+        verify_checkout()
+        return {"lines": expected_cart_lines}
+
+    def verify_final_cart() -> None:
+        check_cart("re-check-cart")
+
     if supplement_quote:
         supplement = supplement_quote.line
         run.confirm_unverified(
@@ -1043,23 +1078,13 @@ def pay_for_cart(
         run.verify_supplement_checkout(supplement_quote, "cart-lines")
     else:
         run.confirm_unverified("open-checkout", open_expectation)
+        if pcb_cart is not None:
+            run.step("saved-cart-lines", lambda: check_cart("saved-cart-lines"))
+        if pcb_cart is None and verify_checkout is None:
+            raise CheckoutAbort("cart-lines", "checkout has no frozen cart identity")
         run.step("open-checkout", lambda: page.click(run.need("checkout_button")))
-
-        def check_lines() -> dict[str, Any]:
-            if verify_checkout is not None:
-                verify_checkout()
-                return {"lines": expected_cart_lines}
-            lines = [str(x).strip() for x in page.options(run.need("cart_items"))]
-            if len(lines) != expected_cart_lines:
-                raise CheckoutAbort(
-                    "cart-lines",
-                    f"checkout holds {len(lines)} line(s), expected {expected_cart_lines}; "
-                    "remove anything that is not this order from the cart",
-                )
-            return {"lines": len(lines)}
-
         run.confirm_unverified("cart-lines", lines_expectation)
-        run.step("cart-lines", check_lines)
+        run.step("cart-lines", lambda: check_cart("cart-lines"))
 
     method = _payment_method(run, page, card_file=card_file, ask=ask)
 
@@ -1084,10 +1109,9 @@ def pay_for_cart(
 
     approved = _approve(quoted, approval, ask, approve_prompt or _approve_prompt)
     if not pay:
-        if supplement_quote:
-            run.recheck_approval(approved, supplement_quote)
-        if verify_checkout is not None:
-            verify_checkout()
+        run.recheck_approval(approved, supplement_quote)
+        if not supplement_quote:
+            run.step("re-check-cart", lambda: check_cart("re-check-cart"))
         run.need("pay_button")  # a rehearsal reaches the pay button, and stops there
         say(
             f"REHEARSAL: stopped before the pay button with {approved} approved. "
@@ -1105,7 +1129,7 @@ def pay_for_cart(
         kind=kind,
         version=CHECKOUT_VERSION if version is None else version,
         describe=describe,
-        verify_checkout=verify_checkout,
+        verify_checkout=None if supplement_quote else verify_final_cart,
         verify_ledger=verify_ledger,
         supplement_quote=supplement_quote,
         **extra,
@@ -1125,6 +1149,7 @@ def run_checkout(
     pay: bool = False,
     card_file: Path | None = None,
     expected_cart_lines: int = 1,
+    pcb_cart: PcbCartBinding | None = None,
     supplement: SupplementLine | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> CheckoutResult:
@@ -1151,6 +1176,16 @@ def run_checkout(
             say(reason)
         else:
             raise CheckoutAbort("ledger", reason)
+    if supplement is None and (
+        pcb_cart is None or pcb_cart.plan_sha256 != plan_sha256 or expected_cart_lines != 1
+    ):
+        raise CheckoutAbort(
+            "saved-cart-binding", "expected one PCB/PCBA line bound to this frozen plan"
+        )
+    if supplement is not None and pcb_cart is not None:
+        raise CheckoutAbort(
+            "cart-binding", "a pre-order supplement and PCB order require separate checkouts"
+        )
     start = ask("Attended checkout for this plan. Type 'checkout' to start (anything else stops): ")
     if start.strip() != "checkout":
         raise CheckoutAbort("start", "the operator did not start the checkout")
@@ -1186,6 +1221,12 @@ def run_checkout(
         pay=pay,
         card_file=card_file,
         expected_cart_lines=expected_cart_lines,
+        pcb_cart=pcb_cart,
+        lines_expectation=(
+            f"Checkout shows a single PCB/PCBA line for {pcb_cart.upload_name}, quantity {pcb_cart.quantity}."
+            if pcb_cart
+            else ""
+        ),
         kind="preorder-supplement" if supplement else "pcb-pcba",
         supplement_quote=quote,
     )
