@@ -298,7 +298,7 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
                     expected,
                     mapping,
                     _read_factory_csv,
-                    out / "site-screenshots",
+                    None if pcb_cart is not None else out / "site-screenshots",
                     fab_review_signed=result.fab_review_signoff is not None,
                 )
             if pcb_cart is not None:
@@ -337,9 +337,8 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
 def _checkout_run_dir(plan_sha256: str, leg: str = "checkout", *, unique: bool = False) -> Path:
     """Private per-run directory beside the ledger (under $HOME, never inside ``-o``).
 
-    The checkout screenshots and receipt can show the order number, the charged
-    total, your address and a masked card, and ``-o`` may be inside a git
-    repository, so none of it is written there.
+    Receipts contain the order number and charged total. They belong outside
+    the submission output, which may be inside a git repository.
     """
     import time as _time
 

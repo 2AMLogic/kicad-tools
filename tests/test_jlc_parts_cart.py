@@ -1339,6 +1339,7 @@ def test_control_characters_in_page_text_never_reach_the_terminal(tmp_path):
         _run(tmp_path, page)
     text = str(exc.value) + exc.value.reason
     assert "\x1b" not in text and "\x07" not in text
+    assert "owned" not in text
     assert len(exc.value.reason) <= 400
 
 

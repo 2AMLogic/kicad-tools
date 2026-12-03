@@ -130,6 +130,24 @@ def test_happy_path_stops_at_saved_cart(state, inputs, tmp_path):
     assert result.as_dict()["match_diff"] == []
 
 
+@pytest.mark.parametrize("fab_review_signed", [True, False])
+def test_checkout_preparation_never_captures_the_signed_in_page(
+    state, inputs, monkeypatch, fab_review_signed
+):
+    page = FakePage(state)
+    captures = []
+    monkeypatch.setattr(page, "screenshot", captures.append)
+    args = (page, SPEC, inputs, EXPECTED, MAPPING, lambda: GOOD_CSV, None)
+    if fab_review_signed:
+        result = drv.run_driver(*args, fab_review_signed=True)
+        assert result.state == "in-cart" and all(not step.screenshot for step in result.steps)
+    else:
+        with pytest.raises(drv.DriverAbort, match="fab-review") as stopped:
+            drv.run_driver(*args)
+        assert not stopped.value.screenshot
+    assert captures == []
+
+
 def test_missing_selector_aborts_with_screenshot_and_no_cart(state, inputs, tmp_path):
     del state["elements"][S["thickness"]]
     page = FakePage(state)

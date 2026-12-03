@@ -430,6 +430,14 @@ def test_checkout_runs_after_the_cart_and_writes_a_receipt(env, monkeypatch, tmp
     monkeypatch.setattr(pay, "require_attended_checkout", lambda **k: None)
     seen = {}
 
+    save_cart = drv.run_driver
+
+    def check_cart_preparation(page, spec, inputs, expected, mapping, get_csv, shots_dir, **kwargs):
+        assert shots_dir is None
+        return save_cart(page, spec, inputs, expected, mapping, get_csv, shots_dir, **kwargs)
+
+    monkeypatch.setattr(drv, "run_driver", check_cart_preparation)
+
     def fake_checkout(page, **kw):
         seen.update(kw)
         return pay.CheckoutResult("rehearsed", kw["plan_sha256"], str(kw["approval"].total))

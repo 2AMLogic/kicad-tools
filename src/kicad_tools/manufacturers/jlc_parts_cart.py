@@ -67,7 +67,6 @@ from .jlc_ledger import (
 from .jlc_ledger import PartsHistory as PartsHistory
 from .jlc_ledger import covered_from_ledger as covered_from_ledger
 from .jlc_payment import CHECKOUT_SELECTORS, Approval, CheckoutAbort, CheckoutPage, Money
-from .jlc_site_driver import printable
 
 PARTS_CART_VERSION = "jlc-parts-cart-1"
 #: The ledger ``kind`` of every event this leg writes.
@@ -347,11 +346,11 @@ def _add_part(run: payment.StepRun, page: CheckoutPage, line: PartLine) -> None:
     def check_part() -> dict[str, Any]:
         shown = page.text(run.need("part_result"))
         if not result_names_part(code, shown):
-            raise CheckoutAbort(
-                f"part-{code}",
-                f"the search result is not part {code}; refusing to add another part "
-                f"(it shows: {printable(shown.strip(), 60)})",
-            )
+            observed = shown.strip().upper()
+            reason = f"the search result does not identify the requested part {code}"
+            if re.fullmatch(r"C[0-9]{1,12}", observed):
+                reason = f"the search result shows {observed}, expected {code}"
+            raise CheckoutAbort(f"part-{code}", reason)
         return {"catalog_id": code}
 
     run.confirm_unverified(f"part-{code}", f"Part {code} is the result shown.")
@@ -362,9 +361,10 @@ def _add_part(run: payment.StepRun, page: CheckoutPage, line: PartLine) -> None:
         page.fill(selector, quantity)
         shown = page.value(selector).strip()
         if shown != quantity:
-            raise CheckoutAbort(
-                f"quantity-{code}", f"the quantity box shows {shown!r}, not {quantity}"
-            )
+            reason = f"the quantity box does not show the requested quantity {quantity}"
+            if re.fullmatch(r"[0-9]{1,6}", shown):
+                reason = f"the quantity box shows {shown!r}, expected {quantity}"
+            raise CheckoutAbort(f"quantity-{code}", reason)
         return {"quantity": line.quantity}
 
     run.confirm_unverified(f"quantity-{code}", f"The quantity box for {code} is shown.")
@@ -503,7 +503,6 @@ def run_parts_purchase(
         selectors=PARTS_SELECTORS,
         prefixes=PARTS_PATH_PREFIXES,
         verified=lambda: PARTS_SELECTORS_VERIFIED,
-        shot_prefix="parts-cart",
     )
     for line in purchase.lines:
         _add_part(run, page, line)

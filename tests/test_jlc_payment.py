@@ -281,6 +281,41 @@ def test_total_changed_between_quote_and_payment_aborts(tmp_path):
     assert not ledger.path.exists()
 
 
+@pytest.mark.parametrize(
+    ("pay_now", "confirmation"),
+    [(False, "confirm"), (True, "confirm"), (True, "no-marker")],
+)
+def test_saved_method_keeps_account_pages_out_of_checkout_records(
+    tmp_path, monkeypatch, pay_now, confirmation
+):
+    page = FakeCheckoutPage(_state(), after_pay=confirmation)
+    captures = []
+    monkeypatch.setattr(page, "screenshot", captures.append)
+    if confirmation == "no-marker":
+        with pytest.raises(pay.PaymentUnconfirmed) as stopped:
+            _run(tmp_path, page, pay_=pay_now)
+        assert not stopped.value.screenshot
+    else:
+        result, _, _ = _run(tmp_path, page, pay_=pay_now)
+        assert result.steps and all(not step["screenshot"] for step in result.steps)
+    assert captures == []
+
+
+@pytest.mark.parametrize("source", ["wrong-page", "amount", "browser-error"])
+def test_checkout_failures_do_not_copy_account_text_into_errors_or_records(tmp_path, source):
+    marker = "SYNTHETIC-CONTACT-MARKER"
+    page = FakeCheckoutPage(
+        _state(total=marker if source == "amount" else "$123.45"),
+        click_error=marker if source == "browser-error" else "",
+    )
+    if source == "wrong-page":
+        page.url = f"https://cart.jlcpcb.com/unknown/{marker}"
+    with pytest.raises(pay.CheckoutAbort) as stopped:
+        _run(tmp_path, page, pay_=False)
+    assert marker not in "".join(traceback.format_exception(stopped.value))
+    assert _scan(tmp_path, [marker], exclude=tmp_path / "unused") == []
+
+
 def test_rehearsal_stops_before_the_pay_button(tmp_path):
     page = FakeCheckoutPage(_state())
     result, ledger, said = _run(tmp_path, page, pay_=False)

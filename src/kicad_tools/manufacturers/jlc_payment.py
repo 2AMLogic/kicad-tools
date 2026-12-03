@@ -41,9 +41,8 @@ Safety properties (each covered by a test in ``tests/test_jlc_payment.py``):
    (:meth:`CardSecret.wipe`); Python strings are immutable, so the values stay
    in process memory until garbage-collected, and they cross the CDP connection
    to Chrome. Values are typed only into the fab's own page, never into the
-   environment, process arguments, logs, receipts, ledger, screenshots (none
-   are taken once a card value is in the page) or exception messages
-   (exceptions from the fill are replaced, with no chained context).
+   environment, process arguments, logs, receipts, ledger, screenshots or
+   exception messages (browser failures are reported without page text).
 4. **``ordered`` only from a confirmation page.** After the single pay click,
    the order is recorded ``ordered`` only if the URL changed to a confirmation
    path, the page shows the confirmation marker, a well-formed order id and a
@@ -554,7 +553,7 @@ class CheckoutResult:
 
 
 class StepRun:
-    """One attended leg's paced steps on a page: human pace, URL checks, screenshots.
+    """One attended leg's paced steps, URL checks and structured receipt entries.
 
     The PCB/PCBA checkout uses the module defaults. The parts purchase leg
     (:mod:`.jlc_parts_cart`) passes its own selector table, path prefixes and
@@ -572,41 +571,26 @@ class StepRun:
         selectors: Mapping[str, str] = CHECKOUT_SELECTORS,
         prefixes: Sequence[str] = CHECKOUT_PATH_PREFIXES,
         verified: Callable[[], bool] | None = None,
-        shot_prefix: str = "checkout",
     ):
         self.page = page
-        self.shots = shots
         self.ask = ask
         self.say = say
         self.sleep = sleep
         self.selectors = selectors
         self.prefixes = tuple(prefixes)
-        self.shot_prefix = shot_prefix
         self._verified = verified or (lambda: CHECKOUT_SELECTORS_VERIFIED)
         self.steps: list[dict[str, Any]] = []
-        #: Once a card value is in the page, no more screenshots (they would capture it).
-        self.secret_in_page = False
         shots.mkdir(parents=True, exist_ok=True)
-
-    def shot(self, name: str) -> str:
-        if self.secret_in_page:
-            return ""
-        path = self.shots / f"{self.shot_prefix}-{len(self.steps) + 1:02d}-{name}.png"
-        try:
-            self.page.screenshot(path)
-        except Exception:
-            return ""
-        return path.name
 
     def check_url(self, step: str, prefixes: Sequence[str] | None = None) -> None:
         parsed = urlparse(self.page.url)
         if parsed.scheme != "https" or parsed.netloc.lower() not in _HTTPS_AUTHORITIES:
-            raise CheckoutAbort(step, f"page left the allowed hosts: {parsed.hostname}")
+            raise CheckoutAbort(step, "page left the allowed hosts")
         if any(parsed.path.startswith(p) for p in STILL_DISALLOWED):
-            raise CheckoutAbort(step, f"page is on a robots.txt-disallowed path: {parsed.path}")
+            raise CheckoutAbort(step, "page is on a robots.txt-disallowed path")
         allowed = self.prefixes if prefixes is None else prefixes
         if not any(parsed.path.startswith(p) for p in allowed):
-            raise CheckoutAbort(step, f"page is not on an expected checkout path: {parsed.path}")
+            raise CheckoutAbort(step, "page is not on an expected checkout path")
 
     def need(self, key: str) -> str:
         selector = self.selectors[key]
@@ -628,9 +612,7 @@ class StepRun:
         if answer.strip().lower() != "y":
             raise CheckoutAbort(step, "stopped by the operator at an unverified step")
 
-    def step(
-        self, name: str, action: Callable[[], dict[str, Any] | None], *, secret: bool = False
-    ) -> dict[str, Any]:
+    def step(self, name: str, action: Callable[[], dict[str, Any] | None]) -> dict[str, Any]:
         self.sleep(HUMAN_PACE_S)
         failure = ""
         try:
@@ -640,17 +622,14 @@ class StepRun:
             self.check_url(name)
         except DriverAbort:
             raise
-        except Exception as exc:
-            failure = (
-                "the page did not accept the step (details withheld: card data may be involved)"
-                if secret or self.secret_in_page
-                else f"{type(exc).__name__}: {exc}"
-            )
+        except Exception:
+            failure = "the page did not accept the step (details withheld to protect account data)"
         if failure:
             # Raised outside the except block, so the original exception (which
             # may quote a typed value) is not even attached as __context__.
-            raise CheckoutAbort(name, failure, self.shot(f"abort-{name}"))
-        record = {"name": name, "screenshot": self.shot(name), "detail": detail}
+            raise CheckoutAbort(name, failure)
+        # Keep the receipt shape. A signed-in page can show contact or card details at any step.
+        record = {"name": name, "screenshot": "", "detail": detail}
         self.steps.append(record)
         return detail
 
@@ -661,13 +640,10 @@ class StepRun:
             currency = self.page.text(self.selectors["currency"])
         try:
             return parse_page_money(text, currency, allow_zero=allow_zero)
-        except MoneyError as exc:
-            reason = (
-                "unable to read a single amount and currency on the payment page"
-                if self.secret_in_page
-                else str(exc)
-            )
-        raise CheckoutAbort(key, reason)
+        except MoneyError:
+            # Selectors are unverified. A misidentified total may contain personal details.
+            pass
+        raise CheckoutAbort(key, "unable to read a single amount and currency on the payment page")
 
     def supplement_quote(self, line: SupplementLine) -> SupplementQuote:
         """Read one visible obligation. Never choose a row by amount or by position."""
@@ -826,7 +802,6 @@ def _payment_method(
                 if key == "KCT_CARD_CVC" and not card.has(key):
                     continue
                 selector = run.need(selector_key)
-                run.secret_in_page = True
                 page.fill(selector, card.reveal(key))
             need_cvc = not card.has("KCT_CARD_CVC")
         finally:
@@ -834,7 +809,7 @@ def _payment_method(
             del card
         return {"method": "card-file", "cvc_typed_by_operator": need_cvc}
 
-    detail = run.step("card-form", fill_card, secret=True)
+    detail = run.step("card-form", fill_card)
     if detail.get("cvc_typed_by_operator"):
         answer = ask(
             "Type the security code into the browser's card form yourself, then type "
@@ -918,13 +893,11 @@ def _pay_once(
                 "confirmation",
                 f"Check your JLCPCB account by hand before trying again. Pre-order {supplement.reference} "
                 f"(payment key {payment_key}) is unconfirmed. {reason}. No automatic retry.",
-                run.shot("unconfirmed"),
             )
         return PaymentUnconfirmed(
             "confirmation",
             f"{reason}. The order is NOT recorded as ordered. Check your JLCPCB account "
             "by hand before doing anything else; this tool will not retry the payment",
-            run.shot("unconfirmed"),
         )
 
     try:
@@ -999,7 +972,7 @@ def _pay_once(
             f"record it ({exc}). Write that down; the earlier attempt record still blocks a "
             f"second payment for this purchase",
         ) from None
-    run.steps.append({"name": "confirmation", "screenshot": run.shot("confirmation"), "detail": {}})
+    run.steps.append({"name": "confirmation", "screenshot": "", "detail": {}})
     return order_id, str(charged)
 
 
