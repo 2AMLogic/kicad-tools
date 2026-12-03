@@ -456,6 +456,8 @@ class SilkscreenRepairer:
         self,
         min_clearance_mm: float,
         dry_run: bool = False,
+        *,
+        stencil_clearance_mm: float | None = None,
     ) -> PadClearanceRepairResult:
         """Trim or remove footprint silk lines too close to same-side pads.
 
@@ -472,6 +474,8 @@ class SilkscreenRepairer:
         Args:
             min_clearance_mm: Required silk-to-pad clearance in mm.
             dry_run: If ``True``, collect fixes but do not mutate the tree.
+            stencil_clearance_mm: Issued floor on a stencil-only NPTH face.
+                A caller supplying one explicit clearance applies it to both.
         """
         from kicad_tools._shapely import require_shapely
 
@@ -484,6 +488,8 @@ class SilkscreenRepairer:
         from kicad_tools.validate.mask_geometry import board_mask_margin
         from kicad_tools.validate.rules.base import DRC_TOLERANCE
         from kicad_tools.validate.rules.factory_clearance import (
+            STENCIL_FLOAT_EPSILON_MM,
+            SilkPadAperture,
             silk_clearance_buffer,
             silk_pad_apertures,
         )
@@ -506,8 +512,17 @@ class SilkscreenRepairer:
             board_declared=board_declared,
             board_version=pcb._file_version(),
         )
-        per_side = {side: [shape for shape, _ in entries] for side, entries in apertures.items()}
-        trees = {side: STRtree(geoms) for side, geoms in per_side.items() if geoms}
+        if stencil_clearance_mm is None:
+            stencil_clearance_mm = min_clearance_mm
+        trees: dict[str, list[tuple[STRtree, list[SilkPadAperture], float]]] = {}
+        for side, entries in apertures.items():
+            # Public copper/mask bands include their boundary. The issued
+            # stencil minimum permits ink at the floor.
+            for stencil_only, floor in ((False, min_clearance_mm), (True, stencil_clearance_mm)):
+                group = [entry for entry in entries if entry.stencil_only == stencil_only]
+                if group:
+                    tree = STRtree([entry.shape for entry in group])
+                    trees.setdefault(side, []).append((tree, group, floor))
         if not trees:
             return result
 
@@ -550,15 +565,24 @@ class SilkscreenRepairer:
                     continue
                 line = LineString([p0, p1])
                 width = graphic.stroke_width
-                reach = min_clearance_mm + width / 2.0
                 # Only a failing gap needs a cut. The extra clearance left by
                 # the cutter must not make a legal tangent eligible on a repeat.
-                near = trees[gside].query(line, predicate="dwithin", distance=reach + DRC_TOLERANCE)
-                if len(near) == 0:
+                cutters = []
+                for tree, group, floor in trees[gside]:
+                    reach = floor + width / 2.0
+                    near = tree.query(line, predicate="dwithin", distance=reach + DRC_TOLERANCE)
+                    if group[0].stencil_only:
+                        near = [
+                            i
+                            for i in near
+                            if group[i].ink_gap(line, width / 2) + STENCIL_FLOAT_EPSILON_MM < floor
+                        ]
+                    if len(near):
+                        shapes = unary_union(tree.geometries.take(near))
+                        cutters.append(silk_clearance_buffer(shapes, reach + _CLIP_EPSILON_MM))
+                if not cutters:
                     continue
-                keepout = silk_clearance_buffer(
-                    unary_union([per_side[gside][int(i)] for i in near]), reach + _CLIP_EPSILON_MM
-                )
+                keepout = cutters[0] if len(cutters) == 1 else unary_union(cutters)
                 crossed = line.intersection(keepout)
                 if crossed.is_empty or crossed.length <= 1e-9:
                     # Not inside the keep-out: at most touches its boundary
@@ -1791,7 +1815,9 @@ def legalize_silk(
             if warning is None or warning < danger:
                 warning = danger
             pad_clearance = warning
-        pad_result = repairer.repair_pad_clearance(pad_clearance)
+        pad_result = repairer.repair_pad_clearance(
+            pad_clearance, stencil_clearance_mm=mfr_profile.min_silk_to_pad_clearance_mm
+        )
         rules_covered.append("silk_pad_clearance")
 
     dru_path = pcb_path.with_suffix(".kicad_dru")
@@ -1799,13 +1825,18 @@ def legalize_silk(
         repairer.doc,
         skipped_markers={(s.footprint_ref, s.graphic_key) for s in pad_result.skipped},
         pad_clearance=pad_clearance,
+        stencil_clearance=mfr_profile.min_silk_to_pad_clearance_mm,
         mask_clearance=mfr_profile.min_solder_mask_clearance_mm,
         hole_clearance=mfr_profile.min_silk_to_hole_clearance_mm,
         dru_path=dru_path,
     )
     rules_covered.append("silk_edge_clearance")
     if pad_clearance is not None and any(e.action == "moved_marker" for e in footprint_line_edits):
-        pad_result.skipped = repairer.repair_pad_clearance(pad_clearance, dry_run=True).skipped
+        pad_result.skipped = repairer.repair_pad_clearance(
+            pad_clearance,
+            dry_run=True,
+            stencil_clearance_mm=mfr_profile.min_silk_to_pad_clearance_mm,
+        ).skipped
 
     # None keeps the silk_hole_overlap rule's own threshold.
     hole_result = repairer.repair_hole_clearance(

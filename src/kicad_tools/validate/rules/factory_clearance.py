@@ -17,9 +17,9 @@ two checks is switched onto Epic #5509's shared exact-geometry kernel:
   oval/offset hole primitive -- a kernel *model* change, which scope guard #3
   reserves for a phase that updates the kernel's own parity suite alongside
   it, not this one.
-* :func:`check_silk_pad_clearance` compares silkscreen strokes to pad
-  apertures.  Silk is not copper, so it has no representation in the kernel's
-  domain (segments, vias, pads, zone fills, the board edge) at all.
+* :func:`check_silk_pad_clearance` compares printed ink to apertures with
+  shapely. For the strict stencil minimum, it uses the kernel's board-space
+  pad core and radius to measure rounded lands between polygon vertices.
 
 Both stay on their current, already-exact shapely implementations.
 """
@@ -27,7 +27,8 @@ Both stay on their current, already-exact shapely implementations.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kicad_tools._shapely import require_shapely
 
@@ -41,6 +42,8 @@ if TYPE_CHECKING:
 
 # Allocate at most one tenth of the checker tolerance to each curved construction.
 _SILK_CHORD_ERROR_MM = DRC_TOLERANCE / 10
+# Pinned native DRC reports a stencil shortfall of one file unit (0.000001 mm).
+STENCIL_FLOAT_EPSILON_MM = 1e-9
 
 
 def _quadrant_segments(radius: float, max_error_mm: float) -> int:
@@ -170,13 +173,43 @@ def check_pth_hole_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
     return results
 
 
+class SilkPadAperture(NamedTuple):
+    shape: Any
+    reference: str
+    stencil_core: Any | None = None
+    rounding_radius: float = 0.0
+
+    @property
+    def stencil_only(self) -> bool:
+        return self.stencil_core is not None
+
+    def ink_gap(self, ink: Any, ink_radius: float) -> float:
+        core = self.stencil_core if self.stencil_core is not None else self.shape
+        return max(0.0, float(ink.distance(core)) - self.rounding_radius - ink_radius)
+
+
+def _stencil_aperture(pad: Pad, fp: Footprint, nominal: Any, label: str) -> SilkPadAperture:
+    from shapely import MultiPoint
+
+    from ..clearance_shapes import pad_shape
+
+    # The native floor has no copper/mask tolerance band. An exact core and
+    # radius reach the rounded land between vertices of its index polygon.
+    if pad.shape in ("circle", "oval", "obround", "roundrect"):
+        land = pad_shape(pad, fp)
+        return SilkPadAperture(
+            nominal, label, MultiPoint(land.core).convex_hull, land.corner_radius
+        )
+    return SilkPadAperture(nominal, label, nominal)
+
+
 def silk_pad_apertures(
     footprints: Iterable[Footprint],
     default_margin: float | None,
     *,
     board_declared: bool = False,
     board_version: int = 0,
-) -> dict[str, list[tuple[Any, str]]]:
+) -> dict[str, list[SilkPadAperture]]:
     """Pad shapes measured by the clearance rule, in the footprints' coordinate frame.
 
     ``default_margin`` is the board-level margin, the last resort of the
@@ -186,13 +219,15 @@ def silk_pad_apertures(
     outermost of the nominal pad and the actual drill on each copper or mask
     side. With copper on the pad, a mask margin expands its nominal shape
     on the side it opens. KiCad plots a mask-only NPTH at its nominal size.
+    On a stencil-only face the native rule measures the nominal pad. Drill
+    clearance is independent, as are paste expansion and its plotted size.
     """
     from shapely import union_all
 
     from ..mask_geometry import pad_mask_margin, pad_mask_sides
     from .clearance import _pad_has_no_copper, _pad_polygon
 
-    by_side: dict[str, list[tuple[Any, str]]] = {"F": [], "B": []}
+    by_side: dict[str, list[SilkPadAperture]] = {"F": [], "B": []}
     board_margin = default_margin if default_margin is not None else 0.0
     for fp in footprints:
         for pad in fp.pads:
@@ -226,12 +261,26 @@ def silk_pad_apertures(
             label = f"{fp.reference}-{pad.number}" if pad.number else fp.reference
             if npth and not pad.number:
                 label += " (NPTH)"
+            stencil = None
             for side in ("F", "B"):
                 on_copper = any(layer in pad.layers for layer in ("*.Cu", "F&B.Cu", f"{side}.Cu"))
                 exposed = side in mask_sides
                 shape = aperture if exposed else base
                 if (on_copper or (npth and exposed)) and not shape.is_empty:
-                    by_side[side].append((shape, label))
+                    by_side[side].append(SilkPadAperture(shape, label))
+                elif (
+                    npth
+                    and nominal is not None
+                    and not nominal.is_empty
+                    and any(
+                        layer in pad.layers for layer in (f"{side}.Paste", "*.Paste", "F&B.Paste")
+                    )
+                ):
+                    # The issued pad rule measures the nominal land on this
+                    # face. The independent hole rule still measures the bore.
+                    if stencil is None:
+                        stencil = _stencil_aperture(pad, fp, nominal, label)
+                    by_side[side].append(stencil)
     return by_side
 
 
@@ -242,7 +291,8 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
     checks the rendered glyphs. Existing text advisory checks remain available.
     """
     results = DRCResults()
-    minimum = rules.min_silk_to_pad_clearance_mm
+    native_minimum = rules.min_silk_to_pad_clearance_mm
+    minimum = native_minimum
     danger = rules.silk_to_pad_danger_mm
     warning = rules.silk_to_pad_warning_mm
     if danger is not None or warning is not None:
@@ -291,7 +341,7 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
         board_version=pcb._file_version(),
     )
     trees: dict[str, Any] = {
-        side: STRtree([geom for geom, _ in entries])
+        side: STRtree([entry.shape for entry in entries])
         for side, entries in apertures_by_side.items()
         if entries
     }
@@ -313,7 +363,7 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
             continue
         side_entries = apertures_by_side[silk_side]
         minx, miny, maxx, maxy = geom.bounds
-        reach = minimum + stroke_radius + DRC_TOLERANCE
+        reach = max(minimum, native_minimum or 0) + stroke_radius + DRC_TOLERANCE
         query_box = shapely.box(minx - reach, miny - reach, maxx + reach, maxy + reach)
         # Same-label siblings (a footprint's several fp_poly / fp_line silk
         # strokes all read as "U10 poly") are otherwise indistinguishable in
@@ -324,29 +374,48 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
         silk_item = f"{reference} {graphic.graphic_type}"
         if silk_uuid:
             silk_item = f"{silk_item} {{{silk_uuid}}}"
+        stencil_ink = None
         for idx in trees[silk_side].query(query_box):
-            aperture, pad_reference = side_entries[int(idx)]
-            distance = max(0.0, geom.distance(aperture) - stroke_radius)
-            if distance <= minimum + DRC_TOLERANCE and (
-                danger is not None or distance + DRC_TOLERANCE < minimum
-            ):
+            aperture = side_entries[int(idx)]
+            if aperture.stencil_only:
+                if stencil_ink is None:
+                    stencil_ink = (geom, stroke_radius)
+                    if graphic.graphic_type in ("poly", "rect"):
+                        # Measure a polarity polygon's pen just as exactly as a
+                        # line cap. Its unbuffered outline also retains any fill.
+                        filled, width = _silk_graphic_style(graphic)
+                        solid = replace(graphic, fill="yes", stroke_width=0.0, legacy_width=0.0)
+                        outline = _stroke_geometry(solid, transform)
+                        if outline is not None:
+                            stencil_ink = (outline if filled else outline.boundary, width / 2)
+                distance = aperture.ink_gap(*stencil_ink)
+                if native_minimum is None or distance + STENCIL_FLOAT_EPSILON_MM >= native_minimum:
+                    continue
+                severity, required = "warning", native_minimum
+            else:
+                distance = aperture.ink_gap(geom, stroke_radius)
                 if danger is None:
+                    if distance + DRC_TOLERANCE >= minimum:
+                        continue
                     severity, required = "error", minimum
                 elif distance <= danger + DRC_TOLERANCE:
                     severity, required = "error", danger
-                else:
+                elif distance <= minimum + DRC_TOLERANCE:
                     severity, required = "warning", minimum
-                results.add(
-                    DRCViolation(
-                        rule_id="silk_pad_clearance",
-                        severity=severity,
-                        message=f"Silk to pad clearance {distance:.4f}mm < {required}mm",
-                        location=location,
-                        layer=graphic.layer,
-                        actual_value=distance,
-                        required_value=required,
-                        items=(silk_item, pad_reference),
-                    )
+                else:
+                    continue
+            precision = 6 if aperture.stencil_only else 4
+            results.add(
+                DRCViolation(
+                    rule_id="silk_pad_clearance",
+                    severity=severity,
+                    message=f"Silk to pad clearance {distance:.{precision}f}mm < {required}mm",
+                    location=location,
+                    layer=graphic.layer,
+                    actual_value=distance,
+                    required_value=required,
+                    items=(silk_item, aperture.reference),
                 )
+            )
     results.rules_checked = 1
     return results
