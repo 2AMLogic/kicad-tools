@@ -118,6 +118,7 @@ def _load_bundle_links():
 bundle_links = _load_bundle_links()
 
 from kicad_tools.cli.kicad_toolchain import (  # noqa: E402
+    PINNED_KICAD_VERSION,
     KiCadEnvironmentError,
     evidence_toolchain,
     require_library_environment,
@@ -145,6 +146,9 @@ class BoardConfig:
     # from the one staged kicad-cli run (Issue #7283).  Each is recorded in
     # ``readiness.json`` ``report_sources`` as produced from the routed PCB.
     drc_targets: tuple[str, ...] = ()
+    # Native DRC reports owned and stamped by the board recipe. Preserve
+    # their original check flags and bind them only to the PCB they measured.
+    recipe_drc_reports: tuple[str, ...] = ()
     # Board-local manufacturing check that replaces ``kct check --mfr <tier>``
     # (Issue #6269).  Run as ``python <check_script> <routed_pcb> <report>``;
     # it must write a ``kct check``-format JSON report, which is gated exactly
@@ -255,6 +259,10 @@ BOARDS: dict[str, BoardConfig] = {
         schematic="output/bldc_controller.kicad_sch",
         tier="jlcpcb",
         drc_targets=("output/drc_report.json",),
+        recipe_drc_reports=(
+            "output/readiness/native-drc.json",
+            "output/manufacturing/native-drc.json",
+        ),
         erc=(
             ErcJob(
                 "05-native-erc.json",
@@ -680,6 +688,68 @@ def native_erc(board: Path, job: ErcJob, reuse: Path | None, save: Path | None) 
     return data
 
 
+def require_passing_native_drc(native: dict, source: str) -> None:
+    """Apply the native refill gate to both fresh and recipe-produced DRC."""
+    require_library_environment(native, source=source)
+    errors = sum(v.get("severity") == "error" for v in native["violations"])
+    opens = len(native.get("unconnected_items", []))
+    if errors or opens:
+        raise GateFailure(f"{source}: {errors} native DRC error(s), {opens} unconnected item(s)")
+
+
+def validate_recipe_drc(native: dict, source: str) -> None:
+    """Qualify a stored Board 05 native report before issuing its receipt."""
+    if native.get("kicad_version") != PINNED_KICAD_VERSION:
+        raise KiCadEnvironmentError(
+            f"{source}: recipe DRC used KiCad {native.get('kicad_version')!r}, "
+            f"expected {PINNED_KICAD_VERSION}"
+        )
+    severities = native.get("included_severities")
+    if not isinstance(severities, list) or "error" not in severities or "warning" not in severities:
+        raise KiCadEnvironmentError(f"{source}: recipe DRC must include errors and warnings")
+    ignored = native.get("ignored_checks")
+    if not isinstance(ignored, list) or any(
+        not isinstance(entry, dict) or not isinstance(entry.get("key"), str) for entry in ignored
+    ):
+        raise KiCadEnvironmentError(f"{source}: recipe DRC has no valid list of ignored checks")
+    if any(entry["key"] == "lib_footprint_issues" for entry in ignored):
+        raise KiCadEnvironmentError(f"{source}: recipe DRC disabled lib_footprint_issues")
+    valid_severities = ("error", "warning", "info", "ignore", "exclusion")
+    for key in ("violations", "unconnected_items", "schematic_parity"):
+        findings = native.get(key)
+        if not isinstance(findings, list) or any(
+            not isinstance(finding, dict)
+            or not isinstance(finding.get("type"), str)
+            or finding.get("severity") not in valid_severities
+            or not isinstance(finding.get("items"), list)
+            for finding in findings
+        ):
+            raise KiCadEnvironmentError(f"{source}: recipe DRC has invalid {key} findings")
+    require_passing_native_drc(native, source)
+    # The released editable project's separate parity check must also pass.
+    if native["schematic_parity"]:
+        raise GateFailure(
+            f"{source}: {len(native['schematic_parity'])} schematic parity finding(s)"
+        )
+
+
+def native_drc_sources(board: Path, cfg: BoardConfig) -> dict[str, str]:
+    """Check each recipe-owned report before binding it to the release PCB."""
+    targets = (*cfg.drc_targets, *cfg.recipe_drc_reports)
+    if not targets:
+        return {}
+    pcb_sha = sha256(board / cfg.routed_pcb)
+    for target in cfg.recipe_drc_reports:
+        try:
+            native = json.loads((board / target).read_bytes())
+        except (OSError, ValueError) as exc:
+            raise GateFailure(f"{target}: cannot read the recipe DRC report") from exc
+        if not isinstance(native, dict) or native.get("pcb_sha256") != pcb_sha:
+            raise GateFailure(f"{target}: recipe DRC report does not match {cfg.routed_pcb}")
+        validate_recipe_drc(native, target)
+    return dict.fromkeys(targets, pcb_sha)
+
+
 def gate_native_drc(board: Path, cfg: BoardConfig) -> tuple[int, bytes]:
     """Run the refilled native DRC; return the error count and the raw report bytes."""
     with tempfile.TemporaryDirectory(prefix="refresh-readiness-drc-") as tmp:
@@ -701,21 +771,15 @@ def gate_native_drc(board: Path, cfg: BoardConfig) -> tuple[int, bytes]:
             raise GateFailure(f"kicad-cli DRC did not run: {proc.stderr}")
         raw = report.read_bytes()
         data = json.loads(raw)
-    # Issue #6962: a library-table finding means the environment, not the
-    # board, was checked.
-    require_library_environment(data, source=f"native DRC of {cfg.routed_pcb}")
-    errors = [v for v in data["violations"] if v.get("severity") == "error"]
-    unconnected = data.get("unconnected_items", [])
+    require_passing_native_drc(data, f"native DRC of {cfg.routed_pcb}")
     log(
-        f"  gate kicad-cli DRC (refilled): {len(errors)} error(s), "
-        f"{len(data['violations']) - len(errors)} warning(s), {len(unconnected)} unconnected"
+        f"  gate kicad-cli DRC (refilled): 0 error(s), "
+        f"{len(data['violations'])} warning(s), 0 unconnected"
     )
-    if errors or unconnected:
-        raise GateFailure("native DRC has errors or unconnected items")
     # Issue #7337: the run above refilled in memory only, so it certifies the
     # refilled copper, not the saved fills the package ships.
     gate_fill_identity(board, cfg)
-    return len(errors), raw
+    return 0, raw
 
 
 def gate_fill_identity(board: Path, cfg: BoardConfig) -> dict[str, float]:
@@ -1166,6 +1230,8 @@ def repin_staged(
     out = staged / "output"
     mfg = out / "manufacturing"
 
+    drc_sources = native_drc_sources(staged, cfg)
+
     known_rel = None
     if known_issue or resolve_known_issue:
         # Before the gates: the kct check allowance reads the staged known_issues.
@@ -1289,11 +1355,8 @@ def repin_staged(
         report.setdefault("evidence", {})["tier_check"] = cfg.tier_check
         report["inputs"].setdefault(cfg.tier_check, "")
 
-    if cfg.drc_targets:
-        # Issue #7283: record which PCB bytes the report copies were produced
-        # from, so report binding sees provenance and not just co-pinning.
-        pcb_sha = sha256(staged / cfg.routed_pcb)
-        report.setdefault("report_sources", {}).update(dict.fromkeys(cfg.drc_targets, pcb_sha))
+    if drc_sources:
+        report.setdefault("report_sources", {}).update(drc_sources)
     # ``read_readiness`` requires every output rule sidecar to be an input; a
     # sidecar added since the report was issued (Issue #7206) is bound here.
     for p in (staged / "output").iterdir():

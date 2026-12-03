@@ -9,11 +9,9 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from hardware import ROOT, generate
+from hardware import ROOT, finalize_silk, generate
 from routing import apply_routing
 
-from kicad_tools.cli.place_silk_refs_cmd import main as place_silk_refs
-from kicad_tools.cli.silk_default_pass import run_default_silk_pass
 from kicad_tools.drc.report_binding import stamp_report_hash
 from kicad_tools.manufacturers.attach_zone_dru import PAD_ZONE_CLEARANCES_META_KEY
 from kicad_tools.sexp import parse_file, parse_string, serialize_sexp
@@ -499,12 +497,7 @@ def build(output):
     complete_power_connections(routed, evidence_dir=stitch_evidence)
     shutil.copytree(stitch_evidence, evidence / "stitch")
     print(f"Copper cleanup (dedupe + verified prune): {cleanup_copper(routed)}")
-    silk = run_default_silk_pass(routed, mfr="jlcpcb")
-    if silk is None or not silk["applied"]:
-        raise RuntimeError(f"Board 05 silkscreen repair failed before verification: {silk}")
-    # Board 05 also keeps reference text clear of via drills.
-    if place_silk_refs([str(routed), "--over-holes", "--mfr", "jlcpcb", "--layers", "4"]) != 0:
-        raise RuntimeError("Could not place Board 05 reference text clear of drilled holes")
+    finalize_silk(routed)
     subprocess.run(
         [
             "kicad-cli",

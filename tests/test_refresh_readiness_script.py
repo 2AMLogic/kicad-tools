@@ -666,9 +666,100 @@ def test_native_drc_gate_runs_the_fill_identity_gate(mod, tmp_path, monkeypatch)
         mod.gate_native_drc(board, cfg)
 
 
+@pytest.mark.parametrize(
+    "bad_copy", ["output/readiness/native-drc.json", "output/manufacturing/native-drc.json"]
+)
+@pytest.mark.parametrize(
+    ("change", "value", "exit_code"),
+    [
+        ("violations", [{"type": "lib_footprint_issues", "severity": "warning", "items": []}], 2),
+        ("kicad_version", "0.0.0", 2),
+        ("included_severities", ["warning"], 2),
+        ("included_severities", ["error"], 2),
+        ("ignored_checks", [{"key": "lib_footprint_issues"}], 2),
+        ("ignored_checks", None, 2),
+        ("violations", None, 2),
+        ("violations", [{"type": "clearance", "severity": "error", "items": []}], 1),
+        (
+            "unconnected_items",
+            [{"type": "unconnected_items", "severity": "warning", "items": []}],
+            1,
+        ),
+        ("schematic_parity", [{"type": "missing_footprint", "severity": "error", "items": []}], 1),
+        ("unconnected_items", None, 2),
+        ("schematic_parity", {}, 2),
+        ("violations", [{"type": "clearance", "severity": "unknown", "items": []}], 2),
+    ],
+)
+def test_recipe_native_drc_refuses_before_any_publication(
+    mod, tmp_path, monkeypatch, bad_copy, change, value, exit_code
+):
+    from contextlib import nullcontext
+
+    from kicad_tools.cli.kicad_toolchain import PINNED_KICAD_VERSION
+
+    board = _fake_board(tmp_path).rename(tmp_path / "05-bldc-motor-controller")
+    config = mod.BOARDS[board.name]
+    pcb = board / config.routed_pcb
+    pcb.write_bytes(b"measured PCB")
+    clean = {
+        "pcb_sha256": mod.sha256(pcb),
+        "kicad_version": PINNED_KICAD_VERSION,
+        "included_severities": ["error", "warning"],
+        "ignored_checks": [],
+        "violations": [],
+        "unconnected_items": [],
+        "schematic_parity": [],
+    }
+    for name in config.recipe_drc_reports:
+        target = board / name
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(json.dumps(clean))
+    invalid = clean.copy()
+    if value is None:
+        del invalid[change]
+    else:
+        invalid[change] = value
+    (board / bad_copy).write_text(json.dumps(invalid))
+    before = {p: p.read_bytes() for p in board.rglob("*") if p.is_file()}
+    monkeypatch.setattr(mod, "evidence_toolchain", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(
+        mod, "native_erc", lambda *args: pytest.fail("recipe DRC must be checked first")
+    )
+    saved_erc = tmp_path / "saved-erc"
+
+    assert (
+        mod.main([str(board), "--checked-at", "2026-12-02T23:39:00Z", "--save-erc", str(saved_erc)])
+        == exit_code
+    )
+    assert {p: p.read_bytes() for p in board.rglob("*") if p.is_file()} == before
+    assert not saved_erc.exists()
+
+
 # --------------------------------------------------------------------------- Issue #7283
-def test_drc_report_copies_are_written_and_recorded_in_report_sources(mod, tmp_path, monkeypatch):
+@pytest.mark.parametrize("recipe_binding", ["current", "previous", "missing", "malformed"])
+def test_drc_report_copies_are_written_and_recorded_in_report_sources(
+    mod, tmp_path, monkeypatch, recipe_binding
+):
     board = _fake_board(tmp_path)
+    recipe_rel = "output/manufacturing/recipe-drc.json"
+    recipe_file = board / recipe_rel
+    pcb_sha = mod.sha256(board / "output" / "board_routed.kicad_pcb")
+    from kicad_tools.cli.kicad_toolchain import PINNED_KICAD_VERSION
+
+    recipe_data = {
+        "pcb_sha256": pcb_sha if recipe_binding == "current" else "0" * 64,
+        "kicad_version": PINNED_KICAD_VERSION,
+        "included_severities": ["error", "warning"],
+        "ignored_checks": [{"key": "lib_footprint_mismatch"}],
+        "violations": [{"type": "silk_over_copper", "severity": "warning", "items": []}],
+        "unconnected_items": [],
+        "schematic_parity": [],
+    }
+    if recipe_binding != "missing":
+        recipe_file.write_text(
+            "broken JSON" if recipe_binding == "malformed" else json.dumps(recipe_data)
+        )
     (board / "output" / "drc_report.json").write_text("{}")
     (board / "output" / "manufacturing" / "native-drc.json").write_text("{}")
     import kicad_tools.cli.board_readiness as board_readiness
@@ -687,6 +778,7 @@ def test_drc_report_copies_are_written_and_recorded_in_report_sources(mod, tmp_p
             erc=(),
             archives=(),
             drc_targets=targets,
+            recipe_drc_reports=(recipe_rel,),
         ),
     )
     staged_report = b'{"violations": [], "unconnected_items": []}'
@@ -695,11 +787,17 @@ def test_drc_report_copies_are_written_and_recorded_in_report_sources(mod, tmp_p
     monkeypatch.setattr(mod, "gate_net_status", lambda *a: 100.0)
     monkeypatch.setattr(mod, "gate_sync", lambda *a: None)
 
-    mod.refresh(board, "2026-10-18T00:00:00+00:00")
+    if recipe_binding != "current":
+        original = {p: p.read_bytes() for p in board.rglob("*") if p.is_file()}
+        with pytest.raises(mod.GateFailure, match="recipe-drc.json"):
+            mod.refresh(board, "2026-10-18T00:00:00+00:00")
+        assert {p: p.read_bytes() for p in board.rglob("*") if p.is_file()} == original
+        return
 
-    pcb_sha = mod.sha256(board / "output" / "board_routed.kicad_pcb")
+    mod.refresh(board, "2026-10-18T00:00:00+00:00")
+    assert recipe_file.read_text() == json.dumps(recipe_data)
     report = json.loads((board / "output" / "readiness.json").read_text())
-    assert report["report_sources"] == dict.fromkeys(targets, pcb_sha)
+    assert report["report_sources"] == dict.fromkeys((*targets, recipe_rel), pcb_sha)
     for target in targets:
         assert (board / target).read_bytes() == staged_report
 

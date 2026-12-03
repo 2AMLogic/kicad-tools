@@ -7,6 +7,7 @@ meets that; these guards make a regression in the committed result loud.
 manufacturer-check finding, so ``design.py`` cannot exit 0 on a bad board.
 """
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -26,6 +27,12 @@ def test_native_refill_drc_has_no_findings_or_unconnected_items():
     drc = _load("readiness/native-drc.json")
     assert drc["violations"] == []  # includes shorting_items
     assert drc["unconnected_items"] == []
+    routed_sha = hashlib.sha256(
+        (OUTPUT / "bldc_controller_routed.kicad_pcb").read_bytes()
+    ).hexdigest()
+    sources = _load("readiness.json")["report_sources"]
+    for name in ("readiness/native-drc.json", "manufacturing/native-drc.json"):
+        assert _load(name)["pcb_sha256"] == sources[f"output/{name}"] == routed_sha
 
 
 def test_manufacturer_check_and_meta_gates_pass():

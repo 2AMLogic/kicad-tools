@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "kicad_tools_version": "0.29.0",
-  "generated_at": "2026-12-02T21:34:14.671304+00:00",
+  "generated_at": "2026-12-02T23:00:40.076687+00:00",
   "manufacturer": "jlcpcb",
   "files": {
     "HARDWARE.md": {
@@ -13,28 +13,28 @@
       "size": 1702
     },
     "assembly-back.pdf": {
-      "sha256": "4d73c1d26a78de6208775b8ecb73cd5e10bc6fbe67f7524e3ec2492a477b3b51",
+      "sha256": "27712747d993b8c8b708f1c0057e612d651926b690831f2009330f4ccd98b609",
       "size": 87168
     },
     "assembly-front.pdf": {
-      "sha256": "90a024f85c145e4edc633328d1f1ad6eec84cdc2b544b585b77dda63b99848e4",
-      "size": 141055
+      "sha256": "100d89f109a8b8be485fbe5fe88d210ad8e0d16559147a31afebe58e7b16cc20",
+      "size": 141097
     },
     "bom_jlcpcb.csv": {
       "sha256": "3a329b2d8b85809a5f89926df663974199dc6ad5e845f4dc9f8b3bde4e015edb",
       "size": 1375
     },
     "check-report.json": {
-      "sha256": "12a455ddfc0900ebd9afbbd4ac9be216d74d1861df6d019c06dba28e07dba8cb",
-      "size": 1933151
+      "sha256": "f017370e92e653f6da585d2e38869c31ebcdfff93e48063f17d63b4fef86b3f1",
+      "size": 1941014
     },
     "cpl_jlcpcb.csv": {
       "sha256": "e0e0a3bb5a5570ebd65474cb1cc4e3fbc01eae1ce88495c7adb29d2b260502a2",
       "size": 3255
     },
     "design-source.zip": {
-      "sha256": "25d8ef02c0eb278112627e873625d859174686068a3fa6d39091abcb9cef0475",
-      "size": 130164
+      "sha256": "7c4f5f519688a81db8332f1ce650ad6f485f690f5169b766f090609772ab4460",
+      "size": 128032
     },
     "firmware/Makefile": {
       "sha256": "f105bf145347705a625a825aad34614c3e4001c7260793991f68cca37587516c",
@@ -53,12 +53,12 @@
       "size": 3516
     },
     "gerbers/gerbers.zip": {
-      "sha256": "904cf582d903803bb3f5f5bfbbc83f5d861c0671cd8918e4fa3fd8d6da9a9558",
-      "size": 211683
+      "sha256": "82fc3bc36a6e7e7679b1c6d9def353188fc34b18a828af133aa7157b632ac195",
+      "size": 211678
     },
     "images/assembly.png": {
-      "sha256": "36444dee5353cc1b6f2de32d063bd7dc8af42ffdd2b6bc17a34443be0f318b8a",
-      "size": 476557
+      "sha256": "3cbbc7b9d7e13b4cae333d968bac036b448ad0dec760f17504af39357e8c8408",
+      "size": 475665
     },
     "images/layer_B_Cu.png": {
       "sha256": "ade0d3a6a534b3865be170fb59cd19f8be526e3f478793607d529da6a1dc9b0b",
@@ -85,31 +85,31 @@
       "size": 362780
     },
     "images/pcb_front.png": {
-      "sha256": "04d086a3d3994b4d1e732ebe28d06e3b99d02164e6f45bd86c5fdff54693831b",
-      "size": 538256
+      "sha256": "778bef0a3699f80ea316860a4f2860430d37c5a37aec3ba63a1101847f88ff63",
+      "size": 537508
     },
     "images/schematic_bldc_controller.png": {
-      "sha256": "badad5270e7907400b905d164b757cdee0830e5cbb721a6bc5a0ce860729c22b",
-      "size": 443644
+      "sha256": "168b34d16070f2cb31711d3f784cbe45a07b45c57d0d777825c288499b2b8db3",
+      "size": 443637
     },
     "kct-check.json": {
-      "sha256": "12a455ddfc0900ebd9afbbd4ac9be216d74d1861df6d019c06dba28e07dba8cb",
-      "size": 1933151
+      "sha256": "f017370e92e653f6da585d2e38869c31ebcdfff93e48063f17d63b4fef86b3f1",
+      "size": 1941014
     },
     "kicad_project.zip": {
-      "sha256": "93ba2be4c7557c4d07be928d0217c04e47ee54ffe3a43e46276596c349a47f2b",
-      "size": 283189
+      "sha256": "dd5892abd05bd341a527d5ad31234e3b96a5e031feb29a525fce2a810ac513bf",
+      "size": 283280
     },
     "lvs.json": {
       "sha256": "52fed944df95bc4d3650b2774ce6b714e731e310d9d9a761553b25055b3e1a25",
       "size": 215
     },
     "native-drc.json": {
-      "sha256": "734638eafa52f90a90f684e2277c42238575ba10f4e1cae2bacd0414e3a7f1aa",
+      "sha256": "74d45692f20ae766e5a062ffd587ff8bc05e8e32d8aa4f0cc1928dbd8c8a8f98",
       "size": 1146
     },
     "native-erc.json": {
-      "sha256": "a249556c3354afc0f420e04264ecdd10338f5cb41c2ef73968aac57179c78511",
+      "sha256": "fc358f3826b7cdfc28c183da95f4cf7fe8eba7f7b65ea3d2ffdcecfb96652827",
       "size": 988
     },
     "project.kct": {
@@ -117,39 +117,39 @@
       "size": 3917
     },
     "renders/3d-back.png": {
-      "sha256": "f535492a567c4a1ecc4a021d369d33e9ef15ce3bd1e5e702bcc86056deeb4091",
-      "size": 173719
+      "sha256": "a678ffa5c0009a5e99bec613c812609343b4e25db8b9260efdecc9db9b8767cd",
+      "size": 173781
     },
     "renders/3d-front.png": {
-      "sha256": "869a36fa7d8b0a4fc2dfabe1ea8f924de7799c5fef69ccfe0e12e1d92dde246d",
-      "size": 252970
+      "sha256": "98842ff332be4c7b6f43c2aec8780d2f616915f562743d5a850287ddac54ed36",
+      "size": 253341
     },
     "renders/model-coverage.json": {
       "sha256": "73c92ad5b634c359b48edf8fd0f0affd2a943588e2b4cb01336b6aaa6600971b",
       "size": 310
     },
     "renders/pcb-back.svg": {
-      "sha256": "30dedf74557e29f2abdcc4147064d0241b9c17bb3151b03ade862cd5c3365c79",
+      "sha256": "f663b99e5e5aec3766c9a2456564ca20af7eb67345c20179b292889a6df4c58f",
       "size": 197195
     },
     "renders/pcb-front.svg": {
-      "sha256": "a7ab14ea05e335fb756519412875c3208675b0bba177b6303309a9327dba3741",
-      "size": 422773
+      "sha256": "c7df911d595a96a01dc2dbaa5a228c89870ce21682bd5e181d0b2c77364fab65",
+      "size": 423013
     },
     "renders/render-provenance.json": {
-      "sha256": "ebc1bc9370a4358e73bcc2a4cfa3d774bb34116f2abbc55fc76fdddb9e89ceaf",
+      "sha256": "18498ca1a2ee6a9f013b40493cf8add097008a807d3bb5d3f1557d19ebf5da0f",
       "size": 532
     },
     "report.md": {
-      "sha256": "0dd123bb2e79d6f541c3b7be9bf1bb2ba74128cc6db9591ed4bf6f218730e916",
-      "size": 5517
+      "sha256": "2171e3773a354444ab1a94e6280d736eac43f6177abd2f12e4f86958fedf87cf",
+      "size": 5543
     },
     "report.pdf": {
-      "sha256": "54cad2565472f06a67e24aabc8d09486bd33f0982e2e6d1f1604b9fd32f2101a",
-      "size": 3654560
+      "sha256": "c79ce6cf4cbdeac4186bab556816115dcd91296df8a08a44eb328af91bcc8e7b",
+      "size": 3622656
     },
     "schematic.pdf": {
-      "sha256": "79d289b4425dad772567d5e26bcc9f19be9cd846f3360edad8080e22a9b0d185",
+      "sha256": "0ec8693c342f04100c73bf49d2571eb73a121314d992cf6cf45ab0732fcb8cb2",
       "size": 159563
     }
   },
@@ -3036,7 +3036,7 @@
     {
       "name": "bom_lcsc_values",
       "status": "OK",
-      "message": "42 of 42 assigned item(s) verified against offline catalog; no LCSC value/package mismatches"
+      "message": "42 of 42 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches"
     },
     {
       "name": "bom_lcsc_stock",
@@ -3078,10 +3078,10 @@
             ],
             "per_board": 1,
             "min_order": 1,
-            "stock": 3710191,
-            "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "stock": 5574257,
+            "verified": true,
+            "source": "live",
+            "age_days": 0
           },
           {
             "lcsc": "C16015",
@@ -3123,10 +3123,10 @@
             ],
             "per_board": 9,
             "min_order": 1,
-            "stock": 56926084,
-            "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "stock": 41547120,
+            "verified": true,
+            "source": "live",
+            "age_days": 0
           },
           {
             "lcsc": "C17513",
@@ -3136,10 +3136,10 @@
             ],
             "per_board": 2,
             "min_order": 1,
-            "stock": 44597805,
+            "stock": 40767188,
             "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "source": "live",
+            "age_days": 26
           },
           {
             "lcsc": "C17756",
@@ -3196,10 +3196,10 @@
             ],
             "per_board": 1,
             "min_order": 1,
-            "stock": 10633,
-            "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "stock": 8959,
+            "verified": true,
+            "source": "live",
+            "age_days": 0
           },
           {
             "lcsc": "C34846",
@@ -3265,10 +3265,10 @@
             ],
             "per_board": 10,
             "min_order": 1,
-            "stock": 21550379,
-            "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "stock": 17999243,
+            "verified": true,
+            "source": "live",
+            "age_days": 0
           },
           {
             "lcsc": "C511023",
@@ -3314,10 +3314,10 @@
             ],
             "per_board": 1,
             "min_order": 1,
-            "stock": 3971921,
+            "stock": 3222636,
             "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "source": "live",
+            "age_days": 6
           },
           {
             "lcsc": "C92482",
@@ -3334,7 +3334,7 @@
         ],
         "unresolved": [],
         "sources": {
-          "parts_cache": "miss",
+          "parts_cache": "hit",
           "offline_catalog": "hit"
         }
       }
