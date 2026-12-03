@@ -2,7 +2,7 @@
 name: submit-jlcpcb
 invocation: /kct:submit-jlcpcb
 suggestedModel: sonnet
-description: Prepare a JLCPCB PCBA submission from a signed-off tapeout bundle — offline preflight, frozen plan, live stock gate, optional API upload and a review page. By default never checks out, pays or purchases parts and never sets "ordered"; the only exception is the opt-in, attended `--checkout` leg, which the operator runs in their own terminal and which pays only a total they approve exactly.
+description: Prepare a JLCPCB PCBA submission from a signed-off tapeout bundle — offline preflight, frozen plan, live stock gate, optional API upload and a review page. By default never checks out, pays or purchases parts and never sets "ordered"; the only exception is the opt-in, attended `--checkout` leg, which the operator runs in their own terminal and which pays only a total they approve exactly (the PCB/PCBA cart, or with `--buy-parts` the JLC Parts Cart).
 ---
 
 # Submit to JLCPCB (prepare; opt-in attended checkout)
@@ -15,13 +15,13 @@ through `export/submission_workflow.py`. It prepares and verifies; by default a 
 
 **Arguments**: `$ARGUMENTS`
 
-`$ARGUMENTS` is `<bundle> --board <pcb> --schematic <sch> [--quantity N] -o <new-dir> [--dry-run] [--inventory-covered C1,C2] [--upload --reviewer NAME]`. Default to `--dry-run` unless the human asked for the upload. An agent never passes `--checkout`, `--auto`, `--approve-total`, `--pay`, `--card-file` or `--clear-unconfirmed-payment` (see "Hard limits").
+`$ARGUMENTS` is `<bundle> --board <pcb> --schematic <sch> [--quantity N] -o <new-dir> [--dry-run] [--inventory-covered C1,C2] [--upload --reviewer NAME]`. Default to `--dry-run` unless the human asked for the upload. An agent never passes `--checkout`, `--auto`, `--approve-total`, `--pay`, `--card-file`, `--clear-unconfirmed-payment`, `--buy-parts`, `--buy-parts-list` or `--parts-attrition` (see "Hard limits").
 
 ## Steps
 
 1. **Preflight (offline, before any network call).** Refuses on: a `manifest.json` file whose sha256/size no longer matches; no `tapeout.human_signoff` recorded in the manifest (record it with `kct tapeout-sign-off <bundle> --board <board.kicad_pcb> --readiness <readiness.json> --reviewer "<name>"`); no readiness receipt hash (`tapeout.readiness_sha256`); a board file whose sha256 differs from `tapeout.board_sha256`; a gerber zip that differs from the sha256 either sign-off bound. `tapeout.human_signoff` is only the *release for upload* (gates pass; these bytes may be previewed at the fab). `--dry-run`, `--guided` and `--website` up to the factory match work with it alone.
 2. **Prepare + verify.** Layer count (board copper layers) and assembly sides (CPL `Layer` column) come from the board/bundle, never guessed; quantity is `--quantity`.
-3. **Stock gate.** Live `refresh_inventory` at `per_board × quantity`. Every short line is listed with need vs stock; unknown stock blocks. Lines you hold in your JLC parts inventory are passed explicitly with `--inventory-covered C123,C456` and shown as covered; this is never inferred.
+3. **Stock gate.** Live `refresh_inventory` at `per_board × quantity`. Every short line is listed with need vs stock; unknown stock blocks. Lines you hold in your JLC parts inventory are passed explicitly with `--inventory-covered C123,C456` and shown as covered; this is never inferred. When the order ledger (`~/.kct/orders/jlc-orders.jsonl`) records that a short line was already bought for this plan (the operator's `--buy-parts` run, below), the run prints the `--inventory-covered` to pass; the gate still waits for the operator to pass it.
 4. **Optional API leg** (`--upload --reviewer NAME`, credentials in the environment, or `JLCPCB_*` keys in the project `.env`, which `submit-jlcpcb` loads without overriding the shell): uploads the exact Gerber bytes, fetches the audit preview and records the receipt in `upload-ledger.jsonl`. Refused when the stock gate is blocked.
 
 Without JLC credentials the stock gate reads stock from LCSC's anonymous public API (`provenance.source` is `lcsc-anonymous`), which is enough for `--dry-run`, `--website` and `--guided`; `--upload` still requires the OpenAPI credentials. `--guided` runs whatever the stock gate says and prints the stock state beside the checklist; `--website` stays gated.
@@ -36,10 +36,10 @@ kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> \
 
 ## Hard limits
 
-- Without `--checkout`, no code path calls checkout, payment or parts purchase, and nothing sets "ordered". The one payment path is the opt-in checkout leg (`manufacturers/jlc_payment.py`, issue #8935): attended only, PCB/PCBA saved cart only, and it pays only a total the operator approves exactly. There is no parts-purchase leg, no supplement payment, no monthly budget and no unattended, scheduled or batch checkout; do not add one without a new operator ruling (#9093 and #9094 track the parts and supplement legs).
+- Without `--checkout`, no code path calls checkout, payment or parts purchase, and nothing sets "ordered". The one payment path is the opt-in checkout leg (`manufacturers/jlc_payment.py`, issue #8935): attended only, and it pays only a total the operator approves exactly. It serves two carts: the PCB/PCBA saved cart, and since issue #9093 the JLC Parts Cart (`--buy-parts`, `manufacturers/jlc_parts_cart.py`, operator ruling of 2026-12-03 on #8935), which reuses that core rather than adding a second payment path. There is no supplement payment (#9094), no monthly budget and no unattended, scheduled or batch checkout; do not add one without a new operator ruling.
 - **Hard rules for agents (the checkout leg is the human's, never yours):**
-  - Never run the checkout leg, in any form, including the rehearsal.
-  - Never supply, suggest, compute or pre-fill an approval total (`--approve-total` or the typed `--auto` answer). Only the human names a total, after reading it on JLC's page.
+  - Never run the checkout leg or the parts purchase (`--buy-parts`), in any form, including the rehearsal.
+  - Never supply, suggest, compute or pre-fill an approval total (`--approve-total` or the typed `--auto` answer), for either cart. Only the human names a total, after reading it on JLC's page. Never choose what is bought (`--buy-parts-list`) or how many (`--parts-attrition`): the stock gate's short lines at exactly `need` are the default, and only the human widens that.
   - Never write, read, locate or ask for a card file or any card details, a session cookie or a password.
   - Never work around the attended check: no pty wrappers (`script`, `expect`, `unbuffer`), no environment scrubbing (`env -i`, unsetting variables), no calling `run_checkout` or other `jlc_payment` functions directly, no replacing them in Python. The check is a heuristic that stops accidental and routine automated use, **not a security boundary**: defeating it is possible, and doing so is forbidden.
   - Never set or claim an "ordered" state; hand the review page to the human. "ordered" is set only by the human, or by the checkout leg from JLC's confirmation page of a completed payment.
@@ -86,3 +86,25 @@ Each run drives the website leg again, so give the second run a fresh `-o` direc
 - **Personal data kept.** The ledger holds the plan sha256, times, approved and charged totals, the JLC order number and the step and reason of a stopped or unconfirmed payment. Each checkout run's receipt (`checkout-receipt.json`, same fields) and its screenshots (which can show your address and a masked card, and are not taken after card entry) go to `~/.kct/orders/checkout/<plan>-<time>/` (mode 700), never into `-o`, which may be in a git repository.
 
 **Unverified against the live site (stop and look at every step on first use).** Every checkout selector, the checkout and confirmation paths, the order-number pattern and the money formats in `manufacturers/jlc_payment.py` were written without a recorded page (#8629, #8478). While `CHECKOUT_SELECTORS_VERIFIED` is `False` the leg asks you to confirm the page before each step (open checkout, cart lines, payment method or card form, final total, pay) and the confirmation page after paying; anything but `y` stops before paying, or records the payment as unconfirmed after it. Card fields inside a third-party payment iframe are not handled (the leg aborts rather than type into another origin).
+
+## Parts purchase leg (opt-in, attended, operator only; issue #9093)
+
+Off by default. When the stock gate reports short lines, the operator can have kct buy them from JLC's Parts Cart in an attended run instead of by hand. It is the checkout leg applied to another cart: the same opt-ins (`--website --checkout` plus `--auto` or `--approve-total`), attended check, card handling, ledger lock, single pay click and confirmation-page recognition all live in `manufacturers/jlc_payment.py`; `manufacturers/jlc_parts_cart.py` only decides what to buy and builds the cart. Agents never pass `--buy-parts`, `--buy-parts-list` or `--parts-attrition`.
+
+```bash
+# First run: rehearsal. Puts the short lines in the Parts Cart, shows the subtotal and the
+# final total, and stops BEFORE the pay button.
+kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o <out> \
+    --website --checkout --auto --buy-parts
+# Only after a clean rehearsal: pay. Give the second run a fresh -o directory.
+kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o <out> \
+    --website --checkout --approve-total 'USD 45.60' --pay --buy-parts
+```
+
+- **What is bought.** Every line the stock gate reports `short` (never one whose stock is merely unknown), at the gate's `need` (`per_board × quantity`, or the catalog order minimum when that is larger) plus attrition: `--parts-attrition PCT` (0 to 100, default 0, rounded up), shown per line as `need 20 + attrition 2 = buy 22`. `--buy-parts-list C123,C456` buys exactly those catalog ids instead: they must be BOM lines of this plan (the quantity always comes from the plan, never a guess) and must not be in `--inventory-covered`, which is never bought. Each line is searched by its LCSC code and the leg aborts unless the result names exactly that code; the quantity is typed and read back.
+- **One purchase per run.** A `--buy-parts` run is the parts purchase and nothing else: the PCB/PCBA website leg does not run in it, and it needs neither `--match-mapping` nor the board fields. The approval is per purchase, so `--approve-total` names the parts total here, and the PCB cart is checked out in a later run.
+- **Same rules as the checkout leg.** Attended only (you type `parts` to start). The Parts Cart subtotal is shown; the total on the payment step is what the approval must name exactly, compared again right before the single pay click. JLC's terms (in-stock and global-sourcing parts cannot be cancelled once paid) are printed inside the approval prompt. `ordered` is recorded only from the confirmation page; anything else is `payment-unconfirmed`, exit 3.
+- **Unverified selectors.** Every Parts Cart selector in `manufacturers/jlc_parts_cart.py` (search, result, quantity, add to cart, cart, subtotal) is unverified against the live site (#8629, #8478), so the leg stops at each step and asks you to confirm the page before it acts.
+- **Never twice.** The purchase has its own ledger identity (the plan and the lines bought) and its own `kind` (`parts_cart`), so it neither blocks nor is blocked by the PCB checkout of the same plan. A line already recorded ordered for this plan is not bought again, and an unresolved parts payment for this plan stops the leg until you have checked your account and cleared it (`--clear-unconfirmed-payment <purchase key>`, named in the message).
+- **Then pass the covered ids.** After a confirmed order the run prints `next run: add --inventory-covered C123,...`, and every later run for the same bundle and quantity repeats it while the gate still lists a line the ledger says was ordered. Buying parts never marks them covered by itself: the gate waits for the operator to pass `--inventory-covered`.
+- **Where it writes.** The receipt (`parts-cart-receipt.json`) and screenshots go to `~/.kct/orders/parts-cart/<plan>-<time>/` (mode 700), never into `-o`.

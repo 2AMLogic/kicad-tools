@@ -423,7 +423,9 @@ def test_operator_must_type_checkout_to_start(tmp_path):
     assert page.log == []
 
 
-def test_only_the_cli_imports_the_payment_module():
+def test_only_the_cli_and_the_parts_leg_import_the_payment_module():
+    """The payment core has exactly two importers: the CLI, and the parts purchase
+    leg that reuses it (issue #9093) instead of copying it."""
     root = Path(pay.__file__).resolve().parents[1]
     importers = set()
     for path in root.rglob("*.py"):
@@ -436,7 +438,7 @@ def test_only_the_cli_imports_the_payment_module():
                 names = [a.name for a in node.names]
             if any("jlc_payment" in n for n in names):
                 importers.add(path.relative_to(root).as_posix())
-    assert importers == {"cli/submit_jlcpcb_cmd.py"}
+    assert importers == {"cli/submit_jlcpcb_cmd.py", "manufacturers/jlc_parts_cart.py"}
 
 
 def test_no_mcp_tool_reaches_submit_jlcpcb():
@@ -444,6 +446,7 @@ def test_no_mcp_tool_reaches_submit_jlcpcb():
     for path in (root / "mcp").rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         assert "submit_jlcpcb" not in text and "jlc_payment" not in text, path
+        assert "jlc_parts_cart" not in text, path
 
 
 # --- 3. card data ----------------------------------------------------------

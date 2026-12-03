@@ -26,6 +26,13 @@ and, for an unconfirmed payment, a short reason that can quote page-derived
 text (the post-click URL path, or a parse error), passed through
 ``jlc_site_driver.printable`` (control characters replaced, length capped).
 
+A parts purchase (issue #9093, ``kind: parts_cart``) is a different purchase
+from the PCB/PCBA checkout of the same plan, so it is recorded under its own
+key (the sha256 of the plan and the parts bought), not the plan's. It carries
+``for_plan_sha256`` (the plan the parts are for) and ``parts`` (LCSC code and
+quantity of every line bought), which is what a later run reads to pass
+``--inventory-covered``. Neither purchase's status ever blocks the other.
+
 The ledger lives under ``$HOME`` (``~/.kct/orders``). Its protection against a
 second order is exactly as strong as that file: deleting it, or running with a
 different ``HOME``, removes it. The file must be owned by you and mode 600 on
@@ -38,6 +45,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import stat
 import time
 from collections.abc import Callable, Iterator
@@ -58,7 +66,9 @@ LEDGER_NAME = "jlc-orders.jsonl"
 LOCK_NAME = "jlc-orders.lock"
 EVENTS = ("payment-attempted", "ordered", "payment-unconfirmed", "cleared-by-operator")
 #: Keys an event may carry. Anything else is refused, so a caller cannot smuggle
-#: card data or page text into the ledger.
+#: card data or page text into the ledger. ``parts`` and ``for_plan_sha256``
+#: belong to the parts purchase (issue #9093) and are shape-checked in
+#: :func:`checked_parts`, which the parts leg also applies when it reads them back.
 _ALLOWED_KEYS = frozenset(
     {
         "event",
@@ -71,8 +81,30 @@ _ALLOWED_KEYS = frozenset(
         "driver_version",
         "step",
         "reason",
+        "parts",
+        "for_plan_sha256",
     }
 )
+_PART = re.compile(r"^C\d+$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def checked_parts(value: Any) -> list[dict[str, Any]]:
+    """A parts list as a parts purchase records it: an LCSC code and a positive
+    quantity per line, and nothing else (no price, no page text)."""
+    if not isinstance(value, (list, tuple)):
+        raise LedgerError("parts must be a list of {catalog_id, quantity} records")
+    checked: list[dict[str, Any]] = []
+    for entry in value:
+        if not isinstance(entry, dict) or set(entry) != {"catalog_id", "quantity"}:
+            raise LedgerError("a parts record must hold exactly catalog_id and quantity")
+        code, quantity = entry["catalog_id"], entry["quantity"]
+        if not isinstance(code, str) or not _PART.fullmatch(code):
+            raise LedgerError(f"parts catalog_id {code!r} is not an LCSC part number (C123)")
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+            raise LedgerError(f"parts quantity for {code} must be a positive whole number")
+        checked.append({"catalog_id": code, "quantity": quantity})
+    return checked
 
 
 class LedgerError(RuntimeError):
@@ -243,6 +275,13 @@ class OrderLedger:
         for key in ("reason", "step"):
             if key in record:
                 record[key] = printable(record[key])
+        if "parts" in record:
+            record["parts"] = checked_parts(record["parts"])
+        if "for_plan_sha256" in record and not (
+            isinstance(record["for_plan_sha256"], str)
+            and _SHA256.fullmatch(record["for_plan_sha256"])
+        ):
+            raise LedgerError("for_plan_sha256 must be a sha256 hex digest")
         unknown = set(record) - _ALLOWED_KEYS
         if unknown:
             raise LedgerError(f"refusing unknown ledger keys: {sorted(unknown)}")
@@ -283,17 +322,21 @@ class OrderLedger:
         return status
 
 
-def describe_block(status: PlanStatus, ledger: OrderLedger) -> str:
+def describe_block(
+    status: PlanStatus, ledger: OrderLedger, subject: str = "this plan", key: str = ""
+) -> str:
+    """Why a purchase stops. ``key`` names the ledger key to clear an unconfirmed payment."""
     if status.state == "ordered":
         return (
-            f"this plan is already ordered (order {status.order_id}, charged "
+            f"{subject} is already ordered (order {status.order_id}, charged "
             f"{status.charged_total}, {status.time}); refusing to place a second order"
         )
+    named = f"--clear-unconfirmed-payment {key}" if key else "--clear-unconfirmed-payment"
     return (
-        f"a payment for this plan was attempted at {status.time} and never confirmed. "
+        f"a payment for {subject} was attempted at {status.time} and never confirmed. "
         "Check your JLCPCB account by hand (Order History and the payment record). "
         "If it was charged, do not re-run. If it was not, record that with "
-        "`kct submit-jlcpcb ... --clear-unconfirmed-payment` on a terminal. "
+        f"`kct submit-jlcpcb ... {named}` on a terminal. "
         f"Ledger: {ledger.path}"
     )
 
