@@ -39,7 +39,24 @@ if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB, Footprint, Pad
 
 
-def _hole_geometry(pad: Pad, footprint: Footprint):
+# Allocate at most one tenth of the checker tolerance to each curved construction.
+_SILK_CHORD_ERROR_MM = DRC_TOLERANCE / 10
+
+
+def _quadrant_segments(radius: float, max_error_mm: float) -> int:
+    from kicad_tools.core.board_outline import circle_segment_count
+
+    if radius <= 0:
+        return 16
+    return max(16, (circle_segment_count(radius, max_error_mm) + 3) // 4)
+
+
+def silk_clearance_buffer(geometry: Any, radius: float) -> Any:
+    """Buffer a mask or line keepout within the silk clearance chord-error budget."""
+    return geometry.buffer(radius, quad_segs=_quadrant_segments(radius, _SILK_CHORD_ERROR_MM))
+
+
+def _hole_geometry(pad: Pad, footprint: Footprint, *, max_error_mm: float | None = None):
     """Round/slotted drill at the pad anchor. KiCad offsets move the copper land."""
     from shapely.affinity import rotate, translate  # type: ignore[import-untyped]
     from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
@@ -57,7 +74,8 @@ def _hole_geometry(pad: Pad, footprint: Footprint):
     ends = (
         ((-half_line, 0), (half_line, 0)) if width >= height else ((0, -half_line), (0, half_line))
     )
-    geom = (LineString(ends) if half_line else Point(0, 0)).buffer(radius, quad_segs=64)
+    segments = 64 if max_error_mm is None else _quadrant_segments(radius, max_error_mm)
+    geom = (LineString(ends) if half_line else Point(0, 0)).buffer(radius, quad_segs=segments)
     geom = rotate(geom, -pad.rotation, origin=(0, 0))
     return translate(geom, *_transform_pad_position(pad, footprint))
 
@@ -164,30 +182,56 @@ def silk_pad_apertures(
     ``default_margin`` is the board-level margin, the last resort of the
     ``mask_geometry.pad_mask_margin`` precedence (pad, then footprint, then
     board — Issue #10326). An unknown (``None``) board value behaves as the
-    native default of zero.
+    native default of zero. For an NPTH pad, the issued pad rule reaches the
+    outermost of the nominal pad and the actual drill on each copper or mask
+    side. With copper on the pad, a mask margin expands its nominal shape
+    on the side it opens. KiCad plots a mask-only NPTH at its nominal size.
     """
-    from ..mask_geometry import pad_mask_margin
-    from .clearance import _pad_polygon
+    from shapely import union_all
+
+    from ..mask_geometry import pad_mask_margin, pad_mask_sides
+    from .clearance import _pad_has_no_copper, _pad_polygon
 
     by_side: dict[str, list[tuple[Any, str]]] = {"F": [], "B": []}
     board_margin = default_margin if default_margin is not None else 0.0
     for fp in footprints:
         for pad in fp.pads:
-            if pad.type not in ("smd", "thru_hole", "connect"):
+            if pad.type not in ("smd", "thru_hole", "connect", "np_thru_hole"):
                 continue
-            copper = _pad_polygon(pad, fp)
-            if copper is None or copper.is_empty:
+            npth = pad.type == "np_thru_hole"
+            if npth:
+                segments = _quadrant_segments(min(pad.size) / 2, _SILK_CHORD_ERROR_MM)
+                nominal = _pad_polygon(pad, fp, quad_segs=segments)
+                drill = _hole_geometry(pad, fp, max_error_mm=_SILK_CHORD_ERROR_MM)
+            else:
+                nominal, drill = _pad_polygon(pad, fp), None
+            # union_all ignores a missing nominal outline or an absent drill.
+            base = union_all((nominal, drill)) if npth else nominal
+            if base is None or base.is_empty:
                 continue
             margin, _source = pad_mask_margin(
                 pad, fp, board_margin, board_declared, board_version=board_version
             )
+            mask_sides = pad_mask_sides(pad)
+            aperture = base
+            # KiCad 10.0.6 Gerbers apply an NPTH mask margin when the pad
+            # declares copper, including copper on the opposite face.
+            expand_mask = not npth or not _pad_has_no_copper(pad)
+            if mask_sides and nominal is not None and expand_mask:
+                expansion = max(margin or 0, 0)
+                expanded = (
+                    silk_clearance_buffer(nominal, expansion) if npth else nominal.buffer(expansion)
+                )
+                aperture = expanded.union(drill) if drill is not None else expanded
+            label = f"{fp.reference}-{pad.number}" if pad.number else fp.reference
+            if npth and not pad.number:
+                label += " (NPTH)"
             for side in ("F", "B"):
-                if "*.Cu" not in pad.layers and f"{side}.Cu" not in pad.layers:
-                    continue
-                exposed = "*.Mask" in pad.layers or f"{side}.Mask" in pad.layers
-                shape = copper.buffer(max(margin or 0, 0)) if exposed else copper
-                if not shape.is_empty:
-                    by_side[side].append((shape, f"{fp.reference}-{pad.number}"))
+                on_copper = any(layer in pad.layers for layer in ("*.Cu", "F&B.Cu", f"{side}.Cu"))
+                exposed = side in mask_sides
+                shape = aperture if exposed else base
+                if (on_copper or (npth and exposed)) and not shape.is_empty:
+                    by_side[side].append((shape, label))
     return by_side
 
 
@@ -215,12 +259,14 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
     require_shapely("silk pad clearance")
     import shapely
     from shapely import STRtree
+    from shapely.geometry import LineString
 
     from ..mask_geometry import board_mask_margin
     from .silkscreen import (
         _board_frame_shift,
         _fp_transform,
         _graphic_anchor,
+        _silk_graphic_style,
         _silk_side,
         _stroke_geometry,
     )
@@ -254,12 +300,21 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
         silk_side = _silk_side(graphic.layer)
         if silk_side is None or silk_side not in trees:
             continue
-        geom = _stroke_geometry(graphic, transform)
+        stroke_radius = 0.0
+        if graphic.graphic_type == "line" and graphic.start != graphic.end:
+            # A round-ended line is its centreline swept by a disc. Subtract
+            # the true pen radius so even a wide, off-axis cap measures exactly.
+            endpoints = [graphic.start, graphic.end]
+            geom = LineString([transform(p) for p in endpoints] if transform else endpoints)
+            stroke_radius = _silk_graphic_style(graphic)[1] / 2
+        else:
+            geom = _stroke_geometry(graphic, transform)
         if geom is None:
             continue
         side_entries = apertures_by_side[silk_side]
         minx, miny, maxx, maxy = geom.bounds
-        query_box = shapely.box(minx - minimum, miny - minimum, maxx + minimum, maxy + minimum)
+        reach = minimum + stroke_radius + DRC_TOLERANCE
+        query_box = shapely.box(minx - reach, miny - reach, maxx + reach, maxy + reach)
         # Same-label siblings (a footprint's several fp_poly / fp_line silk
         # strokes all read as "U10 poly") are otherwise indistinguishable in
         # ``items``; append the element's own UUID so a finding points at one
@@ -271,7 +326,7 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
             silk_item = f"{silk_item} {{{silk_uuid}}}"
         for idx in trees[silk_side].query(query_box):
             aperture, pad_reference = side_entries[int(idx)]
-            distance = geom.distance(aperture)
+            distance = max(0.0, geom.distance(aperture) - stroke_radius)
             if distance <= minimum + DRC_TOLERANCE and (
                 danger is not None or distance + DRC_TOLERANCE < minimum
             ):

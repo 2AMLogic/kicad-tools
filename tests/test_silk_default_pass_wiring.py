@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -50,6 +51,29 @@ DEFECTS = """
 		(pad "1" thru_hole circle (at 0 -1) (size 1.2 1.2) (drill 0.8) (layers "*.Cu") (net 1 "VIN") (uuid "pad-u9"))
 	)
 """
+
+#: Three NPTHs on the routed fixture: bare crossing, expanded front-mask
+#: crossing, and an already clear line 0.225 mm from the last bore.
+_NPTH_PROBES = """
+    (footprint "Test:Mounts" (layer "F.Cu") (at 126 40)
+        (property "Reference" "H8" (at 0 -2) (layer "F.Fab"))
+        (fp_line (start -3 0) (end 3 0) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
+        (fp_line (start 5 0) (end 11 0) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
+        (fp_line (start 16.8 0) (end 19 0) (stroke (width 0.15) (type solid)) (layer "F.SilkS"))
+        (pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers "*.Cu"))
+        (pad "" np_thru_hole circle (at 8 0) (size 1 1) (drill 1) (layers "*.Cu" "F.Mask")
+            (solder_mask_margin 0.2))
+        (pad "" np_thru_hole circle (at 16 0) (size 1 1) (drill 1) (layers "*.Cu")))
+"""
+
+
+def _npth_lines(board: Path) -> list[tuple[float, float]]:
+    footprint = next(fp for fp in PCB.load(board).footprints if fp.reference == "H8")
+    return sorted(
+        (line.start[0], line.end[0])
+        for line in footprint.graphics
+        if line.graphic_type == "line" and line.layer == "F.SilkS"
+    )
 
 
 def _defect_board(
@@ -150,17 +174,16 @@ def _export_json(board: Path, out_dir: Path, capsys, *extra: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def routed_silk_witness(tmp_path_factory):
-    directory = tmp_path_factory.mktemp("routed-silk")
+def _route_silk_fixture(directory: Path, *extra_flags: str):
     # Connect the silk-crossing via to D1.2 so this board needs no GND pour.
     board = _defect_board(
         directory,
         extra_copper='(segment (start 141 50) (end 148 57) (width 0.25) (layer "F.Cu") '
-        '(net 2) (uuid "silk-via-gnd-feed"))\n',
+        '(net 2) (uuid "silk-via-gnd-feed"))\n' + _NPTH_PROBES,
     )
     out = directory / "routed.kicad_pcb"
     output = StringIO()
+    native_drc = find_kicad_cli() is not None
     with redirect_stdout(output):
         rc = kct_main(
             [
@@ -170,14 +193,27 @@ def routed_silk_witness(tmp_path_factory):
                 str(out),
                 "--seed",
                 "7",
-                "--skip-drc",
+                *([] if native_drc else ["--skip-drc"]),
                 "--no-auto-pour",
                 "--no-chain-complete",
+                *extra_flags,
             ]
         )
 
-    assert rc == 0
+    # The fixture deliberately includes the surviving U9 arc. With DRC
+    # enabled the route writes its board and rules, then refuses this output.
+    assert rc == (3 if native_drc else 0), output.getvalue()
     return board, out, output.getvalue()
+
+
+@pytest.fixture(scope="module")
+def routed_silk_witness(tmp_path_factory):
+    return _route_silk_fixture(tmp_path_factory.mktemp("routed-silk"))
+
+
+@pytest.fixture(scope="module")
+def routed_silk_optout(tmp_path_factory):
+    return _route_silk_fixture(tmp_path_factory.mktemp("routed-silk-optout"), "--no-silk-fix")
 
 
 def test_route_runs_pass_and_names_unresolved(routed_silk_witness):
@@ -298,32 +334,9 @@ def test_route_reports_no_unresolved_for_via_only_crossing(routed_silk_witness):
     assert line[1:] == pytest.approx((0.15, 146.0, 57.0, 150.0, 57.0))
 
 
-def test_route_no_silk_fix_leaves_authored_silk(tmp_path: Path, capsys):
-    # Connect the silk-crossing via to D1.2 so this board needs no GND pour.
-    board = _defect_board(
-        tmp_path / "run",
-        extra_copper='(segment (start 141 50) (end 148 57) (width 0.25) (layer "F.Cu") '
-        '(net 2) (uuid "silk-via-gnd-feed"))\n',
-    )
-    out = tmp_path / "run" / "routed.kicad_pcb"
-
-    rc = kct_main(
-        [
-            "route",
-            str(board),
-            "-o",
-            str(out),
-            "--seed",
-            "7",
-            "--skip-drc",
-            "--no-auto-pour",
-            "--no-chain-complete",
-            "--no-silk-fix",
-        ]
-    )
-
-    assert rc == 0
-    assert "Silk legalisation" not in capsys.readouterr().out
+def test_route_no_silk_fix_leaves_authored_silk(routed_silk_optout):
+    board, out, text = routed_silk_optout
+    assert "Silk legalisation" not in text
     # Real routing still ran: the opt-out arm must connect what the input left open.
     _assert_net1_open(board)
     _assert_routed_connectivity(out)
@@ -331,6 +344,64 @@ def test_route_no_silk_fix_leaves_authored_silk(tmp_path: Path, capsys):
     authored = sorted(line[1:] for line in _silk_lines(board))
     assert (0.08, 105.0, 55.0, 115.0, 55.0) in authored
     assert sorted(line[1:] for line in _silk_lines(out)) == authored
+    assert _npth_lines(out) == _npth_lines(board) == [(-3, 3), (5, 11), (16.8, 19)]
+
+
+def test_route_clips_both_npth_line_ends_to_the_applicable_boundary(routed_silk_witness):
+    _, out, _ = routed_silk_witness
+    # Each centreline tip must clear the 0.5 mm bore, half the 0.15 mm
+    # stroke and the JLCPCB 0.18 mm warning band. The second pad also
+    # opens 0.20 mm of mask beyond the bore.
+    left, right, mask_left, mask_right, safe = _npth_lines(out)
+    assert (left[0], right[1], mask_left[0], mask_right[1]) == (-3, 3, 5, 11)
+    assert safe == (16.8, 19)
+    for extent, centre, radius in (
+        (left[1], 0, 0.5),
+        (right[0], 0, 0.5),
+        (mask_left[1], 8, 0.7),
+        (mask_right[0], 8, 0.7),
+    ):
+        gap = abs(extent - centre) - radius - 0.075
+        assert 0.18 < gap < 0.182
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="Native KiCad CLI is not installed")
+def test_routed_npth_uses_the_issued_native_silk_rule(routed_silk_witness, routed_silk_optout):
+    for (_, board, _), expected in (
+        (routed_silk_optout, ["silk_over_copper", "silk_overlap"]),
+        (routed_silk_witness, []),
+    ):
+        assert (
+            "(constraint silk_clearance (min 0.15mm))"
+            in board.with_suffix(".kicad_dru").read_text()
+        )
+        report = board.parent / "npth-native-drc.json"
+        subprocess.run(
+            [
+                str(find_kicad_cli()),
+                "pcb",
+                "drc",
+                "--severity-all",
+                "--format",
+                "json",
+                "-o",
+                str(report),
+                str(board),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
+        )
+        violations = json.loads(report.read_text())["violations"]
+        assert not any(v["type"] == "drc_rule_error" for v in violations)
+        npth = [
+            v
+            for v in violations
+            if "Silk to Pad - jlcpcb" in v["description"]
+            and any("NPTH pad of H8" in item["description"] for item in v["items"])
+        ]
+        assert sorted(v["type"] for v in npth) == expected
 
 
 # ---------------------------------------------------------------------------
