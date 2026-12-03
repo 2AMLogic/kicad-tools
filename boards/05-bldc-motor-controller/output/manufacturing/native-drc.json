@@ -1,7 +1,7 @@
 {
   "$schema": "https://schemas.kicad.org/drc.v1.json",
   "coordinate_units": "mm",
-  "date": "2026-12-02T21:31:26",
+  "date": "2026-12-02T22:59:02",
   "ignored_checks": [
     {
       "description": "Footprint has no courtyard defined",
@@ -37,5 +37,5 @@
   "source": "bldc_controller_routed.kicad_pcb",
   "unconnected_items": [],
   "violations": [],
-  "pcb_sha256": "e0f9b57c5bd329abe1f9c480cd0c766c5dff592e3b45921d885472376cb67322"
+  "pcb_sha256": "436e20e94fc51dafd70c42a8aedfaa80f6cdcf3d302417a373dc4b0519653cff"
 }

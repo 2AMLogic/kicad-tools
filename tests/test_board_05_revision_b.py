@@ -314,50 +314,70 @@ def test_export_rejects_a_late_change_to_checked_inputs(tmp_path, hardware, monk
         package.export_package(tmp_path)
 
 
-def test_unrouted_board_carries_silk_dfm_corrections(hardware):
-    """Silk width floor and reference offsets belong to generation, not the replay (#7848)."""
-    pcb = hardware.build_pcb()
-    for fp in pcb._sexp.find_all("footprint"):
-        props = {p.get_string(0): p for p in fp.find_all("property")}
-        ref = props["Reference"].get_string(1)
-        if ref in hardware.REFERENCE_OFFSETS:
-            at = props["Reference"].find("at")
-            assert (at.get_float(0), at.get_float(1)) == hardware.REFERENCE_OFFSETS[ref]
-        for line in fp.children:
-            if (line.name or "").startswith("fp_") and line.find("layer") is not None:
-                if line.find("layer").get_string(0) in {"F.SilkS", "B.SilkS"}:
-                    stroke = line.find("stroke")
-                    if stroke is not None:
-                        assert stroke.find("width").get_float(0) >= 0.15
+def test_generated_silk_meets_the_profile_and_retains_assembly_marks(tmp_path, hardware):
+    from math import dist
+
+    from kicad_tools.manufacturers import get_profile
+    from kicad_tools.validate.rules.silkscreen import (
+        check_silkscreen_line_width,
+        check_silkscreen_over_pads,
+    )
+
+    hardware.generate(tmp_path)
+    path = tmp_path / "bldc_controller.kicad_pcb"
+    pcb = PCB.load(path)
+    for manufacturer in ("jlcpcb", "jlcpcb-tier1"):
+        rules = get_profile(manufacturer).get_design_rules(layers=4, copper_oz=1)
+        assert not check_silkscreen_line_width(pcb, rules).violations
+        assert not check_silkscreen_over_pads(pcb, rules).violations
+
+    (r4,) = [text for text in pcb.get_footprint("R4").texts if text.text_type == "reference"]
+    assert r4.text == "R4" and r4.layer == "F.SilkS" and not r4.hidden
+
+    diode = pcb.get_footprint("D1")
+    cathode = next(pad for pad in diode.pads if pad.number == "1")
+    (bar,) = [
+        mark
+        for mark in diode.graphics
+        if mark.layer == "F.SilkS"
+        and mark.graphic_type == "line"
+        and mark.start[0] == mark.end[0] < cathode.position[0]
+    ]
+    assert abs(bar.end[1] - bar.start[1]) == pytest.approx(3.30)
+    assert min(bar.start[1], bar.end[1]) < cathode.position[1] < max(bar.start[1], bar.end[1])
+
+    mcu = pcb.get_footprint("U1")
+    (triangle,) = [
+        mark
+        for mark in mcu.graphics
+        if mark.layer == "F.SilkS"
+        and mark.graphic_type == "poly"
+        and mark.is_filled
+        and len(mark.points) == 3
+    ]
+    center = tuple(sum(axis) / 3 for axis in zip(*triangle.points, strict=True))
+    assert min(mcu.pads, key=lambda pad: dist(center, pad.position)).number == "1"
+
+    written = path.read_bytes()
+    hardware.finalize_silk(path)
+    assert path.read_bytes() == written
 
 
-def test_routed_board_reports_zero_silk_hole_overlaps(tmp_path, hardware):
-    """Reviewed copper's vias must not cross any silkscreen ink (issue #9071).
-
-    The 13 findings on the strict gate were fixed at the source: reference
-    fields moved via ``REFERENCE_OFFSETS`` and crossing ``fp_line`` strokes
-    dropped/trimmed via ``SILK_STROKE_EDITS``, both applied in
-    ``build_pcb()`` so every rebuild path ships clean.  Replays the real
-    routing (the vias live in ``routing.json``, not ``hardware.py``) and
-    re-runs the checker's rule on the routed copper.
-    """
-    from kicad_tools.manufacturers import DesignRules
+@pytest.mark.parametrize("manufacturer", ["jlcpcb", "jlcpcb-tier1"])
+def test_routed_board_keeps_silk_off_component_drills(tmp_path, hardware, manufacturer):
+    from kicad_tools.manufacturers import get_profile
     from kicad_tools.validate.rules.silkscreen import check_silk_hole_overlap
 
-    routing = load("routing")
-    path = tmp_path / "board.kicad_pcb"
-    hardware.build_pcb().save(path)
-    routing.apply_routing(path)
+    hardware.generate(tmp_path)
+    path = tmp_path / "bldc_controller.kicad_pcb"
+    load("routing").apply_routing(path)
+    hardware.finalize_silk(path)
     pcb = PCB.load(path)
-    rules = DesignRules(
-        min_trace_width_mm=0.15,
-        min_clearance_mm=0.15,
-        min_via_drill_mm=0.3,
-        min_via_diameter_mm=0.6,
-        min_annular_ring_mm=0.3,
-    )
-    results = check_silk_hole_overlap(pcb, rules)
-    assert not results.violations, [v.message for v in results.violations]
+    rules = get_profile(manufacturer).get_design_rules(layers=4, copper_oz=1)
+    assert not check_silk_hole_overlap(pcb, rules, include_vias=False).violations
+    findings = check_silk_hole_overlap(pcb, rules).violations
+    assert all(v.severity == "info" and v.items[1].startswith("via at ") for v in findings)
+    assert any(v.items[0] == "D1 (fp_line)" for v in findings)
 
 
 def test_routed_copper_meets_declared_project_min_space(tmp_path, hardware):

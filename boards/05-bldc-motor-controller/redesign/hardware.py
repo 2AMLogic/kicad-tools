@@ -449,61 +449,6 @@ def build_schematic():
     return sch
 
 
-# Reference-designator silkscreen placement, as (x, y) offsets from the
-# footprint origin.  Library defaults collide with neighbouring copper on this
-# layout; each entry below is a legibility/DFM correction that moves only
-# F.SilkS text and never pads, nets or placement.
-#
-# R4 (issue #5204): the library default for R_0805_2012Metric puts the
-# reference 1.65 mm ABOVE the part, straight into R1's pad 2 mask aperture
-# (R1 is a 2512 at (127.5, 110) whose pad 2 copper reaches y = 111.675 and
-# whose mask aperture is identical -- the board sets pad_to_mask_clearance 0).
-# Native KiCad 10.0.6 measured the rendered glyphs at 0.0548 mm from that
-# aperture, under JLCPCB's 0.15 mm silk-to-pad floor.  Mirroring the same
-# standard offset BELOW the part clears R1 entirely: nothing is placed below
-# R4 within 8 mm, and native DRC now measures its reference field at
-# 0.8631 mm from R4's own pad 1 (5.8x the floor).  The tightest remaining
-# silk-to-pad pair on the board is U2's library outline against its own
-# pad 29 at 0.2073 mm, so the 0.15 mm floor holds board-wide.
-#
-# The remaining entries (issue #9071) move reference fields whose library
-# position intersects a routed via's drill hole -- the strict gate's
-# silk_hole_overlap findings for C2, R11, R12, R2, R5 and U1.  Each offset is
-# the smallest single-axis shift whose text bounding box clears every hole on
-# the board by at least 0.3 mm (measured with the checker's own bbox model
-# against the routed copper, not just the listed via), so the fix cannot
-# relocate a finding onto a neighbouring hole.
-REFERENCE_OFFSETS = {
-    "R4": (0, 1.65),
-    "R8": (-0.45, -1.65),  # clear the routed via at (148.41, 107.90)
-    "R11": (0.6, 1.8),
-    "RV1": (0, 6.0),
-    "C2": (0.6, -1.68),
-    "R12": (0, -2.15),
-    "R2": (0.55, -1.65),
-    "R5": (0, -2.05),
-    "U1": (0, -6.4),
-}
-
-# fp_line silkscreen strokes that a routed via drill crosses outright
-# (issue #9071: the fp_line half of the silk_hole_overlap findings).  The
-# outline position IS the footprint, so these strokes cannot be offset like
-# reference text; the crossing stroke is deleted (C16/C4/C8 bottom edge,
-# R11/R4 top edge -- each footprint keeps its opposite edge) or trimmed away
-# from the hole (D1's cathode bar, whose top 1.65 -> 0.6 leaves ~0.28 mm of
-# ink-to-drill clearance while keeping the polarity marking).  Vias come from
-# the routing replay, never from this file, so the staged rebuild re-measures
-# every entry against the actual copper.
-SILK_STROKE_EDITS = {
-    "C16": (("drop_horizontal", -0.735),),
-    "C4": (("drop_horizontal", -0.735),),
-    "C8": (("drop_horizontal", -0.735),),
-    "R11": (("drop_horizontal", 0.735),),
-    "R4": (("drop_horizontal", 0.735),),
-    "D1": (("trim_vertical_top", -3.51, 1.65, 0.6),),
-}
-
-
 def build_pcb():
     # Pinned title-block date: PCB.create otherwise stamps today's date, which
     # makes every rebuild differ byte-for-byte (Issue #6076).
@@ -546,69 +491,16 @@ def build_pcb():
             for old, new in MODEL_ALIASES.items():
                 path = path.replace(old, new)
             model.set_value(0, path)
-    # Non-copper DFM corrections live here, not in the routing replay, so a
-    # board routed by any path (routing.json or `kct route`) ships warning-free
-    # (Issue #7848).  Drawing edits never replace source pads or net assignments.
-    for fp in pcb._sexp.find_all("footprint"):
-        props = {p.get_string(0): p for p in fp.find_all("property")}
-        ref = props["Reference"].get_string(1)
-        if ref in REFERENCE_OFFSETS:
-            at = props["Reference"].find("at")
-            x, y = REFERENCE_OFFSETS[ref]
-            at.set_value(0, x)
-            at.set_value(1, y)
-        for edit in SILK_STROKE_EDITS.get(ref, ()):
-            _apply_silk_stroke_edit(fp, ref, edit)
-        for line in fp.children:
-            if line.name in {"fp_line", "fp_poly", "fp_arc", "fp_rect", "fp_circle"} and line.find(
-                "layer"
-            ).get_string(0) in {"F.SilkS", "B.SilkS"}:
-                width = line.find("stroke").find("width")
-                width.set_value(0, max(0.15, width.get_float(0)))
     return pcb
 
 
-def _apply_silk_stroke_edit(fp, ref, edit):
-    """Apply one SILK_STROKE_EDITS entry to a footprint node (Issue #9071).
+def finalize_silk(path):
+    """Apply the four-layer manufacturing rules to the board being written."""
+    from kicad_tools.cli.silk_default_pass import run_default_silk_pass
 
-    Coordinates are footprint-local mm matched with a small tolerance so the
-    edit tracks the committed footprint libraries rather than exact string
-    equality.  ``drop_horizontal`` deletes the horizontal silk stroke whose
-    midpoint sits at ``y``; ``trim_vertical_top`` shortens the vertical silk
-    stroke at ``x`` whose upper end is at ``top`` down to ``new_top``.  A
-    missing match fails the rebuild instead of silently shipping the finding.
-    """
-    op = edit[0]
-    matched = False
-    for line in list(fp.children):
-        if line.name != "fp_line":
-            continue
-        if line.find("layer").get_string(0) not in {"F.SilkS", "B.SilkS"}:
-            continue
-        start, end = line.find("start"), line.find("end")
-        x1, y1, x2, y2 = (
-            start.get_float(0),
-            start.get_float(1),
-            end.get_float(0),
-            end.get_float(1),
-        )
-        if op == "drop_horizontal":
-            if abs(y1 - y2) > 0.01 or abs((y1 + y2) / 2 - edit[1]) > 0.01:
-                continue
-            fp.remove(line)
-            matched = True
-        elif op == "trim_vertical_top":
-            x_target, top, new_top = edit[1], edit[2], edit[3]
-            if abs(x1 - x_target) > 0.01 or abs(x2 - x_target) > 0.01:
-                continue
-            if abs(max(y1, y2) - top) > 0.01:
-                continue
-            (start if y1 > y2 else end).set_value(1, new_top)
-            matched = True
-        else:
-            raise ValueError(f"Unknown silk stroke edit op: {op!r}")
-    if not matched:
-        raise ValueError(f"Silk stroke edit {edit} matched no fp_line on {ref}")
+    result = run_default_silk_pass(path, mfr="jlcpcb", layers=4)
+    if result is None or not result["applied"] or result["unresolved"]:
+        raise RuntimeError(f"Board 05 silkscreen repair failed: {result}")
 
 
 def generate(output):
@@ -649,7 +541,9 @@ def generate(output):
             name = f"unconnected-({ref}-{function}-Pad{number})"
             pcb.assign_net_to_footprint_pad(ref, number, name)
             unused_nets.append(name)
-    pcb.save(output / "bldc_controller.kicad_pcb")
+    pcb_path = output / "bldc_controller.kicad_pcb"
+    pcb.save(pcb_path)
+    finalize_silk(pcb_path)
     shutil.copy2(ROOT / "board05_revB.kicad_sym", output / "board05_revB.kicad_sym")
     shutil.copytree(
         ROOT / "board05_revB.pretty", output / "board05_revB.pretty", dirs_exist_ok=True
