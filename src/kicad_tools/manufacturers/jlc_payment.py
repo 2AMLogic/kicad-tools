@@ -803,6 +803,7 @@ def _pay_once(
     describe: Callable[[PlanStatus, OrderLedger], str],
     supplement_quote: SupplementQuote | None,
     verify_checkout: Callable[[], None] | None,
+    verify_ledger: Callable[[], None] | None,
     **fields: Any,
 ) -> tuple[str, str]:
     """The one pay click, then the confirmation that may record ``ordered``.
@@ -841,6 +842,8 @@ def _pay_once(
             status = ledger.plan_status(payment_key)
             if status.state != "not-ordered":
                 raise CheckoutAbort("ledger", describe(status, ledger))
+            if verify_ledger is not None:
+                verify_ledger()
             ledger.append(
                 "payment-attempted",
                 key,
@@ -981,6 +984,7 @@ def pay_for_cart(
     describe: Callable[[PlanStatus, OrderLedger], str] = describe_block,
     fields: Mapping[str, Any] | None = None,
     verify_checkout: Callable[[], None] | None = None,
+    verify_ledger: Callable[[], None] | None = None,
     supplement_quote: SupplementQuote | None = None,
 ) -> tuple[Money, str, str, str]:
     """From a saved cart to the approved total, then (only with ``pay``) one pay click.
@@ -990,7 +994,8 @@ def pay_for_cart(
     (:mod:`.jlc_parts_cart`). ``key`` is the purchase's ledger identity, ``kind``
     its ledger ``kind``, and ``fields`` any extra ledger fields. When provided,
     ``verify_checkout`` verifies the live cart against the caller's frozen order
-    on entry and again at the pay button, including for a rehearsal. Returns
+    on entry and again at the pay button, including for a rehearsal.
+    ``verify_ledger`` checks related purchases under the lock before an attempt. Returns
     ``(approved, order_id, charged_total, payment_method)`` with ``order_id``
     empty for a rehearsal. Raises :class:`CheckoutAbort` for any stop before
     the pay click and :class:`PaymentUnconfirmed` for a click without a
@@ -1077,6 +1082,7 @@ def pay_for_cart(
         version=CHECKOUT_VERSION if version is None else version,
         describe=describe,
         verify_checkout=verify_checkout,
+        verify_ledger=verify_ledger,
         supplement_quote=supplement_quote,
         **extra,
     )

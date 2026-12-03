@@ -67,6 +67,36 @@ def checkout(
     return outcome, messages
 
 
+def test_one_plan_has_distinct_pcb_parts_and_supplement_obligations(tmp_path, attended):
+    from kicad_tools.manufacturers import jlc_parts_cart
+    from tests.test_jlc_parts_cart import PLAN, TWO_LINES, FakePartsPage
+    from tests.test_jlc_parts_cart import _run as buy_parts
+
+    ledger = OrderLedger(tmp_path / "orders")
+    pcb, _ = checkout(
+        tmp_path, FakeCheckoutPage(_state()), line=None, plan=PLAN, approval="USD 123.45"
+    )
+    supplement, _ = checkout(tmp_path, page_for(), plan=PLAN)
+    parts, _, _ = buy_parts(tmp_path, FakePartsPage(), ledger=ledger)
+    assert (pcb.state, supplement.state, parts.state) == ("ordered", "ordered", "ordered")
+    keys = {PLAN, LINE.payment_key, jlc_parts_cart.purchase_key(PLAN, TWO_LINES)}
+    assert len(keys) == 3
+    assert all(ledger.plan_status(key).state == "ordered" for key in keys)
+    orders = [event for event in ledger.events() if event["event"] == "ordered"]
+    assert [(e["kind"], e["charged_total"]) for e in orders] == [
+        ("pcb-pcba", "USD 123.45"),
+        ("preorder-supplement", "USD 5.25"),
+        ("parts_cart", "USD 45.60"),
+    ]
+    assert set(jlc_parts_cart.covered_from_ledger(ledger, PLAN)) == {"C123", "C456"}
+    assert buy_parts(tmp_path, FakePartsPage(), ledger=ledger)[0].state == "nothing-to-buy"
+    with pytest.raises(pay.CheckoutAbort, match="already ordered"):
+        checkout(tmp_path, page_for(), plan="e" * 64)
+    with pytest.raises(pay.CheckoutAbort, match="already ordered"):
+        checkout(tmp_path, FakeCheckoutPage(_state()), line=None, plan=PLAN, approval="USD 123.45")
+    assert len(list(ledger.events())) == 6
+
+
 def test_supplement_requires_opt_in_checkout(capsys):
     rc = cmd.main(
         [

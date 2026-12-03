@@ -570,6 +570,12 @@ def run_parts_purchase(
         _add_part(run, page, line)
     _read_cart(run, page, purchase.lines, say)
 
+    def verify_current_coverage() -> None:
+        # A concurrent purchase may have bought part of this cart under a different key.
+        current = prepare_purchase(purchase.lines, ledger, plan_sha256)
+        if current.notes:
+            raise CheckoutAbort("ledger", f"Coverage changed after checkout. {current.notes[0]}")
+
     approved, order_id, charged, method = payment.pay_for_cart(
         run,
         page,
@@ -582,6 +588,7 @@ def run_parts_purchase(
         card_file=card_file,
         expected_cart_lines=len(purchase.lines),
         verify_checkout=lambda: _verify_parts_rows(run, purchase.lines, "cart-lines"),
+        verify_ledger=verify_current_coverage,
         kind=KIND,
         version=PARTS_CART_VERSION,
         open_expectation="The saved Parts Cart is shown with a checkout button.",

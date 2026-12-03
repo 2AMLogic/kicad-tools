@@ -1266,6 +1266,38 @@ def test_ledger_is_rechecked_under_the_lock_right_before_paying(tmp_path):
     assert [e["event"] for e in ledger.events()] == ["ordered"]  # this run recorded nothing
 
 
+@pytest.mark.parametrize("event", ["ordered", "payment-attempted", "payment-unconfirmed"])
+def test_concurrent_subset_purchase_for_the_same_plan_blocks_a_second_attempt(tmp_path, event):
+    ledger = OrderLedger(tmp_path / "ledger")
+    page = FakePartsPage()
+    subset = TWO_LINES[:1]
+    prior_key = cart.purchase_key(PLAN, subset)
+
+    def record_subset():
+        ledger.append(
+            event,
+            prior_key,
+            kind=cart.KIND,
+            for_plan_sha256=PLAN,
+            parts=[line.ledger_dict() for line in subset],
+            approved_total="USD 1.00",
+            **(
+                {"order_id": "Y2-9999999A", "charged_total": "USD 1.00"}
+                if event == "ordered"
+                else {}
+            ),
+        )
+        return "y"
+
+    with pytest.raises(pay.CheckoutAbort) as exc:
+        _run(tmp_path, page, ledger=ledger, answers=Answers(on_step={"pay": record_subset}))
+    assert exc.value.step == "ledger"
+    assert S["pay_button"] not in page.clicks
+    assert [(entry["event"], entry["plan_sha256"]) for entry in ledger.events()] == [
+        (event, prior_key)
+    ]
+
+
 def test_a_concurrent_run_holding_the_ledger_lock_stops_this_one(tmp_path):
     ledger = OrderLedger(tmp_path / "ledger")
     ledger.directory.mkdir(parents=True, mode=0o700)
