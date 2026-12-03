@@ -695,6 +695,39 @@ class StepRun:
             raise CheckoutAbort("supplement", "the final quote does not show a price increase")
         return SupplementQuote(line, catalog, old, final, due)
 
+    def verify_supplement_checkout(self, quote: SupplementQuote, step: str) -> None:
+        """Bind the entire payment cart and the visible quote to one pre-order line."""
+        self.check_url(step)
+        reference = quote.line.reference
+        try:
+            rows = [row.strip() for row in self.page.options(self.need("cart_items"))]
+        except CheckoutAbort:
+            raise
+        except Exception:
+            raise CheckoutAbort(step, "the complete checkout item list could not be read") from None
+        if len(rows) != 1 or rows[0] not in {reference, f"Pre-order {reference}"}:
+            raise CheckoutAbort(step, f"checkout must contain only pre-order line {reference}")
+        if self.supplement_quote(quote.line) != quote:
+            raise CheckoutAbort(step, "the pre-order line or quote changed on the payment page")
+
+    def recheck_approval(self, approved: Money, quote: SupplementQuote | None) -> None:
+        self.check_url("pay")
+        try:
+            final = self.read_total()
+        except CheckoutAbort:
+            raise
+        except Exception:
+            raise CheckoutAbort(
+                "re-check-total", "the final payment total could not be read"
+            ) from None
+        if final != approved:
+            raise CheckoutAbort(
+                "re-check-total",
+                f"the total changed to {final} after {approved} was approved; nothing was paid",
+            )
+        if quote:
+            self.verify_supplement_checkout(quote, "re-check-supplement")
+
 
 def check_not_ordered(
     ledger: OrderLedger,
@@ -820,17 +853,7 @@ def _pay_once(
     run.confirm_unverified("pay", f"The pay button will charge {approved}.")
     # Re-read immediately before the click, after any operator pause.
     run.sleep(HUMAN_PACE_S)
-    run.check_url("pay")
-    final = run.read_total()
-    if final != approved:
-        raise CheckoutAbort(
-            "re-check-total",
-            f"the total changed to {final} after {approved} was approved; nothing was paid",
-        )
-    if supplement and run.supplement_quote(supplement) != supplement_quote:
-        raise CheckoutAbort(
-            "re-check-supplement", "the pre-order line or quote changed after approval"
-        )
+    run.recheck_approval(approved, supplement_quote)
     if verify_checkout is not None:
         verify_checkout()
     pay_selector = run.need("pay_button")
@@ -1017,8 +1040,7 @@ def pay_for_cart(
             "cart-lines",
             f"The payment page lists only {supplement.reference} and its original and final quotes.",
         )
-        if run.supplement_quote(supplement) != supplement_quote:
-            raise CheckoutAbort("cart-lines", "the pre-order quote changed on the payment page")
+        run.verify_supplement_checkout(supplement_quote, "cart-lines")
     else:
         run.confirm_unverified("open-checkout", open_expectation)
         run.step("open-checkout", lambda: page.click(run.need("checkout_button")))
@@ -1062,6 +1084,8 @@ def pay_for_cart(
 
     approved = _approve(quoted, approval, ask, approve_prompt or _approve_prompt)
     if not pay:
+        if supplement_quote:
+            run.recheck_approval(approved, supplement_quote)
         if verify_checkout is not None:
             verify_checkout()
         run.need("pay_button")  # a rehearsal reaches the pay button, and stops there

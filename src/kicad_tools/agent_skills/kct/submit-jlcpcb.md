@@ -36,7 +36,7 @@ kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> \
 
 ## Hard limits
 
-- Without `--checkout`, no code path calls checkout, payment or parts purchase, and nothing sets "ordered". The one payment path is the opt-in checkout leg (`manufacturers/jlc_payment.py`, issue #8935): attended only, and it pays only a total the operator approves exactly. It serves two carts: the PCB/PCBA saved cart, and since issue #9093 the JLC Parts Cart (`--buy-parts`, `manufacturers/jlc_parts_cart.py`, operator ruling of 2026-12-03 on #8935), which reuses that core rather than adding a second payment path. There is no supplement payment (#9094), no monthly budget and no unattended, scheduled or batch checkout; do not add one without a new operator ruling.
+- Only the buyer may use the attended `--website --checkout` payment path (#8935). It accepts a saved PCB/PCBA cart, a separate parts purchase with `--buy-parts` (#9093), or one existing pre-order obligation named with `--supplement-line` (#9094). The buyer approves the exact final total and currency, including fees. Each payment covers one purchase. Monthly budgets, unattended runs, scheduled runs and batch checkout are prohibited.
 - **Hard rules for agents (the checkout leg is the human's, never yours):**
   - Never run the checkout leg or the parts purchase (`--buy-parts`), in any form, including the rehearsal.
   - Never supply, suggest, compute or pre-fill an approval total (`--approve-total` or the typed `--auto` answer), for either cart. Only the human names a total, after reading it on JLC's page. Never choose what is bought (`--buy-parts-list`) or how many (`--parts-attrition`): the stock gate's short lines at exactly `need` are the default, and only the human widens that.
@@ -100,7 +100,7 @@ Supply the factory part-matching CSV when prompted. The command checks the bundl
 
 To rehearse, add `--auto` and type the exact final total and currency shown after fees, or supply `--approve-total 'USD 5.25'` with the actual approved amount. Use a fresh output directory for each invocation. Add `--pay` to a separately approved paying run. The saved payment method and the protected `--card-file` use the same controls as PCB checkout. Quoted pre-order parts cannot be cancelled.
 
-The buyer must confirm each unverified page. A change to the line, part, quote, charge or currency stops the payment. The factory confirmation must identify this line, give a valid order number and show the approved charge for the software to record it as ordered. The private receipt and ledger identify the pre-order line. Its payment key survives a new bundle or output directory. An uncertain click blocks a retry. Check the factory account and payment record by hand before taking further action. Live selector verification is tracked in #8478 and #9240.
+The buyer must confirm each unverified page. Both rehearsal and payment verify that the complete checkout contains only the named obligation. A changed line, part, quote, final charge or currency stops the run after approval. The factory confirmation must identify this line, give a valid order number and show the approved charge for the software to record it as ordered. The private receipt and ledger identify the pre-order line. Its payment key survives a new bundle or output directory. An uncertain click blocks a retry. Check the factory account and payment record by hand before taking further action. Live selector verification is tracked in #8478 and #9240.
 
 ## Parts purchase leg (opt-in, attended, operator only; issue #9093)
 
