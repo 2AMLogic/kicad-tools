@@ -477,6 +477,76 @@ def test_off_axis_stencil_tip_resolves_the_native_floor(tmp_path, tip_x, violate
 
 
 @pytest.mark.parametrize(
+    "mark",
+    [
+        "(fp_circle (center 3.674708 0.045098) (end 3.924708 0.045098) (fill yes)",
+        "(fp_circle (center 3.674708 0.045098) (end 3.924708 0.045098) (fill no)",
+        "(fp_arc (start 3.674708 0.295098) (mid 3.424708 0.045098) (end 3.674708 -0.204902)",
+    ],
+    ids=["filled-dot", "ring", "arc"],
+)
+def test_recognized_curved_mark_reports_subfloor_stencil_gap(tmp_path, mark):
+    from kicad_tools.validate.rules.pin1_marker import Pin1MarkerRule
+
+    board = _write(
+        tmp_path,
+        _fp(
+            "120 120",
+            '(property "Reference" "D9" (at 0 -3) (layer "F.Fab"))'
+            + mark
+            + ' (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "mark"))'
+            ' (pad "1" smd rect (at 4.97461 0.061051) (size 0.6 0.6) (layers "F.Cu" "F.Mask"))'
+            ' (pad "2" smd rect (at 6.97446 0.085594) (size 0.6 0.6) (layers "F.Cu" "F.Mask"))',
+        ).replace('"Test:FP"', '"Test:LED_Probe"')
+        + _fp(
+            "120 120",
+            '(property "Reference" "H1" (at 0 -3) (layer "F.Fab"))'
+            ' (pad "" np_thru_hole circle (at 0 0) (size 6.4 6.4) (drill 1) (layers "F.Paste"))',
+        ),
+    )
+    diode = PCB.load(board).footprints[0]
+    assert Pin1MarkerRule().marker_graphic_indices(diode, diode.graphics) == {0}
+    gap = math.hypot(3.674708, 0.045098) - 0.25 - 0.075 - 3.2
+    original = board.read_bytes()
+    for _ in range(2):
+        result = legalize_silk(board, _jlcpcb_rules())
+        assert result.total_fixed == 0 and board.read_bytes() == original
+        (residual,) = result.unresolved
+        assert "D9" in residual.item and "H1 (NPTH)" in residual.item
+        assert residual.actual_mm == pytest.approx(gap, abs=0.000001)
+        assert residual.required_mm == 0.15 and residual.severity == "warning"
+
+
+@pytest.mark.parametrize(
+    ("pad", "outer_radius"),
+    [("circle", 0.5), ("oval", 0.7), ("rect", math.hypot(0.7, 0.5))],
+)
+@pytest.mark.parametrize("gap", [0.149, 0.151])
+def test_stencil_pad_inside_unfilled_silk_ring(tmp_path, pad, outer_radius, gap):
+    from kicad_tools.validate.rules.factory_clearance import check_silk_pad_clearance
+
+    width = 1 if pad == "circle" else 1.4
+    radius = outer_radius + gap + 0.075
+    board = _write(
+        tmp_path,
+        _fp(
+            "120 120",
+            '(property "Reference" "H1" (at 0 -3) (layer "F.Fab"))'
+            + f" (fp_circle (center 0 0) (end {radius} 0) (fill no)"
+            ' (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "ring"))'
+            + f' (pad "" np_thru_hole {pad} (at 0 0 13) (size {width} 1) (drill 0.3) (layers "F.Paste"))',
+        ),
+    )
+    findings = check_silk_pad_clearance(PCB.load(board), _jlcpcb_rules()).violations
+    if gap < 0.15:
+        (finding,) = findings
+        assert finding.actual_value == pytest.approx(gap, abs=0.000001)
+        assert finding.required_value == 0.15
+    else:
+        assert not findings
+
+
+@pytest.mark.parametrize(
     ("pad", "tip", "outer", "radius"),
     [
         pytest.param(

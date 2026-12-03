@@ -26,6 +26,7 @@ Both stay on their current, already-exact shapely implementations.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -203,6 +204,75 @@ def _stencil_aperture(pad: Pad, fp: Footprint, nominal: Any, label: str) -> Silk
     return SilkPadAperture(nominal, label, nominal)
 
 
+class _StencilInk(NamedTuple):
+    shape: Any
+    pen_radius: float
+    arc: tuple[float, ...] | None = None
+
+    def gap(self, aperture: SilkPadAperture) -> float:
+        if self.arc is None:
+            return aperture.ink_gap(self.shape, self.pen_radius)
+
+        from kicad_tools.router.fixed_copper_kernel import polygon_rings
+
+        from .clearance import _arc_region_distance, _point_arc_distance, _segment_arc_distance
+
+        core = aperture.stencil_core
+        assert core is not None
+        if core.geom_type == "Point":
+            distance = _point_arc_distance(core.x, core.y, self.arc)[0]
+        elif core.geom_type == "LineString":
+            start, end = core.coords
+            distance = _segment_arc_distance(start[0], start[1], end[0], end[1], self.arc)[0]
+        else:
+            distance = min(
+                _arc_region_distance(self.arc, tuple(tuple(ring) for ring in rings))
+                for rings in polygon_rings(core)
+            )
+        return max(0.0, distance - self.pen_radius - aperture.rounding_radius)
+
+
+def _stencil_ink(graphic, transform, geom, stroke_radius) -> _StencilInk:
+    """Retain the true pen and circular centerline at the strict native boundary."""
+    from shapely import LineString, MultiPoint, Point, box
+
+    from kicad_tools.core.arcs import arc_sweep
+
+    from .silkscreen import _silk_graphic_style, _stroke_geometry
+
+    filled, width = _silk_graphic_style(graphic)
+    half_width = width / 2
+    if graphic.graphic_type == "circle" and graphic.center is not None:
+        cx, cy = transform(graphic.center) if transform else graphic.center
+        radius = math.dist(graphic.center, graphic.end)
+        if filled or radius <= half_width:
+            return _StencilInk(Point(cx, cy), radius + half_width)
+        # A drawn ring can enclose the pad while leaving a legal interior gap.
+        return _StencilInk(
+            box(cx - radius, cy - radius, cx + radius, cy + radius),
+            half_width,
+            (cx, cy, radius, 0.0, math.tau),
+        )
+    if graphic.graphic_type == "arc" and graphic.mid is not None:
+        points = [graphic.start, graphic.mid, graphic.end]
+        if transform:
+            points = [transform(p) for p in points]
+        sweep = arc_sweep(*points)
+        if sweep is None:
+            return _StencilInk(LineString([points[0], points[-1]]), half_width)
+        angle = sweep.sweep if sweep.counter_clockwise else -sweep.sweep
+        bounds = MultiPoint([*points, *sweep.axis_extreme_points()]).envelope
+        return _StencilInk(
+            bounds, half_width, (*sweep.center, sweep.radius, sweep.start_angle, angle)
+        )
+    if graphic.graphic_type in ("poly", "rect"):
+        solid = replace(graphic, fill="yes", stroke_width=0.0, legacy_width=0.0)
+        outline = _stroke_geometry(solid, transform)
+        if outline is not None:
+            return _StencilInk(outline if filled else outline.boundary, half_width)
+    return _StencilInk(geom, stroke_radius)
+
+
 def silk_pad_apertures(
     footprints: Iterable[Footprint],
     default_margin: float | None,
@@ -345,6 +415,9 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
         for side, entries in apertures_by_side.items()
         if entries
     }
+    stencil_sides = {
+        s for s, entries in apertures_by_side.items() if any(a.stencil_only for a in entries)
+    }
 
     for graphic, transform, reference, location in strokes:
         silk_side = _silk_side(graphic.layer)
@@ -363,6 +436,17 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
             continue
         side_entries = apertures_by_side[silk_side]
         minx, miny, maxx, maxy = geom.bounds
+        stencil_ink = (
+            _stencil_ink(graphic, transform, geom, stroke_radius)
+            if silk_side in stencil_sides
+            else None
+        )
+        if stencil_ink is not None and stencil_ink.arc is not None:
+            # The ordinary arc is tessellated and can miss its true extrema.
+            x0, y0, x1, y1 = stencil_ink.shape.bounds
+            pen = stencil_ink.pen_radius
+            minx, miny = min(minx, x0 - pen), min(miny, y0 - pen)
+            maxx, maxy = max(maxx, x1 + pen), max(maxy, y1 + pen)
         reach = max(minimum, native_minimum or 0) + stroke_radius + DRC_TOLERANCE
         query_box = shapely.box(minx - reach, miny - reach, maxx + reach, maxy + reach)
         # Same-label siblings (a footprint's several fp_poly / fp_line silk
@@ -374,21 +458,11 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
         silk_item = f"{reference} {graphic.graphic_type}"
         if silk_uuid:
             silk_item = f"{silk_item} {{{silk_uuid}}}"
-        stencil_ink = None
         for idx in trees[silk_side].query(query_box):
             aperture = side_entries[int(idx)]
             if aperture.stencil_only:
-                if stencil_ink is None:
-                    stencil_ink = (geom, stroke_radius)
-                    if graphic.graphic_type in ("poly", "rect"):
-                        # Measure a polarity polygon's pen just as exactly as a
-                        # line cap. Its unbuffered outline also retains any fill.
-                        filled, width = _silk_graphic_style(graphic)
-                        solid = replace(graphic, fill="yes", stroke_width=0.0, legacy_width=0.0)
-                        outline = _stroke_geometry(solid, transform)
-                        if outline is not None:
-                            stencil_ink = (outline if filled else outline.boundary, width / 2)
-                distance = aperture.ink_gap(*stencil_ink)
+                assert stencil_ink is not None
+                distance = stencil_ink.gap(aperture)
                 if native_minimum is None or distance + STENCIL_FLOAT_EPSILON_MM >= native_minimum:
                     continue
                 severity, required = "warning", native_minimum
