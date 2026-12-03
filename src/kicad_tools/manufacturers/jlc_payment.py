@@ -753,8 +753,17 @@ def run_checkout(
             "approval", f"the page total {quoted} does not match the approval {approved}"
         )
 
+    def recheck_total() -> None:
+        final = run.read_total()
+        if final != approved:
+            raise CheckoutAbort(
+                "re-check-total",
+                f"the total changed to {final} after {approved} was approved; nothing was paid",
+            )
+
     if not pay:
         run.step("re-check-cart", lambda: check_lines("re-check-cart"))
+        recheck_total()
         run.need("pay_button")  # a rehearsal reaches the pay button, and stops there
         say(
             f"REHEARSAL: stopped before the pay button with {approved} approved. "
@@ -767,12 +776,7 @@ def run_checkout(
     run.sleep(HUMAN_PACE_S)
     run.check_url("re-check-cart")
     check_lines("re-check-cart")
-    final = run.read_total()
-    if final != approved:
-        raise CheckoutAbort(
-            "re-check-total",
-            f"the total changed to {final} after {approved} was approved; nothing was paid",
-        )
+    recheck_total()
     pay_selector = run.need("pay_button")
     run.check_url("pay")
 
