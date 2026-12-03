@@ -11,6 +11,7 @@ from kicad_tools.manufacturers import jlc_site_driver as drv
 from kicad_tools.manufacturers.jlc_ledger import OrderLedger
 from kicad_tools.manufacturers.jlc_supplement import SupplementLine
 from tests.test_jlc_payment import Answers, FakeCheckoutPage, _state, _write_card
+from tests.test_jlc_pcb_cart import offline_cart_page  # noqa: F401
 from tests.test_submission_workflow import env, write_manifest  # noqa: F401
 from tests.test_submit_jlcpcb_cli import _argv, _stock
 
@@ -177,6 +178,28 @@ def test_rechecks_total_and_obligation_after_final_pause(tmp_path, attended, key
     )
 
 
+@pytest.mark.parametrize("key", ["cart_items", "supplement_lines"])
+def test_both_sets_of_rows_must_supply_unambiguous_visible_evidence(
+    tmp_path, attended, monkeypatch, key
+):
+    page = page_for()
+    visible = page.cart_text_rows
+
+    def visible_rows(selector):
+        if selector == S[key]:
+            return []  # the visible-row adapter found ambiguous roots or an unreadable row
+        return visible(selector)
+
+    monkeypatch.setattr(page, "cart_text_rows", visible_rows)
+    monkeypatch.setattr(
+        page, "options", lambda _: pytest.fail("generic chip options read at payment")
+    )
+    with pytest.raises(pay.CheckoutAbort):
+        checkout(tmp_path, page, clicks=False)
+    assert S["saved_payment_method"] not in page.clicks and S["pay_button"] not in page.clicks
+    assert not list(OrderLedger(tmp_path / "orders").events())
+
+
 @pytest.mark.parametrize(
     "rows",
     [
@@ -229,6 +252,103 @@ def test_both_modes_recheck_complete_obligation_and_final_total_after_approval(
     with pytest.raises(pay.CheckoutAbort):
         checkout(tmp_path, page, approval=pay.Approval(), clicks=clicks, answers=ask)
     assert S["pay_button"] not in page.clicks and not list(
+        OrderLedger(tmp_path / "orders").events()
+    )
+
+
+@pytest.mark.parametrize("kind", ["cart-items", "supplement-lines"])
+@pytest.mark.parametrize(
+    "html,valid",
+    [
+        ('<div data-kct="{kind}"><p>{target}</p></div>', True),
+        ('<ul data-kct="{kind}"><li><strong>{target}</strong></li></ul>', True),
+        (
+            '<table data-kct="{kind}"><thead><tr><th>Line</th></tr></thead><tbody></tbody>'
+            "<tbody><tr><td><span>{target}</span></td></tr></tbody></table>",
+            True,
+        ),
+        ('<table><tbody data-kct="{kind}"><tr><td>{target}</td></tr></tbody></table>', True),
+        (
+            '<div data-kct="{kind}" hidden><p>{target}</p></div>'
+            '<div data-kct="{kind}"><p>Foreign order</p></div>',
+            False,
+        ),
+        (
+            '<div data-kct="{kind}"><p>{target}</p></div>'
+            '<div data-kct="{kind}"><p>{target}</p></div>',
+            False,
+        ),
+        ('<div data-kct="{kind}"><p hidden>{target}</p></div>', False),
+        ('<div data-kct="{kind}"><p><span style="opacity:0">{target}</span></p></div>', False),
+        ('<div data-kct="{kind}"><p aria-hidden="true">{target}</p></div>', False),
+        ('<div data-kct="{kind}"><p><span style="font-size:0">{target}</span></p></div>', False),
+        (
+            '<table data-kct="{kind}"><tbody><tr><td>{target}</td></tr></tbody>'
+            '<tbody><tr><td><button aria-label="Another order"></button></td></tr></tbody></table>',
+            False,
+        ),
+        (
+            '<table data-kct="{kind}"><tbody><tr><td>{target}</td></tr><tr hidden>'
+            "<td>Foreign order</td></tr></tbody></table>",
+            False,
+        ),
+        ('<div data-kct="{kind}"><div><p>{target}</p><p></p></div></div>', False),
+        ('<article data-kct="{kind}"><p>{target}</p></article>', False),
+    ],
+)
+def test_visible_dom_rows_bind_the_quote_and_whole_checkout(
+    tmp_path,
+    attended,
+    monkeypatch,
+    offline_cart_page,  # noqa: F811
+    kind,
+    html,
+    valid,
+):
+    other = "supplement-lines" if kind == "cart-items" else "cart-items"
+    markup = html.format(kind=kind, target=LINE.reference)
+    offline_cart_page.set_content(markup + f'<div data-kct="{other}"><p>{LINE.reference}</p></div>')
+    fixture = page_for()
+    adapter = drv._PlaywrightPage(offline_cart_page)
+    monkeypatch.setattr(fixture, "cart_text_rows", adapter.cart_text_rows)
+    if valid:
+        assert checkout(tmp_path, fixture, clicks=False)[0].state == "rehearsed"
+    else:
+        with pytest.raises(pay.CheckoutAbort):
+            checkout(tmp_path, fixture, clicks=False)
+        assert S["saved_payment_method"] not in fixture.clicks
+    assert S["pay_button"] not in fixture.clicks
+    assert not list(OrderLedger(tmp_path / "orders").events())
+
+
+@pytest.mark.parametrize("key", ["supplement-lines", "cart-items"])
+@pytest.mark.parametrize("clicks", [False, True])
+def test_visible_rows_are_rechecked_after_approval(
+    tmp_path,
+    attended,
+    monkeypatch,
+    offline_cart_page,  # noqa: F811
+    key,
+    clicks,
+):
+    markup = "".join(
+        f'<div data-kct="{k}"><p>{LINE.reference}</p></div>'
+        for k in ("cart-items", "supplement-lines")
+    )
+    offline_cart_page.set_content(markup)
+    fixture = page_for()
+    adapter = drv._PlaywrightPage(offline_cart_page)
+    monkeypatch.setattr(fixture, "cart_text_rows", adapter.cart_text_rows)
+    answers = Answers(typed_total="USD 5.25")
+
+    def ask(prompt):
+        if prompt.startswith("To approve"):
+            offline_cart_page.locator(f"[data-kct={key}] p").evaluate("row => row.hidden = true")
+        return answers(prompt)
+
+    with pytest.raises(pay.CheckoutAbort):
+        checkout(tmp_path, fixture, approval=pay.Approval(), clicks=clicks, answers=ask)
+    assert S["pay_button"] not in fixture.clicks and not list(
         OrderLedger(tmp_path / "orders").events()
     )
 

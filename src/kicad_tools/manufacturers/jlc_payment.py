@@ -206,6 +206,8 @@ class PaymentUnconfirmed(DriverAbort):
 class CheckoutPage(SitePage, Protocol):
     def pcb_cart_rows(self, selector: str) -> Sequence[tuple[str, str]]: ...
 
+    def cart_text_rows(self, selector: str) -> Sequence[str]: ...
+
     def fill(self, selector: str, value: str) -> None: ...
 
 
@@ -651,7 +653,7 @@ class _Checkout:
         """Read one visible obligation. Never choose a row by amount or by position."""
         self.check_url("supplement")
         try:
-            lines = list(self.page.options(self.need("supplement_lines")))
+            lines = list(self.page.cart_text_rows(self.need("supplement_lines")))
             if lines != [line.reference]:
                 raise CheckoutAbort(
                     "supplement", f"expected exactly pre-order line {line.reference}"
@@ -700,7 +702,7 @@ class _Checkout:
         self.check_url(step)
         reference = quote.line.reference
         try:
-            rows = [row.strip() for row in self.page.options(self.need("cart_items"))]
+            rows = [row.strip() for row in self.page.cart_text_rows(self.need("cart_items"))]
         except CheckoutAbort:
             raise
         except Exception:
@@ -712,6 +714,8 @@ class _Checkout:
 
     def recheck_approval(self, approved: Money, quote: SupplementQuote | None) -> None:
         self.check_url("pay")
+        if quote:
+            self.verify_supplement_checkout(quote, "re-check-supplement")
         try:
             final = self.read_total()
         except CheckoutAbort:
@@ -725,8 +729,6 @@ class _Checkout:
                 "re-check-total",
                 f"the total changed to {final} after {approved} was approved; nothing was paid",
             )
-        if quote:
-            self.verify_supplement_checkout(quote, "re-check-supplement")
 
 
 def run_checkout(
@@ -910,9 +912,9 @@ def run_checkout(
         )
 
     if not pay:
-        run.recheck_approval(approved, quote)
         if pcb_cart is not None:
             run.step("re-check-cart", lambda: run.verify_pcb_cart(pcb_cart, "re-check-cart"))
+        run.recheck_approval(approved, quote)
         run.need("pay_button")  # a rehearsal reaches the pay button, and stops there
         say(
             f"REHEARSAL: stopped before the pay button with {approved} approved. "

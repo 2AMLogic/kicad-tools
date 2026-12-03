@@ -649,6 +649,31 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
         )
         return [(name, quantity) for name, quantity in rows]
 
+    def cart_text_rows(self, selector: str) -> Sequence[str]:
+        """Read one visible label per cart row. Unknown row content invalidates the cart."""
+        return self._cart_rows(
+            selector,
+            r"""(row, flat, visible) => {
+                const hidden = '[hidden], [aria-hidden="true"], [inert]';
+                if (row.closest(hidden)) return null;
+                for (const node of row.querySelectorAll('*')) {
+                    const cell = node.parentElement === row &&
+                        (flat ? node.matches('[role=cell]') : node.matches('td, th'));
+                    if (!visible(node) || node.matches(hidden) ||
+                        (!cell && !node.matches('span, b, strong, i, em, small, code'))) return null;
+                }
+                // A zero-size label still has innerText. Require its text to have a rendered box.
+                const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+                while (walker.nextNode()) {
+                    if (!walker.currentNode.textContent.trim()) continue;
+                    const range = document.createRange();
+                    range.selectNodeContents(walker.currentNode);
+                    if (!Array.from(range.getClientRects()).some(r => r.width && r.height)) return null;
+                }
+                return row.innerText.trim().replace(/\s+/g, ' ') || null;
+            }""",
+        )
+
     # JLC's options are chip/button groups, not <select>s (issue #8629). A
     # ``<select>`` is still handled; otherwise the selector names the chip group
     # container and each child is a chip. The chip structure and the "selected"
