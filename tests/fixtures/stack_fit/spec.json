@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "face_to_face_mm": 32,
+  "board_a": {
+    "label": "controller",
+    "pcb": "lower.kicad_pcb",
+    "facing_surface": "B.Cu",
+    "transform": {
+      "origin_mm": [
+        100,
+        50
+      ],
+      "flip_axis": "x"
+    },
+    "envelopes": [
+      {
+        "references": [
+          "R6"
+        ],
+        "shape": "circle",
+        "radius_mm": 0.5,
+        "tail_depth_mm": 5.72
+      }
+    ],
+    "wires": [
+      {
+        "name": "outlet",
+        "csv": "outlet.csv",
+        "frame": "sheet_xy_z",
+        "radius_mm": 1,
+        "allowance_mm": 0.45
+      }
+    ]
+  },
+  "board_b": {
+    "label": "bank",
+    "pcb": "bank.kicad_pcb",
+    "facing_surface": "F.Cu",
+    "transform": {
+      "origin_mm": [
+        100,
+        50
+      ],
+      "flip_axis": "x"
+    },
+    "envelopes": [
+      {
+        "lib_id": "Test:Cell",
+        "shape": "circle",
+        "center_mm": "pad_center",
+        "radius_mm": 0.5,
+        "body_height_mm": 27.5
+      }
+    ]
+  }
+}

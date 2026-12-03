@@ -117,6 +117,87 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 
 ## Analysis Commands
 
+### `analyze stack-fit`
+
+Measure the mechanical gap across one cavity between two populated boards.
+Use one specification per facing pair in a three-board stack.
+
+```bash
+kct analyze stack-fit tests/fixtures/stack_fit/spec.json
+kct analyze stack-fit assembly.json --format json --output gaps.json
+```
+
+The version 1 JSON spec takes a positive `face_to_face_mm`, `board_a` at
+assembly Z = 0 and `board_b` at Z = `face_to_face_mm`. Each board needs a
+`pcb` path and a `facing_surface`. Paths in the spec resolve relative to the
+spec file. Portable STEP references resolve relative to their PCB.
+
+| Board option | Meaning |
+|---|---|
+| `label` | Name used in the report. Defaults to `board_a` or `board_b`. |
+| `transform.origin_mm` | Pivot in KiCad sheet coordinates. Subtract it and negate sheet Y to obtain right-handed XY in mm. |
+| `transform.flip_axis` | `none`, or a physical half-turn about `x` or `y`. A must flip for B.Cu facing, B must flip for F.Cu facing. The other two face assignments require `none`. |
+| `transform.rotate_deg`, `translate_mm` | After the flip, rotate counterclockwise about assembly +Z and then translate in assembly XY. All offsets and rotations default to zero. |
+| `board_thickness_mm` | Overrides the PCB general thickness. With no general thickness, the check uses the stackup total, then 1.6 mm with a report note. |
+
+**Components.** The check uses visible, project-relative STEP solids on
+populated footprints. For an opposite-side through-hole part it measures only
+the geometry extending past the laminate. Each supported solid contributes its
+clipped convex XY envelope and its maximum protrusion. Circular and elliptical
+edges are tessellated in XY. Concavities can give conservative overlaps.
+Unreadable geometry, including unsupported curves or instanced STEP parts,
+appears in the coverage report.
+
+A board's `envelopes` array overrides the STEP measurement on the applicable
+face. Set an entry's `mode` to `"supplement"` to measure its envelope alongside
+the STEP solids. Select sites by `references` (an array) or `lib_id`. Give each entry a
+`shape` of `circle` with `radius_mm`, `rect` with `size_mm: [width, height]`,
+or `polygon` with ordered `points_mm` relative to the center. The default
+center is the footprint origin. `center_mm` takes a footprint-local XY offset
+in the PCB's pad coordinate frame or `"pad_center"` for the centroid of the
+placed pads. Multiple applicable envelopes can describe different features.
+`projection_mm` measures outward from the facing copper. Alternatively use
+`body_height_mm` from the component seating plane or `tail_depth_mm` measured
+from that plane through the board. Only tail depth exceeding board thickness
+enters the opposite cavity.
+
+**Formed wires.** Each board accepts a `wires` array. Give a wire a `name`,
+ordered `samples: [[x,y,z], ...]` or a `csv` path, and one of `radius_mm`,
+`diameter_mm` or `gauge_awg` (−3 for 4/0 through 40). `allowance_mm` adds solder and
+forming clearance to the bare radius. Each consecutive pair of samples
+contributes an XY capsule at its own maximum projection.
+
+| Sample convention | Coordinate datum |
+|---|---|
+| `frame: "sheet_xy_z"` (default) | Absolute KiCad sheet XY, Z outward from the named facing surface. |
+| `frame: "board_3d"` | XY relative to the board outline origin, +Y up. Z = 0 on F.Cu, positive toward the front, B.Cu at minus board thickness. |
+| Rev E CSV header `board_x_mm,board_y_mm,depth_below_back_mm` | XY follows the selected frame. Depth always measures outward from physical B.Cu, before any assembly flip. The declared radius and allowance are applied separately. |
+
+Generic CSVs accept case-insensitive `x,y,z` headers in any order with
+additional columns, or headerless numeric triples.
+
+**Reinforcement wires.** Set the board's `fitted_centerline_export` to JSON
+from `kct pcb reinforce --fitted-centerline --format json`. When omitted,
+the check recovers installed spans from the PCB, reinforcement sidecar and
+current-path declarations. In `wires`, use an entry such as
+`{"net":"VOUT","projection_mm":3.0,"allowance_mm":0.3}` to bound each
+installed span on that net. Here `projection_mm` is the outer installed
+height before the additional allowance. XY uses the exported bare diameter
+unless a size is supplied. Proposed spans are excluded.
+
+**Reading the result.** Version 1 JSON reports one row per overlapping
+reference pair, taking the smallest gap over its solids or wire segments.
+Each row names both boards, references and kinds, a witness `xy_mm`, each
+face's projection and the remaining `gap_mm`. Rows are sorted smallest
+gap first. Negative values indicate envelope interference. Check
+`coverage.missing_models` and `coverage.unbounded_leads` when coverage is
+`incomplete`. Valid analyses exit 0, including incomplete coverage or
+interference. Invalid input exits 1.
+
+The [worked fixture](../../tests/fixtures/stack_fit/spec.json) gives a
+0.05 mm gap between the outlet and C33. Changing the bank's flip axis to
+`y` gives 0.38 mm between R6 and C1.
+
 ### `symbols`
 
 List and query schematic symbols.

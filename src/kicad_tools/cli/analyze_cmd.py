@@ -67,6 +67,10 @@ def main(argv: list[str] | None = None) -> int:
 
     add_loop_inductance_parser(subparsers)
 
+    from .stack_fit import add_parser as add_stack_fit_parser
+
+    add_stack_fit_parser(subparsers)
+
     # Congestion subcommand
     congestion_parser = subparsers.add_parser(
         "congestion",
@@ -529,6 +533,11 @@ def main(argv: list[str] | None = None) -> int:
         from .reference_coverage import run
 
         return run(args)
+
+    if args.subcommand == "stack-fit":
+        from .stack_fit import run as run_stack_fit
+
+        return run_stack_fit(args)
 
     if args.subcommand == "loop-inductance":
         from .loop_inductance import run as run_loop_inductance
