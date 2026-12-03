@@ -36,6 +36,7 @@ xdist) and the two board-07 ratchets' logic.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -53,7 +54,7 @@ WORKFLOW_PATH = REPO_ROOT / ".github/workflows/slow-tests.yml"
 RAW: str = WORKFLOW_PATH.read_text()
 
 #: The schedule, verbatim and in order. The third entry is the Sunday
-#: lattice-guard run: the ``Run slow tests`` step keys
+#: lattice-guard run: the lattice test step keys
 #: ``KCT_LATTICE_BOARD_GUARD`` off that exact cron string (Issue #6463).
 CRONS = ["0 3 * * *", "0 15 * * *", "0 9 * * 0"]
 LATTICE_GUARD_CRON = "0 9 * * 0"
@@ -136,7 +137,9 @@ def test_schedule_is_unchanged_and_push_is_not_a_trigger(workflow: dict[str, Any
 
 def test_lattice_guard_still_keys_off_the_sunday_cron(workflow: dict[str, Any]) -> None:
     step = next(
-        s for s in workflow["jobs"]["slow-tests"]["steps"] if s.get("name") == "Run slow tests"
+        s
+        for s in workflow["jobs"]["board-07-diffpair-ratchet"]["steps"]
+        if s.get("name") == "Run slow lattice tests"
     )
     assert step["env"]["KCT_LATTICE_BOARD_GUARD"] == (
         "${{ github.event.schedule == '0 9 * * 0' && '1' || '' }}"
@@ -144,6 +147,59 @@ def test_lattice_guard_still_keys_off_the_sunday_cron(workflow: dict[str, Any]) 
     # The gate must really see the cron it keys off: a renamed cron would
     # silently disable the board-05 guard.
     assert LATTICE_GUARD_CRON in CRONS
+
+
+def test_slow_partitions_cover_the_same_files_and_keep_per_job_limits(workflow, tmp_path):
+    jobs = workflow["jobs"]
+    script = REPO_ROOT / "scripts/ci/jobs/slow-tests.sh"
+    uv = tmp_path / "uv"
+    uv.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    uv.chmod(0o755)
+    lanes = {}
+    for lane, job_name in {
+        "remaining": "slow-tests",
+        "routes": "board-07-copper-safety-drc",
+        "lattice": "board-07-diffpair-ratchet",
+    }.items():
+        job = jobs[job_name]
+        assert job["timeout-minutes"] == 90
+        steps = job["steps"]
+        (run_tests,) = [
+            step for step in steps if step.get("run") == f"{script.relative_to(REPO_ROOT)} {lane}"
+        ]
+        if lane != "remaining":
+            artifact = next(step for step in steps if step.get("name") == "Upload DRC report")
+            assert steps.index(run_tests) > steps.index(artifact)
+            assert run_tests["if"] == "${{ !cancelled() && steps.native.outcome == 'success' }}"
+            assert any(step.get("id") == "native" for step in steps[: steps.index(artifact)])
+        args = subprocess.check_output(
+            [shutil.which("bash") or "bash", str(script), lane],
+            env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+            text=True,
+        ).splitlines()
+        assert args[args.index("-m") + 1] == "slow"
+        assert "-v" in args and "-rfEs" in args and "--timeout=1200" in args
+        assert "--durations=25" in args and "--benchmark-disable" in args
+        assert args[args.index("-o") + 1] == "addopts="
+        assert args[args.index("-n") + 1] == ("auto" if lane == "remaining" else "0")
+        if lane == "remaining":
+            assert args[args.index("--dist") + 1] == "loadscope"
+        lanes[lane] = args
+
+    routes = {p for p in lanes["routes"] if p.endswith(".py")}
+    lattice = {p for p in lanes["lattice"] if p.endswith(".py")}
+    assert routes == {
+        "tests/router/test_board03_routing_baseline.py",
+        "tests/test_route_auto_mfr_tier_integration.py",
+    }
+    assert lattice == {"tests/test_lattice_boards_manufacturable_6449.py"}
+    ignored = {p.removeprefix("--ignore=") for p in lanes["remaining"] if p.startswith("--ignore=")}
+    assert ignored == routes | lattice
+    assert all((REPO_ROOT / path).is_file() for path in ignored)
+    # The remaining lane must discover new slow modules through pytest's
+    # normal testpaths; a positive path selection could silently drop them.
+    assert not any(arg.startswith("tests/") for arg in lanes["remaining"])
+    assert "-k" not in lanes["remaining"]
 
 
 def test_push_pause_records_the_restore_condition() -> None:
@@ -312,6 +368,34 @@ def test_signal_lists_only_non_success_jobs_excluding_itself(
     # else -- `failure`, `cancelled` (timeout), `skipped` -- is listed.
     assert 'select(.conclusion != null and .conclusion != "success")' in step
     assert 'if [ -z "$failed" ]' in step
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="requires jq to exercise the Actions filter")
+def test_signal_identifies_failed_steps_on_a_shared_runner(workflow):
+    step = workflow["jobs"][SIGNAL_JOB]["steps"][0]["run"]
+    query = re.search(r"--jq '(\[\.jobs\[\].*?)'\)", step, re.DOTALL)
+    assert query is not None
+    jobs = [
+        {
+            "name": "copper and routing",
+            "conclusion": "failure",
+            "steps": [
+                {"name": "ratchet", "conclusion": "failure"},
+                {"name": "upload", "conclusion": "success"},
+                {"name": "routing", "conclusion": "failure"},
+            ],
+        },
+        {"name": "lattice", "conclusion": "cancelled"},
+        {"name": "slow", "conclusion": "success"},
+        {"name": "signal", "conclusion": None},
+    ]
+    result = subprocess.check_output(
+        ["jq", "-r", query.group(1)], input=json.dumps({"jobs": jobs}), text=True
+    ).splitlines()
+    assert result == [
+        "- **copper and routing**: `failure` — ratchet, routing",
+        "- **lattice**: `cancelled`",
+    ]
 
 
 # --- the signal step in an empty runner workspace ---------------------------

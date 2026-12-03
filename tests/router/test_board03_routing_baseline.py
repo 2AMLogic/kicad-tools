@@ -189,6 +189,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -608,11 +609,27 @@ def _run_kct_route(unrouted: Path, seed: int, artifacts: Path) -> str:
 
 
 @pytest.fixture(scope="module")
-def route_stdout(unrouted_pcb_path: Path, tmp_path_factory) -> str:
-    """Run the frozen historical ``kct route`` invocation once per module."""
-    return _run_kct_route(
-        unrouted_pcb_path, seed=42, artifacts=tmp_path_factory.mktemp("board03-seed42")
-    )
+def run_seed42(unrouted_pcb_path: Path) -> Callable[[Path], str]:
+    """Reuse a fresh, complete seed-42 route. Failed attempts keep their own artifacts."""
+    stdout: str | None = None
+
+    def run(artifacts: Path) -> str:
+        nonlocal stdout
+        if stdout is not None:
+            return stdout
+        result = _run_kct_route(unrouted_pcb_path, seed=42, artifacts=artifacts)
+        if _parse_routed_net_count(result) == (REQUIRED_NETS_ROUTED, EXPECTED_TOTAL_NETS):
+            stdout = result
+        return result
+
+    return run
+
+
+@pytest.fixture(scope="module")
+def route_stdout(
+    run_seed42: Callable[[Path], str], tmp_path_factory: pytest.TempPathFactory
+) -> str:
+    return run_seed42(tmp_path_factory.mktemp("board03-seed42"))
 
 
 @pytest.mark.slow
@@ -835,9 +852,42 @@ def test_historical_geometry_is_32_pad_and_release_is_separate(unrouted_pcb_path
     assert REQUIRED_NETS_ROUTED == EXPECTED_TOTAL_NETS == 13
 
 
+@pytest.mark.parametrize(
+    "initial", ["standalone", "class-pass", "class-timeout", "class-incomplete"]
+)
+def test_seed42_reuses_only_a_successful_fresh_route(initial, monkeypatch, tmp_path):
+    calls = []
+    pcb = tmp_path / "board.kicad_pcb"
+
+    def record_route(unrouted, seed, artifacts):
+        assert unrouted == pcb
+        calls.append((seed, artifacts))
+        if initial == "class-timeout" and len(calls) == 1:
+            pytest.fail("injected first route timeout")
+        if initial == "class-incomplete" and len(calls) == 1:
+            return "Nets routed: 12/13"
+        return "Nets routed: 13/13"
+
+    monkeypatch.setattr(sys.modules[__name__], "_run_kct_route", record_route)
+    shared = run_seed42.__wrapped__(pcb)
+    fixture_artifacts = tmp_path / "class-seed42"
+    if initial == "class-timeout":
+        with pytest.raises(pytest.fail.Exception, match="injected first route timeout"):
+            shared(fixture_artifacts)
+    elif initial != "standalone":
+        shared(fixture_artifacts)
+    test_routing_reach_deterministic_across_seeds(pcb, tmp_path, shared)
+
+    expected = [] if initial == "standalone" else [(42, fixture_artifacts)]
+    matrix_seeds = (1, 99) if initial == "class-pass" else (1, 42, 99)
+    assert calls == expected + [(seed, tmp_path / f"seed-{seed}") for seed in matrix_seeds]
+
+
 @pytest.mark.slow
 @pytest.mark.timeout(2800)
-def test_routing_reach_deterministic_across_seeds(unrouted_pcb_path: Path, tmp_path: Path) -> None:
+def test_routing_reach_deterministic_across_seeds(
+    unrouted_pcb_path: Path, tmp_path: Path, run_seed42: Callable[[Path], str]
+) -> None:
     """The same reach (13/13 post-#3410) is produced for seeds 1, 42, and 99.
 
     The negotiated A* router uses the global seed for tie-breaks during
@@ -852,7 +902,11 @@ def test_routing_reach_deterministic_across_seeds(unrouted_pcb_path: Path, tmp_p
     """
     counts = {}
     for seed in (1, 42, 99):
-        stdout = _run_kct_route(unrouted_pcb_path, seed=seed, artifacts=tmp_path / f"seed-{seed}")
+        artifacts = tmp_path / f"seed-{seed}"
+        if seed == 42:
+            stdout = run_seed42(artifacts)
+        else:
+            stdout = _run_kct_route(unrouted_pcb_path, seed=seed, artifacts=artifacts)
         parsed = _parse_routed_net_count(stdout)
         assert parsed is not None, (
             f"Could not parse routed net count for seed {seed}; "

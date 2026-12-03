@@ -9,8 +9,8 @@ on:
     - cron: "0 3 * * *"
     - cron: "0 15 * * *"
     # Issue #6463: weekly (Sunday) run that also enables the opt-in board-05
-    # lattice manufacturable guard (KCT_LATTICE_BOARD_GUARD, ~25 min). The
-    # `Run slow tests` step keys the env var off this exact cron string.
+    # lattice manufacturable guard (KCT_LATTICE_BOARD_GUARD). The
+    # lattice test step keys the env var off this exact cron string.
     - cron: "0 9 * * 0"
   # Issue #11352: the `push` trigger is PAUSED while this workflow is red.
   # It had no green run between 2026-10-27 and 2026-12-01: every push run
@@ -213,49 +213,15 @@ jobs:
         # fail_under threshold, no upload, only a terminal table. The cause
         # was removed instead of raising the timeout.
         #
-        # --dist loadscope (Issue #10565): a class-scoped fixture runs once
-        # per xdist worker that receives a test from its class, so under a
-        # per-test scheduler the ~10 min board-04 --auto-mfr-tier route can
-        # run on up to 4 workers.  loadscope hands a whole scope to one
-        # worker: the methods of a class share a worker, the module-level
-        # functions of a file share a worker, and classes in the same file
-        # can run on different workers.
+        # The remaining modules use four loadscope workers so each test class
+        # keeps its expensive fixtures on a single worker (#10565). Run the
+        # routing and lattice modules on the two already-provisioned ratchet
+        # hosts instead of making them compete for the same two native slots.
         #
-        # Not --dist loadgroup (PR #6228).  On the pinned pytest 9.2.0 /
-        # pytest-xdist 3.8.0 the xdist_group mark does not group: a worker
-        # appends the group name to an item attribute that pytest 9 never
-        # reads, so the controller sees plain ids and hands out one test at
-        # a time, without load's contiguous chunks.  A scoped fixture is
-        # then built on every worker that receives one of its tests.  The
-        # @pytest.mark.xdist_group marks under tests/ are inert on this
-        # toolchain; scope, not the mark, decides placement.
-        #
-        # KCT_LATTICE_BOARD_GUARD (Issue #6463): set to 1 only on the weekly
-        # Sunday cron, which enables the ~25-min board-05 case of
-        # tests/test_lattice_boards_manufacturable_6449.py (its own
-        # pytest.mark.timeout(3000) overrides --timeout=1200 for that test).
-        # Board 04's case runs on every slow run. Both are parametrizations
-        # of one module-level function, so loadscope keeps them on that
-        # module's worker: board 05 occupies one worker while the rest
-        # load-balance on the other three; against the ~41-min median
-        # (measured before Issue #10565) that stays under 90 min.
-        # Twice-daily, push and workflow_dispatch runs leave it unset.
-        #
-        # --durations=25 (Issue #6478): a class-scoped fixture's cost shows
-        # as the "setup" line of its first test, so the next fixture that
-        # creeps toward --timeout=1200 is visible in a green run's log.  The
-        # board-04 4L --auto-mfr-tier fixture took 342-623 s at its 5k cap (it
-        # was past 4200 s at 200k after #6439), well clear of the Sunday
-        # board-05 case on another worker.
-        #
-        # -rfEs (Issue #11376): -rs alone replaced pytest's default -rfE, so
-        # the "short test summary info" section listed only skips and a red
-        # run made readers scan the full FAILURES/ERRORS sections to learn
-        # which test ids broke. -rfEs lists failed, errored and skipped ids
-        # together, which is the first thing the #11367 triage needed.
-        env:
-          KCT_LATTICE_BOARD_GUARD: ${{ github.event.schedule == '0 9 * * 0' && '1' || '' }}
-        run: uv run pytest -n auto --dist loadscope -o addopts= --benchmark-disable --timeout=1200 --durations=25 -rfEs -m slow
+        # --durations=25 includes fixture setup (#6478). Verbose output
+        # names each completed item even if the job times out before pytest
+        # can print its short failure/error/skip summary (#11376, #11559).
+        run: scripts/ci/jobs/slow-tests.sh remaining
 
   # Issue #6738 (operator ruling 2026-10-16): the board 07 copper-safety DRC
   # ratchet runs here, on the schedule, instead of in ci.yml. ci.yml's
@@ -268,7 +234,7 @@ jobs:
   # .github/copper-safety-drc-floor.yml. The floor is a ratchet: the job also
   # fails if the floor file's last change on this ref raised it.
   board-07-copper-safety-drc:
-    name: Board 07 copper-safety DRC ratchet
+    name: Board 07 copper-safety DRC ratchet and slow routing tests
     needs: [kicad_pin]
     runs-on: ubuntu-latest
     # The board 07 regen took ~27 min locally solo on the grid recipe
@@ -315,6 +281,7 @@ jobs:
         run: uv sync --frozen --extra dev --python 3.12
 
       - name: Build native router extension
+        id: native
         run: |
           uv run kct build-native
           uv run kct build-native --check
@@ -375,8 +342,14 @@ jobs:
           path: /tmp/board07-ci/drc.json
           if-no-files-found: ignore
 
+      # Still collect the independent pytest results when a ratchet fails.
+      # Serial pytest keeps all Board 03 seeds in a single fixture process.
+      - name: Run slow routing tests
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        run: scripts/ci/jobs/slow-tests.sh routes
+
   board-07-diffpair-ratchet:
-    name: Board 07 --differential-pairs baseline ratchet
+    name: Board 07 --differential-pairs baseline ratchet and slow lattice tests
     # Issue #7795: the coupled/joint-search path (router/diffpair_*,
     # CoupledPathfinder) is reachable only with --differential-pairs, which no
     # PR job passes. Regenerate board 07 with it (scheduled / main push only,
@@ -425,6 +398,7 @@ jobs:
         run: uv sync --frozen --extra dev --python 3.12
 
       - name: Build native router extension
+        id: native
         run: |
           uv run kct build-native
           uv run kct build-native --check
@@ -487,6 +461,14 @@ jobs:
           path: /tmp/board07-dp/drc.json
           if-no-files-found: ignore
 
+      - name: Run slow lattice tests
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        env:
+          # Board 04 always runs. Only the Sunday cron enables Board 05
+          # with its existing 3000-second pytest timeout (#6463).
+          KCT_LATTICE_BOARD_GUARD: ${{ github.event.schedule == '0 9 * * 0' && '1' || '' }}
+        run: scripts/ci/jobs/slow-tests.sh lattice
+
   # Issue #11352: a scheduled run that did not fully succeed files (or, when
   # one is already open, updates) ONE tracking issue, so the scheduled safety
   # net cannot go red unnoticed again -- it had no green run between
@@ -539,7 +521,10 @@ jobs:
           # shellcheck disable=SC2016
           failed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
             --jq '[.jobs[] | select(.conclusion != null and .conclusion != "success")
-                   | "- **\(.name)**: `\(.conclusion)`"] | join("\n")')
+                   | "- **\(.name)**: `\(.conclusion)`" +
+                     ([.steps[]? | select(.conclusion == "failure" or .conclusion == "cancelled" or
+                                          .conclusion == "timed_out") | .name] |
+                      if length > 0 then " — " + join(", ") else "" end)] | join("\n")')
           if [ -z "$failed" ]; then
             echo "::warning::run ${GITHUB_RUN_ID} has no non-success job; nothing to file"
             exit 0
@@ -558,9 +543,9 @@ jobs:
             echo
             echo "$failed"
             echo
-            echo "Open the failing job's \`Run slow tests\` (or ratchet) step for the"
-            echo "pytest FAILURES/ERRORS sections; \`-rs\` keeps them out of the short"
-            echo "test summary. Known failures are tracked in #11367."
+            echo "Open the failing step in the linked run. Pytest streams completed test IDs"
+            echo "with \`-v\` and lists failed, errored and skipped tests with \`-rfEs\`."
+            echo "Known failures are tracked in #11367."
             echo
             echo "<!-- slow-tests-signal run=${GITHUB_RUN_ID} -->"
           } > "$BODY_FILE"
