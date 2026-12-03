@@ -9,10 +9,12 @@ import stat
 
 import pytest
 
+from kicad_tools.manufacturers import jlc_ledger
 from kicad_tools.manufacturers.jlc_ledger import (
     LedgerError,
     OrderLedger,
     clear_unconfirmed,
+    describe_block,
 )
 
 A, B = "a" * 64, "b" * 64
@@ -405,3 +407,76 @@ def test_fifo_swapped_in_is_refused_not_hung(tmp_path):
         proc.join(5)
         pytest.fail("append blocked on a swapped-in FIFO (O_NONBLOCK missing?)")
     assert queue.get_nowait() == "refused"
+
+
+# --- parts purchase records (issue #9093) --------------------------------------
+
+
+def test_a_parts_purchase_records_its_parts_and_the_plan_they_are_for(tmp_path):
+    ledger = OrderLedger(tmp_path)
+    parts = [{"catalog_id": "C123", "quantity": 22}]
+    ledger.append(
+        "ordered",
+        "k" * 64,
+        kind="parts_cart",
+        order_id="Y1-000002",
+        for_plan_sha256=A,
+        parts=parts,
+    )
+    (record,) = list(ledger.events())
+    assert record["parts"] == parts and record["for_plan_sha256"] == A
+    assert ledger.plan_status("k" * 64).state == "ordered"
+    assert ledger.plan_status(A).state == "not-ordered"  # the PCB plan's own key is untouched
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        "C123",
+        [{"catalog_id": "C123"}],
+        [{"catalog_id": "C123", "quantity": 22, "unit_price": "1.00"}],  # id and quantity only
+        [{"catalog_id": "C123", "quantity": "22"}],
+        [{"catalog_id": "C123", "quantity": 0}],
+        [{"catalog_id": "C123", "quantity": -5}],
+        [{"catalog_id": "C123", "quantity": True}],
+        [{"catalog_id": "c123", "quantity": 22}],
+        [{"catalog_id": "C123 x22", "quantity": 22}],
+        [{}],
+    ],
+)
+def test_a_malformed_parts_record_is_refused_and_nothing_is_written(tmp_path, parts):
+    ledger = OrderLedger(tmp_path)
+    with pytest.raises(LedgerError):
+        ledger.append("ordered", "k" * 64, kind="parts_cart", for_plan_sha256=A, parts=parts)
+    assert not ledger.path.exists()
+
+
+@pytest.mark.parametrize("sha", ["", "abc", "A" * 64, 123, None])
+def test_for_plan_must_be_a_lowercase_sha256(tmp_path, sha):
+    ledger = OrderLedger(tmp_path)
+    with pytest.raises(LedgerError, match="sha256"):
+        ledger.append("ordered", "k" * 64, kind="parts_cart", for_plan_sha256=sha)
+    assert not ledger.path.exists()
+
+
+def test_the_parts_fields_stay_absent_from_a_pcb_checkout(tmp_path):
+    record = OrderLedger(tmp_path).append("ordered", A, kind="pcb-pcba", order_id="Y1-000001")
+    assert "parts" not in record and "for_plan_sha256" not in record
+    (on_disk,) = list(OrderLedger(tmp_path).events())
+    assert on_disk == record
+
+
+def test_describe_block_keeps_its_wording_and_can_name_a_subject_and_key(tmp_path):
+    ledger = OrderLedger(tmp_path)
+    unresolved = jlc_ledger.PlanStatus("unresolved", time="2026-12-03T00:00:00Z")
+    assert describe_block(unresolved, ledger) == (
+        "a payment for this plan was attempted at 2026-12-03T00:00:00Z and never confirmed. "
+        "Check your JLCPCB account by hand (Order History and the payment record). "
+        "If it was charged, do not re-run. If it was not, record that with "
+        "`kct submit-jlcpcb ... --clear-unconfirmed-payment` on a terminal. "
+        f"Ledger: {ledger.path}"
+    )
+    named = describe_block(unresolved, ledger, subject="this plan's parts purchase", key=B)
+    assert "--clear-unconfirmed-payment " + B + "`" in named
+    ordered = jlc_ledger.PlanStatus("ordered", "Y1-1", "USD 9.00", "t")
+    assert describe_block(ordered, ledger).startswith("this plan is already ordered (order Y1-1")
