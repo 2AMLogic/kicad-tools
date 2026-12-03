@@ -3327,11 +3327,9 @@ class CppPathfinder:
             if pending_routable is not None:
                 saved_routable_layers = list(self._routable_layers)
                 self.set_routable_layers(pending_routable)
-            # Fences, additional targets and regional cost budgets carry state
-            # beyond the ordinary pad-pair request. Always run their search.
+            # Fences and regional cost budgets carry state outside the replay key.
             allow_drained_replay = not (
-                extra_goal_cells
-                or escape_fences
+                escape_fences
                 or self._pad_lane_budgets
                 or self._pad_channel_budgets
                 or (
@@ -3358,6 +3356,7 @@ class CppPathfinder:
                     start_layers=start_layers,
                     end_layers=end_layers,
                     options=options,
+                    extra_goal_cells=extra_goal_cells,
                 )
                 if allow_drained_replay
                 else None
@@ -3552,6 +3551,7 @@ class CppPathfinder:
                         start_layers=start_layers,
                         end_layers=end_layers,
                         options=options,
+                        extra_goal_cells=extra_goal_cells,
                         result=result,
                         elapsed=elapsed,
                         revision=revision,
@@ -6111,6 +6111,14 @@ class CppPathfinder:
             repr(py_grid.layer_stack),
         )
 
+    def _drained_request_state(
+        self, revision: int, options: tuple, extra_goal_cells: set[tuple[int, int, int]] | None
+    ) -> tuple:
+        # Python can reach a branch even when native A* cannot reach the pad.
+        # Snapshot the branch only when recording or looking up a candidate.
+        goals = frozenset(extra_goal_cells) if extra_goal_cells else None
+        return (self._grid._impl, revision, options, goals)
+
     def _note_native_drained(
         self,
         start: Pad,
@@ -6123,6 +6131,7 @@ class CppPathfinder:
         revision: int,
         stamp: tuple,
         options: tuple,
+        extra_goal_cells: set[tuple[int, int, int]] | None = None,
         start_layers: list[int] | None = None,
         end_layers: list[int] | None = None,
     ) -> None:
@@ -6152,7 +6161,7 @@ class CppPathfinder:
             end_layers=end_layers,
         )
         verdicts = self._native_drained.setdefault(key, {})
-        native_state = (self._grid._impl, revision, options)
+        native_state = self._drained_request_state(revision, options, extra_goal_cells)
         proof = (native_state, self._drained_grid_state(py_grid, stamp))
         verdicts[proof] = (
             reason,
@@ -6173,6 +6182,7 @@ class CppPathfinder:
         net_class: NetClassRouting | None,
         negotiated_mode: bool,
         options: tuple,
+        extra_goal_cells: set[tuple[int, int, int]] | None = None,
         start_layers: list[int] | None = None,
         end_layers: list[int] | None = None,
     ) -> tuple | None:
@@ -6201,7 +6211,9 @@ class CppPathfinder:
         self._sync_stored_routes(py_grid)
         sync_authored_floors(self._grid, py_grid)
         self._sync_pad_class_clearances()
-        native_state = (self._grid._impl, self._grid._impl.routing_revision, options)
+        native_state = self._drained_request_state(
+            self._grid._impl.routing_revision, options, extra_goal_cells
+        )
         if not any(native == native_state for native, _ in verdicts):
             return None
         stamp = self._py_grid_state_stamp(py_grid)
