@@ -15,7 +15,7 @@ through `export/submission_workflow.py`. It prepares and verifies; by default a 
 
 **Arguments**: `$ARGUMENTS`
 
-`$ARGUMENTS` is `<bundle> --board <pcb> --schematic <sch> [--quantity N] -o <new-dir> [--dry-run] [--inventory-covered C1,C2] [--upload --reviewer NAME]`. Default to `--dry-run` unless the human asked for the upload. An agent never passes `--checkout`, `--auto`, `--approve-total`, `--pay`, `--card-file` or `--clear-unconfirmed-payment` (see "Hard limits").
+`$ARGUMENTS` is `<bundle> --board <pcb> --schematic <sch> [--quantity N] -o <new-dir> [--dry-run] [--inventory-covered C1,C2] [--upload --reviewer NAME]`. Default to `--dry-run` unless the human asked for the upload. An agent never passes `--checkout`, `--supplement-line`, `--auto`, `--approve-total`, `--pay`, `--card-file` or `--clear-unconfirmed-payment` (see "Hard limits").
 
 ## Steps
 
@@ -63,7 +63,7 @@ Start Chrome yourself with `--remote-debugging-port=9222 --user-data-dir=<dedica
 
 ## Checkout leg (opt-in, attended, operator only; issue #8935)
 
-Off by default. The operator runs it in their own terminal after the website leg has saved the cart, in the same run:
+For a new PCB/PCBA order, the operator continues from the saved cart in their own terminal. For an existing pre-order, see [Pre-order supplements](#pre-order-supplements).
 
 ```bash
 # First run: rehearsal. Goes to the approved total and stops BEFORE the pay button.
@@ -86,3 +86,18 @@ Each run drives the website leg again, so give the second run a fresh `-o` direc
 - **Personal data kept.** The ledger holds the plan sha256, times, approved and charged totals, the JLC order number and the step and reason of a stopped or unconfirmed payment. Each checkout run's receipt (`checkout-receipt.json`, same fields) and its screenshots (which can show your address and a masked card, and are not taken after card entry) go to `~/.kct/orders/checkout/<plan>-<time>/` (mode 700), never into `-o`, which may be in a git repository.
 
 **Unverified against the live site (stop and look at every step on first use).** Every checkout selector, the checkout and confirmation paths, the order-number pattern and the money formats in `manufacturers/jlc_payment.py` were written without a recorded page (#8629, #8478). While `CHECKOUT_SELECTORS_VERIFIED` is `False` the leg asks you to confirm the page before each step (open checkout, cart lines, payment method or card form, final total, pay) and the confirmation page after paying; anything but `y` stops before paying, or records the payment as unconfirmed after it. Card fields inside a third-party payment iframe are not handled (the leg aborts rather than type into another origin).
+
+### Pre-order supplements
+
+Open the existing pre-order line in the first tab of your signed-in, dedicated Chrome profile. Replace `PO-12345/1` below with its factory pre-order and line identifiers. To report the original quote, final quote and outstanding supplement, run this in your own terminal.
+
+```bash
+kct submit-jlcpcb <bundle> --board <pcb> --schematic <sch> -o <new-dir> \
+  --website --checkout --supplement-line PO-12345/1 --match-mapping mapping.json
+```
+
+Supply the factory part-matching CSV when prompted. The command checks the bundle, fab-review sign-off and factory selection, then matches the pre-order component against the signed plan. A short stock observation can coexist with an outstanding pre-order. The supplement uses the existing line directly. The report stops before opening payment, including when the balance is zero.
+
+To rehearse, add `--auto` and type the exact final total and currency shown after fees, or supply `--approve-total 'USD 5.25'` with the actual approved amount. Use a fresh output directory for each invocation. Add `--pay` to a separately approved paying run. The saved payment method and the protected `--card-file` use the same controls as PCB checkout. Quoted pre-order parts cannot be cancelled.
+
+The buyer must confirm each unverified page. A change to the line, part, quote, charge or currency stops the payment. The factory confirmation must identify this line, give a valid order number and show the approved charge for the software to record it as ordered. The private receipt and ledger identify the pre-order line. Its payment key survives a new bundle or output directory. An uncertain click blocks a retry. Check the factory account and payment record by hand before taking further action. Live selector verification is tracked in #8478 and #9240.

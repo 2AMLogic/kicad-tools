@@ -1,6 +1,7 @@
 """Append-only order ledger for the attended JLC checkout leg (issue #8935).
 
-One JSON line per event, keyed by the frozen plan's sha256, in a file outside
+One JSON line per event, keyed by the frozen plan's sha256 for PCB orders
+or by the stable factory line's payment key for a pre-order supplement, in a file outside
 the run directory (default ``~/.kct/orders/jlc-orders.jsonl``) so a re-run into
 a fresh ``-o`` directory still sees earlier payments.
 
@@ -64,6 +65,8 @@ _ALLOWED_KEYS = frozenset(
         "event",
         "time",
         "plan_sha256",
+        "payment_key",
+        "preorder_line",
         "kind",
         "approved_total",
         "charged_total",
@@ -266,7 +269,9 @@ class OrderLedger:
     def plan_status(self, plan_sha256: str) -> PlanStatus:
         status = PlanStatus("not-ordered")
         for record in self.events():
-            if record.get("plan_sha256") != plan_sha256:
+            # Legacy PCB orders are keyed by the plan. A supplement is a factory
+            # obligation even when the buyer generates a different submission plan.
+            if record.get("payment_key", record.get("plan_sha256")) != plan_sha256:
                 continue
             event = record.get("event")
             if event == "ordered":
