@@ -6,6 +6,7 @@ Creates complete manufacturing packages including BOM, CPL, and Gerbers.
 
 from __future__ import annotations
 
+import csv
 import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -18,7 +19,7 @@ from ..parts.lcsc import LCSCDependencyMissingError
 from .bom_enrich import EnrichmentReport, enrich_bom_lcsc
 from .bom_formats import (
     BOMExportConfig,
-    apply_existing_lcsc_assignments,
+    apply_lcsc_assignments,
     export_bom,
     get_bom_formatter,
     read_existing_lcsc_assignments,
@@ -50,8 +51,11 @@ from .rotation_overrides import (
 
 if TYPE_CHECKING:
     from ..schema.bom import BOMItem
+    from ..schema.pcb import Footprint
 
 logger = logging.getLogger(__name__)
+
+CUSTOMER_FIT_FILENAME = "customer_fit.csv"
 
 
 @dataclass
@@ -111,6 +115,16 @@ class AssemblyConfig:
 
     # Filtering
     exclude_references: list[str] = field(default_factory=list)
+    smt_only: bool = field(default=False, kw_only=True)
+    # Previous loose-part assignments supplement the automatic BOM CSV merge
+    # when regenerating a mixed quote from the same manufacturing directory.
+    _customer_fit_assignments: dict[tuple[str, str, str], str] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    @property
+    def include_customer_fit(self) -> bool:
+        return self.smt_only and self.include_bom
 
 
 @dataclass
@@ -161,6 +175,8 @@ class AssemblyPackageResult:
     pnp_layers: list[str] = field(default_factory=list)
     """Sides with CPL placements (``"top"`` / ``"bottom"``)."""
     errors: list[str] = field(default_factory=list)
+    customer_fit_path: Path | None = None
+    customer_fit_assignments: list[tuple[str, str, str, str]] = field(default_factory=list)
 
     @property
     def success(self) -> bool:
@@ -200,6 +216,8 @@ class AssemblyPackageResult:
         lines = [f"Assembly Package: {self.output_dir}"]
         if self.bom_path:
             lines.append(f"  BOM: {self.bom_path.name}")
+        if self.customer_fit_path:
+            lines.append(f"  Customer-fit parts: {self.customer_fit_path.name}")
         if self.pnp_path:
             lines.append(f"  CPL: {self.pnp_path.name}")
             lines.extend(f"    {line}" for line in self.rotation_review_lines())
@@ -285,6 +303,8 @@ class AssemblyPackage:
 
         self.fab_family = get_fab_family(self.manufacturer)
         self.config = config or AssemblyConfig()
+
+        self._smt_factory_refs: set[str] = set()
 
         # Find schematic
         if schematic_path:
@@ -385,11 +405,15 @@ class AssemblyPackage:
             except Exception as e:
                 result.errors.append(f"BOM generation failed: {e}")
                 logger.error(f"BOM generation failed: {e}")
+                if self.config.smt_only:
+                    return result  # The factory CPL depends on the same resolved BOM.
 
         # Generate CPL
         if self.config.include_pnp:
             try:
-                if not self.config.include_bom and self.fab_family == "jlcpcb":
+                if not self.config.include_bom and (
+                    self.fab_family == "jlcpcb" or self.config.smt_only
+                ):
                     self._prepare_assembly_parts(out_dir, result, placement_only=True)
                 result.pnp_path = self._generate_pnp(out_dir, result)
             except Exception as e:
@@ -544,7 +568,14 @@ class AssemblyPackage:
                 merge_source = f"LCSC merge source: {existing_csv}"
                 source_is_file = True
                 existing = read_existing_lcsc_assignments(existing_csv)
-                if existing:
+                if existing or self.config._customer_fit_assignments:
+
+                    def previous_code(item: BOMItem) -> str:
+                        return self.config._customer_fit_assignments.get(
+                            (item.reference, item.value, item.footprint),
+                            existing.get((item.value, item.footprint), ""),
+                        )
+
                     # Validate read-back assignments against the local
                     # parts cache so a wrong-part LCSC in the committed
                     # CSV does not self-perpetuate (issue #3590).
@@ -560,23 +591,23 @@ class AssemblyPackage:
                     # unchanged -- the assigned value wins (issue #8260).
                     for item in items:
                         assigned = getattr(item, "lcsc", "")
-                        src = existing.get((item.value, item.footprint))
+                        src = previous_code(item)
                         if assigned and src and src != assigned:
                             conflicts.append(f"{item.reference} (kept {assigned}, source {src})")
                     # Record exempt refs the source would have supplied a
                     # number for (#8282); they are excluded from the merge.
                     for item in items:
-                        src = existing.get((item.value, item.footprint))
+                        src = previous_code(item)
                         if item.reference in exempt_refs and src:
                             exempt_skipped.append(f"{item.reference} (source {src})")
-                    merged_count, csv_merge_refs = apply_existing_lcsc_assignments(
+                    merged_count, csv_merge_refs = apply_lcsc_assignments(
                         [
                             item
                             for item in items
                             if item.reference not in exempt_refs
                             and not (item.reference in spec_refs and item.mpn and not item.lcsc)
                         ],
-                        existing,
+                        previous_code,
                         parts_cache=parts_cache,
                     )
                     total_merged = merged_count
@@ -645,9 +676,23 @@ class AssemblyPackage:
             from ..schema.pcb import PCB as _PCB
             from .footprint_form import reconcile_bom_items
 
-            _names = {fp.reference: fp.name for fp in _PCB.load(str(self.pcb_path)).footprints}
+            footprints = _PCB.load(str(self.pcb_path)).footprints
+            if self.config.smt_only:
+                items, loose = self._split_smt_parts(items, footprints)
+                self._smt_factory_refs = {i.reference for i in items}
+                if not placement_only:
+                    path = output_dir / CUSTOMER_FIT_FILENAME
+                    _write_customer_fit(path, loose)
+                    if result is not None:
+                        result.customer_fit_path = path
+                        result.customer_fit_assignments = sorted(
+                            (i.reference, i.value, i.footprint, i.lcsc) for i in loose if i.lcsc
+                        )
+            _names = {fp.reference: fp.name for fp in footprints}
             self._cpl_footprint_overrides = reconcile_bom_items(items, _names)
         except Exception as e:
+            if self.config.smt_only:
+                raise
             logger.warning("BOM/CPL footprint-form reconciliation skipped: %s", e)
 
         # The BOM's final LCSC numbers (after spec overlay / enrichment / merge)
@@ -659,6 +704,38 @@ class AssemblyPackage:
         }
 
         return items
+
+    def _split_smt_parts(
+        self, items: list[BOMItem], footprints: list[Footprint]
+    ) -> tuple[list[BOMItem], list[BOMItem]]:
+        """Intersect fitted BOM references with eligible placements before either CSV groups them."""
+        from .lcsc_value_check import is_wire_landing
+
+        eligible = {
+            fp.reference: fp
+            for fp in footprints
+            if not (fp.dnp or fp.exclude_from_bom or is_wire_landing(fp.name))
+        }
+        factory, loose = [], []
+        config = self.config.pnp_config
+        layer = None
+        if config and config.top_only:
+            layer = "F.Cu"
+        elif config and config.bottom_only:
+            layer = "B.Cu"
+        for item in items:
+            fp = eligible.get(item.reference)
+            if fp is None or item.dnp or item.is_virtual or not item.on_board:
+                continue
+            if fp.exclude_from_pos_files:
+                # A purchased hand-fit part may deliberately omit its placement.
+                if item.lcsc or item.mpn:
+                    loose.append(item)
+            elif fp.attr != "smd":
+                loose.append(item)
+            elif layer is None or fp.layer == layer:
+                factory.append(item)
+        return factory, loose
 
     def _generate_bom(self, output_dir: Path, result: AssemblyPackageResult | None = None) -> Path:
         """Prepare the selected parts and write their manufacturing BOM."""
@@ -706,6 +783,9 @@ class AssemblyPackage:
         if self.config.exclude_references:
             footprints = [fp for fp in footprints if not self._is_excluded(fp.reference)]
 
+        if self.config.smt_only:
+            footprints = [fp for fp in footprints if fp.reference in self._smt_factory_refs]
+
         # Qualify bare CPL names to match the BOM's lib:name form (issue #8569).
         overrides = getattr(self, "_cpl_footprint_overrides", None) or {}
         if overrides:
@@ -732,6 +812,10 @@ class AssemblyPackage:
         # the same preset the package plots with (OSH Park: False) unless
         # the caller supplied an explicit pnp_config.
         pnp_config = resolve_pnp_config(self.fab_family, self.config.pnp_config)
+        if self.config.smt_only:
+            # Membership was decided by mounting technology, including drilled SMD modules.
+            effective = get_pnp_formatter(self.fab_family, pnp_config).config
+            pnp_config = replace(effective, exclude_tht=False)
         aux_origin = _aux_origin_of(pcb.setup)
         pnp_csv = export_pnp(
             footprints,
@@ -910,6 +994,29 @@ class AssemblyPackage:
             if fnmatch.fnmatch(reference, pattern):
                 return True
         return False
+
+
+def _write_customer_fit(path: Path, items: list[BOMItem]) -> None:
+    """Group by resolved purchasing identity across footprint and value spellings."""
+    groups: dict[tuple[str, ...], list[BOMItem]] = {}
+    for item in items:
+        key: tuple[str, ...]
+        if item.lcsc:
+            key = ("lcsc", item.lcsc)
+        elif item.mpn:
+            key = ("mpn", item.manufacturer, item.mpn)
+        else:
+            key = ("unresolved", item.reference)
+        groups.setdefault(key, []).append(item)
+
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["Designator", "LCSC Part #", "MPN", "Value", "Quantity per board"])
+        for _, group in sorted(groups.items()):
+            refs = ",".join(sorted(i.reference for i in group))
+            values = "; ".join(sorted({i.value for i in group}))
+            mpns = "; ".join(sorted({i.mpn for i in group if i.mpn}))
+            writer.writerow([refs, group[0].lcsc, mpns, values, len(group)])
 
 
 def profile_rotation_corrections(manufacturer: str) -> dict[str, float] | None:

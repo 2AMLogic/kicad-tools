@@ -10,6 +10,7 @@ import csv
 import io
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -457,6 +458,17 @@ def apply_existing_lcsc_assignments(
         Tuple of (number of items that received an LCSC, set of
         references that were assigned).
     """
+    return apply_lcsc_assignments(
+        items, lambda i: existing.get((i.value, i.footprint)), parts_cache
+    )
+
+
+def apply_lcsc_assignments(
+    items: list[BOMItem],
+    previous_code: Callable[[BOMItem], str | None],
+    parts_cache: PartsCache | None,
+) -> tuple[int, set[str]]:
+    """Validate and apply the previous order codes selected for individual references."""
     from .lcsc_value_check import (
         check_lcsc_against_cache,
         is_wire_landing,
@@ -469,10 +481,9 @@ def apply_existing_lcsc_assignments(
     for item in items:
         if getattr(item, "lcsc", "") or getattr(item, "dnp", False):
             continue
-        key = (item.value, item.footprint)
         if is_wire_landing(item.footprint):
             continue
-        lcsc = existing.get(key)
+        lcsc = previous_code(item)
         if not lcsc:
             continue
 

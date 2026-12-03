@@ -33,6 +33,7 @@ from kicad_tools.cli.export_cmd import (
     PAD_PAIR_HELP,
     PLATED_HOLE_INSPECTION_HELP,
     PLATED_SLOT_INSPECTION_HELP,
+    SMT_ONLY_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
@@ -11726,7 +11727,14 @@ def _add_export_parser(subparsers) -> None:
             "cannot prove; detected score layers are still added"
         ),
     )
-    export_parser.add_argument(
+    assembly_scope = export_parser.add_mutually_exclusive_group()
+    assembly_scope.add_argument(
+        "--smt-only",
+        dest="export_smt_only",
+        action="store_true",
+        help=SMT_ONLY_HELP,
+    )
+    assembly_scope.add_argument(
         "--include-tht",
         dest="export_include_tht",
         action="store_true",
