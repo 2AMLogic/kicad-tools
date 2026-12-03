@@ -7,6 +7,5988 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-03
+
+### Upgrade notes / behaviour changes
+
+- **New assembly-affecting warnings gate `--assembly` tapeout** (Issue #8532).
+  `fiducials_missing` and `board_id_missing` are in `ASSEMBLY_AFFECTING_RULES`, so
+  tapeout refuses `--assembly` until the board has them (`kct pcb add-fiducials`,
+  `kct pcb add-board-info`) or they are acknowledged via `--ack-warnings`.
+  `kct readiness --generate` now modifies the candidate board unless
+  `--skip-fiducials` / `--skip-board-info` is passed.
+
+- **Tapeout can newly refuse on `thermal_asymmetry`** (Issue #8659). The tapeout skill's Gate 4b assembly-affecting set now includes `thermal_asymmetry`; a nonzero count needs `--ack-warnings thermal_asymmetry` or a fix via `kct zones relieve`.
+
+- **A `kct route` run that chains a completion pass may now close fewer nets**
+  (Issue #8674). If the recipe passes `--layers`, `--voltage-map`,
+  `--edge-clearance` or `--current-paths`, the chained pass used to ignore them
+  and could close links on a plane layer, inside the edge clearance or inside an
+  HV pair's creepage distance. It now honours them, so those links stay open and
+  the run reports them as unrouted. Boards routed that way before should be
+  re-routed and re-checked with `kct creepage` and `kct check`; a link that only
+  closed by breaking a constraint needs a placement, stackup or recipe change.
+  Recipes that pass none of these flags are unaffected.
+
+- **`kct pcb reinforce` default changed from a spaced anchor row to two end
+  anchors per wire leg** (Issue #8742). Re-running it on a board places 2
+  anchors per leg instead of one every 15 mm. To keep the old placement pass
+  `--anchor-mode spaced` (and `anchor_mode="spaced"` to `reinforce_net`);
+  `--spacing` now only applies there and is ignored, with a warning, in the
+  default mode. Anchors from an earlier spaced run are not removed (#8747).
+
+- **`path_ampacity` can newly fail on layer-changing paths** (Issue #8745). A declared current path that crosses layers through vias whose combined capacity is below its declared current (e.g. 15 A through one 0.3 mm via) now reports an error (warning if `reinforcement_eligible` is false). Add vias / a via array, re-route on one layer, or waive the `path_ampacity` finding with a reason.
+
+- **`kct check` can newly report `reinforcement_incomplete`** (Issue #8746). Boards with a `reinforcement_eligible` current path now get warnings for unreinforced or incomplete legs, and errors where an `ampacity`/`path_ampacity` waiver reason matches `reinforc|buttress|wire`. Run `kct pcb reinforce` (ends mode) or skip with `--skip reinforcement_incomplete`.
+
+- **Action needed if you pass `kct readiness --output <dir>`** (Issue #8806). The
+  directory must now be named `manufacturing` (e.g. `<board>/output/manufacturing`);
+  other names are refused with exit 2 instead of failing after the gates ran.
+
+- **Run `kct tapeout-sign-off --stage fab-review` before saving a JLCPCB cart** (Issue #8818). `kct submit-jlcpcb --website` now stops after the factory match until the bundle manifest carries `tapeout.fab_review_signoff`; existing release-only sign-offs still pass preflight, `--dry-run`, `--guided` and upload/preview.
+
+- **2 oz boards can newly fail `kct check` / `kct readiness`** (Issue #8836). Boards whose
+  stackup declares 2 oz outer copper are now checked against JLCPCB's 2 oz floors
+  (0.1524 mm outer clearance) rather than the 1 oz floors; re-run and re-route tight gaps.
+  Re-run `kct mfr apply-rules` to refresh a committed `.kicad_dru`.
+
+- **`kct check --mfr jlcpcb` can now report `incomplete` for uncovered stackups** (Issue #8839). A board whose (layers, outer oz, inner oz) has no `dfm_thresholds` entry (e.g. 3 oz copper) no longer silently uses 1 oz floors: the verdict is `incomplete` (non-zero exit; `--allow-incomplete` restores exit 0). Add a sourced entry to the manufacturer YAML to cover it.
+
+- **New `kct check` warnings: `sharp_trace_corner`, `missing_plated_hole`** (Issue #8840).
+  Both are on by default at warning severity. A plain `kct check` still exits 0 on them,
+  but either can newly fail `kct check --strict` (exit 2) and the boards' strict
+  known-warnings gates; both are gating, not advisory, and neither can be accepted in a
+  board's `known_issues`. To clear a finding, fix the copper (reroute the corner, or join
+  the pads with a plated hole), or record an evidence-bound waiver with
+  `kct check --waive <key> --waive-reason ... --waive-reviewer ...`. `sharp_trace_corner`
+  is skipped when the vertex lies inside same-net pad copper (the pad's real outline) or
+  under a same-net via (through-vias count on every copper layer), when the trace widths
+  fill the wedge, or when a thin trace lies inside a wider one; each vertex is reported
+  once. It still reports junctions of three or more segments with an open wedge, which
+  JLCDFM was not observed to flag (Issue #9037 tracks that over-reporting).
+  `missing_plated_hole` reports co-located top/bottom fiducial pairs.
+
+- **Action: `--mfr jlcpcb` gates can newly fail or report `incomplete`** (Issue #8842). `mask_to_copper` now runs by default and needs native KiCad 10.0.5. When the default check cannot run (no native geometry) the verdict is `incomplete`, which `--allow-incomplete` accepts (and `--drc-only` does not gate on); real mask findings still fail. Add `--skip mask_to_copper` to opt out.
+  The sign-off Gate 1 in `manufacturing-readiness` and the MCP/`kct check` parity test pass `--skip mask_to_copper` until native mask geometry is verified (#8858); this is a deliberate decision, not an oversight.
+
+- **`kct check --mfr jlcpcb` can newly fail** (Issue #8843). Boards with copper
+  gaps under 0.10 mm (even same-net), pads under 0.20 mm apart on 2 oz copper, or
+  through-hole component pads within 2.0 mm of an SMD pad now report errors. A
+  board with no declared copper weight gets a `physical_copper_gap_incomplete`
+  info finding (not an error). Pass an explicit `--physical-copper-gap MM` to override
+  the gap threshold; other manufacturers are unchanged.
+
+- **`kct check` can newly fail on JLCPCB boards** (Issue #8844). `silk_pad_clearance`
+  now reports an `error` at <= 0.12 mm silk-to-pad (and a `warning` at <= 0.18 mm),
+  and the new `silk_hole_overlap` rule warns on silkscreen over via/PTH/NPTH drill
+  holes, including tented vias. Move or trim the flagged silk, or waive the finding.
+  The bands also relax one case: on JLCPCB profiles a silk-to-pad gap between
+  0.12 mm and 0.15 mm was an `error` under the old single 0.15 mm floor and is now
+  a `warning`, so a gate that counted it as fab-blocking no longer does.
+
+- **`kct check --mfr jlcpcb` now exits `incomplete` (2) until the missing fab-DFM rules land**
+  (Issue #8845). Pass `--allow-incomplete` to keep exit 0 (the verdict stays `incomplete`); rows
+  flip to covered as the sibling rule issues (#8840, #8842-#8844) merge.
+
+- `kct mfr apply-rules` / `kct export` for JLCPCB 4-layer 2 oz now emit the tighter 0.2 mm
+  solder-mask dam (previously 0.1 mm), matching `kct check` (Issue #8857).
+
+- **`mask_to_copper` errors can drop to info** (Issue #8858). Clean same-net pad
+  entries now carry disposition `within_own_pad`, at severity info, and the
+  assessment can pass with them. Consumers that read
+  `mask_copper_assessments[].measurements[].disposition` must accept the new
+  value. Info findings never fail `kct check`, including under `--strict`, which
+  gates on errors and warnings only (verified). Error counts fall on boards
+  routed with 0 mm pad mask expansion. No finding becomes more severe.
+
+- **`mask_to_copper` findings change identity** (Issue #8858). Each finding
+  now names `nets` (owner pad + exposed conductor), and `nets` is part of a
+  finding's key (`rule_id|items|nets|layer`), so every `mask_to_copper`
+  finding's `key` and `evidence_hash` change --
+  `mask_to_copper|uuidA,uuidB||F.Mask` becomes
+  `mask_to_copper|uuidA,uuidB|GND|F.Mask`. Keyed waivers recorded against
+  `mask_to_copper` findings go stale and stop suppressing: the finding
+  returns active and can newly fail `kct check`. Re-review and re-record
+  with `kct check --waive`.
+
+- **Vendored `check_routed_drc.py` consumers: `mask_to_copper` is no longer skipped** (Issue #8858). If you vendor this gate (Epic #4054), a board whose `--mfr` profile runs `mask_to_copper` and carries same-net copper within the error band beside its own pads' openings will now fail the strict gate. Either repair the copper or add an `identity_allowances:` entry per board in your tolerance YAML (`<pcb path>: <rule>: <net signature>: <tracking issue>`); `count_errors` also returns a third `IdentityOutcome` element now, so unpacking call sites need updating.
+
+- Boards with silkscreen over hand-drawn mask openings (`gr_*` on `F.Mask`/`B.Mask`) can now
+  fail `kct check` / `kct readiness` with `silk_over_mask_opening` errors; move the silk or the opening.
+
+- **Re-waive `path_ampacity` findings per layer** (Issue #8867). Waiver keys for
+  `path_ampacity` now end in the layer (`...||F.Cu`). Old keys with an empty
+  layer waive nothing; use the keys listed in the `waiver_unused` advisory.
+
+- **Re-key `silk_over_mask_opening` waivers on non-zero-origin boards** (Issue #8879). The mask-opening label (`mask opening (fp_*/gr_* …) at (x, y)`) is the second item of the violation and is matched verbatim by waivers, so its coordinates changing from board-relative to sheet-absolute means any waiver or keyed waiver that quotes the old coordinates stops matching. Re-run `kct check` and update those waivers with the new coordinates. Boards with origin (0, 0) are unaffected.
+
+- **`kct readiness` requires acknowledging heavy off-axis copper** (Issue #8884). A layer whose off-axis length share exceeds 25% raises the assembly-affecting warning `routing_quality_off_axis_length`, which blocks READY until fixed or passed to `--ack-warnings`. Clean `kct route` boards measure ~0%; `boards/09-usbc-pd-power` measures 38%.
+
+- **Action: `kct check --mfr jlcpcb` can newly report `tht_smd_spacing` errors for vias** (Issue #8914). A via drilled 1.0 mm or more within 2.0 mm (copper edge to copper edge) of an SMD pad on a layer its barrel reaches is now an `error`, and 2.0-2.7 mm a `warning` -- the same bands through-hole component pads have had since #8843. Boards that use large plated holes as wire anchors or mounting points near SMD pads are the ones affected; every via on every board in this repository drills 0.15-0.3 mm and none of their counts change. Move the anchor hole, move the pad, or pass `via_drill_mm=math.inf` to `check_tht_smd_spacing` / `DRCChecker.check_tht_smd_spacing` to restore the old vias-never-judged behaviour. The `include_vias` keyword is gone; `via_drill_mm=0` is the equivalent of the old `include_vias=True`.
+
+- **Re-running `kct pcb reinforce` places fewer anchors on legs under 15 mm**
+  (Issue #8915). `ends` mode now applies a default 15 mm minimum
+  buttress-wire length, so a board whose legs are shorter than that gets
+  *fewer* anchors than before — and no solder-mask openings and no
+  `<board>.reinforcement.json` entries for those legs. Pass
+  `--min-wire-length 0` to keep the previous output. Anchors already on a
+  board are not removed by this change; use `--clear` / `--replace` for that.
+- **A short declared current path can newly warn in `kct check`** (Issue
+  #8915). Where a path declared `reinforcement_eligible` has only a leg below
+  the minimum, that leg now carries no wire, so `reinforcement_incomplete`
+  reports its `a` (no anchor holes) and `b` (no continuous solder-mask
+  opening) sub-checks for the net. Both are **warnings**, not errors. Either
+  drop the `reinforcement_eligible` declaration for a link too short to carry
+  a wire, or pass `--min-wire-length 0` to anchor it as before. The
+  `reinforcement_incomplete` rule itself is unchanged by this release.
+
+- **`kct readiness` and `/kct:tapeout` can newly refuse a jlcpcb-tier board**
+  (Issue #8924). `mask_to_copper` is a blocking category, so its new
+  `unknown` row reaches `summary.coverage_blocking_unknown` and
+  `kct readiness`'s `kct_check` gate returns `NOT_RUN` with a blocker — on any
+  host whose native mask path cannot complete. Since #8842 an explicit
+  `--mfr jlcpcb*` turns `mask_to_copper` on by default, so such a run that
+  passed before this change now refuses sign-off. That is "unknown is not pass"
+  (#5946) working as intended: zero mask findings from a check that never
+  evaluated the board was never a pass. To clear it, supply a process policy
+  with `--mask-copper-config`, deselect the category with
+  `--skip mask_to_copper`, or complete the native path (a qualified KiCad plot
+  profile — CI's pinned image reports `10.0.6`; a distro build reporting
+  `10.0.6-10.0.6~ubuntu24.04.1` is not qualified). Do **not** work around it by
+  removing `mask_to_copper` from `BLOCKING_CATEGORIES`; that silently weakens
+  unrelated gates.
+
+- **`kct check --mfr jlcpcb` can newly report `tht_smd_spacing` errors on
+  boards with large untented vias** (Issue #8925). A via drilled >= 1.0 mm
+  within 2.7 mm (copper edge) of an untented via annulus is now a finding.
+  Tent the small via or move it apart (API callers can raise
+  `check_tht_smd_spacing(..., via_drill_mm=...)`).
+
+- **`kct submit-jlcpcb` can now spend money, but only when you opt in**
+  (Issue #8935). The old rule "never checks out, pays or purchases parts" still
+  holds unless you pass `--checkout` with `--auto` or `--approve-total` (and
+  `--pay` to actually press the pay button) in your own terminal. Run the
+  rehearsal (`--checkout --auto`, no `--pay`) first: the checkout selectors are
+  unverified against the live site. Parts purchases, supplement payments and
+  any budget or unattended payment are not implemented. The double-order guard
+  is the ledger at `~/.kct/orders/`; keep it, and run from the same `HOME`.
+
+- **A `.kicad_dru` rewrite that would lower a resolved clearance now fails closed** (Issue #8937). `rule_loosenings` understands the `.kicad_dru` shape behind its existing entry point, and the sidecar writers run it before saving: rules the writer did not just regenerate (hand-written rules, the creepage/native-zone blocks) must survive with their `clearance` minimum intact, and the emitted block must resolve every (track, track), (pad, zone) and (via, zone) pair at no less than the design's own authored clearance (net class, zone `connect_pads`). A rewrite that undercuts it is refused with the `KCT_PRESERVE_BOARD_RULES=0` hint instead of shipped. Two visible consequences: the fab-floors block is now inserted **above** foreign rules when first added to a user-owned file (KiCad's last-match precedence must let the designer's stricter rule keep governing), and committed board rule files gain their `Zone clearance` rules — boards 01, 05 and 06's `output/*.kicad_dru` were re-emitted (board 01 also raises `SMD Pad Clearance` from 0.15 to its 0.2 mm net class); refill those boards to open their pours to the authored clearance.
+
+- **Boards that passed `kct check --mfr jlcpcb` can now fail** (Issue #8938). Same-net copper gaps below the fab's danger edge — e.g. a via sitting at a pad edge — are errors, not warnings, so a previously "0 errors" board can newly report errors and fail `kct check`, `kct readiness` and CI's `routed-pcb-drc-check` gate. Waive individual findings in `.kct_waivers.json` (`"rule": "physical_copper_gap"` plus the finding's `nets` or `items`) with a `reason` and `issue`; waived same-net findings are listed and counted in the output.
+
+- **`kct readiness` can newly report NOT_READY when a swapped footprint cannot
+  be resolved** (Issue #8942). A replacement footprint the removed-pad scan
+  still cannot find after project-table lookup is now reported as blocking
+  `unknown` coverage (`removed_pad_scan`) in the `kct check` report, so
+  sign-off refuses instead of certifying a scan it silently skipped;
+  `kct check`'s own exit code is unchanged. Boards with no resolvable
+  schematic or no footprint swaps stay `skipped` and never block.
+
+- **Consumers grepping `Overall: PASSED` will newly see `INCOMPLETE`** on a
+  board whose blocking category cannot run (Issue #8949). Previously such a
+  run printed `Overall: PASSED` above the `BLOCKING UNKNOWN` coverage row
+  while exiting 2; now the line reads `Overall:   INCOMPLETE
+  (mask_to_copper)` and `meta_checks.overall` in the JSON report says
+  `INCOMPLETE` too. Gates that grep `^Overall:[[:space:]]+PASSED` are
+  unaffected today: none of the six in-repo gates (`ci.yml` boards 00–02,
+  `scripts/ci/local-gate.sh`) passes `--mfr`, and without `--mfr` no
+  mask-copper assessment is produced. Re-check any external gate that both
+  greps the line and passes `--mfr`.
+
+- **`kct check` can newly fail on width-swap boards that passed silently**
+  (Issue #8950). `path_ampacity` now reports the shared via of two doubled
+  stretches whose width split swaps across it as an under-capacity layer
+  change (previously it was skipped as if it were a benign stitching via). If
+  your board has such a via, widen the copper so the split does not swap, or
+  add same-net vias so the barrels' summed capacity covers the path's
+  declared current (what `kct pcb reinforce --strategy parallel --current-paths`
+  now does automatically at an SMD end).
+
+- **Rebuild the native router extension after updating** (Issue #8999).
+  `ROUTER_CPP_BUILD_VERSION` moves 66 → 67 (`GridCell::airwire_cost` and
+  the airwire plane verbs are new bindings; 66 was consumed on `main` by
+  Issue #8994). Until
+  `uv run kct build-native` is run once, the C++ router backend disables
+  itself with a stale-`.so` warning and `kct route` falls back to the
+  pure-Python A* (much slower, same results).
+
+- Boards whose committed `readiness.json` sits beside a waivers sidecar must
+  be re-pinned (`scripts/boards/refresh_readiness.py`): verification now
+  refuses evidence that omits the sidecar (Issue #9006). Board 01's evidence
+  is re-pinned in the same change; boards without a sidecar are unaffected.
+
+- **`kct check --mfr jlcpcb*` can newly fail on `mask_to_copper`** (Issue #9009). Runs that used to stop at `assessment incomplete` (with findings capped at warning) now complete, so their findings are reported at their real severity. Boards 01, 02 and 03 report 10, 127 and 385 `mask_to_copper` errors on the pinned toolchain. Whether those openings are real is tracked separately; this change does not alter any threshold or severity.
+
+- **Review silkscreen crossing component drills under the JLCPCB profiles**
+  (Issue #9033). Move references or clip footprint graphics that cross a
+  plated, non-plated or mounting hole before fabrication. Silk over a via
+  produces an informational finding regardless of tenting.
+
+- **`mask_to_copper` binding hashes changed with the portable command recording** (Issue #9055). `MaskSourceBinding.export_profile_sha256` now hashes the normalised (host-independent) native command instead of the raw host argv, so any committed `kct.mask-copper-request.v1` escape intent bound to a pre-#9055 hash no longer matches and must be re-pinned against freshly produced evidence.
+
+- **Board 04's readiness evidence is now reported stale** (Issue #9097). `kct readiness boards/04-stm32-devboard` and `kct board-metrics` report `unverified` ("Evidence is stale: generate_design.py changed") until the regen is published and `output/readiness.json` is re-pinned (tracked in #9455). The committed artifact itself is unchanged.
+
+- **`kct optimize-traces --drc-aware` now referees inner layers at the board's
+  authored clearance instead of the fab preset's inner floor** (Issue #9113).
+  With a fab preset whose inner clearance floor exceeds the board's authored
+  clearance (e.g. jlcpcb 4-layer/2oz, inner 0.1016 mm, board authored 0.1 mm),
+  the referee now scales the inner floor down to the authored clearance
+  alongside the outer one, so the inner layers are refereed at the rule the
+  board declares rather than at the fab preset. Relatedly, `DesignRules` now
+  raises `ValueError` on construction -- including via `dataclasses.replace` --
+  when the inner floor exceeds the outer floor, so downstream code that
+  hand-builds a profile with that inversion now fails at construction.
+
+- **Board 07's `validate.py` match lengths now use the pad-to-pad copper
+  path and refuse off-path copper** (Issue #9117). Boards whose matched
+  nets carry same-net dead-end loops, duplicate tracks or stubs now fail
+  validation naming the net and the off-path millimetres, even when the
+  old summed-copper spread looked inside budget. Board 07's DQ7/LDQM
+  loops were repaired in Issue #9118 (PR #9139); its committed copper
+  still trips the new check on SDCKE1 (2.08 mm).
+
+- **JLC checkout ledger refuses unsafe setups** (Issue #9151). A
+  pre-existing `~/.kct/orders` directory that is a symlink, not owned by
+  you, or writable by group/others is now refused (`chmod 700` it), and
+  ledgers on platforms without `os.O_NOFOLLOW` refuse to open. Runs that
+  worked before may stop with a refusal naming the fix.
+
+- **Callers of `same_net_band_edges()` must now name their stackup** (Issue
+  #9188). The previously zero-argument call always resolved jlcpcb
+  4L/1 oz outer/0.5 oz inner edges; pass e.g.
+  `same_net_band_edges("jlcpcb", 4, 1.0, 0.5)` for that same result.
+
+- **`kct check --mfr jlcpcb*` can newly fail on `mask_to_copper`** (Issue #9234). Boards carrying a keepout rule area (the stock RF-module footprint shape) used to stop at `assessment incomplete`, with findings capped at warning, because the footprint-embedded rule area was inventoried as a required native object the per-object worker never found; the assessment now completes on those boards, so its findings report at their real severity. The reporting board measured 570 info / 513 warning on main `d07828e5e` and 570 info / 489 error / 24 warning with the fix; a run that exited `0` under `--allow-incomplete` can now exit `2`. No threshold or severity rule changed.
+
+- **`fab_dfm_parity.table_version` is now an 8-character hex string, not an integer**
+  (Issue #9242). Any consumer of the `kct check` JSON report that compared it as a
+  number must treat it as an opaque identifier (equal means the same table). Previously
+  committed reports keep their old integer values until regenerated.
+
+- **`mask_to_copper` errors can drop to info for spoke-connected own pours**
+  (Issue #9284). Consumers that read
+  `mask_copper_assessments[].measurements[].disposition` must accept the new
+  value `own_pour_thermal`; the assessment can pass with it. Error counts fall on
+  boards whose pads join their own pour through thermal spokes with the pour
+  body at least 0.15 mm from the opening (JLCPCB policy); warning counts are
+  unchanged and no finding becomes more severe. The native mask worker now also
+  reports each pad's and zone's declared zone connection.
+
+- **Update any URL pinning this repository to `github.com/2AMLogic/kicad-tools`**
+  (Issue #9298). Consumer `pyproject.toml` uv git sources written by earlier
+  versions of `scripts/install-kct.sh`, `git+https://…` installs, and
+  `kct-upgrade.yml` workflows generated before this change still point at the
+  old personal account; old URLs redirect until a repository of that name is
+  created there again. Re-run the installer (or edit the URLs) to move to the
+  new location. A guard test now fails CI if the old slug is reintroduced.
+
+- **`match_group_length_skew` can newly fail on boards with same-net loops or
+  dead-end stubs above 4.0 mm** (Issue #9304). Copper the signal never travels no
+  longer masks real skew in the measured figure, so a group whose defect copper
+  was hiding an out-of-tolerance spread now reports the corrected (usually
+  larger) skew. Fix the copper (remove the loop/stub and restore any needed
+  length as real series length -- see board 07's `repair_byte0_loops_9118.py`
+  for the pattern), not the tolerance: the gate is not allowlisted by group.
+
+- **`kct readiness --verify` can newly fail where it used to pass** (Issue #9346). A retained CPL/BOM that cannot be read or parsed, a board the parser rejects, or an unexpected CPL rotation re-derivation error is now reported as a verification problem instead of silently skipping the CPL-vs-sidecar comparison, so a gate that exited `0` on such a bundle can now exit non-zero. `readiness.json` can newly carry `cpl_rotations.rederivation_skipped`; report consumers must accept the new key.
+
+- **`mask_to_copper` error counts drop on boards with a reinforcement sidecar** (Issue #9419). Same-net copper under a recorded wire's strip, and same-net copper exposed by the far-side anchor/end-hole openings, is now `within_reinforce_run` (info) instead of an error. Boards whose wires were adjusted by hand can run `kct pcb reinforce BOARD --adopt` once to create the sidecar.
+
+- **`tht_smd_spacing` can newly fail or warn on existing boards** (Issue #9421). Pairs between 2.0 and 2.032 mm are now errors, and pairs between 2.7 and 3.05 mm are now warnings (fab view, `--mfr jlcpcb`). Re-run `kct check` and move the pad or via.
+
+- **Evidence hash version is now `ev4`** (Issue #9431). Existing evidence-bound waivers (`ev3:` hashes) and `kct detect-mistakes` waivers (`ev3.m1:`) report as stale once, as `outdated_evidence_version`, after upgrading; re-bind the `kct check` ones without re-recording with `kct check BOARD --migrate-waivers` (previews first; add `--write`, Issue #9454), or re-record them with `kct check`'s waiver flow. From `ev4` on, an outline-only edit no longer invalidates them. ev3 waivers that were already stale from an outline-only edit are not carried by the migration; re-review and re-record them.
+
+- **Silk findings may move for justified and back-side text** (Issue #9433). Silk text boxes now follow `(justify ...)` and mirroring, so a justified or `B.SilkS` label whose real ink overlaps copper or other silk that the old centred box missed can raise a new silk warning, and phantom ones disappear. `kct check --strict` exits 2 on warnings, so a board may newly fail it.
+
+- **`kct check` `pad_grid` can newly warn on parts that were previously hidden by the board-wide percentile** (Issue #9434). Each footprint is now held to a tolerance derived from its own pad lattice (0.05 mm floor, 0.15 mm cap), so e.g. a lone fiducial placed 0.07 mm off the grid is flagged even when the rest of the board is clean. Findings are warnings; fix the placement, or pass `--pad-grid-tolerance MM` to pin a value.
+
+- **New `own_pour_solid` mask-to-copper disposition** (Issue #9436). Boards with pads solid-connected to their own-net pour report fewer `mask_to_copper` errors; the same measurements now carry disposition `own_pour_solid` at info. Anything that counts or filters `mask_to_copper` dispositions (e.g. `own_pour_thermal`) should accept the new value.
+
+- **`kct check` can newly fail on boards with custom pads** (Issue #9498).
+  Copper in a custom pad's primitives (the SOT-89 tab, for one) is now
+  measured by `clearance`, silk-over-copper, `tht_smd_spacing` and
+  `physical_copper_gap`, and a custom pad the outline builder refuses
+  surfaces as a named `clearance_incomplete` /
+  `silk_over_copper_incomplete` / `tht_smd_spacing_incomplete` (info) or
+  `physical_copper_gap_incomplete` (error, that module's existing channel)
+  finding. A board that previously passed while a different-net track ran
+  through or near a custom pad's tab copper will now fail; move the copper
+  or waive the pair.
+
+- **`.kicad_dru` rewrites can newly be refused on boards with a hand-written `(layer "In<N>.Cu")` clearance rule** (Issue #9499). A rewrite that leaves an unnamed inner layer resolving below the authored clearance now raises `RuleLooseningError` where it previously passed; raise the hand rule (or scope it `inner`), or add the loosening to the gate's `allow` patterns.
+
+- **Re-run silk checks near long or justified labels** (Issue #9515). The revised boxes can flag overlaps missed by the previous width estimate. Board 05's generator shifts the R8 reference 0.45 mm to clear a routed via.
+
+- **`kct pcb sync-netlist` can now exit 1** (Issue #9563) where it previously
+  exited 0: unresolved footprint differences between schematic and PCB are
+  reported (never auto-swapped) and fail the command until resolved with
+  `kct sync --apply`. Scripts gating on its exit status will see the new
+  failures; the report names the affected references.
+
+- **`kct route` can newly route at a wider clearance than the operator
+  target** (Issue #9578). The board-wide conditional `.kicad_dru` floor is
+  scoped (per the #9588 review) to rules whose condition can still select a
+  track/via pair, but a conditional net-class rule (e.g.
+  `A.NetClass == 'HV'`, min 0.4) still raises the run's trace and via
+  clearances above the `--clearance` target -- and it is no longer
+  waivable: an explicit `--clearance` or `--via-clearance` below the
+  conditional floor is itself raised to the floor, with a warning naming
+  the rule, because copper committed below it fails the board's own DRC.
+  Every other declared layer keeps the explicit-flag waiver. A run that no
+  longer fits needs the rule narrowed in the board's `.kicad_dru`.
+
+- **`kct check` can newly fail a board whose outline lives in a footprint**
+  (Issue #9593). Footprint-local `Edge.Cuts` graphics now count as board
+  outline, so `copper_edge_clearance` (edge clearance) fires for copper near
+  a footprint-drawn outline where `kct check` never reported it before --
+  the new findings are the same ones `kicad-cli pcb drc` reports on such
+  boards (e.g. SparkFun's IoT RedBoard ESP32-P4). Boards whose outline is
+  drawn with board-level `gr_*` graphics on `Edge.Cuts` are unaffected.
+
+- **`route-auto` can now refuse its save** (Issue #9599). When the output
+  board file is modified by anything else between the run's load and its
+  save, the stale-write guard refuses to overwrite it (exit non-zero, clear
+  error) instead of silently reverting the edit. Re-run `route-auto` against
+  the current file; don't edit a board while a route-auto run holds it.
+
+- **Route-time spacing can newly fail on an existing range map** (Issue #9602).
+  `--voltage-map` ranges used to collapse each net to its dominant endpoint before
+  differencing, which could score a sign-flipping pair at 0 V and route it at the fab
+  floor; the interval-aware table now enforces the census' worst-case endpoint
+  combination, so a previously "clean" board can exit 3 with e.g.
+  `0.400mm (required 3.200mm)`. Widen the copper spacing to the standard's
+  requirement, or -- when the pair's true stress is device-bounded (e.g. a MOSFET
+  `V_DS` across a correlated pair) -- declare an explicit `_pair_bounds` cap in the
+  sidecar (see `kct voltage-map-merge`); a bound only ever lowers the pair's ΔV.
+
+- **Items files that relied on silently ignored fields now fail to parse**
+  (Issue #9618). Payloads that previously passed validation with fields
+  dropped — a `segment` with `mid`, a `via` with `layer` or `width` — now
+  raise `ItemsFileError` and exit 1. Remove the stray field, or make the
+  item its real type: `"type": "arc"` keeps the midpoint and writes a true
+  `(arc ...)` node.
+
+- **Copper-clearance findings in the 100-500 nm band now pass `kct check`** (Issue #9619). The probed copper-clearance rules (`clearance`, `diffpair_clearance_intra`, `netclass_clearance_copper`) that used to fail for shortfalls between 0.1 um and 0.5 um under the requirement now pass, matching pinned KiCad 10.0.6. If you relied on kct flagging that band (e.g. a fab whose DRC is stricter than KiCad's), re-check your boards against the fab's own rules. Other checks are unchanged by this change: dimension, annular-ring, netclass-floor, hole, silk, via-in-pad and creepage verdicts keep their exact pre-#9619 thresholds (pinned kicad-cli flags a 100 nm track-width or drill shortfall outright, so those checks stay at 0.1 um), and no written copper changes -- the router, `kct pcb move-via`, `kct fix-vias` and the placement optimiser keep their 100 nm margin (`WRITER_CLEARANCE_MARGIN_MM`), so emitted copper is no tighter than before.
+
+- **`route-auto` selects its grid automatically by default** (Issue #9620). The grid was fixed at clearance/2 with no memory cap and no override; it is now chosen by the same pad-aware, memory-capped selector as `kct route --grid auto`. Pass `--grid <mm>` (e.g. `--grid 0.1`) to pin an explicit pitch, or pass the board's clearance/2 to restore the legacy lattice exactly.
+
+- **Use `kct route --no-preserve-existing` for a full reroute** (Issue #9627). Add the flag to scripts that regenerate a previously routed board. The generic `kct build` route step already supplies it.
+
+- **A second concurrent `kct route` on the same output now refuses** (Issue #9628).
+  It exits 1 before touching the output and names the holder and the lock file
+  (`.<output name>.kct-route.lock`). Delete that file if you are sure no run is
+  using the output — the `.<output name>.kct-route.lock.guard` sibling it leaves
+  behind is an empty flock guard and is safe to leave in place — or set
+  `KCT_ROUTE_LOCK_POLICY=warn` / `ignore` to bypass.
+
+- **`kct check` can newly exit non-zero (exit 2, `INCOMPLETE`) when the checked
+  board has no discoverable schematic** (Issue #9637). A `project.kct` one
+  level up that names a different board no longer supplies its
+  `artifacts.schematic` to a board revision whose own directory holds no
+  `.kicad_sch`: ERC and LVS report `NOT RUN`, and when the other checks pass
+  the overall verdict is `INCOMPLETE`, which exits 2 by default. Revisions with
+  a discoverable sibling schematic are unaffected. To restore schematic checks,
+  pass `--schematic <path>` for the checked revision, or, when the spec
+  describes this revision, set `artifacts.pcb` or `artifacts.pcb_routed` to its
+  board and ensure `artifacts.schematic` points at its matching schematic. For
+  an intentionally schematic-less check, `--allow-incomplete` permits exit 0
+  when incompleteness is the only problem; the verdict remains `INCOMPLETE`
+  and other failures still yield a non-zero exit.
+
+- **`kct optimize-traces` now skips nets that own a locked track** (Issue #9640). A locked track marks a run as shaped on purpose; boards that relied on the optimiser rewriting a net with a locked segment will see that net unchanged and listed under `locked_nets_skipped`. With `--voltage-map`, more nets can also be rolled back than before (a deeper shortfall on an already-failing pair now counts as a regression). Both commands now exit unsuccessfully and preserve the input and any existing output when the final creepage census cannot run. A measured post-processing regression in `optimize-traces` returns the original board and reports its retained geometry.
+
+- **`kct check` can newly report `path_ampacity` "too narrow" errors on
+  fully wired buttress legs** (Issue #9654). The hole-to-pad stub at each end
+  of a wire leg (~3 mm on a default `kct pcb reinforce` placement) is bare
+  copper and is now judged at its own width instead of riding the wire's
+  credit, so a board whose wire previously silenced an undersized trace fails
+  again on the stubs. Widen the copper under the stubs (the wire still covers
+  the span between the anchors), or move the anchors or pads so the wire
+  covers the stretch.
+
+- **Exported creepage rules can newly tighten on boards with negative or
+  range nets** (Issue #9659). `kct creepage export-rules` now assigns
+  sign-aware domain netclasses (`kct_m150V` for a `-150 V` net,
+  `kct_m150Vto150V` for a `[-150, +150]` range) instead of one magnitude
+  class, so re-emitting on a board with bipolar or swinging nets produces
+  **new and larger** clearance rules that a downstream `kicad-cli pcb drc`
+  may newly flag. Re-run `kct creepage export-rules` (and re-run DRC) on such
+  boards to pick up the corrected, tighter rules.
+
+- **`kct voltage-map-merge` now fails on a within-scenario spelling collision**
+  (Issue #9665). A scenario map that spells one net two ways (`/VCC` and `VCC`)
+  is rejected with a `ValueError` naming both spellings; previously one of the
+  two declared potentials was silently dropped from the envelope. If a merge
+  starts failing with this diagnostic, keep one spelling per net within each
+  scenario map — differing potentials for the same net belong in separate
+  scenarios, which still merge onto one normalised key.
+
+- **A previously clean board carrying copper arcs can now fail `kct check`** (Issue #9673). Boards with imported KiCad arcs (or arcs written by `kct apply`) that short or under-clear foreign copper were reported as clean; the pairwise clearance rule now sees that copper, so such boards gain `clearance_arc_*` errors. Review and reroute (or waive) any new arc findings — they name real copper overlap that every straight-segment equivalent was already failing.
+
+- **`kct route --voltage-map` can newly fail boards with copper near the board edge** (Issue #9685). The new copper-vs-board-edge audit column means a run that previously exited 0 can now roll back `--complete` links (reported as `creepage-rolled-back` with blocking net `<board edge>`; the left-open link then fails `--complete` with exit 8, the established unroutable-link code) or, when a shortfall survives the rollback, exit 3 (4 if routing was also below threshold) listing `/NET vs <board edge>: X.XXXmm (required Y.YYYmm)` rows. Boards whose HV copper genuinely owes edge creepage must move it inward (or add an `_edge_voltage` reference to the map when earth is not 0 V); a board that fails `kct creepage` on its `net vs <board edge>` rows was never safe to ship. The measurement is straight-line distance, slightly stricter than the census's bridged surface path: a slot between the copper and the outer edge can make the census pass a pair this gate flags.
+
+- **`kct check` can newly flag copper near or inside Edge.Cuts cut-out shapes**
+  (Issue #9690). Boards with a filled `gr_circle`/`gr_poly`/`gr_rect` cut-out
+  (including a bare circle/rect with no fill token, which KiCad parses as
+  filled) now fail `edge_clearance_*` for copper inside that region, and any
+  board whose Edge.Cuts carries a `gr_circle` or `gr_poly` now has that
+  shape's boundary enforced as board edge — copper just outside or straddling
+  it is flagged even for `(fill no)` shapes — all matching kicad-cli, which
+  such boards were already failing at the fab. Move the copper out of the
+  cut-out or away from the boundary, or move the shape off Edge.Cuts if it
+  was never meant to be board edge.
+
+- **`kct creepage` and `kct audit` can newly fail boards with cross-face bore
+  paths** (Issue #9704). Boards where an HV conductor and another net approach
+  through a non-plated hole, a milled slot or around the board edge were
+  silently given an unmeasured (optimistic) creepage; those paths are now in
+  the census and gate. Re-run `kct creepage` on HV boards that pass today --
+  a new `via_bore` row marks the newly measured path, and the report's
+  `board_thickness_mm` / `board_thickness_source` record the thickness
+  assumption (stackup sum, or the 1.6 mm default when the board file declares
+  none -- set a stackup to override it).
+
+- **Run the routed-board DRC gate with the pinned KiCad toolchain** (Issue #9706). Set `KCT_KICAD_DOCKER=1` when the local KiCad version differs. Repair reported mask-to-copper violations on release boards 01, 02, 03, 05 and 07 before reissuing them.
+
+- **`kct optimize-placement` can newly report a creepage-infeasible placement**
+  (Issue #9710). Boards whose `--voltage-map` has negative or range-valued nets,
+  or whose `--hv-domains` declares negative voltages, now get the full signed
+  pair spacing, so a placement accepted before can fail the creepage keepout.
+  Re-run `kct optimize-placement` on those boards and re-check with
+  `kct creepage`. Maps with only non-negative scalar voltages are unaffected.
+
+- **Copper-to-edge findings in the 100-500 nm band now pass `kct check`** (Issue #9724). Copper-to-edge verdicts for traces, SMD pads and zone copper that used to fail for shortfalls between 0.1 um and 0.5 um under the requirement now pass, matching pinned KiCad 10.0.6. If you relied on kct flagging that band (e.g. a fab whose edge-clearance rule is stricter than KiCad's), re-check your boards against the fab's own rules. Via and through-hole-pad verdicts against `min_hole_to_edge_mm` are unchanged and still flag any shortfall beyond 0.1 um.
+
+- **Via-group bars are judged per segment, and reinforce may anchor
+  ambiguous nets** (Issue #9725). The bars of a recognised via group are
+  checked at the full declared current one segment at a time. They are no
+  longer treated as a two-layer parallel group, so a bar narrower than the
+  path's required width can now fail `path_ampacity`. `kct pcb reinforce`
+  now places anchors on the loop-free lane of a declared path that is
+  `ambiguous` because of a loop; earlier releases placed none on that path.
+  Run it with `--dry-run` to see the new anchors. The warning and JSON
+  `unresolved_paths[].anchored_segments` give the count.
+
+- **`kct creepage` and `kct audit` can newly fail thin boards with cross-face
+  paths** (Issue #9746). A board thinner than 1.6 mm that declares its
+  thickness only in `(general (thickness X))` (no stackup) was measured as if
+  it were 1.6 mm thick, overstating every cross-face bore/slot/edge path by
+  the difference. Re-run `kct creepage` on such HV boards; a `via_bore` row
+  whose `board_thickness_source` is now `"general"` reflects the real, shorter
+  path.
+
+- **Action needed if you run `kct pcb prune` without `--current-paths` on a board that has a `current_paths.json` sidecar** (Issue #9747). Prune now auto-discovers the sidecar exactly as `kct check` does (printing `[INFO] auto-loaded current-paths sidecar: <path>`), so declared nets get the declared-current width test and doubled parallel copper is kept. Pass `--no-current-paths` (same name and semantics as on `kct check`) to ignore a nearby sidecar entirely: the declared-current width test is skipped in prune's planning and the post-plan current-path audit gate (Issue #8687) is disabled. An explicit `--current-paths` still wins, and an auto-discovered malformed sidecar is warned about and skipped rather than fatal.
+
+- **`kct optimize-traces --drc-aware --mfr jlcpcb` reports mask screening and can roll back more nets** (Issue #9748). The in-process referee's `DRC errors:` totals now include a conservative `mask_to_copper` screen on JLCPCB-family runs, so before/after counts are higher than in previous releases on boards that already carry mask exposure, and the summary suffix is `incl. mask_to_copper screen` / `mask_to_copper not evaluated` instead of a bare `no regressions` — scripts matching the old suffix exactly need updating. Nets whose rewrites introduce mask exposure are newly rolled back, and the pad-escape guard newly vetoes off-axis pad entries and copper inside the 0.09 mm mask-clearance band of a pad opening; both only keep the input geometry. Manufacturers without a cited mask policy are unchanged.
+
+- **`kct check` edge clearance can newly fail near footprint arcs and rounded rects** (Issue #9759).
+  Copper within the edge clearance of an `(arc ...)` segment inside a
+  footprint `fp_poly`, or of a rounded `fp_rect (radius N)` corner, on
+  Edge.Cuts is now reported (kicad-cli already reported it). Re-run
+  `kct check` on boards with such footprint outlines and move the copper;
+  some findings next to the square corner of a rounded rect go away.
+
+- **`thermal_asymmetry` can newly fire on boards that were clean** (Issue #9796). A small (≤0402-class, pad copper span ≤ 1.75 mm) 2-pad passive with both pads solid to same-net pours now warns (case 1). Fix such findings with `kct zones relieve` or a pad/footprint `zone_connect` override, not a waiver. Footprint-level `(zone_connect N)` tokens are now honoured for every `thermal_asymmetry` finding, so a board that silently relied on them being ignored may see corrected modes.
+
+- **Silk errors grade as errors under the jlcpcb profiles** (Issue #9798, operator ruling on #9795). `silk_over_copper` and `silkscreen_over_pad` (silk on exposed copper), `silkscreen_line_width` / `silkscreen_text_height` / `silkscreen_text_thickness` (below-minimum silk), and `silk_ref_obscured` / `silk_under_body` (silk hidden under a component body) now fail `kct check --mfr jlcpcb` / `jlcpcb-tier1` instead of warning. Every other profile keeps the legacy warning grading. Silk over a *via* is never an error: under these profiles an untented-via aperture hit grades as `info`, so a via-only board cannot fail through `silk_over_copper` either. The `silk_hole_overlap` severity split (PTH/NPTH error, via waived) is issue #9033 / PR #9112's change and lands separately. `kct route`'s post-route DRC gate defaults to `--mfr jlcpcb`, so a board whose silk text is below the minimum or sits on pads now exits non-zero after routing. The Board 06 and 07 recipes repair their silkscreen before final export. Their fixture gates reject any return of the 12 former Board 06 or 14 former Board 07 silk findings. Whether every committed `boards/*/output` artifact is free of these findings was not re-measured; historical fixtures with deliberately buried designators (the pre-#6394 board-03 witness) now show their `silk_ref_obscured` findings as errors.
+
+- **`kct export` and `kct readiness --generate` may modify the board in place** (Issue #9799). Both now run the default silk-legalisation pass on the board being exported — before preflight, plotting and hashing — and the pass edits it in place when it fixes anything (an already-legal board is not re-saved). If you export an authored board with illegal silk and want it preserved exactly, pass `--no-silk-fix`; the same flag exists on `kct route`, `kct route-auto` and `kct optimize-placement`, where it also bypasses the placement snap's reference re-anchoring (`repair_snapped_silk_refs`). What the pass cannot fix is named in the output and stays a `kct check` finding — no allowance or tolerance is added anywhere.
+
+- **Supply `--order-thickness-mm` when PCB thickness declarations disagree** (Issue #9825). Cross-face creepage checks that need a wall thickness now exit unsuccessfully until the nominal finished thickness is provided. Same-face checks keep their existing behavior.
+
+- **`kct sch connections` / `sch pin-map` / `sch find-unconnected` may newly report open nets** (Issue #9833). Schematics that relied on a T-connection without a junction dot, a pin on a wire's middle, or a power symbol on a wire's middle were reported as connected before; the KiCad netlist leaves all three open, and the tools now agree with it. If such a connection is intended, add a junction dot at the T (or move the pin/power symbol to the wire's endpoint); `sch connections` prints a warning naming each affected coordinate. Boards regenerated from kct generators are unaffected — the active board recipes already emit junction-dotted or endpoint-meeting wiring.
+
+- **Recheck routed boards for newly reported narrow copper gaps** (Issue #9886). Run `kct check BOARD --mfr jlcpcb --only physical_copper_gap` before fabrication. The corrected facing-edge check can expose a slit that the previous version missed.
+
+- **`kct export` rewrites the source board's zone fills, and can stop when it cannot** (Issue #9987). When saved copper cannot be certified under the final DRC rules, export refills the zones in place before plotting and reports `Export refilled the zone fills in <board> to match the generated DRC rules.` among the preflight warnings. When that refill cannot be produced -- no `kicad-cli`, a kicad-cli that rejects `--refill-zones --save-board` (KiCad 8/9), a killed or crashed run, or a report written without a save -- the export stops with `Nothing was exported`, restores the board and leaves the new rules in place: refill the zones in KiCad and export again. A `drc_report.json` beside the board that was bound to the pre-refill bytes is no longer accepted as passing evidence, because it describes older copper; re-run `kct check --output` after the first such export.
+
+- **Pair projects explicitly in ambiguous readiness directories** (Issue #10012). When a PCB has several possible shared projects or only projects paired with other boards, give its intended `.kicad_pro` and any `.kicad_dru` the PCB's stem before running `kct readiness`. A single otherwise unpaired project still works.
+
+- **Re-run `kct pcb reinforce --voltage-map` on boards with low-voltage mapped pairs** (Issue #10015). Anchors can move, or newly be refused, where a mapped pair's |ΔV| is below `--hv-threshold` (default 30 V); previously those pairs were not widened. Re-run `kct creepage` afterwards.
+
+- **A named-stackup export that must rewrite stale zone fills needs hard-link support** (Issue #10050). Export from a filesystem that supports hard links, or refill and save the board in KiCad under the generated design rules before repeating the export.
+
+- **`kct export --stackup-id` can newly fail on filesystems without hard links** (Issue #10051). A named-stackup export whose board sits on exFAT/FAT removable media or some network mounts previously completed with a warning and shipped unrepaired silkscreen; it now exits 1 with nothing written. If you need the original artwork from such a location, pass `--no-silk-fix` explicitly, or move the board to a filesystem that supports hard links and export again.
+
+- **`kct export` now leaves a recovery directory beside the board after each successful checked rewrite or rollback of a published PCB** (Issue #10056). If you run exports inside a tracked tree, expect new untracked `.<board>.kicad_pcb.recovery-*` directories (gitignored for `boards/` in this repo; add the pattern to your own `.gitignore` if needed). Nothing is deleted automatically -- run `kct clean <project>.kicad_pro --force` to remove retained copies once you no longer need them.
+
+- **`kct route` default `--auto-layers` runs now exit 3 on a DRC-only failure** (Issue #10057). Fully connected copper whose verified post-route DRC found errors previously returned exit 0 with a `success` JSON verdict on the default path; scripts that accepted exit 0 for that case now see exit 3 and `summary.failure_reason = "post_route_drc"`. Gate on the exit code (or run `kct check <routed.kicad_pcb> --drc-only`) where a clean board is required.
+
+- **Re-verify ambiguous legacy readiness receipts before sign-off** (Issue #10107). If an older receipt cannot identify the editable PCB among routed boards, snapshots, or historical copies, run `kct readiness <editable-pcb> --mfr <manufacturer> --verify` and pass the new verification receipt to `kct tapeout-sign-off --readiness`. Use `--sch <root-sheet>` when schematic discovery is ambiguous.
+
+- **`kicad_project.zip` members are named after the root sheet** (Issue #10108). A board checked under another name (`board_routed.kicad_pcb`, `board_v07.kicad_pcb`) is now archived as `board.kicad_pcb` beside `board.kicad_pro` and `board.kicad_dru`, no longer under its checked name. A script that opens the archive by the checked file name must read the delivered name instead; the archive's `VERSION.md` maps one to the other. Existing bundles are unchanged and still verify; regenerate one to receive the paired project.
+
+- **Tapeout now refuses while a circuit review has undecided findings** (Issue #10135). Gate 4c of `kct:tapeout` (both `--assembly` and `--pcb-only`) prints the `### Open decisions` table of a `CIRCUIT_REVIEW.md` sitting beside the board and refuses while any row's Decision cell is `open` — edit each to `fixed` or `accepted: <reason>`. A board with no `CIRCUIT_REVIEW.md` is unaffected (the report says "no circuit review found").
+
+- **Tapeout checks require a reason for a remaining `redundant_copper_pour_stub` warning** (Issue #10137). When `kct check --prove-pour-stubs` reports a pad branch, review it and use the existing `--ack-trace-quality redundant_copper_pour_stub=REASON` option to accept it for tapeout. The warning is not produced without the flag.
+
+- **`bypass_distance` is on by default and can newly fail `--strict`** (Issue #10141). Boards with a schematic may gain `bypass_distance` warnings; opt out with `--skip bypass_distance` or waive per cap/IC pair. `kct detect-mistakes` no longer pairs bypass caps without a schematic: that check is now reported `incomplete` rather than guessing the nearest pad.
+
+- **Check designated capacitor constraints when running `kct optimize-placement`** (Issue #10142). A placement that cannot satisfy a schematic designation now exits 1 and preserves the previous output. The diagnostic names the capacitor and IC pin. Use `--allow-infeasible` to save an unfinished placement for inspection.
+
+- **`kct optimize-placement` now optimizes a different objective on multi-sheet boards** (Issue #10146). The new `group_cohesion` and `group_order` weights default to `1.0`, so a board whose schematic is discoverable gets sheet-grouping terms and one extra kicad-cli netlist export per run (also for the MCP `optimize_placement` and `evaluate_placement` tools). To restore the previous objective (and skip the export), pass `--weights '{"group_cohesion": 0, "group_order": 0}'`.
+
+- **Schematic reference-order checks can now exit 1 for crossed electrical partners** (Issue #10171). Review the pairs in `partner_inversions` when using `kct sch re-annotate --check --format json`. Both prefixes must be selected for a partner comparison.
+
+- **`kct readiness --assembly` now gates warning-band `tht_smd_spacing` findings** (Issue #10172). `tht_smd_spacing` is now in `ASSEMBLY_AFFECTING_RULES`: a board with warning-band THT-to-SMD spacing findings fails warning review until you fix the clearance or acknowledge it with `--ack-warnings tht_smd_spacing`. Error-band findings (< 2.032 mm) continue to fail Gate 1 (`kct_check`) regardless of `--ack-warnings`.
+
+- **`kct check` now checks copper arc tracks against the minimum trace width** (Issue #10173). The `dimension_trace_width` rule previously read only straight segments; arcs narrower than the manufacturer's `min_trace_width_mm` now raise an error, and outer-layer arcs on the JLCPCB 4-layer 1 oz stackup narrower than 0.1524 mm raise the new warning. Existing boards with sub-minimum arc tracks can newly fail.
+
+- **Regenerate JLCPCB placement files for the four corrected catalog parts** (Issue #10198). Remove post-export rotation adjustments for C51118, C19829593, C2286 and C12624. The exporter now applies their complete offsets, and readiness verification can flag a retained CPL that uses the old angles.
+
+- **`kct placement optimize` now fails when a designated bypass capacitor cannot meet its placement constraints** (Issue #10225). Both modes report the capacitor and target pin and preserve the input and any existing destination. A bypass part attached to routed copper keeps its position. Revise its routing if it needs to move, or use `--dry-run` to check feasibility before saving.
+
+- **Check cross-sheet units before using `kct sch re-annotate --per-sheet`** (Issue #10244). When independent sheet numbering would give one native multi-unit package different references, the command stops before writing. Use the default continuous numbering for that hierarchy.
+
+- **Preflight can now fail and warn on through-hole lead fit** (Issue #10299). With verified lead dimensions declared in the `.kct` spec, a lead that cannot clear the finished plated hole — nominally, or at the fabricator's declared lower finished-hole tolerance — fails `kct export` and blocks strict exports. Boards whose plated through-hole pads lack verified lead dimensions, or whose finished-hole tolerance is not declared, get an *unassessed* warning naming the pads; previously these boards passed preflight silently.
+
+- **Exported net keys of local labels in multi-sheet designs are now sheet-qualified** (Issue #10334). Code that stores or diffs net names from `extract_netlist(hierarchical=True)` / `build_netlist_from_schematic()` must update keys: a root-sheet label `I2C_SDA` is now `/I2C_SDA`, and a label `SHARED` in sheet `ChildWithLabels` is `/ChildWithLabels/SHARED` whether or not another sheet uses `SHARED`. Global labels and power nets (`GND`, `+3V3`) stay bare. Operating-state manifests for `ComponentStressAnalyzer` may keep the bare label.
+
+- **Check reinforced boards for component lead-hole interference** (Issue #10365). A fitted wire crossing an opposite-side same-net component drill now fails `kct check`. Move the lead hole or reroute the wire to clear the bore.
+
+- **`silk_over_copper` reports differently around untented vias** (Issue #10384). On a board that declares a non-zero `pad_to_mask_clearance`, silk inside the clearance ring around an untented via is now reported, as it already was beside a pad: move the silk clear of the opening or tent the via. On a board that declares `0`, an untented via's opening is now its bare copper, so silk that only the profile's margin had reached is no longer reported.
+
+- **Recheck thin silkscreen strokes at pad edges** (Issue #10391).
+  `kct check --mfr jlcpcb` can now report an error for a narrow graphic stroke
+  that clips exposed pad copper. Move the stroke clear of the pad.
+
+- **Review blank LCSC fields before uploading a JLCPCB assembly BOM** (Issue #10424).
+  Wire solder landings and rows whose catalogue match cannot verify the required
+  MPN, package, tolerance or power may now export with a blank LCSC field.
+  Find the designators and reasons under `Unmatched parts` in the export's
+  LCSC enrichment summary. Use `--no-auto-lcsc` to review the BOM with automatic
+  matching disabled. For parts the assembler should fit, assign a verified LCSC
+  code in the schematic or project spec, or set the schematic MPN and re-export
+  with matching enabled so an exact, compatible catalogue part can be selected.
+
+- **A declared wire or ferrule can now fail preflight and block strict exports**
+  (Issue #10473). Once a `wire_terminations` declaration carries a verified
+  prepared `diameter_mm` and its `source`, a prepared end that cannot clear the
+  finished plated hole -- nominally, or at the fabricator's declared lower
+  finished-hole tolerance -- fails `assembly_lead_fit`, and `kct export
+  --strict-preflight` refuses the package. A declared pad without a diameter or
+  source stays *unassessed* (a warning naming the pad), as before for pads with
+  no verified lead dimensions.
+
+- **`kct export --strict-preflight` fails when a declared mounting hole is outside its drawing limits** (Issue #10476). The `assembly_mounting_hole_fit` check fails preflight on a confirmed mismatch: a nominal drill or pitch outside the declared limits, or an evidenced end of the fabricator's finished-hole interval beyond a diameter limit. Two 2.00 mm holes on 10.00 mm centres with JLCPCB's -0.08/+0.13 mm through-hole tolerance, checked against a 2.0 ±0.1 mm drawing, overrun the 2.10 mm maximum by 0.03 mm and fail. Projects that declare no `mounting_holes:` are not applicable and keep their result, as do lead-only declarations; an ordinary export records the findings in `manifest.json` and continues. Declare a documented order-specific interval in `finished_hole_guarantees:` when the fab has guaranteed a tighter one for those holes.
+
+- **Preflight can now fail and warn on two-terminal SMD land patterns** (Issue #10505). When a `.kct` BOM entry declares a source-attributed `land_pattern` for an exact MPN, a confirmed copper geometry or pad-shape mismatch fails `assembly_smd_land_pattern` and blocks strict exports (`--strict-preflight`). Populated two-terminal SMD chips without a declared drawing for their exact MPN receive an *unassessed* warning naming each reference instead of passing silently.
+
+- **Strict preflight can now fail for a previously passing mixed-stock BOM** (Issue #10523). When an assigned LCSC code lacks a stock record, refresh the parts cache for that code. For readiness or JLCPCB submission, use `--inventory-covered` if you have enough on hand.
+
+- **A hand-edited wire-list sidecar with a malformed coordinate now refuses more commands** (Issue #10559).
+  A pass that used to get past another net's damaged record -- `--clear`, `--replace` or a `--strategy parallel`
+  re-run on a different net, or an ordinary pass whose merge only needed the leg ends -- now exits 1 and names
+  the record and field, such as `<sidecar>: wires[1].anchors[0] is a string, expected an object with numeric 'x'
+  and 'y'`. Nothing is written until the named record is repaired or removed; the read-only consumers
+  (`kct check`, export, `--list-wires --format json`) are unchanged.
+
+- **A `purchasing` row's terminal map must stay within its `refs`** (Issue
+  #10582). A project whose `terminals[].ref` names a footprint missing from the
+  row's non-empty `refs` now fails to load. Add that designator to `refs` (a
+  part bridging two landings lists both, at `quantity: 1`) or correct the
+  terminal's `ref`. Rows with omitted or empty `refs`, and rows without a
+  terminal map, are unaffected.
+
+- **Readiness verifies the editable project's net-class map** (Issue #10595).
+  Regenerate older packages that omit the selected map before verifying them
+  with `kct readiness --verify`.
+
+- **Recheck releases generated with an explicit net-class map** (Issue #10614).
+  Readiness can now block a release whose selected map declares a load that
+  the board cannot carry. Reproduce the finding with the `kct check` invocation
+  in the readiness report, substituting the checked PCB for `<pcb>`.
+
+- **`kct readiness` can newly exit 2 on a host without the offline parts catalog** (Issue #10646). An assembly package whose `bom_lcsc_stock` record says the catalog was `missing` or `unreadable` — including one regenerated on a catalog-less worker — no longer publishes or verifies as `ready`. Run `kct parts sync-catalog` on the generating host, then `kct readiness <board> --generate`; the catalog lands under `$XDG_CACHE_HOME` (default `~/.cache/kicad-tools/jlcparts.sqlite3`), so a session that redirects `XDG_CACHE_HOME` does not see a catalog downloaded elsewhere.
+
+- **Strict gates now pass on DRC reports that carry only informational
+  findings** (Issue #10650). `kct drc --strict`, `kct drc --mfr --strict` and
+  `kct stitch`'s post-stitch DRC exit 0 for such a report when their other
+  gates pass, and export's DRC preflight reads OK instead of WARN, so a
+  pipeline that relied on exit 2 or `WARN` from an info-only report no longer
+  gets it. In the `kct drc --format json` `summary` object the informational
+  rows are in `infos`, which is present only when the count is nonzero, like
+  `waived`. A waived finding likewise counts as neither an error nor a warning
+  in `DRCReport.warning_count`, matching what `kct drc` already printed.
+  Board 04's refreshed manufacturing manifest counts its four pour-slot
+  warnings. Other committed manifests retain their previous totals until
+  regeneration. For example, Board 03's recorded total of 309 includes
+  296 warnings and 13 informational findings.
+
+- **Recheck declared current paths that use offset or chamfered pads** (Issue #10656). A trace ending short of the plated land or in a cut-away corner can now fail `path_ampacity`. Move the trace endpoint onto the pad copper and rerun the check.
+
+- **The strict connectivity check can newly report an open on a net that reaches a chamfered pad only through a cut corner** (Issue #10669). A `roundrect` pad with `(chamfer ...)` corners is now modelled with those corners removed, where the check previously treated the whole size box as copper. A track that ends in the cut corner is now unconnected, matching `kicad-cli pcb drc`; move its end onto the pad's remaining copper.
+
+- **Review new `sharp_trace_corner` warnings in strict checks** (Issue #10675). `kct check --strict` can now exit 2 for an existing acute branch on an unsplit track. Inspect the reported junction for an open copper wedge.
+
+- **`kct check` can newly report `sharp_trace_corner` on a trace corner within 0.001° below 1°** (Issue #10690). The sharp-corner window now opens at 0.999° instead of 1.000° and closes at 88.999° instead of 89.000°, so a deliberately drawn 0.9995° corner is flagged where it was treated as a collinear overlap, and a corner between 88.999° and 89° is no longer flagged. Re-check boards that carry trace corners within 0.001° of either edge.
+
+- **A `kct route` whose pour completion loop raises internally now exits `10` (UNVERIFIED) instead of `0`** (Issue #10710). Such a run used to pass as SUCCESS with pour pads unconnected. The board is still saved, but it is not verified: run `kct check <board> --mfr <manufacturer>` on it before manufacturing. `--allow-stranded-pour-pads` keeps the check advisory (exit `0`).
+
+- **Named-pad routes with unsupported chamfers now exit 1** (Issue #10711). If a probe reports an unsupported chamfer, check the source pad's corner list and ratio. The named-pad router supports finite ratios from 0 through 0.5.
+
+- **Named-pad routes from a pad that is not `roundrect` but carries a `(chamfer ...)` token now exit 1** (Issue #10720). The probe reports an unsupported chamfer definition instead of a routable link. Open and save the pad in KiCad, which rewrites it as a `roundrect` with rounded corners on the uncut corners, or delete the token to keep a plain rectangle.
+
+- **`kct check` can report `redundant_copper_staircase` on tight jogs again**
+  (Issue #10740). Between #10667 and this fix such jogs were cut into single segments
+  and never reported; a board that gained an unreported jog in that window now reports
+  it. Repair with `kct fix-drc --only redundant-copper` or `kct optimize-traces`.
+
+- **Board 04 no longer refreshes while its schematic-parity warnings stand** (Issue #10764). With the root schematic present, pinned KiCad reports 52 parity warnings on the committed Board 04 project: 51 net assignments and one missing U1 manufacturer field. The publisher's finding-free parity policy now applies to them, so `refresh_bundles_6404.py` answers `REFUSED` for Board 04 and leaves the last published package in place, and the nightly bundle-drift `--check` reports Board 04 as `REFUSED` instead of clean. The committed package is unchanged by this fix and its recorded `native-drc.json` still carries the empty parity array from the skipped run. Repair the board's net naming and the U1 field before the next reissue; the parity gate has no allowance for parity warnings.
+
+- **Board 04 regeneration can stop at a tapped fragment run** (Issue #10781). If the recipe reports that the replacement would lose contact, reroute the branch onto the part of the track the new corner retains and rerun the recipe.
+
+- **Re-check declared current paths on `jlcpcb` boards with less than 25 % width margin** (Issue #10803).
+  `path_ampacity` now screens at JLCPCB's published −20 % finished track width, so a branch that
+  passed nominally by a smaller margin (for example 13.0 mm for 15 A on 1 oz, which arrives at
+  10.40 mm against the 12.585 mm requirement) fails `kct check` and `kct route`'s post-route DRC
+  with a `finished_width_shortfall` error. Widen the copper, or record the fab's confirmed minimum
+  for the order in the sidecar's `trace_width_tolerance` section (`basis: order_confirmed`).
+
+- **Copper arcs now count in the creepage census** (Issue #10809). `kct creepage` and the HV gates measure imported top-level copper arcs (labelled `arc:<uuid>`), so a board with such arcs can newly report a smaller creepage and fail a check that passed before. Re-run the creepage gate on boards with arc copper.
+
+- **Action needed if you scope `kct pcb prune` to a net with `--nets`** (Issue #10819). A named net the current-paths sidecar does not declare is now also simplified: a loop closed through vias, or a dead branch ending in a via, is cut together with the vias it leaves stranded or orphaned, where before `--nets` only scoped the run and such copper stayed (the loop's other side went instead). To keep a deliberate via-closed path on an undeclared power net, declare the net in `current_paths.json` (the declared-current planner's width and ampacity tests then apply and the simplification does not run) or pass `--wide MM`, which keeps every segment at or above `MM` out of these cuts as on a declared net; a locked via or track also keeps the branch.
+
+- Projects declaring a mounting-hole pitch need the fabricator’s `hole_to_hole_pitch_tolerance_mm` and `hole_to_hole_pitch_tolerance_source` for a verified finished-pitch result. A missing tolerance leaves the nominal measurement available and raises a warning for the unassessed finished pitch. (#10825)
+
+- **Use the reissued Board 04 project for manufacturing repair** (Issue #10827). Replace pre-reissue PCB inputs with the published Board 04 project, which carries the reviewed schematic-qualified signals.
+
+- **Review declared differential-pair gaps when using a routing sidecar** (Issue #10897). The checker applies the within-pair clearance to explicitly paired nets even when their names lack polarity suffixes. A previously passing board can now fail this check. Independently routed channels that opt out of suffix inference receive the ordinary copper clearance check.
+
+- **Re-check pulsed declared current paths whose fusing margin is under the process width tolerance** (Issue #10910).
+  The Onderdonk pulse check now runs at the finished (tolerance-derated) copper width, so a branch
+  that survived its declared pulse at artwork width can now fail `kct check` and `kct route`'s
+  post-route DRC — a 2.30 mm 1 oz external trace carrying a 30 A / 500 ms pulse passes at nominal
+  (~32.9 A limit) but fails at JLCPCB's −20 % finished width of 1.840 mm (26.296 A limit). Widen the
+  copper, or record the fab's confirmed minimum for the order in the sidecar's
+  `trace_width_tolerance` section (`basis: order_confirmed`). A reinforcement wire's credit is
+  unaffected; it keeps its full equivalent section.
+
+- **`kct finished-width` can now exit 1 or 2 on a board that has a `current_paths.json`
+  sidecar** (Issue #10913). A declared current path whose branch proof changes between the
+  lower, nominal and upper finished widths now fails the receipt (exit 1, listed in
+  `differing_proofs`). A malformed sidecar or a tolerance that leaves a track with zero
+  modeled width on KiCad's 1 nm grid stops the screen with exit 2.
+
+- **A recognised 2 oz / 2 oz inner JLCPCB construction now enforces a 0.15 mm inner-layer clearance**
+  (Issue #10925). On a board whose stackup is `JLC041622-3313`, `kct check --mfr jlcpcb`
+  fails different-net copper on `In1.Cu` / `In2.Cu` closer than 0.15 mm (the 2 oz spacing
+  figure), where the stackup used to stop at `incomplete` and, under
+  `--allow-incomplete`, exit 0 with the 2 oz / 0.5 oz preset's 0.1016 mm inner floor.
+  `kct export` writes the same 0.15 mm clearance into the generated `.kicad_dru`. Widen
+  inner-layer gaps below 0.15 mm on that construction, or route the board on another build.
+- **Manufacturer aliases now resolve like their canonical id** (Issue #10925). `jlc` and
+  `lcsc` bind the same construction and 0.15 mm inner floor as `jlcpcb` in `kct check`,
+  `kct export`, `kct fix-drc` and the MCP `get_drc_violations`. `kct fix-drc --mfr jlc|lcsc`
+  now enables the JLCPCB fab-view passes, and `DRCResult.manufacturer` reports the canonical
+  id rather than the spelling requested.
+
+- **A declared parallel path can now fail `kct check` when an individual branch exceeds the 10 °C rise target** (Issue #10927). Inspect the reported layer and limiting section, including its finished-width tolerance. When an extra track contact makes the branch current indeterminate, an informational finding marks the affected parallel group. The pooled-width and pulse-fusing results are reported separately.
+
+- **`kct finished-width` can now fail where it passed, when a `<board edge>` pair is screened** (Issue #10929). Whenever `--pair` or `--pair-groups` includes `<board edge>`, the command now also measures spacing against the external `Edge.Cuts` profile contracted inward by the fab's published outline tolerance, defaulting to `cnc_regular` (0.2 mm) with no new flag and no opt-out. A board whose copper sat within that tolerance of its bound, such as 2.061 mm against a 2.000 mm bound, now reports `FAIL` and exits 1 on the identical command. Either move the copper, or declare `outline_process` / `outline_tolerance_mm` in the `--order` file, or a documented `copper_to_profile_registration_mm` with a nonempty `copper_to_profile_registration_source` (in `--order` or `requirements.manufacturing` in `project.kct`).
+
+- **Regenerate editable manufacturing ZIPs that omit or mismatch the board's reinforcement record** (Issue #10939). Readiness verification now reports missing, extra, or changed wire records, even when the package manifest matches the ZIP.
+
+- **`kct check` can newly report `path_ampacity` uncovered-copper warnings on a
+  load tapped off a declared through path** (Issue #10949). Parallel copper is
+  now attributed only to the declarations that traverse it, so a spur sharing a
+  takeoff with a declared through path no longer borrows that path's current or
+  width. Declaring only the through path leaves the spur's segments *uncovered*:
+  each is reported as a warning-severity `path_ampacity` finding ("not covered
+  by any resolved path") rather than an under-width error judged at the through
+  current, and the through path's own verdict no longer depends on it. Declare
+  the load as its own current path (`source` at the takeoff, `sink` at the
+  load) to have its copper judged at its own current. A net with no declared
+  path is unaffected.
+
+- **`path_ampacity` can newly fail on a via row that met the aggregate barrel rating** (Issue #10958). A multi-via layer change whose barrels share a straight row is now judged barrel by barrel; a row that passed because its barrels' capacities summed above the declared current, while the barrel nearest the feed carries more than its own limit, reports a new error on a `reinforcement_eligible` path (a warning otherwise). Widen the collector or back trace feeding the row so the current spreads, add or enlarge barrels near the feed, feed the row nearer its centre, or record the acceptance with a `.kct_waivers.json` entry. Multi-barrel changes outside the straight-row model also gain an informational `sharing not estimated` note, and a wire reinforcement over the row with no documented bonded stretch gains a warning; neither changes the verdict.
+
+- Boards with short plated slots may now fail JLCPCB preflight. Review the reported pad and update the slot and land to suit the lead and the fabricator's 2:1 minimum. Recheck lead fit, annular ring and copper clearances after changing the footprint.
+
+- **The exposed space screen judges every pair against its nets' net classes**
+  (Issue #11008). Both tolerance models now read the `.kicad_pro` beside the
+  board, so a pair whose net class declares a larger clearance than
+  `--exposed-space-target` is reported against the class clearance; a board
+  without net classes is judged exactly as before. An absolute edge allowance
+  with no explicit target is refused before any output when the board has no
+  `.kicad_pro`. The result's `schema_version` is now 2.
+
+- **Re-check shared copper carrying coincident pulses from several declared current paths** (Issue #11029).
+  A shared trace whose paths each survive their own pulse can now fail `kct check` and `kct route`'s
+  post-route DRC with a new error when the combined pulse exceeds its fusing limit (for example 30 A
+  for 2 s on a 1.8 mm feed with a 25.72 A limit). Designs with a shared pulsed contributor can also
+  gain warnings for a missing `pulse_duration_s`, unequal coincident durations, or an unknown split
+  across a parallel group or via transfer. Widen the shared conductor, reinforce the shared span
+  (credit applies only along the bonded length), declare `pulse_overlap` as `disjoint` where the
+  pulses genuinely never coincide, or supply the missing `pulse_duration_s`.
+
+- **`kct optimize-traces` exits `1` without writing when `.kicad_dru` fails to parse**
+  (Issue #11053). Previously it exited `0` and wrote the unchanged board.
+  Scripts that chain `optimize-traces` and only check the exit code will now
+  see the failure; fix the `.kicad_dru` (including any rule with a constraint
+  keyword or severity `kicad-cli` would discard whole) to run the optimizer.
+
+- **A `.kct` whose pattern-level `land_pattern` paste is inherited by a circular pad may newly fail to load** (Issue #11066). A `paste` with no `shape` whose `width_mm` and `height_mm` differ by more than 0.001 mm now raises a `ValidationError` at `bom_entries[N].land_pattern` when any `shape: circle` pad has no `paste` of its own. Give the aperture equal axes, or declare a `paste` on the circular pad.
+
+- **A check result can change for a board whose outer copper sits on a half-oz
+  boundary** (Issue #11138). A 1.5 oz outer layer now takes the heavier
+  preset's floors: on JLCPCB 4-layer that is `4layer_2oz` (0.15 mm min
+  clearance) instead of the `4layer_1oz` floors (0.1016 mm) that a `0.0525 mm`
+  stackup happened to receive, so a clearance between those two values now
+  fails where it passed. A weight whose heavier preset the profile lacks
+  (2.5 oz on JLCPCB 4-layer, which previously borrowed the 2 oz floors) is
+  refused by `kct check` and `kct readiness` like any other unsupported weight;
+  the non-strict fallback names the 1 oz preset in the `kct finished-width`
+  unmatched-stack warning.
+
+- Give each route in `current_paths.json` a unique name and update its operating-case and reinforcement references accordingly (Issue #11197).
+
+- **A current path screening record no longer reads `pass` beside a pulse fusing error** (Issue #11204). Its `status` is `pulse_fusing_failure` instead and the record carries a `pulse_fusing` entry; an export consumer that matched on `pass` now sees the hold.
+
+- **Regenerate manufacturing stock evidence to capture minimum orders** (Issue #11206). A new export can fail when recorded public stock covers the fitted components but falls below the catalog minimum. Older manifests retain their recorded fitted-quantity check.
+
+- **Check overlapping `kct pcb transplant --circuit` boundaries** (Issue #11218).
+  If two selections map the same source copper to different nets, trim their boundaries to
+  leave a gap between the copper ends or correct the net mapping. Both preview and write
+  report the conflicting selections, including when `--force` is supplied.
+
+- **A declared body envelope now also gates silk visibility** (Issue
+  #11237). Boards that already carry a `.body_envelopes.json` sidecar
+  (#11232) get the new `silk_body_visibility` finding in the `silkscreen`
+  category on their next `kct check`, graded as an error under the jlcpcb
+  profiles (the default `--mfr`), like `silk_under_body`. Boards without a
+  sidecar are unaffected. Move the `+`, the reference or the declared legend
+  clear of the declared body, or waive the finding in `.kct_waivers.json`
+  under the `silk_body_visibility` rule and the refs it names.
+
+- **Checked via moves on boards with copper pours require a native KiCad refill and save** (Issue #11251). Install a compatible KiCad CLI to run `pcb move-via --check` on these boards.
+
+- **Review circuit selections that meet on different nets** (Issue #11262).
+  If the copper edges touch, correct the net mapping or leave a gap between
+  the retained pieces. This check also runs with `--force`.
+
+- Review new path-ampacity findings where a power route changes layers through an intermediate connector, wire terminal, or other plated pad (Issue #11289). Its plated wall is now screened at the declared load. Qualify soldered-wire current sharing separately if it contributes to the connection.
+- A topology where parallel feeders join at an intermediate plated pad that also changes layer previously resolved from whichever copper record was read first. It now reports `ambiguous` (the same reason regardless of record order), which also emits a "not covered by any resolved path" finding per segment of that net (Issue #11289).
+
+- **`wire_run_courtyard_overlap` now checks recorded wires on tapped copper trees** (Issue #11301).
+  A board whose reinforced run is split at its feed tees previously produced no
+  body-overlap finding for that run at all, only a `reinforcement_incomplete`
+  `skipped` warning. The run is now derived from the recorded wire ends, and its
+  `[run]` and `[end hole]` overlaps with component courtyards, drills and
+  foreign-net pins are reported as errors, so `kct check` can newly fail on such
+  a board. Move the wire or the component, or re-site the anchor.
+
+- **`kct transient-pair-stress` can newly refuse a multi-capture invocation**
+  (Issue #11312). When only a capture other than the first carries a column
+  named `run` / `case` / `case_id` / `run_id`, the command used to emit a report
+  with exit 0; it now exits 1 with `missing column(s)` naming the capture that
+  lacks the column. Give every capture the case column, or name one they all
+  share with `--case-column`.
+
+- **`wire_run_courtyard_overlap` no longer bounds a leg at an ambiguous formed-wire terminal** (Issue #11339). When two routed legs end at different points inside the same declared terminal pad -- one at the centre, one off-centre -- the centred leg's courtyard check was silently suppressed before; the tail cannot say which leg it bounds, so both now keep the legacy checks and the finding reappears. Fix the routing so a single leg leaves the terminal, or waive the rule as for any other finding.
+
+- **Creepage and clearance checks can newly fail on pads with a drill offset** (Issue #11437). The pad copper outline now includes a through-hole pad's `(drill D (offset X Y))`, so a board whose offset moved copper toward a neighbouring net, a board edge or a slot reads a smaller gap than before -- the gap KiCad plots. A reading that passed only because the offset was ignored now fails; re-measure the affected pairs in KiCad before waiving.
+
+- **`kct finished-width` can newly exit 1 on a project whose `.kicad_dru` KiCad never loaded** (Issue #11448). The screen previously passed such a project because it saw only netclass-rule findings; it now reports `custom_rules.status: "failed"` with the offending file, its SHA-256 and the rule or construct KiCad rejected. Fix the named rule (or the `;` comment, `=~ /regex/` condition, missing `(version 1)` or BOM the error cites) and re-run; the file's independent valid rules were never enforced before this fix.
+
+- **The current-path audit refuses a net whose pad carries a padstack it does not model** (Issue #11465).
+  A same-net pad whose `(padstack ...)` has a mode other than `front_inner_back` or `custom`,
+  a layer entry of `custom` or `trapezoid` shape, a `(chamfer ...)`, a `rect_delta`, primitives,
+  a non-positive size, a duplicated layer or an unresolvable entry, or that leaves out a
+  copper layer the pad is on, now fails the audit with
+  `unsupported physical pad contact at <ref>.<pad>` instead of being read as its front shape.
+  KiCad plots the front land on a layer a padstack leaves out, so that layer is neither guessed
+  nor ignored. An explicit, resolvable `F.Cu` entry is honoured as the front land and is not a refusal.
+  Listing each copper layer's land in the padstack restores the audit.
+
+- **Recheck terminal feeds on parallel rails** (Issue #11474). A previously resolved feed can now require review if its copper reaches a rail member before the destination land. Inspect the reported contact before relying on the path's current rating.
+
+- **Plated-barrel capacity can newly fail or warn on `--mfr jlcpcb`** (Issue #11476). JLCPCB's -0.08 mm lower bore tolerance and 18 µm average hole-wall copper now apply, so a barrel that passed at the nominal drill and 20 µm may fall short (a 3.00 mm bore carrying 7.35 A passes at 18 µm but fails at a confirmed 17 µm minimum). A path with a layer change whose wall copper is only an average or the 20 µm model default also gets one `warning` saying the minimum guarantee is unknown. To confirm a minimum, add `"barrel_plating": {"min_wall_um": ..., "basis": "order_confirmed", "source": ..., "retrieved": "YYYY-MM-DD"}` to the current-paths sidecar; it keeps the profile's bore tolerance unless it sets `bore_minus_mm`.
+
+- **Recheck feeds sharing a pad center with a parallel rail** (Issue #11516). A previously resolved feed can now report an indeterminate current split. Inspect the reported contact layer and position before using the path’s current rating.
+
+- **Projects that declare `manufacturing.min_space` may see new spacing warnings** (Issue #11517). Review each reported copper pair against the project's declared floor, including on boards that meet the fabricator's minimum.
+
+- **Recheck declared loads with ambiguous rail junctions** (Issue #11535). The manufacturing check now reports an error when a proven load-side trace misses its required artwork or finished width. Inspect the element's width and current in `path_ampacity_screenings`.
+
+### Fixed
+
+- **Board 07’s six-layer SDRAM manufacturing package now follows the reviewed routing** (Issues #8399, #8604). The renewed Gerbers, drawings, placement file and source archives share the checked board and its production rules. All 38 timed nets meet their length constraints.
+
+- **`kct route --preserve-existing` holds new copper to the kept copper's wider net class** (Issue #8577). A net whose copper was kept is skipped by the router, so a `--net-class-map` class merged after loading never reached that copper: a new Signal via could sit 0.183 mm from a kept Analog (0.2 mm) track, and a Signal track 0.224 mm from a kept Clock (0.25 mm) pad. kicad-cli DRC failed the output while the router's own census passed it. The class floor now reaches the kept copper and its pads, so the search, the native validator and the end-of-route census all use the larger of the two classes.
+
+- **`kct optimize-traces` no longer lays copper back over its own net** (Issue #8603).
+  Staircase compression treated a serpentine rung as a staircase and always took the
+  diagonal-first shortcut, whose closing leg ran back along the next segment or the
+  net's other chain; on board 07's reviewed copper that raised
+  `redundant_copper_covered` from 30 to 46. A shortcut is now tried diagonal-first, then
+  orthogonal-first, and dropped if it lies on the net's own copper. Every pass's rewrite
+  is checked the same way. The same run now leaves 15 covered findings, all of them
+  already in the input.
+
+- **Board 07's reviewed SDRAM pair is re-issued warning-free** (Issue #8603).
+  The six-layer `authored-source` and `reviewed-routing` boards are replaced
+  by the reproducible #8603 repair: the full `kct check` gate now reports
+  0 errors and 0 warnings (every `redundant_copper_*` class is 0, down from
+  163 fragment, 30 covered and 14 detour warnings), native DRC and ERC stay
+  clean, and all four timing groups meet their 5 mm spread limit. The build
+  recipes now verify the six declared board-only fiducial marks. The
+  manufacturing evidence refresh and the independent routing recheck follow
+  in #8604.
+
+- **`kct submit-jlcpcb --website` no longer assumes `<select>` elements** (Issue #8629). The
+  Playwright adapter reads and sets chip/button option groups (read-back checks the chip's
+  selected state), and a Chrome with no open tab now aborts with "open a tab on the quote page"
+  instead of a protocol error or bare `IndexError`. The `SELECTORS` are still unverified
+  placeholders pending selectors recorded from a live attended run.
+
+- **`kct optimize-traces --json` `stack_source` no longer claims `board` for fallbacks** (Issue #8639). Layers/copper weight the board could not supply now report `default (undetermined)`; the dead regex `_infer_board_stack` helper is removed.
+
+- **Backed-off HV nets no longer stop in mask setup on every retry** (Issue #8644).
+  When a negotiated search ends in pre-search pairwise-mask setup with zero A*
+  expansions, the net's next back-off floor is that setup time plus a 2 s search
+  slice, so the search can start. Non-HV nets and the uncapped arm are unchanged.
+
+- **Router setup deadline honours the escape-hint budget and covers the blocked-mask dilation** (Issue #8645). A corner-flanked start is no longer stopped at 1x `per_net_timeout` during mask setup when its search would get 3x, and `RoutingGrid.compute_expanded_blocked` now takes an optional `deadline` checked between dilations.
+
+- **`kct route-link` honours `.kicad_pro` netclass clearances** (Issue #8650). Each
+  link's per-neighbour floor is now at least `max(own class, neighbour class)`; the
+  floors never relax in attach zones and `--net-clearance` can raise but not lower
+  them. An unreadable project is refused. With `-o` outside the board directory the
+  per-link DRC gate now sees the project's `.kicad_pro`/`.kicad_dru`, so
+  `netclass_clearance_copper` violations roll the link back instead of committing.
+
+- **Routing no longer changes with scipy installed** (Issue #8657). The trace-width
+  dilation (`RoutingGrid._dilate_blocked`) used `scipy.ndimage.binary_dilation`
+  whenever scipy was importable, which was 8-17x slower on a large grid and
+  treated cells past the grid edge as free instead of blocked, so the same board
+  could route differently with the `bayesian`, `research`, `models` or `all`
+  extras. It now always uses the NumPy path that scipy-free installs already ran.
+
+- **`kct route` no longer reports phantom `routing short ... vs Net 0` findings on
+  KiCad 10 name-only boards** (Issue #8658). Copper kept from the input board
+  (`--preserve-existing`, `--complete`) was captured under net id 0 on boards that
+  write `(net "NAME")` with no numeric ids, so a new trace joining its own net's
+  kept trace failed the short check and the run exited non-zero on a board with no
+  short. Kept copper now carries its real net, and a short between two different
+  nets is still reported, under both nets' names. Side effect on these boards: a
+  net that plain `--preserve-existing` re-routes now drops its stale kept copper,
+  as numeric-dialect boards already did.
+
+- **`kct detect-mistakes` noise reduced** (Issue #8663). Bypass caps are paired with their nearest power pad (one finding per cap); acid-trap tolerates ~89.7° joints and prints the true angle; crystal check ignores supply nets and active oscillators; short pad-to-via stubs into a plane no longer trip the power-width check; missing reset pull-up is now info.
+
+- **`kct audit` no longer reports NOT READY for two false positives** (Issue #8669).
+  A netted footprint whose library name contains `MountingHoles` (e.g. a 2x20 header)
+  is no longer dropped as a mounting hole, and a schematic single-pin default net
+  now matches KiCad's `unconnected-(REF-…-PadN)` PCB net for the same pad.
+
+- **`kct readiness --baseline` reports the true baseline count** (Issue #8673). The
+  `(old -> new)` warning counts now come from the baseline's own check report instead of
+  being back-computed from introduced findings, and the console summary now prints the
+  baseline section it previously dropped.
+
+- **`kct route`'s chained completion pass now runs under the recipe's layer, HV,
+  edge and current-path constraints** (Issue #8674). The `--complete` pass that
+  `kct route` chains after a grid route was started without the outer run's
+  `--layers`, `--voltage-map` (and `--creepage-standard`, `--pollution-degree`,
+  `--material-group`, `--hv-threshold`), `--edge-clearance`, `--current-paths` and
+  `--no-current-paths`. It re-detected a layer stack from the routed board, which
+  on a KiCad 10 board with inner pours makes `In1.Cu` a signal layer, dropped the
+  HV pairwise table, and used the manufacturer's edge clearance. All of these are
+  now forwarded. Declared current paths are audited by the post-route DRC rather
+  than planned by a search, so a pass whose copper adds a `path_ampacity` error is
+  refused with a message and the negotiated board is kept. So is a pass whose
+audit did not run (its DRC was skipped for `--timeout`): it is reported as not
+audited rather than promoted as clean. Under `--skip-drc` nothing is audited and
+a note says so. A new guard test reads
+  the option list from the real parser and fails when a `kct route` option is
+  neither forwarded to the pass nor listed as excluded with a reason.
+- **`kct route` writes its `--edge-clearance` into the `.kicad_dru` sidecar**
+  (Issue #8674). A `Route Edge Clearance` rule scoped to tracks and vias
+  (`A.Type == 'track' || A.Type == 'via'`) now follows the board-wide
+  `Copper to Edge` rule, so `kicad-cli pcb drc` flags a track or via inside the
+  clearance the router kept, while a pad or pour (e.g. an edge connector) is
+  left to the tier floor. No rule is written when the clearance does not exceed
+  the tier floor.
+
+- **Grid router keeps clear of non-plated (NPTH) holes on every copper layer** (Issue #8675). An `np_thru_hole` pad used to block only its own copper layer at pad clearance, so inner/bottom-layer tracks could cross the drill (`hole_clearance` DRC errors). It now blocks all layers at hole-to-copper clearance plus half trace width.
+
+- **`kct route --complete` requests only the links kept copper leaves missing** (Issue #8676). Links are now derived from the copper islands of each net's kept tracks and vias (matched by net name on name-only boards), so the time budget, the `N/M links` count and the "unroutable" report no longer count pad pairs that are already joined. Kept zones are not yet treated as joining pads.
+
+- **Lattice engine keeps tracks `hole_clearance` away from NPTH holes** (Issue #8684). The lattice pad keep-out now grows NPTH pads to KiCad's 0.25 mm hole clearance (combined with other floors by `max`), so `--route-engine lattice` no longer leaves `hole_clearance` DRC errors; boards without NPTH are unchanged.
+
+- **`kct pcb prune` no longer trades a resolved declared-current net for an ambiguous one** (Issue #8687). Net plans that would turn a `current_paths` net from resolved to ambiguous (e.g. via a grid stub parallel to pad/via copper) are rejected with a reason; the sidecar is discovered automatically, and added stubs are listed per net in the output.
+
+- **`pin1_marker_missing` no longer flags modules whose pin-1 mark sits at the body edge** (Issue #8688). The silkscreen search radius is now widened per footprint to reach the package body outline (`search_radius_mm` stays a floor), so large through-hole modules such as `Converter_ACDC_Hi-Link_HLK-PMxx` pass.
+
+- **Post-route DRC no longer leaves a stale `path_ampacity` audit record** (Issue #8692). `run_post_route_drc` now drops a path's earlier record before any early exit (skipped for `--timeout`, or a `PCB.load` / `check_all` failure), so the chained `--complete` pass treats such a board as not audited instead of comparing against an earlier attempt's errors.
+
+- **`detect_layer_stack` sees KiCad 10 zone nets** (Issue #8693). A pour written as `(zone (net "GND") ...)` is now recognised, so inner pours on KiCad 10 boards are planes under `--layers auto` (and in the chained `--complete` pass) instead of signal layers.
+
+- **Chained `--complete` pass honours more recipe flags** (Issue #8694).
+  `kct route` now forwards `--strict-layers`, `--via-clearance`,
+  `--fine-pitch-clearance`, `--strict-pad-clearance`, `--strict-in-pad-clearance`,
+  `--micro-via-*`, `--no-reserve-plane-layers`, `--no-auto-pour`, `--no-optimize` and `--length-match-groups`
+  to the chained pass, and skips the pass (with a printed reason) when
+  `--differential-pairs` or `--analog-nets` governs a still-open net.
+
+- **Chained `--complete` pass refuses copper that adds any blocking DRC error** (Issue #8695). The pass was only compared on `path_ampacity`; a pass exiting 8 could replace a cleaner negotiated board with copper adding geometric, short or HV errors. Passes with no new error findings are still promoted; `--skip-drc` is unchanged.
+
+- **Chained `--complete` pass no longer refused for advancing an open net**
+  (Issue #8702). A pass that connected some, but not all, pads of a net it
+  could not finish re-reported that net's connectivity error with new pad
+  counts, and was refused as if its copper had added a DRC error. Connectivity
+  errors are now compared by net; other error classes keep their full
+  message-and-location key.
+
+- **`kct optimize-traces --drc-aware` rolls back nets that raise any kicad-cli rule count** (Issue #8720). A new whole-board `drc` output verifier counts every kicad-cli violation type under the project's `.kicad_pro`/`.kicad_dru`, so rewrites the in-process referee cannot model (custom clearance rules) are reverted and listed under `output_verify_rolled_back` instead of being written with a `REGRESSION` line.
+
+- **Silk checks honour rotation of board-level `gr_text`** (Issue #8724). A 90°/270° label is
+  now measured with its width and height swapped, removing false `silk_over_copper` /
+  `silk_overlap` findings (and missed ones) for rotated labels.
+
+- **`kct readiness` no longer blocks clean tapeout bundles** (Issue #8727). The `bom` gate honours `.kct` `bom_entries` exemptions (same source as `bom_lcsc_values`) and lists them; the `artifacts` gate requires only the taped-out board's own `.kicad_pro`/`.kicad_dru` instead of every sibling revision, `*_backup_*` schematic and sidecar in the directory.
+
+- **`kct pcb prune` converges in one run** (Issue #8730). It now re-plans on the
+  edited board until a pass changes nothing (bounded at 10 passes), so a second
+  invocation no longer finds more redundant copper. The `redundant_copper_covered`
+  message now reads "`kct pcb prune` removes this when safe" instead of promising
+  removal: prune still keeps a covered track whose removal would expose a dead-end
+  spur (`track_dangling`), and reports it as kept.
+
+- **`pin1_marker_missing` no longer fires on the stock HLK-PMxx footprint** (Issue #8731). The
+  pin-1 search radius now also reaches the courtyard outline, and the violation message reports
+  the radius actually used instead of the 2.5 mm floor.
+
+- **`kct pcb prune` clears `redundant_copper_covered` findings for near-collinear tails and thin loops** (Issue #8734).
+  Prune and the check now share one `COVERED_TOL_MM` (1 µm; prune used 1 nm), and prune
+  removes a thin same-layer loop path whose copper lies under the other path's, whatever
+  sits at the loop's far end (pad, via or track joint). Findings of other shapes can still
+  remain after a prune. The finding now reads "lies within the copper of a longer segment".
+
+- **`kct readiness --output` outside the board directory is refused up front** (Issue #8748). The check runs before any gate, exits 2 with "--output must be inside the board directory <dir>; got <dir>" and writes nothing, instead of surfacing a raw `relative_to` error.
+
+- **Current-path pad contact test uses the correct pad rotation** (Issue #8750). `_physical_pad_covers` applied the forward rotation instead of its inverse, so points on rect/oval pads at non-axis-aligned angles (e.g. 45°) were tested against the mirrored pad.
+
+- **Manufacturing bundle project ZIP no longer ships unrelated boards' files** (Issue #8752). `_create_project_zip` now includes only the PCB's own `.kicad_pro` and the root schematic's sub-sheet hierarchy (shared walker with `kct readiness`), instead of every sibling `.kicad_pro`/`.kicad_sch`.
+
+- **`board_id_missing` no longer satisfied by a revision substring** (Issue #8753). A short revision such as `A` now has to appear as a whole token in silkscreen text, so words like `batt` or `swd data` no longer pass.
+
+- **`kct pcb add-board-info` is deterministic** (Issue #8759). Replacing an
+  earlier stamp keeps that stamp's UUID, and a new stamp's UUID is derived from
+  its text, layer and position instead of being random. `kct readiness
+  --generate`, which re-stamps on every run, now reaches a fixed point on the
+  saved PCB, and two identical builds produce identical boards.
+
+- **`kct route` no longer straightens tracks through keepout rule areas** (Issue #8760). The post-route optimizer treated `(tracks not_allowed)` areas as free space, so a detour could be collapsed into a straight track that kicad-cli reported as `items_not_allowed`; it now refuses such shortcuts, and `kct route` warns (net and area named) if any committed track or via still lies inside a track/via-blocking rule area.
+
+- **Project zip excludes symlinked library files that escape the project** (Issue #8763). `kicad_project.zip` and `kct readiness` now share one containment filter and warn on each excluded path.
+
+- **Readiness `bom` gate names your board directory when no `.kct` spec is found** (Issue #8764). The note previously cited the temporary `kct-readiness-candidate-*` staging directory, which is deleted when the run ends.
+
+- **`kct pcb prune` no longer adds stub copper that lies inside an existing same-net track** (Issue #8768). On board 04 the via/pad stub path queued a segment already covered by a longer track, creating a new `redundant_copper_covered` finding; stubs contained in a live same-layer segment at least as wide are now skipped.
+
+- **Kept placement-disposition copper now follows a merged `--net-class-map` floor** (Issue #8769). `refresh_router_class_floors` re-derives the item floor of the net-0 kept routes as `max(designer, class)` (and drops it when the class is lowered), and the native stored-route sync re-copies when that floor changes.
+
+- **`kct pcb reinforce --anchor-mode ends` no longer places an anchor via in a same-net SMD pad that is not at the leg's end** (Issue #8772). A pad mid-leg, or the end pad of an adjacent leg of a Y, now counts as end copper for the `--end-offset` clearance test; the leg gets a clear anchor or is reported `too_short`.
+
+- **`KCT_KICAD_DOCKER=1` now routes the test suite's kicad-cli through the pinned image** (Issue #8779). A session fixture in `tests/conftest.py` enters `evidence_toolchain()` so `find_kicad_cli()` resolves the docker shim and the version is checked against `PINNED_KICAD_VERSION`; the session exits with the reason instead of using the host release. The pytest header names the kicad-cli in use. No change when the variable is unset.
+
+- **`kct pcb reinforce` no longer crashes on a net with only zero-length segments** (Issue #8780). The default `ends` mode now raises the clean `ReinforceError` ("produced no walkable polyline") instead of a bare `ValueError`; added a regression test pinning the drill term of the anchor spacing floor.
+
+- **`kct pcb reinforce --mode ends` no longer hides a short wire behind `full`** (Issue #8781). Each leg now reports `wire_span_mm` (text and JSON), and a `full` leg whose end anchor moved far inward to stay clear of its end copper carries a `reason` naming the span and shift. Anchor placement is unchanged.
+
+- **Doubled current-path copper no longer reads as `ambiguous`** (Issue #8790). A run deliberately duplicated on two layers between the same two junctions (including a shorter copy tied by end vias) now resolves as a named parallel group, and `path_ampacity` judges it on the summed cross-section instead of erroring. Same-layer detours, loops through another load, meshes and via-ladders stay `ambiguous`.
+
+- **`kct pcb reinforce --anchor-mode ends` slides a refused end anchor inward** (Issue #8797). A refused end position is now searched inward up to `--max-end-shift MM` (default: a quarter of the leg, at least 2 mm) before the leg is reported `partial`; the report names each anchor's `shift_mm` and the leg's `uncovered_mm`. `reinforcement_incomplete` shares that bound, reports a slid anchor once, accepts F.Mask/B.Mask circle openings over tented anchor vias, ignores mid-leg layer-change vias, and notes nets skipped because their declared path is unresolved or ambiguous.
+
+- **Stitched doubled copper now resolves in `path_ampacity`** (Issue #8798). A run
+  copied onto a second layer and pinned with interior same-net stitching vias reduces
+  to parallel groups and is judged on summed cross-section instead of `ambiguous`.
+  `kct pcb current-paths-audit` now reports layer-change and witness coordinates in
+  sheet coordinates, matching `kct check`.
+
+- **`kct check` honours the `--max-end-shift` a board was reinforced with** (Issue #8803). `kct pcb reinforce` now records the bound as `max_end_shift_mm` on each wire in `<board>.reinforcement.json` (additive; sidecar version unchanged), and `reinforcement_incomplete` uses it for that leg's end window, so a legitimately slid anchor is no longer reported `[a]` beyond the end window.
+
+- **`kct check` no longer reports a false `fiducials_missing` for project-library fiducials** (Issue #8805). A footprint now counts as a fiducial when its library item name starts with `Fiducial` (any library nickname), its reference matches `FID<n>`, or its tags contain `fiducial`; `kct pcb add-fiducials` shares the predicate, so it no longer duplicates them.
+
+- **`kct optimize-traces --drc-aware` no longer keeps edits that `kct check` rejects with `netclass_clearance_copper`** (Issue #8813). The in-process referee now stages the project's `.kicad_pro` and counts the net-class clearance floor, so an offending net is rolled back. `netclass_clearance_copper` messages also print 4 decimals so a flagged pair never reads `0.150 < 0.150`.
+
+- **`kct check --mfr jlcpcb` applies JLCPCB's 2 oz copper floors** (Issue #8836). The
+  `4layer_2oz` profile now carries the 0.1524 mm outer-layer clearance floor (inner layers
+  keep 0.1016 mm); the emitted `.kicad_dru` scopes them with `(layer outer)` / `(layer inner)`.
+  `kct check` and `kct readiness` take the manufacturer preset from the board's declared
+  stackup outer copper weight instead of defaulting to 1 oz, a stackup weight with no profile
+  entry is an error rather than a silent 1 oz fallback, and the check header/JSON
+  (`copper_weights.floors_outer_oz`) and readiness manifest (`copper_weights`) record the weights.
+
+- **`mask_to_copper` no longer reports a clean pad entry as exposed trace** (Issue #8858).
+  A straight same-net track entering its own pad once, at 45° or steeper, is now
+  disposition `within_own_pad` at info instead of an error, provided it exposes
+  no copper beyond the pad and puts no more copper under mask beside the opening
+  than that one crossing. A track lying wholly on its pad qualifies the same way.
+  JLCDFM did not flag such entries. On boards 00-07 (all 0 mm mask expansion)
+  this applied to 963 of 1,542 errors. Everything else keeps its verdict:
+  tracks that run along, straddle or pass through the pad (the shapes the fab
+  reported as danger), shallower entries, arcs, vias and pours touching the pad,
+  entries through any expansion ring wider than about 10 µm, solder-mask-defined,
+  custom and padstack pads, pads with no net, and different-net copper.
+  Measurements carry two new optional fields, `exposed_beyond_owner_mm2` and
+  `beside_owner_excess_mm2`.
+
+- **`kct place-silk-refs` avoids `gr_*`/`fp_*` mask openings** (Issue #8862). Reference designators are moved off graphic openings on `F.Mask`/`B.Mask`; board-level `gr_text` over an opening is reported with candidate clear positions and never moved. `kct pcb reinforce --mask-opening` now points at the silk checks.
+
+- **Silk circles and arcs now reach the silk checks** (Issue #8863). `fp_circle`/`gr_circle`
+  and `fp_arc`/`gr_arc` on silkscreen layers contribute geometry to `silk_over_copper`,
+  `silk_overlap`, `silk_edge_clearance` and `silk_pad_clearance`, so a ring or arc across a
+  pad is now reported. `silk_geometry_unmodeled` no longer fires for them. Arcs joined
+  end-to-end to a line or arc of the same footprint are not flagged as overlapping.
+
+- **JLCPCB 2 oz floors now match the fab's published values** (Issue #8865).
+  4-layer 2 oz outer trace/clearance is 0.15 mm (was 0.1524, which rejected
+  0.150 mm gaps the fab accepts); 2-layer 2 oz is 0.16 mm (published 0.16/0.16).
+  Source: JLCPCB pcb-capabilities page, verified 2026-11-12. Inner layers stay 0.1016 mm.
+
+- **`wire_run_courtyard_overlap` findings are located on the run** (Issue #8866). Run and pin findings were reported at the board origin; they now carry the first point where the run meets the courtyard (or the nearest run point to the pin). The `reinforcement_incomplete` "not checked [skipped]" message now says the path is *declared* `reinforcement_eligible`, since eligibility comes from the current-paths sidecar, not from mask openings or stitched copper.
+
+- **Unused `path_ampacity` waivers now say why** (Issue #8867). A waiver keyed
+  with an empty layer (`path_ampacity|<items>|<nets>|`) no longer matches the
+  per-layer findings from #8797/#8798; its `waiver_unused` advisory now carries
+  `stale_waiver_cause: path_ampacity_per_layer_key` and lists the per-layer keys
+  to re-waive. The old key still does not waive anything.
+
+- **`redundant_copper_staircase` messages now use sheet-absolute coordinates** (Issue #8868).
+  The start, end and suggested-path waypoints in the message were board-relative
+  while the finding's `location` and every other rule were sheet-absolute, so on a
+  board with a non-zero origin the text did not match the layout.
+
+- **DRC messages for `footprint_outside_board` and `zone_fill` now show sheet-absolute coordinates** (Issue #8871). On boards with a non-zero origin the message text previously disagreed with the violation `location`; same defect class as #8868. Output on origin-(0, 0) boards is unchanged.
+
+- **`silk_over_mask_opening` messages quote sheet-absolute coordinates** (Issue #8879). The `mask opening (fp_*/gr_* …) at (x, y)` text used board-relative coordinates, so on a board with a non-zero origin it disagreed with the PCB file's `(at ...)` values. The mask-opening label is part of the violation's items and therefore takes part in waiver matching, so on non-zero-origin boards waivers that quote the old coordinates must be re-keyed (see the upgrade note).
+
+- **Reinforcement checks no longer skip real wire runs on doubled-copper nets** (Issue #8886). `reinforcement_incomplete` and `wire_run_courtyard_overlap` now locate the wire of an ambiguous or unresolved `reinforcement_eligible` path from its solder-mask strip and anchor holes and check it. A declared path with no wire yields one `no_wire` finding; `[skipped]` findings are located at the path's source pad in rounded sheet coordinates.
+
+- **Board 03's verified mask-copper repair is staged as a scratch-only
+  script** (Issue #8900). `boards/03-usb-joystick/engineering/mask_repair_8900.py`
+  wraps `kct fix-drc --only mask-copper` for a scratch copy of the routed,
+  filled board (on the pinned toolchain the committed board's 72 same-net
+  `mask_to_copper` findings drop to 41; every move is re-checked against
+  native DRC and pad connectivity). The live recipe and the published
+  `design-source` archive are unchanged and stay byte-identical, with no
+  expected-stale entry; the step moves into the recipe with the
+  producer-generated release once the residual findings (#9939) and the
+  silkscreen wiring (#9083) land.
+
+- **Board 03 readiness verification reproduces its committed mask-to-copper receipt** (Issue #8900). The default readiness check records the KiCad binaries that performed the plot and object read and uses a stable contour order across native Linux and the pinned Docker toolchain.
+
+- **Board 03 (USB joystick) is reissued with its front ground pour in one
+  piece and no `mask_to_copper` skip** (Issue #8900). The routing plan is the
+  one `save_plan` writes from the board `kct repair-plane-split` produces
+  (three tool moves, no hand-placed copper); the producer
+  (`scripts/boards/regenerate_boards_03_04_6076.py --board 03`) regenerated
+  copper, Gerbers, drills, placement, manifest and readiness evidence on the
+  pinned KiCad 10.0.6 image. The strict manufacturing check reports 0 errors
+  and 0 warnings with nothing waived or acknowledged; native DRC (saved and
+  refilled) and ERC report 0; all 49 front GND contacts are in one region of
+  the plotted copper. The recipe now also clips silkscreen off drilled holes
+  and runs the shared silk legalisation pass before the fill (#9065, #9799),
+  declares the two reviewed USB width classes in the project (#10575, #10854)
+  and exports one canonical rules file in `kicad_project.zip` (#10611).
+  `route_demo.py` no longer passes `--skip mask_to_copper`, and the board's
+  expected-stale entry is removed. The two silkscreen passes keep R4 clear
+  of the VBUS via, resolving all five original `silk_hole_overlap` findings.
+
+- **Board 03's `route_demo.py` DRC gate no longer fails on rules it has no
+  baseline for** (Issue #8900). `run_drc()` now passes `--skip mask_to_copper`
+  (default-on under `--mfr` since Issue #8842, no baseline here — removed when
+  #8858 rules on the findings) and `--allow-incomplete` (the JLCDFM fab-parity
+  table from Issue #8845 marks every `jlcpcb`-family check `incomplete`, which
+  describes kct's rule coverage rather than the board). Error-level findings
+  still fail the gate.
+
+- **Fab DFM parity table no longer claims "no rule" for rules that shipped**
+  (Issue #8902). The `kct check --mfr jlcpcb` parity stanza described `main` as
+  of PR #8855 and had gone stale: `tht_to_smd`, `negative_soldermask_expansion`
+  and `soldermask_opening_multiple_segments` said "no rule" after
+  `tht_smd_spacing`, `mask_negative_expansion` and `mask_multi_segment` shipped,
+  and the `trace_spacing` / `pad_spacing` / `solder_mask_opening_exposing_trace`
+  notes still described coverage gaps that PRs #8849 and #8852 closed. Every row
+  now names its rule id(s) and says what is still unchecked (table version 2).
+  Because `tht_to_smd` is no longer `not_covered`, it stops contributing to the
+  `incomplete` verdict on its own; `kct check --mfr jlcpcb` still reports
+  `incomplete` while `silkscreen_to_hole` has no rule. A new test fails if a
+  rule is registered while its row still claims no rule.
+
+- **`kct bom` accepts `--check-availability`, `--validate`, `--quantity` and
+  `--no-cache`** (Issue #8907). The four flags were implemented by the BOM
+  command but declared only on the standalone `kicad-bom` parser, so the
+  unified CLI rejected them with `unrecognized arguments`. They are now
+  declared on the `kct bom` subparser, listed in `kct bom --help`, and
+  forwarded with their values.
+
+- **`reinforcement_incomplete` `[no_wire]` / `[skipped]` findings no longer land one board origin off** (Issue #8912). On a board whose `board_origin` is not `(0, 0)`, both kinds reported a location with the origin added twice — e.g. a path at sheet `(205.58, 143.0)` on a board with origin `(68.5, 55.0)` was reported at `(274.08, 198.0)`, outside the board outline and unclickable in the KiCad GUI. The rule now emits these locations in the board-relative frame like every other rule, so `DRCChecker` adds the origin exactly once. Other sub-checks (`[a]`/`[b]`/`[c]`/`[d]`, end-window) and `wire_run_courtyard_overlap` were already correct and are unchanged.
+
+- **`physical_copper_gap` no longer reports pad mask bridges on inner layers**
+  (Issue #8913). The 2 oz pad mask-bridge check inside `physical_copper_gap`
+  iterated every copper layer carrying a pad, so a single through-hole pad pair
+  on a 4-layer board produced one `error` per copper layer — including inner
+  layers, which have no solder mask to bridge, and each message interpolated the
+  *outer* copper weight. The check now runs on `F.Cu` / `B.Cu` only, so a THT pad
+  pair yields at most one finding per outer side. Thresholds are unchanged.
+
+- **`tht_smd_spacing` judges wire-anchor vias, and a `mask_to_copper` run that could not execute now says so** (Issue #8914). JLCDFM reported five danger-level THT-to-SMD items on a consumer board where `kct check --mfr jlcpcb` reported one; the three it missed outright were 1.3-1.42 mm-drill wire-anchor **vias**, which the rule never looked at because the only way to include vias was an `include_vias=True` argument no `kct check` code path ever passed. The rule now classes a plated hole the way the fab does -- by drill diameter -- and judges any via drilled 1.0 mm or more exactly like a through-hole component pad, while fan-out vias stay unjudged (on this repo's routed boards, where every via drills 0.15-0.3 mm, finding counts are unchanged; judging every via would add 176-1,068 findings per board). A THT or SMD pad whose `shape` the rule cannot reproduce (`custom`, `trapezoid`) now reports `tht_smd_spacing_incomplete` at *info* instead of being dropped silently. Separately, a `mask_to_copper` assessment that ends `incomplete` or `not_run` now emits a `mask_to_copper_incomplete` *info* finding carrying the reason, so a rule-by-rule comparison against the fab can no longer read "0 findings" for a check that never ran.
+
+- **The router repairs the acute two-segment fold-backs `kct check`'s `sharp_trace_corner` gates** (Issue #8919). A track that overshoots and turns back 135 degrees leaves an open 45-degree wedge of etchant-trapping copper -- the shape JLC's DFM tool flagged on the #8840 calibration board. The trace optimizer could never reach these: `shorten_detour_pass` is a no-op below three segments, and a two-segment fold-back is exactly that case. `cleanup_artifacts` gains a Step 6 that moves the vertex along the longer leg into a 90- or 135-degree corner, or collapses the whole detour to the shortest 45-degree path between its far ends, reporting `acute_foldbacks_repaired` and `acute_foldbacks_skipped`. Detection matches the `sharp_trace_corner` rule exactly (angle constants imported from `kicad_tools.explain.checks.acid_trap`, inscribed-circle pad/via burial, the `s0` open-wedge test), so a vertex the gate exempts is left untouched; every candidate is clearance-checked, keeps the net's pad/via anchors on copper and must introduce no new acute corner, and a vetoed repair is counted rather than forced.
+
+- **`coverage.mask_to_copper` no longer reports `checked` for an assessment that
+  could not evaluate the board** (Issue #8924). `check_mask_to_copper` built its
+  `MaskCopperAssessment` as a local, so `kct check`'s coverage loop never saw it
+  and the row fell through to the unconditional `checked` default: a
+  `--mfr jlcpcb` run on board 00 reported
+  `coverage.mask_to_copper.status = "checked"` while the same report's
+  `mask_copper_assessments[0].coverage` was `"incomplete"` with 19 reasons, and
+  `summary.coverage_blocking_unknown` was `[]`. The row now follows the
+  assessment's own `coverage`: `complete` stays `checked`, while `incomplete`
+  and `not_run` report `unknown:assessment <state> (<reasons>)` — de-duplicated
+  and truncated, since the live case repeats one reason 13 times. The row keys
+  on `coverage`, never on `passed`, so a board whose mask check ran fine and
+  found real violations is still `checked` with error findings.
+
+- **Current-path loop witnesses are quoted at their sheet position** (Issue #8928). On a board whose origin is not `(0, 0)`, the `[witness: ...]` / `[blocking branches: ...]` text of an ambiguous current path quoted board-relative coordinates that cannot be found in the KiCad GUI. That text appears in the `reinforcement_incomplete` `[skipped]` and `path_ampacity` ambiguous-path messages, in `kct pcb reinforce` (`unresolved_paths[].reason` in `--format json`, the stderr warning and the text report), and in `kct pcb current-paths-audit`. All of them now quote sheet-absolute coordinates. `current-paths-audit`'s JSON `witness.blocking_branches` is now sheet-absolute too, matching the rest of that `witness` dict. Witness coordinates are now always printed to 3 decimals, e.g. `(118.500, 113.000)` where the old text was `(70.0, 58.0)`. Scripts that parse the `reason` string will see this change. `PathResolution.reason` no longer contains any coordinates; render the witness with the new `kicad_tools.router.current_paths.describe_witness(witness, origin)`. `pcb prune`'s `uncut_loops[].segments` stays board-relative, like the rest of prune's report.
+
+- **Acute fold-back repairs on different nets can no longer land inside each other's clearance** (Issue #8930). `Autorouter.cleanup_artifacts` Step 6 planned every repair against one pre-repair collision snapshot, so two same-layer, different-net chords could each clear the old copper yet end 0.17 mm apart on a 0.2 mm rule. The planner now also checks each candidate against chords accepted earlier in the same run (`clearance=` on `plan_foldback_repairs`). Separately, the `sharp_trace_corner` rule's open-wedge test no longer raises `ZeroDivisionError` on exactly collinear doubling-back legs, and a new parity test pins that rule and the router's detector agree.
+
+- **`kct`'s managed `.kicad_dru` fab-floor block no longer lowers zone and SMD pad clearances** (Issue #8937). The unconditional `Clearance` custom rule *replaces* (KiCad custom rules are not floors) a zone's own `connect_pads (clearance …)` during native refill, so every `kicad-cli pcb drc --refill-zones` filled pours at the fab minimum — measured as a 0.1021 mm pour-to-foreign-pad gap where the design authorised 0.3 mm. Each zone's authored clearance is now restored by a zone-scoped `Zone clearance - <net> (<layer>)` rule at `max(the fab floor for the zone's layer, authored)`, emitted after the floor in one ascending-clearance sequence with the `Reviewed clearance` net-class rules (measured on the pinned kicad-cli 10.0.6: the zone-scoped condition is honoured by `--refill-zones` itself, refilling the fixture at 0.3005 mm; a zone authored below the floor still refills at the floor). The 2 oz profiles' split floors (#8836) are honoured: inner layers bind at `min_inner_clearance_mm`, so a zone authored between the outer and inner floors gets its rule on the inner layer. The conditional `SMD Pad Clearance` rule gets the same `max()` treatment against the weakest protected net class. `KCT_PRESERVE_BOARD_RULES=0` still emits the plain profile block, by design.
+
+- **`kct check --mfr jlcpcb` no longer passes a board JLCPCB's DFM fails** (Issue #8938). `physical_copper_gap` no longer downgrades a same-net gap to a warning: a gap below the fab's danger edge is an error, labelled `same_net` in the text output and `--format json` so the class can be waived deliberately via `.kct_waivers.json`. The fab-view danger/warning bands now come from the resolved stackup's DFM threshold table instead of hardcoded 0.10/0.15 mm constants; a stackup with no recorded `warning_mm` has no warning band, and zone-fill (pour) gaps — which JLCDFM does not judge — report at info instead of warning.
+
+- **`kct`'s removed-pad scan resolves project-local footprint libraries**
+  (Issue #8942). The scan that seeds stranded-copper findings for a changed
+  footprint loaded its replacement through KiCad's global libraries only, so a
+  footprint declared in the project's `fp-lib-table` (including
+  `${KIPRJMOD}` URIs) skipped the scan with just a log line. The replacement
+  is now resolved through the project table first, then the global one.
+
+- **`kct check` no longer runs the native mask worker under a blind `/usr/bin/python3`** (Issue #8946). The per-object geometry helper now discovers an interpreter that actually imports `pcbnew` (KiCad.app's Python.framework on macOS, `PROGRAMFILES` installs on Windows), runs inside the pinned `kicad/kicad` image when `KCT_KICAD_DOCKER=1`, and records the command it used in the report provenance. An explicit `native_python_command` still wins; when nothing with `pcbnew` can be found, the recorded reason says what to install or configure instead of surfacing `ModuleNotFoundError`.
+
+- **`kct`'s strict Gerber reader accepts legal KiCad 10 copper layers it
+  wrongly rejected** (Issue #8947). A zero-size aperture
+  (`%ADD..C,0.000000*%`) is now rejected only when flashed or stroked —
+  defining, selecting, and using it solely for `G36`/`G37` regions, KiCad's
+  documented fill pattern, parses. Self-touching zone-fill region contours
+  are repaired with `shapely.make_valid` under an area-preservation guard
+  (a self-intersecting contour with ambiguous interior is still rejected).
+  This unblocks `mask_to_copper` on `B_Cu` and inner copper layers of
+  boards with zone fills; layers using aperture macros (`%AM`) remain
+  unsupported.
+
+- **`mask_to_copper` no longer rejects kct's own managed rule floor**
+  (Issue #8948). `physical_hole_clearance`, `text_thickness` and
+  `text_height` — carried by every shipped manufacturer tier file and the
+  managed `.kicad_dru` block — are admitted to the native rule-context
+  allowlist, each parity-pinned by the native test suite; plot-shaping and
+  unknown constraints still fail closed.
+
+- **`kct check` no longer prints `Overall: PASSED` above a `BLOCKING UNKNOWN`
+  row and exit 2** (Issue #8949). When a blocking category could not complete
+  its assessment — a default-applied `mask_to_copper` coverage check, a
+  stackup with no DFM-table entry, a danger-capable fab DFM parity row — the
+  incompleteness now reaches the meta rollup through one flag
+  (`MetaCheckResult.coverage_incomplete`, consulted by `compute_overall`),
+  so the printed `Overall:` line, `meta_checks.overall` in the JSON report
+  and the exit code all read one source: the line reads
+  `Overall:   INCOMPLETE (mask_to_copper)` and exit 2, or exit 0 under
+  `--allow-incomplete` with the line still honest. A FAILED board still
+  reads `FAILED`. The human-readable `Mask-to-copper:` stanza now collapses
+  repeated reason lines with the same shared de-dup/truncate rule the
+  coverage row uses (`collapse_reasons`, stdout bound 8 distinct reasons,
+  `(+N more)` for the remainder — every distinct cause up to the bound stays
+  visible), and an incomplete assessment prints one remediation line naming
+  what to configure (`KCT_KICAD_DOCKER=1` / a qualified kicad-cli). The
+  remediation hint is deliberately not serialized: the JSON report's schema
+  is unchanged, machine consumers keep reading `verdict` and `exit_code`.
+
+- **`path_ampacity` no longer silently passes a width-swap via between
+  doubled stretches** (Issue #8950). A via where the parallel branches' width
+  split flips (wide F.Cu / narrow B.Cu, then narrow F.Cu / wide B.Cu) carries
+  real redistribution current, but the #8916 stitching scoping left it
+  unjudged. `stitching` now also requires the copper's width to be the same
+  on both sides of the via on every joined layer, so such a via stays a
+  series layer change and is judged on the path's current (conservatively,
+  the full path current). A mid-run stitching via inside one coincident
+  doubled run, and a via whose split continues unchanged, are still
+  unreported.
+
+- **`kct pcb reinforce --strategy parallel` re-runs no longer accrete the
+  interior stitching vias when the sidecar record is missing** (Issue #8951). A
+  record-less re-run now adopts an unowned, size-matched, same-net through
+  via lying on the leg inside the copy span instead of nudging a fresh set
+  in beside it; adopted vias are credited to `existing_vias` (and the text
+  report now shows `[N via(s) already present]`) but stay out of the record,
+  so `--clear` still cannot remove copper the tool did not place. `kct
+  check` also credits a fully pre-existing copy: a `copy_status: placed`
+  record with empty `copy_segments` (a leg doubled by hand) no longer raises
+  `reinforcement_incomplete` subchecks a/b, while coverage is now checked
+  along the whole recorded copy extent, so deleting an unrecorded piece of a
+  placed copy is caught.
+
+- **`kct pcb prune` reports sheet-absolute coordinates** (Issue #8954). On a board whose `board_origin` is not `(0, 0)`, every coordinate in prune's report was board-relative and could not be found in the KiCad GUI. `stubs_added[].start`/`.end` (in `nets`, `rejected_by_drc` and `region_skipped`), the `stub {layer} {start} -> {end}` text line, `uncut_loops[].witness` (`start`/`end`/`position`, including `blocking_branches`) and the `uncut_loops[].segments` text now quote sheet-absolute positions, matching `pcb reinforce` and `pcb current-paths-audit` (#8493, #8798, #8928). Scripts that parse prune's JSON coordinates on a non-zero-origin board will see the shifted values; on a zero-origin board nothing changes. `uncut_loops` entries from the declared-net pass gain a structured `segment_ends` key (the endpoints behind the segment text). Library-level values (`PruneResult.uncut_loops`, `NetPlan.stubs`) stay board-relative.
+
+- **`kct stitch --avoid-pad-overlap` no longer seats stitch vias in the same-net pad slit band** (Issue #8957). The drill was kept out of same-net SMD pads but nothing constrained the copper annulus, leaving ~0.09 mm notches of air between a via's annulus and the pad it escapes — fab-view `physical_copper_gap` errors regardless of nets under the #8938 grading. With `--mfr`, candidates whose annulus-to-same-net-pad gap falls in `(0, GapBand.error_edge_mm)` of the stackup's `pad_spacing` entry (0.15 mm on jlcpcb `4layer_1oz`, 0.13 mm on `4layer_2oz`) are rejected and the ladder keeps walking; annulus overlapping the pad (a copper union) and gaps at or beyond the edge stay acceptable. Vias no acceptable strategy can seat are dropped with an explicit `same_net_pad_gap` skip reason and counted in `StitchResult.same_net_pad_gap_filtered` / the stitch JSON's `same_net_pad_gap_filtered`.
+
+- **Placed footprints carry their embedded zones to the board** (Issue #8958).
+  `kct create-pcb` and `PCB.add_footprint_from_file()` left a footprint's zones
+  (an RF module's antenna keepout) at the library's own coordinates near the
+  sheet origin, and KiCad's DRC reported `lib_footprint_mismatch`. The outline
+  is now placed with the footprint's position, rotation and side. A back-side
+  placement also mirrors inner copper layers through the board's stack
+  (`In1.Cu` to `In2.Cu` on four layers), as KiCad does.
+
+- **Gerber reader expands KiCad 10's `%AMRoundRect` aperture macro** (Issue #8959).
+  Rounded-rectangle pads no longer make a layer unassessable: every solder-mask
+  layer in the committed archives (16/16) and the five region-free macro copper
+  layers now parse; macro constructs outside the supported subset still reject
+  the complete layer instead of guessing pad geometry.
+
+- **`kct pcb prune --region` now names its frame, and the report echoes the box
+  in both frames** (Issue #8969). The help says `board-relative mm`, matching
+  `pcb strip --region` and `route --region`; the JSON report gains
+  `scope.region_sheet` — the input box shifted by `board_origin`, `null`
+  without `--region` — beside the unchanged verbatim `scope.region`; and the
+  text report prints the box in both frames. `--region` still selects exactly
+  the same plans as before, so a report coordinate pasted into `--region` can
+  now be recognised as sheet-absolute instead of silently selecting the wrong
+  box.
+
+- **`kct pcb reinforce --strategy parallel` record-less re-runs no longer
+  accrete the end-tie vias of SMD-ended legs** (Issue #8970). `end_tie`'s
+  adoption test was anchored at the leg vertex, which an SMD tie never
+  matches -- the via sits one `min_clearance` past its reach -- so each
+  re-run planted a fresh pair beside the pair already there (bounded at
+  +4 vias per leg, reached on the fourth pass). An unowned, size-matched,
+  same-net through via at the re-derived tie arc is now adopted in place,
+  credited to `existing_vias` but recorded nowhere, so `--clear` still
+  cannot remove copper the tool did not place.
+  The same arc-frame fix also moves the **first-pass** far-end tie on
+  cornered SMD-ended legs, which previously landed on the wrong point of
+  the leg and overlapped the far pad (Issue #8996 pins it with a test).
+
+- **`kct check` fab-DFM parity attributes trace-band `physical_copper_gap` findings to `trace_spacing`** (Issue #8972). The pass graded same-net trace gaps against the fab's trace band but the parity table's flat rule-id key filed every `physical_copper_gap` finding under `pad_spacing`, so `trace_spacing` could read `kct 0 err` beside the fab's recorded danger (spurious `** fab danger, kct 0 errors **` mark) while `pad_spacing`'s count was inflated. Findings now carry the band they were graded against (`fab_band`: `trace` / `pad`), the table attributes `rule_id#band` keys per row, and the table version is 7. The rule id is unchanged, so existing `.kct_waivers.json` entries keep matching.
+
+- **`mask_to_copper` no longer rejects kct's conditional managed rule blocks**
+  (Issue #8973). `diff_pair_gap`, `diff_pair_uncoupled`, `skew`, `via_count`
+  (the router diff-pair block) and `disallow` (keepout rule areas) — all
+  written into the same managed `.kicad_dru` the checker parses — are
+  admitted to the native rule-context allowlist, each argued and
+  parity-pinned by the native suite; plot-shaping and unknown constraints
+  still fail closed.
+
+- **Route-side vias keep their annulus out of the same-net pad slit band** (Issue #8974). `kct route --manufacturer` now resolves the stackup's `pad_spacing` fab edge once (the same `GapBand.detection_edge_mm` `kct check --mfr` grades with; 0.15 mm on jlcpcb `4layer_1oz` and `4layer_2oz`) and threads it onto `DesignRules.same_net_pad_gap_band_edge_mm`, where the oracle weld's `run_stitch` vias, the oracle link router's vias, the lattice pathfinder's via seats, and the escape router's `_can_place_via` all reject candidates whose annulus parks inside `(0, edge)` beside their own SMD pad — reusing the merged `same_net_pad_gap_acceptable` predicate from #8957, never a second copy. Boards whose stackup resolves no edge keep the guard off. Board 07's seed-42 regeneration drops from 23 to 0 same-net d0.3/s0.6 `physical_copper_gap` findings (GND 18, DQS_P 2, DQS_N 2, +1V2 1; 37 to 14 errors in total) (the DQS_P, DQS_N, GND and +1V2 allowance entries are deleted; 14 findings remain on six diff-pair nets); board 06's remaining via-banded population is placed by the C++ pathfinder and is split to its own tracker under #8962.
+
+- **Board recipes' pour-repair vias keep the same-net slit band** (Issue
+  #8975). `boards/06-diffpair-test` and `boards/07-matchgroup-test` now run
+  #8957's `same_net_pad_gap_acceptable` predicate in the step-7
+  `_repair_pour_connectivity` placement checks: a d0.25/s0.45 repair via
+  seated a hair outside its own same-net SMD pad (fab-view
+  `physical_copper_gap` error) relocates to the first rung at or beyond the
+  resolved fab error edge. Drains the producer-1 population on fresh seed-42
+  regens (93 -> 0 findings on board 07, 17 -> 0 on board 06; three stale
+  board 06 allowance entries deleted) with every pour audit still green.
+
+- **Board 02's routed release clears the strict routed-DRC gate again**
+  (Issue #8979). The recipe was regenerated on current main: its finalize
+  step now slides escape vias out of the same-net pad slit band (13 same-net
+  `physical_copper_gap` errors -> 0), and R5 moved 1 mm so its pad clears
+  U1's through-hole pin by the 2.0 mm `tht_smd_spacing` floor (was 1.872 mm).
+  `relocate_pad_edge_vias()` gains an opt-in `same_net_pad_gap_mm` band,
+  measured against each pad's true outline; off by default.
+
+- **`kct sync --analyze` matches mounting holes that have a schematic symbol** (Issue #8981).
+  The mounting-hole exclusion now applies only to footprints whose reference is
+  not in the schematic; board-only holes are still left out (#3496).
+
+- **Hidden power-input pins name their net, as in KiCad** (Issue #8988). A legacy power symbol whose library definition lacks the `(power)` flag (KiCad's `pic_programmer` demo `VPP`) names its net through a hidden `power_in` pin; schematic connectivity now treats that pin as a global net of the pin's name, so `kct sync --analyze` no longer reports its pads as `Net-(#PWR...)` mismatches with stranded copper.
+
+- **`kct sync --analyze` follows nets through hierarchical sheet pins** (Issue #8988). Sync and LVS now resolve the wire on each side of a sheet pin and preserve literal slashes in PCB net names. Correctly connected pads and their existing copper are no longer reported as mismatched or stranded on KiCad’s PIC programmer demo.
+
+- **`kct check` no longer prints a stray `no reason reported` line for a complete mask-to-copper assessment** (Issue #8991). The placeholder now appears only for non-complete coverage or when reasons exist.
+
+- **`kct check` no longer false-fails parallel-copy tie rows on widened clearance rule
+  sets** (Issue #8992). The packed tie-row grouping behind `path_ampacity` derived its
+  gap bound from a standalone constant (crossing at `min_clearance_mm ≈ 0.485` mm), so a
+  rule set with wider clearance — ordinary for mains/HV hand-authored `DesignRules` — got
+  its tie rows placed by `kct pcb reinforce --strategy parallel` and then judged via one
+  via each ("through 1 via(s) … 1.60A below 15A"). `PathAmpacityRule` now threads the
+  board's `DesignRules` into `audit_current_paths`/`resolve_current_path` (new optional
+  `design_rules` parameter), and the grouping bound is computed from the same same-net
+  via spacing rule the placer uses, capped at half the 5.0 mm distributed-stitch pitch.
+  Rules-free callers of `resolve_current_path` keep the previous constant bound.
+
+- **C++ router honours the same-net pad slit-band edge (Issue #8994)**. The
+  native A* via checks (single-ended and coupled) now mirror
+  ``DesignRules.same_net_pad_gap_band_edge_mm`` (#8974's caller-resolved
+  scalar, 0.15 mm on jlcpcb 4-layer 1oz): a via annulus whose copper gap to
+  a same-net SMD pad lands strictly inside ``(0, edge)`` is refused, with
+  the Python predicate's exact geometry (rotation-inflated pad AABB,
+  annulus radius, open band edges). ``BUILD_VERSION`` bumps 65 → 66; boards
+  without a resolved stackup edge route identically (guard off, never a
+  literal).
+
+- **`kct check` Gerber reader rejects aperture macros named `C`/`R`/`O`/`P`** (Issue
+  #8997). A `%AM` macro shadowing a standard aperture template resolved before the
+  standard `C`/`R`/`O`/`P` templates, so a malformed file silently flashed the macro's
+  geometry instead of the standard aperture's. Reserved names now reject the layer at
+  macro definition; conforming KiCad output (only `%AMRoundRect`) is unaffected.
+
+- **Board 06's escape-via seats honour the same-net trace band** (Issue
+  #9007). The pour-repair grid escape's `via_ok` seat predicate in
+  `boards/06-diffpair-test/generate_design.py` graded only the same-net SMD
+  pad family, so an escape through-via could seat in the (0, 0.1016) mm
+  fab-view slit band of pre-existing same-net segment copper — the exact
+  grading `_via_ok` already enforced for repair vias (#8975). All three
+  band families (segment, via-annulus, SMD pad) now live in one
+  diameter-parameterised helper called by both sites with the via's own
+  annulus diameter, so the two can no longer drift apart.
+
+- **`mask_to_copper` now completes under `KCT_KICAD_DOCKER=1`** (Issue #9009). The full-layer Gerber export ran the host `kicad-cli` while the per-object worker ran the pinned image, so a host with a different KiCad release always reported `Native object/export versions differ`; both passes now run the pinned image's KiCad. Fractured zone fills (holes joined to the outline by zero-width bridges) are repaired the same way the Gerber reader repairs fill regions instead of being reported as `invalid native object polygon`, which had left every board with a filled zone incomplete. The refusal for a KiCad build outside the qualified plot profile now says to set `KCT_KICAD_DOCKER=1` or install a qualified release, and a missing native object is reported once instead of twice. The qualified versions are unchanged.
+
+- **`kct` no longer drops net-class clearance protection on inner layers of 2 oz boards** (Issue #9015). The `Reviewed clearance - <class>` rule's redundancy check compared the class's authored clearance against the outer-layer floor only, so on the split-floor profiles (Issue #8836: outer 0.15 mm, inner 0.1016 mm on `jlcpcb` 4-layer 2 oz) a class authored between the two floors — e.g. 0.12 mm — was skipped entirely, leaving its inner-layer pairs bound only at the 0.1016 mm inner floor. The skip predicate is now per layer (reusing the #8937 zone arm's `_zone_clearance_floor` helper): a class between the floors gets its rule emitted scoped `(layer inner)` at the authored value, while the outer floor keeps binding outer-layer pairs; classes at or below the inner floor still emit nothing, and unsplit (single-floor) profiles emit byte-identical `.kicad_dru` output.
+
+- **`kct stitch --mfr` rejects same-net via-to-pad gaps in the warning band** (Issue #9016). The stitcher's pad-gap band edge now uses the detection edge (`GapBand.detection_edge_mm`) instead of the error edge, matching `kct check --mfr`; on jlcpcb `4layer_2oz` this means gaps in `[0.13, 0.15)` mm are no longer seated. Stackups without a separate warning band are unchanged.
+
+- **Lattice router legs keep out of the same-net pad slit band** (Issue #9018). The lattice engine's leg-acceptance predicates never looked at a leg's own-net pads (same-net copper is exempt from every other clearance check), so A* freely picked stub doglegs, attach legs and offset pair legs running parallel to an own-net pad edge inside the fab `pad_spacing` band. A new `LatticeObstacleModel.same_net_pad_band_blocked` exact-outline two-region predicate (union with the pad, or clear of `DesignRules.same_net_pad_gap_band_edge_mm`; off when the stackup resolves no edge) now gates the stub scan's doglegs, the A* body edges (`_body_edge_legal`), the coupled attach/offset legs through both finish gates (post `clip_to_pad_entry`), the gateway fan legs, and the class-pad repair's moved segments. Board 07's seed-42 regeneration drops all 14 same-net pad-vs-trace `physical_copper_gap` findings to 0 at unchanged 31/31 reach; the residual 6 are the re-sited d0.3/s0.6 gateway fan vias' tangency wedges, re-baselined under the #8962 via-population tracker. The grid engine / C++ twin is the sibling issue (out of scope).
+
+- **Grid router keeps own-net legs and the neck-down taper out of the fab pad-spacing slit band** (Issue #9019). With the stackup's `pad_spacing` detection edge resolved, the Python and C++ grid A* refuse a step whose copper parks in `(0, edge)` beside an own-net SMD pad (union with the pad or clear of the edge, the #9012 two-region rule), and the #1018 taper no longer narrows a leg into that band. Pads the leg is unioned with through the path (its own start/end pads) are exempt, so a plain pad-to-pad connection stays planar and via-free instead of escaping through a pair of pad-edge vias. The gate is a preference, not a hard rule: a net whose gated search finds no path is retried once with the gate off — only when the gate actually refused a step of that search, with the fallback counted and logged — so it never costs a connection. The native extension `BUILD_VERSION` is now 72 (`uv run kct build-native`). Board 02's seed-42 route is unchanged from the pre-gate baseline (12/12 nets, 29 vias, no `physical_copper_gap` findings). A taper piece that no width can lift out of the band (it ends just short of the pad its leg joins, so its end cap faces the pad across a slit) is now fused with its straight-run neighbours, at their narrowest width, into one segment that reaches the pad. Copper never gets wider than the taper profile. Both backends' route conversions do this, and the native per-cell segments are fused across cells. On board 06's seed-42 CI fixture this clears the MIPI_CLK+ slit at U4.1 (0.142 mm), so two of the original 13 pad-to-track gaps remain, both beside GND pads (U2.B4 and U3.48) and both added by the recipe's stitcher (#9846). The fixture's `mask_to_copper` errors also drop from 197 to 156; reach stays 21/21, vias stay at 175, and kicad-cli DRC reports 0 errors. The stitcher now also keeps its placed copper out of the same-net **trace** slit band: with the `trace_spacing` detection edge resolved from the manufacturer profile, `kct stitch` rejects a via seat whose annulus parks in `(0, edge)` beside a same-net track and any emitted stub leg that passes a same-net track or via in that band (overlap or tangent is one copper union, #9208), walking the ladder to a legal seat and dropping — with an explicit `same_net_trace_gap` report — a placement no strategy can seat. This is the residual board 06 seed-42 slit measured on the saved Python board (a GND stitch via at (151.29, 72.03) 0.005 mm off a GND escape stub; C++ board clean), closing the backend comparison recorded in the fixture README.
+
+- **`kct check` distinguishes silkscreen over vias from silkscreen over component holes**
+  (Issue #9033). The JLCPCB profiles report via drills as informational and
+  overlapping plated, non-plated and mounting holes as errors. The Board 06
+  and 07 recipes and Board 05's legacy generator clip graphics and move
+  references off component drills.
+
+- **`mask_to_copper` findings are now triageable, and an incomplete run no
+  longer reports errors** (Issue #9038). Each finding names the mask opening's
+  owner (`pad:<ref>/<num>` when the source footprint identifies it, otherwise
+  kind + UUID prefix), the exposed copper's kind and net, and classifies the
+  exposure as `same-net own-pad entry`, `same-net pass-through` or
+  `different-net`. While the assessment's coverage is incomplete, findings are
+  provisional: capped at warning severity and marked `provisional: coverage
+  incomplete`, so an unfinished run never inflates the error count. A closing
+  `mask_to_copper_openings` info finding counts the findings per opening, so
+  one pad with many findings reads as one opening.
+
+- **`kct route --report-detour-ratio` no longer prints its report twice on
+  the default (DRC) path** (Issue #9047). The extra call inside the
+  post-route DRC stage duplicated the `=== Detour ratio ===` block on
+  stdout and rewrote the sidecar; the post-save call sites already cover
+  every flow. `--skip-drc` and `--dry-run` behaviour is unchanged.
+
+- **`kct place-silk-refs` moves reference text off filled and capped via drills** (Issue #9054). The placer avoided only *untented* via openings, so a reference printed over a tented via drill stayed where it was while `silk_hole_overlap` flagged it. Every via drill (whatever its tenting, fill or capping) and every PTH/NPTH hole is now an obstacle, on both silk sides. The holes come from the same `iter_drill_holes` definition the check uses. New `--over-holes` moves only the references that `silk_hole_overlap` flags and leaves every other reviewed position alone.
+
+- **`kct check` no longer records absolute host paths when `mask_to_copper` runs** (Issue #9055). The native worker's docker prefix (per-run stage mounts, `HOME`/`KICAD_CONFIG_HOME` forwarding, `--user`) and the kicad-cli command (including the per-run docker shim path) were recorded verbatim into `kct-check.json`'s `geometry_provenance`, so the evidence failed the portable-paths scan (#6532) and no two runs reproduced the same bytes. Recorded commands now keep only the tool identity — docker argvs reduce to `["docker", "run", "<pinned image>", "<entrypoint>"]`, other commands to the executable's basename — and the per-run docker shim no longer contributes a `command_file_sha256`. The executed commands are unchanged. This changes `MaskSourceBinding.export_profile_sha256` for every board (the recorded command feeds the binding hash); committed mask-copper intents bound to an old hash need re-pinning.
+
+- **Board 05's reviewed recipe fixes its three `sharp_trace_corner` wedges**
+  (Issue #9057). RESET, HALL_B and HALL_C re-route as straight chords in
+  `boards/05-bldc-motor-controller/redesign/routing.json`, and the board's
+  rebuild now adds the #8532 global fiducials and board-ID silkscreen instead
+  of tripping `fiducials_missing`/`board_id_missing`. The committed routed
+  copper is re-cut by the gate-pass follow-up: the strict gate still refuses
+  on the pre-existing `physical_copper_gap`/`silk_hole_overlap`/
+  `mask_to_copper` flood, which the rebuild must clear before it can publish.
+
+- **Board 01 recipe repairs same-net via-in-aperture copper** (Issue #9058). The voltage-divider recipe now slides any via whose mask aperture overlaps its own pad's aperture out along its attached traces (the corrected `mask_to_copper` rule flags these as real same-net pass-through errors), re-fills the pours after the fiducials land so the GND pour carves around the fiducial pads, and re-canonicalizes UUIDs after the final native fill so regens stay byte-identical across runs.
+
+- **`kct check --format json` names the categories that did not complete this
+  run** (Issue #9062). New additive key `meta_checks.incomplete_categories`
+  (list of strings) lists every default-applied tracked category
+  (`mask_to_copper`, `dfm_table`, `fab_dfm_parity`) whose check did not
+  finish, agreeing with `coverage.*.state`, except that an explicitly
+  requested mask check that cannot run is FAILED (its
+  `coverage.mask_to_copper` state reads `unknown`) and is not named (#8949).
+  It is wider than the #8949 incompleteness that drives
+  an `INCOMPLETE` verdict: a default-applied `mask_to_copper` assessment that
+  did not complete is named even when its provisional `violation`/`uncertain`
+  measurements keep the verdict `fail`. A mask check that *completed* and
+  found a real violation is not named (its `coverage.*.state` reads `checked`)
+  — the list is keyed on `assessment.coverage`, never `assessment.passed`.
+  Previously the list a consumer would read for "which
+  categories got no result" was `fab_dfm_parity.incomplete_categories`, which
+  is static table data and never reflected the run. That parity-table key is
+  unchanged; its docstring and the CLI reference now say it is table-only and
+  point at `meta_checks.incomplete_categories` for run-time state. Verdict and
+  exit code are unchanged (`FAILED` still ranks before `INCOMPLETE`;
+  `--drc-only` reports omit `meta_checks` entirely, so the key is absent there
+  as before).
+
+- **Board 01's manufacturing package ships its procurement review again**
+  (Issue #9063). Commit `8f0591c7c` regenerated
+  `boards/01-voltage-divider/output/manufacturing/` without
+  `package_release.py`, dropping `procurement-review.md`, so every producer
+  run since failed the readiness `artifacts` gate with
+  `board package extras failed: 'procurement-review.md'`. The review is
+  restored from its last committed copy with a dated restoration note; the
+  BOM/CPL it vouches for are byte-identical, so the recorded identities
+  still apply.
+
+- **Board 05 silkscreen clears every routed via drill** (Issue #9071).
+  The strict gate's 13 `silk_hole_overlap` warnings are fixed at the source
+  in the revision-B generator: reference fields for C2/R11/R12/R2/R5/U1 move
+  via `REFERENCE_OFFSETS`, and the `fp_line` strokes the vias cross outright
+  (C16/C4/C8 bottom edge, R11/R4 top edge, D1's cathode bar tip) are dropped
+  or trimmed via a new `SILK_STROKE_EDITS` table in `build_pcb()`. Pads,
+  nets, placement and the copper fingerprint are unchanged.
+
+- **Board 05's reviewed recipe clears its 29 `physical_copper_gap` errors**
+  (Issue #9073). Every fanout via that hugged its own pad's edge is re-seated
+  clear of the pad copper in
+  `boards/05-bldc-motor-controller/redesign/routing.json` — the U2 column by
+  0.45 mm, the R11 alley via a straight hop at 0.45/0.2, the C14 via onto the
+  In2 bus, and the C4.1/C5.1/C4.2/J4.2/R11.1 vias into silk- and
+  bus-aware free space — with 45/90-degree corners and drill-to-mask
+  distances kept legal. The staged rebuild on the pinned toolchain now passes
+  `manufacturer_check_failures` with zero findings (native DRC 0, ERC 0,
+  copper-LVS 0 shorts / 0 opens over the same 149 pads) and the pad/placement
+  fingerprint is byte-identical. `output/` regeneration and the
+  `readiness.json` re-pin remain with the gate-work follow-up (#9068).
+
+- **Silk hole tools no longer treat blind/buried via drills as piercing both
+  silk sides** (Issue #9076). `iter_drill_holes` now reports the silk sides a
+  drill actually reaches -- a blind or micro via counts only on its outer
+  side, a buried via on neither, through vias and pad holes on both -- so
+  `silk_hole_overlap`, `kct place-silk-refs` and
+  `kct fix-silkscreen --clip-to-holes` stop flagging or clearing far-side
+  silk that no drill can touch.
+
+- **`PCB.add_trace` / `PCB.add_via` accept a net NUMBER as the `net` argument** (Issue #9078). An int is now resolved through the board's net table instead of being treated as a net *name*: previously `add_trace(..., net=5)` silently minted a phantom net named `"5"` (`(net 13 5)`) and landed the new copper on it, shorting it against the real net 5 the pads and vias still carried — the defect behind board 04's five fresh-regen `SHORT: '5' and 'OSC_OUT'`-family findings. An int that names no net now raises `ValueError` instead of creating a net.
+
+- **`portable_native_command` no longer mistakes an unknown docker flag's value for the image** (Issue #9080). A recorded `docker run` argv is reduced to `["docker", "run", <image>, <entrypoint>]` only when its flags are all in the vocabulary `docker_kicad_cli_prefix()` emits; any other flag (e.g. `--volume`, `--env`, `--name`, `--network`, `--mount`) now reduces the record to `["docker"]` instead of leaking the flag's value — potentially a host path — into hash-bound evidence.
+
+- **`find_kicad_python` probes differently-named links to one interpreter** (Issue #9086). Candidate dedup used `Path.resolve()`, so under a `uv` venv — where `.venv/bin/python` symlinks to the system interpreter — `/usr/bin/python3` was skipped as already seen without ever being probed. With the venv python failing the `import pcbnew` probe, discovery returned `None` on exactly the apt-KiCad hosts where `/usr/bin/python3` has pcbnew, so `kct check --mfr jlcpcb` reported no pcbnew interpreter. Dedup now keys on the candidate path as listed (only exact repeated entries are skipped); a failing venv probe no longer hides the system interpreter it points to.
+
+- **Bulk `Test` CI job stops OOM-killing pytest-xdist workers** (Issue
+  #9089). Native router / coupled-search replays leaked nanobind wrappers
+  into cyclic garbage that the automatic GC did not reclaim between tests,
+  so a worker's RSS ratcheted toward multi-GB across the bulk suite
+  (measured: 4.4 GB after one 37-test Board07 replay file) until the runner
+  killed it mid-test. Test sessions now run a full `gc.collect()` plus
+  glibc `malloc_trim(0)` after any test that grew RSS by 32 MB or more,
+  bounding the same file at a ~530 MB peak. Linux-only; no-op elsewhere.
+
+- **Board 07's reviewed copper no longer has same-net copper slits** (Issue #9091).
+  `real_design/repair_copper_gap_9091.py` is a scripted, byte-reproducible
+  repair of the authored and reviewed PCBs:
+  - Nine fan-out vias move clear of their own pads.
+  - A +5V staircase becomes a T.
+  - The redundant same-net loops at U2.50 (DQ13) and U2.39 (UDQM) are removed.
+    Those loops counted unrouted length as matched length, and trombones from
+    the router's own `SerpentineGenerator` now restore it as real length.
+  - DQ15's staircase join is squared off.
+
+  `SDRAM_BYTE1` lengths are unchanged. `build.py`'s routed board scores 0
+  `physical_copper_gap` errors, down from 25, with clean refilled native DRC
+  and LVS. The published `output/` release is not re-issued yet: `build.py`'s
+  full `kct check` gate is still blocked by `mask_to_copper` (#8858).
+
+- **Board 04's fresh regen passes the reviewed manufacturing gate again** (Issue #9097). The recipe now merges the router's sub-0.1 mm [BOOT0] jog into a 45° corner (`redundant_copper_fragments`), clips silkscreen off every drilled hole with `SilkscreenRepairer.repair_hole_clearance` (`silk_hole_overlap`), and judges `redundant_copper_staircase` chains with the reviewed process's clearance so the [OSC_IN] chain is collapsed. The nine `pour_slot` advisories at the 0.5 mm-pitch crystal escape remain (non-gating; the pairs end on pads, so the refereed cleanup cannot spread them).
+
+- **`coupled_capture.replay()` no longer leaks ~140 MB of native memory per
+  call** (Issue #9110). The nested `resolve` closure referenced itself, so
+  every replay left a self-referencing cycle that pinned the object table --
+  and with it every native `Grid3D`/`CoupledPathfinder` and route result --
+  until the cyclic GC ran; resolution is now a module-level `_resolve`
+  helper, so plain refcounting frees everything when a replay returns or
+  raises.
+
+- **Board 06's via-in-pad relocation grades the same-net fab band** (Issue
+  #9114). `_legalize_signal_vias` seated a relocated via — on both the
+  compass ring ladder and the `find_escape` grid fallback — with no same-net
+  slit-band check, so the seat could land at a ~0.005 mm annulus gap to its
+  own pad, inside the `(0, edge)` `physical_copper_gap` band (#8938). Both
+  seats now go through one pure `_same_net_band_seat_ok` predicate (pad,
+  segment and via-annulus families, edges from the resolved profile) and walk
+  outward past the band; edge `0` leaves behavior unchanged.
+
+- **`silk_over_copper` no longer flags silk over the far side of a blind/buried via** (Issue #9116). An untented via's mask aperture is now yielded only for the outer sides the via actually reaches — the same `_via_silk_sides` definition `silk_hole_overlap` has used since #9104 — and a buried via contributes no aperture. Committed boards are unaffected: their only typed vias name both outer layers or are tented.
+
+- **Board 07's `SDRAM_BYTE0` is matched on its real pad-to-pad paths** (Issue #9118).
+  DQ7 and LDQM carried same-net loops through their own pads, so the real
+  byte-0 spread was 7.5 mm against the 5 mm `group_skew_mm` while `validate.py`
+  reported 0.18 mm. `real_design/repair_byte0_loops_9118.py` removes the loops
+  and restores the length as `SerpentineGenerator` trombones; the physical
+  spread is now 0.92 mm. No tolerance changes. `real_design/physical_path.py`
+  measures the shortest path through the copper, and a regression test fails on
+  the pre-repair copper. The published `output/` release is not re-issued.
+
+- **Same-net pad slit-band guard now rejects tangent via seats** (Issue #9124).
+  A via whose annulus is exactly tangent to its own SMD pad (centre one radius
+  from a pad face or corner) touches it at a single point and leaves a sub-edge
+  wedge the fab-view `physical_copper_gap` check flags; `same_net_pad_gap_acceptable`,
+  `same_net_pad_gap_band_ring` and the C++ mirror (`BUILD_VERSION` 70, run
+  `kct build-native`) no longer accept it as a copper union. Real overlap and
+  the segment form are unchanged. Clears board 06's PCIE_RX+ finding.
+
+- **Board 06's drill-pair victim slide no longer seats a via in the same-net slit band** (Issue #9127). The class-1 slide in `_legalize_signal_vias` now grades each candidate seat through `_band_ok`, as the relocation and grid-escape sites already do (#9114). Measured: with the band off, the first ring seat landed 0.100 mm from the victim's own pad, inside `(0, 0.15)`.
+
+- **Board 04's fragment-run merge no longer fails on a stray short segment elsewhere in the chain** (Issue #9133). `merge_fragment_runs` used to commit to the *first* sub-0.1 mm segment it found, so a lone stray ahead of the real flagged run left the run unexamined and failed the whole regeneration with a misleading "no neighbour on both sides" diagnostic. It now walks every maximal sub-threshold run in the chain, merges the first one that passes the guards, and each rejection names its own reason (run too short, chain start, chain end).
+
+- **`kct check` reports off-path copper on match-group member nets** (Issue #9138). When total track length exceeds the selected pad-to-pad path length by more than 4.0 mm, the warning names the group, net and difference. The difference can include a connected branch or an alternate route. Skew uses each member’s summed kicad-cli length.
+
+- **Coupled diff-pair legs keep out of the own-net pad slit band** (Issue #9140). The coupled engine's pad gate (`_span_pad_clear`) now applies the same two-region rule as the single-net A* (#9019): pose/trunk legs and synthesized stub tails may union their own SMD pad (gap <= 0) or stay at or beyond the resolved `same_net_pad_gap_band_edge_mm`; gaps in between (e.g. 0.1275 mm < 0.15 mm) are rejected. The joint-search candidate (Python A* or the C++ joint path) and the Phase-B fine-grid repair are swept through the same rule before commit, so a pair whose only coupled path crosses the band falls back to the guarded single-net router instead of committing the slit. Off when no edge is resolved; foreign-pad logic is unchanged.
+
+- **`native_clearance` no longer refuses netless pad keepouts** (Issue #9143).
+  A pad with no net (fiducial, mechanical anchor) is exempt from the
+  "stronger existing contract" refusal when persisting native zone clearance
+  rules, so boards filled with `native_clearance=True` can carry stock
+  `Fiducial_1mm_Mask2mm` fiducials; netted over-target pads still refuse.
+  Board 03's recipe now adds global fiducials and a board-ID silkscreen
+  before its zone fill, and `scripts/boards/regenerate_boards_03_04_6076.py`
+  forwards `--ack-warnings` / `--ack-trace-quality` to the receipt. Board
+  03's readiness receipt is not re-issued here: every fresh receipt is
+  blocked pending #9144's ready/demote decision, so the committed ready
+  receipt is marked stale in `EXPECTED_STALE` until that lands.
+
+- **JLC checkout ledger hardening** (Issue #9151). Follow-ups from the
+  PR #9101 review, all fail-closed and none touching payment logic: the
+  ledger directory is now checked like the files (symlink, ownership,
+  group/other-write refusals); the ledger refuses to open at all on a
+  platform without `os.O_NOFOLLOW`; opens carry `O_NONBLOCK` so a
+  swapped-in FIFO cannot hang the append; `locked()` wraps `mkdir`
+  failures as `LedgerError`; `parse_page_money` refuses `CR`/`DR` glued
+  to the amount and the words `CREDIT`/`DEBIT`; and the checkout outcome
+  prints before browser teardown and review-page rendering, so a late
+  failure can no longer hide the `ORDERED:` line.
+
+- **Native-concurrency analyzer: `--tolerance-seconds 0` is truly strict** (Issue #9152). The over-bound duration now comes from an unrounded nanosecond histogram (`ns_by_concurrency`), so a sub-0.5 ms overshoot that the 3-decimal display histogram rounded to `0.000` no longer slips past strict mode. The emitted `seconds_by_concurrency` display is unchanged.
+
+- **Board 06's via legalizer grades connector legs against the same-net fab
+  band** (Issue #9167). `_leg_ok` only judged foreign nets, so the connector
+  written to a relocation / grid-escape seat (and the slide and staple-collapse
+  legs) could run inside the `(0, edge)` `physical_copper_gap` band of
+  same-net copper it does not touch — measured at 0.05 mm beside a same-net
+  stub. `_leg_ok` now calls `_same_net_leg_band_ok`, which treats touched
+  copper and the leg's own segment chain as a union and grades everything else
+  (including a sibling stub reachable only through a shared pad); edge `0`
+  leaves behavior unchanged. The committed regression fixture's repairs are
+  byte-identical.
+
+- **Coupled pose trunks stay band-legal instead of declining to unguarded single-net A*** (Issue #9174, follows #9140). The centerline pose search cannot see the own-net pad slit band, so a trunk whose first run skirted its own pad was refused at the finished-rail check and the pair fell back to single-net routing (board 06 `USB2_D`, which then sealed `+3V3 J1.B8`). Endpoint setbacks now must keep a straight trunk lead-out clear of the band, and a finished rail refused beside one end retries with another endpoint before the pair is declined. The band predicate itself is unchanged.
+
+- **Board 07's `validate.py` no longer flags SDCKE1's off-path copper**
+  (Issue #9175). Measurement shows SDCKE1's 2.08 mm residual carries no
+  defect -- its 360 segments form one simple pad-to-pad chain, the
+  residual distributing over 322 staircase micro-steps -- so
+  `OFF_PATH_TOLERANCE_MM` is restated from 2.0 to 2.5 mm on that basis:
+  ~20% headroom over the worst defect-free net, still over 2.5x below
+  the ~6.3 mm the repaired DQ7/LDQM loops measured. The validator now
+  exits clean on board 07's committed reference copper.
+
+- **Router docs: repaired the corrupted `deterministic_rescue` parameter
+  description in `Autorouter.route_all_negotiated`** (Issue #9185). PR
+  #9126 had replaced a continuation line with a duplicated parameter
+  label, so the rendered docstring mislabelled the default. Also wired
+  `net_order_experiment.py`'s per-variant log markers
+  (`_VARIANT_LOG_MARKERS`) into the treatment guards instead of leaving
+  the table dead.
+
+- **Board 06's staple collapse no longer grades its dogleg against copper it
+  deletes** (Issue #9186). The same-net leg band check added in #9167
+  consulted the victim via's annulus at the staple-collapse site (the one
+  `_leg_ok` call without `skip_uuids`), so a two-leg dogleg whose second leg
+  ran inside the `(0, edge)` band of an annulus the repair removes was
+  rejected and the legalizer fell through to the slide — a lost repair
+  option, never an emitted slit. The call now skips the victim like the
+  other three sites. Connector legs are also graded as their finished
+  connector looks: a bend notch a touching sibling leg fills (measured at a
+  0.057 mm leg-tip-to-annulus gap the fab view does not flag, because the
+  sibling bridges the gap mouth) is a union, while a detached parallel
+  sibling is still a real slit. The committed regression fixture's repairs
+  are byte-identical.
+
+- **`--detour-repair` no longer leaves the skew trackers stale** (Issue #9197).
+  After a kept repair the diff-pair and match-group length trackers are
+  re-populated from the final routes at all three dispatch sites; flag-off and
+  no-keep runs make no extra call.
+
+- **C++ router keeps via annuli out of their own net's trace slit band** (Issue #9208). New `DesignRules.same_net_trace_gap_band_edge_mm` (resolved from the stackup's `trace_spacing` detection edge, 0.1016 mm on jlcpcb 4-layer 1oz; `None` = off) makes both C++ via checks refuse a via whose annulus leaves a gap strictly inside `(0, edge)` to a committed own-net trace, the `physical_copper_gap` (`fab_band: trace`) population `kct check --mfr` grades; overlap/touching and beyond-edge seats stay accepted. Drains board 06's USB2_D- finding. `ROUTER_CPP_BUILD_VERSION` is now 69 — rebuild with `kct build-native`.
+
+- **Fold-back repair no longer declines a legal repair because of copper a
+  later repair removed** (Issue #9210). `plan_foldback_repairs` kept every
+  segment a repair added in its cross-net clearance veto list, including chords
+  a later repair in the same `(net, layer)` group superseded. Those segments are
+  absent from the applied copper, so they could veto a later group's repair and
+  inflate `FoldBackResult.skipped`. Superseded segments are now dropped from the
+  list; surviving chords still veto.
+
+- **`kct route` resolves the same-net trace slit-band edge** (Issue #9215).
+  The via-annulus-vs-own-net-trace band guard added in #9208 only fired on
+  board 06's in-process recipe; every `kct route` invocation left it off. The
+  edge (`trace_spacing` detection edge of the named fab's stackup entry) is
+  now resolved next to the pad sibling (#8974) and threaded through all four
+  `DesignRules(...)` sites, so jlcpcb-profile routes refuse via seats inside
+  the band — the population measured live on the committed board 03/04/05
+  artifacts (12 same-net via-vs-own-trace `physical_copper_gap` errors).
+  Routes without `--manufacturer`, or against a fab with no DFM table
+  (jlcpcb-tier1), still resolve `None` and keep the guard off (fail-closed,
+  unchanged).
+
+- **`mask_to_copper` completes on boards with keepout rule areas** (Issue #9234).
+  A keepout rule area embedded in a footprint (the stock RF-module footprint
+  shape) plots no copper and has no mask presence, but was still treated as a
+  required native object the per-object worker never found, so
+  `coverage.mask_to_copper` read `unknown` for the whole board and every
+  `mask_to_copper` finding was provisional. Rule areas — footprint-embedded or
+  at board level — are no longer inventoried native objects and no longer
+  report as `uninventoried native ZONE`; real (filled) zones are unchanged.
+  When an object does still block completion, the reason now names its type
+  and parent (`<uuid>: missing/ambiguous native object (zone in footprint
+  U1)`) instead of only a uuid. And `fab_dfm_parity.incomplete_categories`
+  now also names `solder_mask_opening_exposing_trace` whenever a
+  default-applied mask-to-copper assessment did not complete (previously
+  static table data only, #9062), so the fab's solder-mask category cannot be
+  compared on such a run; `meta_checks.incomplete_categories`, the verdict
+  and the exit code are unchanged.
+
+- **Escape-router via placement uses rotation-aware pad boxes** (Issue #9236). `EscapeRouter._can_place_via` and `_via_clears_other_pads` built pad boxes from raw `width`/`height`, under-sizing pads at non-cardinal angles, so a via could land in the same-net slit band or too close to a rotated foreign pad. They now use `pad_half_extents`; axis-aligned pads are unchanged.
+
+- **Committed evidence no longer records absolute home-directory paths** (Issue #9238). 28 tracked files under `data/research/`, `docs/diagnostics/`, `benchmarks/`, `boards/09-usbc-pd-power/engineering/` and `docs/` embedded `/Users/<name>/...` / `/home/<name>/...` paths, exposing a local username and directory layout in a public repo. Paths are now repo-relative or `<repo>`/`<chorus>` placeholders, and a new CI scan fails if one is reintroduced. Hash-bound board evidence (`boards/*/output/`) keeps its existing shrink-only allowlist.
+
+- **Board 04's `repair_sharp_corners` step checks board-edge and keepout
+  clearance** (Issue #9239). A replacement path must now clear the board
+  outline by the manufacturer profile's copper-to-edge minimum and stay out
+  of track-blocking keepout rule areas; an unreadable outline refuses the
+  repair instead of assuming clear. The repaired piece also keeps the
+  removed segments' widest width -- the old narrower-width fallback, which
+  could silently thin a trace, is gone. Board 04's committed copper is
+  unaffected (it already passes both checks; the fallback never fired).
+
+- **Mypy baseline gate now passes identically under `--extra dev` and
+  `--all-extras`** (Issue #9241). The extras-only diagnostics (Ax parameter
+  types, CuPy/MLX duck-typed wrappers, stub-less `cupyx`/`fitz`/`pynng`/
+  `playwright` imports) are fixed at the call sites or silenced by targeted
+  per-module mypy overrides; four stale dev-only baseline entries removed.
+
+- **`kct route --report-detour-ratio` / `--detour-repair` no longer spend the real run's `--timeout` budget** (Issue #9244). The alone-on-empty probe pre-pass measures its own wall-clock cost and that cost is now excluded from the routing stage timeout, the CLI routing/wall-clock deadlines (`--timeout`, `--auto-fix` reserves, per-tier budget slices) and installed excursion deadlines, so a binding time limit can no longer change which real searches time out and therefore the routed copper. Residual: the hard supervisor cap (`KCT_ROUTE_INVOCATION_DEADLINE`) still bounds the whole invocation, so under a binding hard cap the flag can still change the output exactly as a slower machine would.
+
+- **`mask_to_copper` no longer errors on an on-pad track whose end cap pokes past the pad edge** (Issue #9261). A same-net straight segment with at least one authored end strictly inside its pad now gets the one-entry-crossing allowance (`1.45 × width × clearance`) even when its other end is also inside or sits on the edge, so a cap 0.02-0.05 mm past the edge reads `info` like a full exit instead of `error`. Pass-through, along-edge and straddle segments (no end inside) keep their error; arcs, vias and zones are unchanged.
+
+- **Board 03's `design-source/` archive now ships `silk_repair.py`** (Issue
+  #9267). The archived `generate_pcb.py` imports it, so the committed archive
+  was non-runnable for a fab or outside reviewer; the bundle manifest, outer
+  archive and readiness input hashes are re-pinned, and the design-source
+  parity test now also fails when a live board recipe has no archived copy.
+
+- **Board 04 recipe honours `*.In.Cu` keepout rule areas** (Issue #9268).
+  `repair_sharp_corners`'s track-blocking check now resolves KiCad's
+  inner-layer wildcard, so a `*.In.Cu` keepout is no longer read as
+  "clear" on a board with inner layers; latent on the 2-layer board 04.
+
+- **Pure-Python routers now refuse via seats in the same-net trace slit band** (Issue #9272). The #9208 `same_net_trace_gap_band_edge_mm` guard was C++-only; the escape via ladder (`EscapeRouter._can_place_via`) and the lattice via legality now reject a via annulus whose gap to an own-net trace is inside `(0, edge)`, so `--backend python` and hosts without the C++ extension agree with the C++ backend. Off when the edge is unresolved; union and clear-of-edge seats stay accepted.
+
+- **The native router avoids narrow gaps beside a via already placed on the same net** (Issue #9273).
+  On a stackup with a published trace-spacing limit, each new trace checks its
+  approach to the via annulus. A trace can join the via while keeping nearby
+  legs clear of narrow gaps.
+
+- **`mask_to_copper` no longer reports a pad's own thermal-spoke pour as exposed
+  trace** (Issue #9284). A plain pad joined to its own same-net pour by thermal
+  spokes is now disposition `own_pour_thermal` at info instead of an error, when
+  pcbnew declares thermal relief between the two, the fill shows it, nothing is
+  exposed beyond the pad, and within the policy's examined band (0.15 mm for
+  JLCPCB) the only copper under mask beside the opening is 1 to 4 spokes no wider
+  than declared. JLCDFM listed no item for four such pads on board 01 (relief gaps
+  0.2 and 0.3 mm, 0 mm expansion; #8858). Solid connections, same-net pour not
+  connected to the pad, a pour body inside 0.15 mm of the opening, pour exposed
+  through a positive mask expansion, and different-net pour keep their verdict.
+  On boards 00-07 this applied to 94 errors (board 03: 45 of 51 own-pour
+  findings; its 6 solid ones stay errors). Measurements carry three new optional
+  fields, `pour_spokes`, `pour_relief_gap_mm` and `pour_spoke_width_mm`.
+
+- **`kct check` stops failing boards on `pcb reinforce`'s own mask openings**
+  (Issue #9315). `mask_to_copper` now attributes a run's strip, end-hole and
+  anchor openings to their `<board>.reinforcement.json` record: the run's own
+  track, anchor vias and same-net pads on the run measure as
+  `within_reinforce_run` (info) instead of errors, and those findings name the
+  owning net and run where they previously read `owner_net: null`. Copper of a
+  different net inside a strip's clearance band is still an error, and
+  same-net copper off the run is still reported. Without a sidecar (or with no
+  matching record) the assessment is unchanged.
+
+- **CI's `Install dependencies` step unblocked** (Issue #9316). The committed
+  `uv.lock` carried two bare `pillow` edges (the `screenshot` extra and the
+  `dev` group) that a semantic lockfile merge left ambiguous against the
+  12.3.0 / 13.0.0 resolution fork, so uv refused to parse the file and every
+  CI job died at dependency install. The two edges now carry the same
+  `version` + `source` + `marker` qualification the rest of the fork uses; no
+  package entry changed.
+
+- **Escape in-pad via nudge stays on a rotated pad's own copper**
+  (Issue #9319). `EscapeRouter._select_in_pad_via_position` slid the
+  clearance nudge along a board grid axis while deriving the
+  stencil-safety budget from the pad's pre-rotation local dims, so a
+  non-cardinal oblong pad (e.g. a 1.4 x 0.3 mm finger at 30/45 deg)
+  could get its via drill parked entirely off its own copper — the
+  opposite of the stencil-safety contract the routine documents. The
+  slide now follows the pad's board-space long axis
+  (`R(-rotation)`-rotated local long axis, the same convention
+  `io.py:_pad_copper_polygon` uses) with the containment budget kept
+  in the pad-local frame; cardinal-angle pads snap to the exact grid
+  axes, so axis-aligned results are unchanged.
+
+- **`kct` JLCPCB BOM merges lines sharing one LCSC part** (Issue #9323). `JLCPCBBOMFormatter` now groups by (footprint, LCSC) when an LCSC number is present, so BOM groups that differ only in `Value` text export as one line with all designators joined and the distinct values listed in `Comment` — previously JLCPCB flagged every such line ("Multiple lines in the BOM have been matched to the same part") and left it unticked, silently not fitting the parts. Rows without an LCSC number still group by (value, footprint). `submit-jlcpcb`'s BOM/CPL agreement and the regeneration read-back merge (`--merge-lcsc-from` / default CSV merge) accept the merged row's constituent values, so a merged line neither blocks submission nor loses its LCSC numbers on the next export.
+
+- **`tht_smd_spacing` no longer flags same-net anchor-via pairs** (Issue #9325).
+  `kct pcb reinforce` lays consecutive wire legs so their end anchor vias sit
+  ~2.3-2.5 mm apart on one net; the rule paired those exposed annuli and
+  reported one error per junction (7 of 11 on the reporter's board) where the
+  fab's DFM counted none. Same-net anchor↔anchor pairs are now exempt. A
+  same-net anchor against a fan-out-sized annulus (#8925 item 5), any
+  different-net pair, and two anchor vias colliding on net 0 (both
+  unconnected — net 0 is the no-net sentinel, not a shared net) are still
+  reported.
+
+- **`kct fix-drc --drc-report` skips waived findings** (Issue #9326). Findings
+  a `kct check` JSON report marks `waived` are no longer repair targets and
+  stay out of the "Would repair N/M" counts; the output states how many were
+  skipped. Reports without a `waived` field are unchanged.
+
+- **`add-board-info --auto` and `place-silk-refs` agree on mask openings** (Issue #9327).
+  `kct pcb add-board-info --auto` now treats graphic mask openings (e.g. `pcb reinforce`
+  strips), NPTH pads and drills as obstacles through the same aperture helper
+  `place-silk-refs` uses. `place-silk-refs` board-text candidates now avoid other
+  silkscreen, including other board text, and its text report prints the text and
+  opening positions in one named frame (`[sheet coords]`); `--format json` gains
+  `frame` and `origin_mm` without changing existing values.
+
+- **`kct readiness --verify` no longer fails open when the CPL rotation re-derivation cannot run** (Issue #9346). A parse or read failure of the retained CPL/BOM/PCB, or any unexpected error, is now reported as a verification problem and recorded as `cpl_rotations.rederivation_skipped` in `readiness.json` instead of silently passing; the re-derivation also resolves the same effective PnP config as the export (`--include-tht`), so the checked placement set always matches the shipped CPL.
+
+- **`mask_to_copper` reinforce attribution net-gates pad openings** (Issue #9348). A pad opening within the strip tolerance of a run's anchor is now attributed to that run only when the pad carries the run's net, as anchor vias already were; a different-net pad no longer reports the run's `owner_net`/`owner_run`, nor can its opening excuse run-net copper as `within_reinforce_run`.
+
+- **Board recipe loaders no longer let one board's siblings shadow another's in-process** (Issue #9351). `load_board_recipe_module` in `scripts/ci/net_class_map_resolver.py` and `scripts/ci/check_matchgroup_coverage.py` namespaced only the top recipe module, so the recipes' bare `import generate_pcb` / `import generate_schematic` cached under shared `sys.modules` keys and the first board loaded in a process won them — a later board's recipe silently audited against the wrong board's declarations. Both loaders now evict stale sibling entries before the import and restore `sys.modules` afterwards, symmetric with their existing `sys.path` restore.
+
+- **Fold-back repair no longer declines a legal repair because of legs an
+  earlier repair removed** (Issue #9355). The collision model `plan_foldback_repairs`
+  checks against is a pre-repair snapshot, so once a repair on one net deleted its
+  two legs, a later net on the same layer was still vetoed against them and
+  reported unrepairable (`skipped`, `sharp_trace_corner`). The planner now asks
+  `VectorCollisionChecker.ignoring()` to treat the legs it has already removed as
+  absent; copper added by earlier repairs still vetoes via `clearance=`, and the
+  raster fallback keeps its conservative snapshot.
+
+- **`kct readiness` review-list and CPL rotation reporting fixes** (Issue
+  #9362). `SW`, `Y`, `JP` and `X` references now join the unreviewed-rotation
+  list (switches, crystals/oscillators, jumpers); `kct export` prints the
+  list; and an empty-but-present `cpl_rotations.yaml` is recorded with its
+  path and hash.
+
+- **`kct estimate`/`kct suggest` count all designators in a grouped BOM row** (Issue #9363). `load_bom_csv` now expands a comma-separated `Reference`/`Designator` cell into one component per reference, so grouped `bom_jlcpcb.csv` rows no longer undercount SMT placements and LCSC quantity-price tiers.
+
+- **`kct place-silk-refs` names the coordinate frame of its output** (Issue #9364). `RefPlacement` reasons quote sheet-absolute obstacle coordinates (e.g. `pad aperture drill via at (130.000, 80.000)`) next to board-relative positions; the JSON output now carries `frame` (`"board-relative"`) and `origin_mm` per placement — additive keys, existing values unchanged — and the text report labels each frame (`[board-relative]` / `[sheet coords]`). `RefPlacement` also gains `origin` and a `to_sheet()` helper, mirroring `FixedTextConflict` from #9327.
+
+- **`kct fix-drc --only mask-copper` no longer keeps a re-centre that creates a new clearance error** (Issue #9365). The repairer's gate uses the manufacturer floor, which is below a net class's clearance, so the post-save re-check now reverts a move when a non-mask error absent from the pre-move board appears next to it (`new_drc_error`). If reverting a move fails, the board is restored from a snapshot instead of keeping a move the run reports as not made.
+
+- **`load_bom_csv` reads the `LCSC Part #` column** (Issue #9368). The
+  loader now matches LCSC headers case/punctuation-insensitively (`LCSC`,
+  `LCSC Part`, `LCSC Part #`, `JLC Part`), so the repo's own
+  `bom_jlcpcb.csv` output keeps its LCSC numbers on reload — `kct estimate
+  --bom` price breaks and `kct suggest --alternatives` no longer see every
+  part as LCSC-less.
+
+- **`mask_to_copper` net signatures keep every owner net of a merged mask
+  region** (Issue #9374). A merged opening owned by pads on two or more nets
+  previously named only the conductor net, so a different-net exposure matched a
+  same-net identity-allowance entry. Measurements gain an optional `owner_nets`
+  field and the finding's `nets` is built from it; single-owner and same-net
+  signatures are unchanged.
+
+- **`kct suggest alternatives` no longer crashes on BOM CSVs** (Issue #9377).
+  `LCSCClient.check_bom` read a `quantity` attribute that `BOMItem` does not
+  have, raising `AttributeError` on every run; per-designator items now
+  default to quantity 1, and objects carrying `quantity` keep theirs.
+
+- **JLCPCB merged BOM rows no longer get a leading `"; "` for empty-valued parts** (Issue #9380). `JLCPCBBOMFormatter` omits empty/blank Values when joining a merged row's Comment, and the submission-plan BOM/CPL value check no longer accepts an empty CPL `Val` against a merged row.
+
+- **Board 06’s JLCPCB assembly BOM groups its matching headers** (Issue #9381). J2 and J3 share one order line for C492407 in the manufacturing ZIP and the loose BOM.
+
+- **`kct bom` / MCP `export_bom` no longer drop designators with `group_by="none"`** (Issue #9382). The JLCPCB and PCBWay formatters keyed their ungrouped branch on `(value, footprint[, lcsc])`, so identical parts collided and every designator but the last was silently omitted from the CSV. They now emit one row per item; grouped output is unchanged, and the Seeed/Generic formatters were never affected.
+
+- **CI no longer strands a cancelled `Changelog Fragment Check` row on a PR
+  head** (Issue #9383). Two quick `pull_request` events on one head (a PR
+  created and immediately edited, a push plus a label flip) raced in the
+  workflow's shared `changelog-<PR>` concurrency group and the cancelled
+  first run stayed a permanent red row that exact-head CI gates read as
+  failed even after the newer run succeeded. Every event now gets its own
+  per-run group, so no run of the check can be cancelled by another.
+
+- **`load_bom_csv` prefers the first non-empty LCSC column when headers collide** (Issue #9402). Two differently-spelled columns that normalise to the same key no longer let a blank later column discard a populated earlier one. The CSV loader's `_norm_csv_header` docstring no longer claims the two readers accept the same spellings — only the normaliser is shared; the accept-lists stay intentionally separate.
+
+- **`kct check` reports a footprint's own same-net pad exposure at info in `mask_to_copper`** (Issue #9420). A circular ground pad's opening that exposes the rectangular same-net pad of the **same footprint** (`RF_Module:ESP32-C3-WROOM-02`) now reads disposition `within_own_footprint` at `info`. Merged openings, copper beside an opening, different footprints or nets, and tracks, vias and pours keep their verdict.
+
+- **`kct check` reports same-net pads of one footprint at info in the 2 oz pad mask-bridge check** (Issue #9420). The `physical_copper_gap` "Pad mask bridge" finding between two pads of the **same footprint** on one identical non-empty net (a stock module's ground pad array) is now `info`, still listed. Pads of different footprints, different or missing nets, and every other gap keep their verdict.
+
+- **`kct export` writes the copper-weight-aware DRU floors** (Issue #9422). Export now reads the board's declared stackup outer copper to pick the manufacturer preset, as `kct check` does (#8836), instead of always using the 1 oz floors, so a 2 oz board no longer gets the 0.1016 mm clearance floor written over a 0.15 mm project. `kct export --dry-run` now also runs the `.kicad_dru` merge on scratch copies and reports the same `RuleLooseningError` a real run would hit, writing nothing.
+
+- **`kct export` no longer refuses a 2 oz board that has a hand-written unscoped clearance rule** (Issue #9422). The `.kicad_dru` loosening gate probed an abstract "no layer" view when a split-floor profile (`outer`/`inner`-scoped rules) was written, so that view saw only the hand-written rule (e.g. 0.127 mm) and reported `dru.resolved.track_track: lowered 0.15 -> 0.127`. It now probes concrete copper layers (`F.Cu`, `B.Cu`, `In1.Cu`) whenever `outer`/`inner` rules are present. Real loosenings on a concrete layer are still refused.
+  The same refusal (`lowered 0.15 -> 0.1016`) also hit boards whose net classes were declared by the router (`meta.kct_router_netclasses`): the gate could not read kct's own router-class "Reviewed clearance" rule (an `isCoupledDiffPair()` call plus an `A.Reference == B.Reference` term), so the inner-layer probe landed on `Clearance (inner)` instead. The gate now models those two constructs for track pairs.
+
+- **Router stops seating vias in a slit beside their own SMD pad** (Issue #9424).
+  The same-net pad slit band treated any overlap of a pad's bounding box as a
+  copper union, so the C++ A* (and the stitcher, escape, link and lattice
+  producers that share the predicate) could place a via in a `roundrect` pad's
+  corner air or 5 um onto a flat face. Both leave a slit that
+  `physical_copper_gap` grades as an error. A via now counts as joined to its
+  pad only when it overlaps the pad's real copper by the depth the checker
+  needs (0.0218 mm for a 0.6 mm via at a 0.15 mm edge). The copper is the pad's
+  box with its true corner radius when the shape is known (a `rect` pad's
+  square corner is copper, a `roundrect`'s is not) and the inscribed stadium
+  otherwise. On board 05's unattended route this drops `kct check` errors from
+  8 to 1 on seeds 42, 7 and 1337; board 06's route is unchanged. Native router build
+  version 76: run `uv run kct build-native`.
+- **Staircase compression preserves same-net pad clearance** (Issue #9424). When a shortcut would leave a narrow copper gap beside a surface-mount pad, the router tries the other bend and keeps the original exit if both bends are obstructed.
+
+- **`kct route` clears a narrow gap where a branch enters a via beside an existing trace** (Issue #9424). The trace optimizer can follow the existing same-net copper into the barrel while preserving the branch endpoints and its contacts. This clears Board 05’s 0.029810 mm RESET gap.
+
+- **`kct route` re-seats an entry joint parked inside its own pad's mask clearance** (Issue #9424). `kct check --mfr` reports a `mask_to_copper` error when a route's 45-degree entry leg meets the straight leg before it within the fab's mask-to-copper clearance of the pad it enters: the straight leg's rounded end is copper beside an opening it does not enter. The trace optimizer's mask-opening veto only declines a rewrite that *grows* that count, so a joint the router's own path left there survived every pass (board 05's unattended route: SPEED at RV1/2, 0.014 mm, and SENSE_IN at R4/2). For the closing legs `straight, 45 degrees, pad` the optimizer now backs the joint off along the straight leg by whole grid steps until the 45-degree leg's end keeps the cited policy's warning tier from the opening, and lays an axis-aligned stub of that length into the pad -- a straight entry at 90 degrees, which the rule reports as `within_own_pad` info. Every turn stays 45 degrees, the chain is no longer, and the rewrite passes the same anchor, own-copper, clearance and mask gates as any other. On the Linux seed-42 board this takes the full JLCPCB check from 5 to 3 mask errors with the nightly gate still 0 errors / 0 warnings; the three that remain bend at a pad's end face, the other arrangement, and are not addressed.
+
+- **`kct route` moves a 45-degree leg off the mask opening of the pad its axis stub enters** (Issue #9424). The other `mask_to_copper` shape the board 05 unattended route carried after the entry-stub repair: an axis-aligned stub runs into the pad and a 45-degree leg bends at the stub's end, within the fab's mask-to-copper clearance of an opening it does not enter (SENSE_IN at U2/13, PG_DELAY at U3/7, HALL_A at J3/3). The trace optimizer now slides that leg off the opening -- the joint backs off along the stub by whole grid steps until the leg's end keeps the cited policy's warning tier from the opening, and the leg moves onto the parallel 45-degree line, with the axis-aligned leg beyond it keeping its line or moving alongside -- or, when nothing precedes the leg to slide against, the two legs change places: the axis-aligned leg leaves the diagonal's far end and the diagonal enters the pad at 45 degrees. Every turn stays a multiple of 45 degrees, no leg ends up shorter than the track width, and only the copper a proposal adds goes through the clearance check. A chain defective at both ends is now re-seated at each in one pass. On the Linux boards (seeds 42, 7 and 1337) this takes the full JLCPCB check from 3 to 0 mask errors with the nightly gate still 0 errors / 0 warnings; the `+5V` weld-via warning at U2/16 is not addressed.
+
+- **`kct fix-drc --only mask-copper --no-new-warnings` checks the copper it saves** (Issue #9424). The guard compares warnings and errors against the pre-edit board after selective rollback and zone refill. It keeps error-to-warning improvements and discards a batch that introduces an unattributed finding. The Board 05 unattended gate does not run this repair yet.
+
+- **The C++ router backend is built without floating-point contraction, so an arm64 host routes the board x86-64 routes** (Issue #9424). The backend's costs, clearance guards and tie-breaks are `float`, and a fused multiply-add rounds once where separate instructions round twice; clang and gcc contract by default wherever the target has FMA (Apple silicon, aarch64 Linux) and cannot on baseline x86-64, so the same input routed differently per host: board 05 from scratch came out as a 106-via board on Apple silicon and a 120-via board on x86-64, and the arm64 board failed the unattended gate with two `mask_to_copper` errors and three `sharp_trace_corner` warnings that the x86-64 board does not carry. The router module now compiles with `-ffp-contract=off` (backend build 82): a clang build with `-mfma -mavx2` on x86-64 reproduces the Apple silicon board byte for byte before the flag and the gcc board byte for byte after it. The x86-64 gcc build is unchanged instruction for instruction. Rebuild with `kct build-native`; a contraction-built `.so` is refused as stale and route caches keyed on the build version do not serve the contracted board. The `placement_cpp` and `drc_cpp` modules still build with their compiler's default contraction.
+
+- **`kct route` checks trace shortcuts against the mask openings of their own pads** (Issue #9424). With a manufacturer mask policy, the trace optimizer declines a rewrite that adds same-net copper beside a pad's opening: a bend whose rounded corner comes within the mask-to-copper clearance of a pad it does not enter, or copper over an opening that is not one clean entry. A rewrite is kept when the unoptimised chain already carries as many. The guard uses each pad’s authored mask sides and copper outline. It stays off when a minimum mask web can merge openings. On Board 05's unattended seed-42 route this clears four `mask_to_copper` errors.
+
+- **`kct route` preserves fabrication clearance around a route’s own vias** (Issue #9424). The trace optimizer checks a proposed shortcut against the exposed copper of each via it passes, including the via where the trace changes layers.
+
+- **Pour links land inside the land a pad's mask opens, not beside it** (Issue
+  #9424). With a manufacturer mask policy, the link router kept a same-net
+  track endpoint only off the ring around the pad's copper; a pad whose
+  copper-only shape is wider than the land its mask opens (board 05's U2.29:
+  a 3.4 mm heat spreader around a 3.1 mm land) let the necked pour escape stop
+  on that 0.15 mm margin, 0.035 mm from the opening, which `kct check --mfr`
+  reports as a `mask_to_copper` error. The endpoint and via keepouts now read
+  the shapes that carry the pad's mask layer. Board 05's unattended gate
+  also pins `--mfr jlcpcb`, the profile it is graded with; the route already
+  resolved to it by default, so the pad geometry change, not the flag, fixes
+  the landing.
+
+- **Pour completion can use a net class's declared pad-escape width** (Issue
+  #9424, follow-up to #10627). The router tries full-width copper first. If
+  it cannot fit, a narrower `neck_trace_width` permits a short escape from
+  the pad to a via or nearby same-net copper. The escape must satisfy the
+  net-class agreement check and is recorded in the router's notes. If the
+  class supplies no narrower width and no full-width path fits, the router
+  reports the open connection.
+
+- **`kct route` keeps a shared same-net escape leg once** (Issue #9424). When
+  several connections of one net leave the same pad, the trace optimizer's
+  pad-entry straightening and via minimisation lay their copies of the escape
+  leg on one line, which `kct check` reports as `redundant_copper_covered`,
+  and a 45-degree branch off the shared trunk is an acute junction
+  (`sharp_trace_corner`). After the optimize pass the router now drops each
+  copy that lies wholly on a longer, no-narrower same-net leg, cuts a dead tip
+  that a drop exposes back to its via, and lets an acute branch that ends in
+  its own via enter it perpendicular to the trunk when the clearance gates
+  accept the new leg. On board 05's unattended route this takes the non-mask
+  `kct check` from 9 warnings to 0 on seeds 42, 7 and 1337, and the full
+  JLCPCB check from 12 to 11 `mask_to_copper` errors.
+
+- **Board 05's unattended build moves silkscreen references clear of routed drill holes** (Issue #9424). The build checks the final via locations before grading each seed. This clears the C3 and R11 overlaps while preserving the routed copper.
+
+- **Same-net reconcile squares an acute straight tap on a shared trunk** (Issue #9424). When the trace optimizer slides the shared escape jog of two same-net connections into the corner, the shorter connection's branch can start on the longer one's trunk at 45 degrees, which `kct check` reports as a `sharp_trace_corner` 3-way junction (board 05's unattended `VM` route). Where a route shared a covered escape leg, the reconcile now moves that tap along the trunk and lets the branch leave through a perpendicular stub before rejoining its own line, behind the same contact and clearance gates as the via entry it already squares. A route that shared nothing is left alone.
+
+- **`kct route` compresses a staircase that opens at a shortcut's last leg** (Issue #9424). The trace optimizer's staircase pass replaces a run in one scan, so when the long monotone run is refused and only its strict prefix is replaced, the leg it just emitted could start a new staircase with the legs that follow, and the scan never looked back at it. The emitted leg is now read as the first leg of that run and the run is replaced through the same clearance, pad-gap and mask-opening gates; the look continues only while the scan still resumes inside the monotone tail. On board 05's unattended route this removes the `nFAULT` B.Cu `redundant_copper_staircase` warning. The three-seed Board 05 gate read 0 errors / 0 warnings on a Linux run of the branch before the rotated-pad correction; a later macOS run at the branch head did not reproduce that (two 0.0899 mm copper gaps and three sharp corners per seed), so the gate criterion of #9424 stays open.
+
+- **`kct route` removes a narrow copper gap beside a via at a trace bend** (Issue #9424).
+  When a via already lands on the continuation of its shared escape trace, the optimizer
+  can join the via directly to that trace at full width. It keeps the original path
+  if a branch needs the intervening copper or the new connection fails a clearance check.
+
+- **`kct route` keeps a via ring off the mask opening of its own pad** (Issue #9424). With a manufacturer mask policy, the A* via check on both engines refuses a seat whose annulus crosses an own-net SMD pad's outline: the ring reached past the pad's solder-mask opening and left copper beside it, a `mask_to_copper` error under `kct check --mfr` that the same-net slit band accepted as one copper union. The ring must sit wholly inside the pad or keep the cited policy's advisory clearance (0.15 mm on jlcpcb) from the opening. The guard stays off without a manufacturer, a cited policy or one board-wide mask margin. Native router build 80 (build 81 with the rotated-pad correction below).
+
+- **The via mask-opening guard measures a turned pad in its own frame** (Issue #9424). Both routers took the distance to the pad's rotated bounding box, which accepted a 0.007 mm seat beside a 45° pad and refused two 0.644 mm seats. Native router build 81.
+
+- **`kct route` steps a pour weld's via off its served pad's mask opening when its ring sits inside the checker's reach** (Issue #9424). The weld seated board 05's `+5V` U2.16 via on the site the plane-via reservation planned, its annulus 0.150 mm from the pad's opening -- the cited policy's advisory tier, but inside the reach `kct check --mfr` examines (that tier plus the plot's construction budget), so the via read as a `mask_to_copper` warning. The weld now tries such a reserved site at its least 0.01 mm outward step along the pad-to-site ray and runs every copper check on that seat (`router.via_clearance.same_net_pad_mask_ring_clearance`, 0.1751 mm on jlcpcb); the step is taken after signal routing, so the keep-out the route negotiated against does not move, and a step that blocked copper never falls back to the short seat. Without a manufacturer mask policy nothing changes.
+
+- **`kct route` checks trace shortcuts against same-net via copper** (Issue #9424). When a shortcut would open a gap below the fabrication limit beside a via on another branch, the optimizer keeps that chain’s original path. Clear shortcuts still apply.
+
+- **Evidence-bound waivers no longer go stale when only the board outline moves** (Issue #9431). Widening or shifting the Edge.Cuts rectangle (e.g. `kct pcb edit-outline --set-outline rect`) moved the board origin, and the evidence hash covered each named footprint's board-relative position, so every footprint-bearing waiver (`netclass_clearance_copper` and the rest) turned STALE although no copper moved. Footprint positions are now hashed in sheet (file) coordinates.
+
+- **Silkscreen checks honour `(justify ...)` on board and footprint text** (Issue #9433). The silk text bounding box was always centred on the text anchor, so a `(justify left)` pin-name text raised phantom silk-over-copper / silk-overlap warnings that KiCad's DRC did not. `GraphicText` and `FootprintText` now record `justify`, and the box starts/ends at the anchor for `left`/`right` and hangs/stands for `top`/`bottom`, rotated about the anchor. Centred text is unchanged; `mirror` (back-side) text swaps `left`/`right`, matching KiCad's plotted output. Rotated, justified `fp_text` is now rotated at every call site.
+
+- **`kct check` `pad_grid` verdict on a part no longer depends on other parts** (Issue #9434). The auto-derived tolerance was a percentile of the whole board's pad offsets, so moving a few fiducials onto round coordinates could start flagging parts that had not moved. It is now derived per footprint from that footprint's own pad lattice (same 0.05 mm floor / 0.15 mm cap, same stock-library allowance from #3061); `--pad-grid-tolerance` and `--pad-grid-strict` are unchanged.
+
+- **`silk_ref_obscured` no longer reports designators hidden on purpose** (Issue #9435). A hidden
+  Reference is skipped when a visible board silkscreen text on the same side is centred inside the
+  footprint's courtyard (e.g. a "PWR" function label on an LED), so readiness no longer needs a
+  blanket `--ack-warnings silk_ref_obscured`. Hidden references with no replacement text, and
+  visible references inside their own courtyard, are still flagged.
+
+- **`mask_to_copper` excuses holes standing mid-run on a reinforce strip** (Issue #9444). A same-net layer-change `via`, or a `gr_circle` hole no wider than the record's anchor drill plus flash (with its mask circles on both sides), whose **centre** lies on a recorded run's strip is now attributed to the run, so its own copper reads `within_reinforce_run` instead of a same-net error. A hole merely beside the strip, an oversize circle, a different-net via, and different-net copper in their clearance band keep their verdict.
+
+- **`kct check --sch-field-threshold` prints the limit it enforces** (Issue #9447). The `sch_field_offset` message formatted the threshold to one decimal, so `--sch-field-threshold 12.75` rendered as `threshold 12.8mm` on a finding whose limit was really 12.75 mm. The message now shows the threshold at full precision (the default still reads `15.0mm`); `required_value`, waivers and machine-readable output are unchanged.
+
+- **Own-net pad slit-band gate honours pad rotation** (Issue #9461). The
+  #9019 gate (Python and C++ router) now measures against each own-net SMD
+  pad's rotation-aware board-space bounding box (`pad_half_extents`, #4910)
+  instead of raw `width/2`/`height/2`, so a leg parked in the fab
+  `pad_spacing` band beside a non-cardinally rotated pad is refused instead of
+  silently accepted. Native build version 75; rebuild with `kct build-native`.
+  No current board changes (none has a non-cardinal residual pad rotation).
+
+- **Board 02's recipe clears `mask_to_copper` and `silk_hole_overlap` at the
+  source, with 45-degree copper only** (Issue #9467). Finalize now re-routes
+  pad escapes whose bends sit inside the mask-opening zone (axis-aligned
+  exit, then a 90/45-degree finish), strips same-net spans fully covered by
+  a longer collinear run, splits pad centres a track merely passes through,
+  and slides corridor legs off their pad's mask-opening band, moving each
+  junction along its neighbour's own direction so every rewritten leg stays
+  on the 0/45/90/135 angle set. The finalize step now refuses any
+  off-angle segment, and writes new copper coordinates at the 0.1 um
+  quantum, because the S-expression writer keeps only 6 significant digits
+  and turned exact 45-degree legs past 100 mm into off-angle ones. The
+  recipe then runs `fix-silkscreen --clip-to-holes` and
+  `place-silk-refs --over-holes`. It also stops leaving `kct route`'s
+  stem-keyed sidecars in `output/`, because they shadowed the authored
+  `net_class_map.json`. The regenerated board grades 0 `mask_to_copper`
+  errors (13 before), 0 `silk_hole_overlap` warnings (5 before), 0
+  off-angle segments, native and refilled DRC 0 errors, and LVS clean on
+  the pinned toolchain. Board 02's stale `mask_to_copper` identity
+  allowances are deleted. The reissued assembly bundle includes the
+  matching Gerbers, placement, four board renders and verified source
+  archive. Readiness also excludes presentation renders supplied through
+  a board recipe's extra-input hook.
+
+- **`kct check` no longer aborts on the stock SOT-89-3 footprint** (Issue #9468).
+  The pad-grid check measures a `custom` pad by its placement instead of
+  refusing it as unroutable, so the whole run completes with a report. Strict
+  connectivity and `track_dangling` now use the custom pad's real copper (anchor
+  plus filled polygons), so a track ending on the tab counts as connected and
+  one ending clear of it is still reported. Routing keeps refusing custom pads
+  it cannot represent.
+
+- **`kct pcb add-fiducials --sides populated` skips faces with only through-hole parts** (Issue #9472). "Populated" previously meant "carries any BOM footprint", so a back face holding just a flipped through-hole connector got three fiducials that nothing on that face needs. It now means "carries at least one SMD BOM part" (`(attr smd)` or any SMD pad). The `fiducials_missing` and `board_id_missing` rules share the definition, so they no longer flag a through-hole-only face either; a board with no SMD part has no populated side, and `--sides populated` exits with the existing "no populated side found" error.
+
+- **`kct datasheet download` resolves LCSC's HTML viewer page** (Issue #9473). When
+  `www.lcsc.com/datasheet/...` answers with HTML instead of the PDF, the downloader
+  now extracts the embedded `datasheet.lcsc.com` file URL and retries once; every
+  failure message names the URL(s) tried so the datasheet can be fetched by hand.
+  The PDF magic-byte check still gates every written file.
+
+- **`kct parts search` ranks exact resistance matches first** (Issue #9474). A
+  query carrying a unit-bearing resistance (`8.2Ω`, `4k7`, `10k`, `2.2 ohm`) now
+  re-ranks the returned page so parts of that nominal precede other decades
+  when both appear; parts with unparseable values are kept after exact matches.
+  The table and text output now show the part description so the decade is
+  visible: keyword search itself cannot distinguish decades, so the
+  Description column is what catches a wrong-decade result.
+
+- **`kct pcb add-fiducials --sides populated` and the fiducial/board-ID checks ignore DNP parts** (Issue #9480). A face holding only SMD parts marked `dnp` (still BOM-included) is no longer treated as populated, so no fiducials are placed there and `fiducials_missing` / `board_id_missing` are not raised for it.
+
+- **`tht_smd_spacing` message no longer reads `x < x` at the band edge** (Issue #9483).
+  The measured distance is now printed to 4 decimals, so a gap within 0.5 µm of the
+  2.032 / 3.05 mm limits shows a distance strictly below the printed limit.
+  `required_value` / `actual_value` are unchanged.
+
+- **`kct create-pcb` no longer repeats library child uuids across placed footprints** (Issue #9485). `PCB.add_footprint_from_file` now mints a fresh, deterministic uuid for every `uuid`/`tstamp` node in a placed footprint (graphic children and properties, not just pads), so boards with several `SOT-89-3`, `TestPoint_THTPad` or `D_SOD-123` parts no longer trip `mask_to_copper`'s duplicate-UUID refusal in `kct check`. The same placement now also keeps `(group ...)` membership intact: the `(members ...)` lists of group-bearing library footprints (such as the `Panelization` `*_Trace` mousebites) follow the re-minted pad uuids, so KiCad no longer silently discards those groups when it loads the board.
+
+- **`path_ampacity` no longer calls a power bar with a test-point stub ambiguous** (Issue #9492). Dead-end stubs are pruned as tree branches before parallel-group reduction, so a two-layer bar with an ordinary test point resolves; the stub copper is still reported once as uncovered (warning). A stub with a second connection back to the path stays ambiguous.
+
+- **Board 09's `check_design.py` and `generate_design.py` refuse a non-pinned KiCad** (Issue #9495). Both producers called a bare `kicad-cli` / the host's footprint library, so committed evidence carried whatever release the host had (`10.0.8` was recorded against the `10.0.6` pin). They now run under `run_on_evidence_toolchain` like `scripts/boards/*.py`: a mismatched kicad-cli exits 2 with `REFUSED (KiCad environment, Issue #6962)` and writes nothing. `KCT_KICAD_DOCKER=1` runs `kicad-cli` on the pinned image, threads the image-qualified executable into the ERC/DRC calls (even when it is outside `PATH`), and sources `generate_design.py`'s host-side footprint reads from the image's libraries so a host library cannot leak its geometry into the board. Committed board 09 output is not regenerated here.
+
+- **`kct check` sees custom-pad primitive copper** (Issue #9498). The
+  `clearance`, silk-over-copper, `tht_smd_spacing` and `physical_copper_gap`
+  rules now measure a custom pad by its anchor plus filled primitives (the
+  same outline builder connectivity and the router already honour), so a
+  short or a clearance violation against SOT-89-style tab copper is reported
+  instead of reading as clean. A custom pad whose shape that builder refuses
+  (`gr_circle`, stroked `gr_poly`, ...) gets a named incomplete finding (pad
+  and primitive kind) from each of those rules instead of a silent
+  anchor-only result; implementing the refused primitive kinds is tracked in
+  #9501.
+
+- **`.kicad_dru` loosening gate catches an `In1.Cu`-scoped rule masking the other inner layers** (Issue #9499). The probe set adopted for #9422 (`F.Cu`, `B.Cu`, `In1.Cu`) used `In1.Cu` as the only inner representative, so a hand-written rule scoped to `In1.Cu` alone raised it while `In2.Cu` and beyond resolved lower and were no longer probed at all. The gate now also probes the smallest inner layer no rule names, so no `(layer "In<N>.Cu")` rule can stand in for the inner class.
+
+- **`kct check` and the router measure `gr_circle` and stroked `gr_poly` custom-pad copper instead of refusing it** (Issue #9501). `custom_pad_copper` now builds the real copper of `gr_circle` primitives (a filled disc grown to `radius + width/2`; an unfilled ring between `radius +/- width/2`) and of stroked `gr_poly` outlines (the polygon buffered by half the stroke width with round joins, on top of a fill or alone around an unfilled outline), replacing the "unsupported primitive 'gr_circle'" / "unsupported gr_poly stroke width" refusals. Area matches the pinned KiCad image's own `PAD::GetEffectivePolygon` to within 1e-4 mm^2 at 0/90/180/30 degrees, front and back. On the stock library that converts ~373 `gr_circle` pads (216 footprints, e.g. `Mounting_Wuerth` spacers) and ~407 stroked-`gr_poly` pads from `*_incomplete` coverage findings to exact copper in `clearance`, `silkscreen`, `tht_smd_spacing`, `physical_copper_gap` and routing fixed-copper. `gr_rect`, `gr_arc`, `gr_line` and `gr_curve` primitives still refuse by name, and the router/DSN loaders keep degrading or refusing them exactly as before.
+
+- **`kct check --migrate-waivers` keeps a symlinked waivers file a symlink** (Issue #9504). The atomic write resolves the path before replacing, so the update lands in the link's target instead of silently turning the path into a regular file and leaving the old entries there; a failed replace leaves the original bytes and no temp file behind. Orphan lines now say `[rule not evaluated in this run]` when the entry's rule could not run for lack of input (`ampacity` without a net-class-map, `path_ampacity` without `--current-paths`), and untouched `ev2:`/`ev4:`/`ev5:` and legacy entries are listed by key instead of only counted.
+
+- **Silk checks place stroke text using measured KiCad glyph advances and side bearings** (Issue #9515). The checker uses both ends of a label when positioning its box, including for justified and mirrored text. This fixes missed overlaps near wide glyphs and long digit strings.
+
+- **Lattice router no longer deadlocks pads whose stub ends inside the same-net slit band** (Issue #9517). The #9018 band guard judged every A* leg in isolation, so when a pad stub's end node sat within the fab `pad_spacing` band of its own pad, every leg leaving it was rejected and the connection declined `no-path` — board 05's VCP net (`U2.3`–`C5.1`) in the chained completion pass, the red nightly named in #9424. A band-interior leg that stays on the line of the pad-attached stub it leaves — the `check_physical_copper_gap` connector-coverage shape, not a slit — is now accepted; legs parallel to the pad edge inside the band (board 07's 14 slits) are still rejected.
+
+- **`kct optimize-traces` and `kct pcb prune` keep mask-clean pad escapes** (Issue #9524). The copper cleanup no longer merges or straightens a segment across a same-net pad centre, and neither tool moves a segment end or carries a new bend into a pad's solder-mask opening; readiness's cleanup chain therefore no longer re-exposes copper the recipe's escapes had cleared.
+
+- **`kct check` no longer reports copper-less custom pads as unmeasured copper** (Issue #9528). A pad
+  with no `*.Cu` layer (e.g. the stock library's paste-only custom pads) is skipped by `clearance`,
+  `tht_smd_spacing` and `physical_copper_gap`, and by `silk_over_copper` when it also has no mask
+  layer, instead of raising the blocking `physical_copper_gap_incomplete` error. Custom pads that do
+  carry copper but whose outline cannot be resolved are still reported incomplete.
+
+- **`kct check --migrate-waivers` names every never-run rule on an orphan waiver** (Issue #9529). The inactive-rule set now derives from the recorded `skipped` coverage states instead of hand-mirroring two `coverage.precheck` conditions, so orphans naming any input-driven rule (reinforcement, physical copper gap, THT/SMD spacing, routing policy, match-group skew, diffpair skew/continuity/uncoupled length, opt-in width consistency and mask-to-copper) get the accurate "[rule not evaluated in this run]" wording, not the generic "the key changed or the defect is gone".
+
+- **Recovery mirror now y-mirrors custom-pad primitives** (Issue #9530).
+  `StrategyApplicator`'s mirror strategy negated pad position/rotation/layers
+  but left a custom pad's `(primitives ...)` untouched, so for an asymmetric
+  custom pad the saved file and `custom_pad_copper` described different copper
+  than KiCad's own left/right `Flip`. The primitives' local `y` is now negated
+  (reusing the #8581 helper), including the per-layer blocks of
+  `front_inner_back` padstacks, and three-point `gr_arc` endpoints are reordered
+  as KiCad does; pinned by asymmetric custom pads in the `mirror_flip` golden
+  pair (regenerated on KiCad 10.0.6).
+
+- **`kct check` resolves overlapping same-layer tracks as one wide conductor instead of reporting an ambiguous loop** (Issue #9542). Widening a power stretch with a second same-layer track that overlaps it along the run -- the ordinary way to get width where a single centred track would clip an obstacle -- was treated as a loop/parallel return path, so `path_ampacity` failed the declared path as `ambiguous`. Same-layer branches of a parallel group now qualify when their copper overlaps into one contiguous bar (centreline offset under half the summed widths), and the group is judged and reported at the merged copper's width -- two 1.0 mm F.Cu tracks offset 0.6 mm count as 1.6 mm, not the 2.0 mm a summed reading would claim. Same-layer tracks with a real gap (or a bare tangency) stay unsupported: the path remains `ambiguous`, with a message naming "parallel same-layer copper" and the supported alternatives (overlapping tracks, a zone, or a two-layer parallel group).
+
+- **Board 06 recipe clears its 48 same-net `mask_to_copper` findings** (Issue #9548). The LVDS demo recipe now seats the tangential power vias past their pad's mask aperture (aperture half-extent + annulus + 0.25 mm instead of a flat 1.2 mm that clipped the long SOIC pads), runs each differential pair's exit stub past the pad aperture before the 45-degree dogleg (both waypoints shift equally, so conductor lengths are unchanged), and collapses the router's R5-R8 pad-exit staircases into one perpendicular drop from the pad centre; readiness evidence is re-pinned on the pinned toolchain with `kct check --mfr jlcpcb-tier1` reading 0 errors / 0 warnings.
+
+- **`kct parts search` no longer reads resistance nominals off non-resistor
+  parts** (Issue #9551). LED colour temperatures (`6500K`), CCT ranges
+  (`13172K~100000K`), MOSFET `Rds(on)` figures (`47mΩ@1.8V`) and crystal
+  MPN/ESR tokens no longer parse as ohms: a `6.5M` query cannot rank an LED
+  above real 6.5 MΩ resistors, and crystal pages suppress the "no result has
+  the requested resistance" note. `RESISTOR` and `OTHER` categories parse as
+  before, so real resistors with heuristic-uncategorised descriptions are
+  unaffected.
+
+- **`kct check --migrate-waivers` says `[rule not evaluated in this run]` for every `needs_input` coverage state** (Issue #9552). An orphan whose rule reports `unknown` with a `needs_input:<X>` reason (`ampacity` when `project.kct` declares currents no net class maps, `sch_fields` without a schematic, a diff-pair rule without a net-class map, ...) now says "not evaluated" instead of implying its key changed -- the absent input keeps the rule from emitting anything, so the old generic wording was wrong for exactly these states. `unknown` reasons that evaluated the board partially (`zone_fills_absent`, `no_courtyard_geometry`, ...) keep the generic wording, and no waiver file content changes either way.
+
+- **`kct pcb current-paths-audit` names a merged same-layer group's width "merged", not "summed"** (Issue #9557). Since #9542 a parallel group can be overlapping same-layer copper whose reported width is the merged union extent, but the audit's text line still annotated every group figure as `(summed parallel group)` -- inviting the misreading that a 1.6 mm merged bar is two summed tracks. The annotation now picks the noun from the group's shape, exactly as `path_ampacity`'s message already does: `(merged parallel group)` for same-layer merged copper, `(summed parallel group)` for a true sum across layers. No width number, grouping rule or JSON key changes.
+
+- **`kct check` / `kct pcb current-paths-audit` label a parallel group that is both merged and summed as "merged+summed", not plain "merged"** (Issue #9560). Since #9542 a group can carry an overlapping same-layer pair *and* a branch on another layer; both surfaces picked their noun from a single `same_layer` boolean, so 1.4 mm of merged F.Cu copper plus 1.0 mm on B.Cu printed as `(merged parallel group)` / `merged width 2.400mm` -- inviting the misreading that 2.4 mm is one contiguous bar. `ParallelGroup` now derives a three-way `shape` (`merged` / `summed` / `merged+summed`) from the same per-layer grouping that computes `width_mm`, and both surfaces word it from that: `(merged+summed parallel group)` and `merged+summed width`, i.e. merged within a layer, summed across layers. The single-layer-merged and all-distinct wordings are unchanged, and no width number, grouping rule or JSON key changes (`MinimumWidth.merged` is replaced by `MinimumWidth.shape`).
+
+- **`path_ampacity` counts off-centreline tie vias in a layer-change bar** (Issue #9561).
+  The layer-change rating only admitted vias whose centre sat exactly on the resolved
+  centreline of both layers, so hand-placed stitching vias inside a wide two-layer bar
+  never raised the reported via count or capacity and the warning could not be cleared
+  by stitching. A same-net via whose pad overlaps continuous path copper on both joined
+  layers and chains to a counted via within 3.5 mm is now counted as a parallel tie via
+  (capacity summed), the finding breaks the count down ("1 on the centreline, 7 tie vias
+  in the bar"), and nearby same-net vias it rejects are named with a reason (off the bar
+  copper, not spanning both layers, beyond the tie bound). Vias in series and
+  stitching-in-doubled-copper behaviour (#8916) are unchanged.
+
+- **`kct pcb sync-netlist` no longer strips the leading `/` from root-sheet label nets and disconnecting routed KiCad-native boards** (Issue #9562). `kicad-cli sch export netlist` writes root-sheet local label nets as `/NAME`; the unconditional strip renamed almost every pad of a board whose copper still carried the `/` names, silently splitting nets (exit 0, DRC went from 0 to 267 violations on the reporter's board). Net names are now resolved against the board's own net table: the exact `/NAME` is kept when the board has it, the bare `NAME` is used when the board stores bare names (kct-generated boards keep the old behaviour), and nets new to the board follow the board's dominant convention. Syncing an unchanged schematic onto its own board now yields zero net updates under either convention. When pads move to a net name that no track, via or zone uses while the former name still has copper, the command emits a warning naming both names and the stranded copper count instead of leaving the split unnoticed.
+
+- **`kct pcb sync-netlist` reports value and footprint drift on matched
+  references** (Issue #9563). Matched refs are now compared for value and
+  footprint lib ID using the same equivalence rules as `kct validate --sync`:
+  value differences are written to the board (reported as
+  "Value updates (N)"), footprint differences are reported as
+  "Footprint changes (N)" with a pointer to `kct sync --apply` and make the
+  command exit non-zero while unapplied. Nickname-only footprint differences
+  and equivalent values (case, whitespace, SI magnitude, `~`/empty) are not
+  flagged; the "PCB is in sync" message no longer prints while a footprint
+  difference exists.
+
+- **`kct pcb sync-netlist` adds new label nets with the board's `/` convention on
+  auto-named boards** (Issue #9571). The dominant-convention census excluded
+  KiCad's `unconnected-(...)` nets but not its other auto-generated name class,
+  `Net-(R1-Pad2)`, so boards whose remaining nets are auto-named read as
+  bare-dominant and a new root-sheet label net was added bare on a board whose
+  label nets are `/A`, `/B`, ... Auto-named nets are now excluded alongside
+  power rails and ground; a board of only auto-named nets has no convention and
+  still resolves to the historical bare default (#3370).
+
+- **`kct parts` no longer categorizes LEDs as inductors** (Issue #9574).
+  LCSC descriptions containing "Indication" substring-matched the inductor
+  abbreviation (`" ind"`); the inductor abbreviation now matches on a word
+  boundary, and a description naming both a diode and an LED
+  ("Discrete Diode LED Indication - Discrete") lands on `LED`. Standalone
+  "LED" mentions match on a word boundary with a "Non-LED" negation guard,
+  and parts that merely mention an LED (connectors with an integrated LED,
+  LED-driver regulators) keep their own category.
+
+- **`kct route` honours the board's conditional `.kicad_dru` clearance rules
+  and footprint-scoped exemptions** (Issue #9578). A board whose
+  `.kicad_dru` carries net-class clearance rules (e.g.
+  `A.NetClass == 'HV'`) had them ignored when resolving the run's trace and
+  via clearances, so newly committed vias and tracks could sit below the
+  requirement `kicad-cli pcb drc` enforces; the strictest conditional
+  clearance minimum now floors both resolutions (new provenance
+  `project-dru-conditional`, `(severity ignore)` rules excluded), `mil`
+  minimums included, and an explicit `--clearance` / `--via-clearance`
+  below it is raised to it with a warning (#9588 review) instead of
+  buying copper the board's own DRC fails. The
+  kept-copper audit judges preserved copper the way KiCad resolves it:
+  `A.memberOfFootprint('REF')` conditions are evaluated against the pad's
+  footprint (wildcards, either pair order), so a DRC-clean input is no
+  longer refused with exit 8 next to fine-pitch parts; a pair whose verdict
+  hinges on a rule the evaluator cannot decide (e.g. `insideArea`, or an
+  exemption scoped by a footprint wildcard) is reported as UNKNOWN, naming
+  the rule, and never counted as an input defect.
+
+- **`kct route` no longer loses the `_partial` board on the clean exit-8
+  path** (Issue #9579). The partial save re-ran copper cleanup after the
+  routing grid's per-cell arrays had been freed (#4292); when a kept trace's
+  acute bend had survived finalization, that re-run indexed the freed planes
+  and both serialisation attempts died with `IndexError: index 0 is out of
+  bounds for axis 0 with size 0` before any board was written. The save now
+  serializes the already-finalized copper without querying the grid (the
+  live interrupt path keeps full cleanup). The closing statistics summary is
+  non-fatal (an unavailable one is reported as such), and a genuine save
+  failure names the step it failed in, e.g. `Error saving partial results
+  while writing the access-witness sidecar: IndexError: ...`. Exit code and
+  banner are unchanged.
+
+- **`kct route` keeps the input uuid of every preserved track and via** (Issue #9580). Copper carried through a pass unchanged used to be re-emitted with a freshly minted uuid each time, so after `--complete` there was no way to tell router-added copper from pre-existing copper other than a geometric diff against the pre-route file. The parser now captures each item's `(uuid ...)` and `to_sexp` re-writes it, matching KiCad's own stable-across-saves behaviour; router-created items still get fresh uuids, and deterministic-uuid mode (#3272) is unchanged.
+
+- **`kct route --complete` deadline reporting is now honest per link** (Issue #9581). A `--complete` run with `--timeout` prints its budget derivation (`--timeout` minus setup, auto-fix and post-route reserves, fractional precision preserved) at the start; per-link `deadline_hit` is true only for links the deadline kept out of the best pass (`reason: deadline-exceeded` means the deadline cut the pass before the link was re-reached — a link an earlier pass declined on its own merits keeps that real decline reason, and a link an earlier pass routed can still carry the stamp with `attempted: true`), a new per-link `attempted` key marks links the search reached in any pass (including each searched leg of an uncoupled diff-pair fallback, whose latest per-leg decline also survives a later pass the deadline truncates before the pair is revisited), per-link `elapsed_s`/`budget_s` are `null` (run totals stay at report level), the human-readable report says when a link was not attempted before the deadline, and progress output is line-flushed when stdout is redirected.
+
+- **Boards whose outline lives in a footprint now work** (Issue #9593).
+  KiCad treats footprint-local `Edge.Cuts` graphics as board outline (e.g.
+  SparkFun's IoT RedBoard ESP32-P4); every outline consumer - bounds,
+  `kct check` edge clearance, router keep-in, placement, silkscreen, DSN
+  export, boardview - now reads them, transformed by the footprint's
+  position/rotation (no extra mirror for back-side footprints: KiCad
+  stores their local geometry already mirrored, so the outline lands where
+  `kicad-cli` puts it). `fp_poly`/`fp_circle`/`fp_curve` outlines reach
+  the edge-clearance checker like `fp_rect` does, a circular cut-out no
+  longer replaces the whole board in `BoardGeometry`, the placement
+  optimizer keeps parts out of footprint cut-outs, an open `fp_curve` /
+  `gr_curve` is
+  no longer closed into a phantom contour (a lone open curve now yields no
+  outline, matching KiCad's `invalid_outline`), and legacy KiCad 5 `(module
+  ...)` blocks contribute their `Edge.Cuts` too. Verified against
+  `kicad-cli pcb drc` (pinned 10.0.6) on committed fixtures and on
+  rect/poly/circle/curve and back-side variants.
+
+- **`route-auto` refuses to save when the board changed under it** (Issue
+  #9599). `route_net_auto` rewrites the output board wholesale from its
+  in-memory copy; a file edited between the command's load and its save was
+  silently clobbered. The save is now refused with a clear error (stale-write
+  guard) when the output file's identity changed since the load. Scripts that
+  edited a board while a `route-auto` run was in flight must re-run the
+  command against the current file.
+
+- **`kct route` names budget-starved nets in the routing summary** (Issue
+  #9601). A net whose A* search was cut off by its wall-clock deadline or
+  iteration cap used to be reported as a bare "No path found"; budget-labelled
+  give-ups (`timeout`, `iteration_limit`) — including partially connected
+  nets — now print their real reason — explicitly leaving the geometry
+  undetermined — and a SEARCH BUDGET remedy matching the cut-off: a
+  clearance-bounded coarser `--grid` (omitted when no legal coarser grid
+  exists), `--per-net-timeout` for wall-clock give-ups,
+  `--per-net-iterations` / `--max-search-iterations` for iteration-limit
+  give-ups, and `kct net-status --why`. Rows 5/6/9 of the PCBJam router
+  audit are dispositioned in the PR; the remaining fixes are tracked in
+  #9620/#9621/#9622.
+
+- **`kct route` / `kct pcb` difference voltage-map ranges end-to-end** (Issue #9602).
+  A range-bearing `--voltage-map` (e.g. a `kct voltage-map-merge` envelope) collapsed
+  each net to its dominant endpoint before differencing, so a sign-flipping net and its
+  opposite bank scored 0 V apart and vanished from the route widening matrix entirely --
+  while the `kct creepage` census saw 300 V. The route/link/reinforce tables now carry
+  the full `[lo, hi]` intervals and use the census' worst-case endpoint combination
+  `max(|a.hi - b.lo|, |b.hi - a.lo|)` (`_pair_bounds` caps still only lower); scalar-only
+  maps are unchanged. Route-time spacing now matches the interval-aware census on the
+  #9582 motivating topology (`LINE` vs follower bank at 3.2 mm).
+
+- **`route_understated_pairs` honours `_pair_bounds` on `/`-prefixed net names**
+  (Issue #9608). The detector keyed its bounds lookup with the voltage map's
+  as-authored interval names while `_pair_bounds` entries are normalised (one
+  leading `/` stripped), so on a KiCad-style map the cap was silently dropped and
+  a pair explicitly declared at the same potential was falsely reported as
+  understated. Interval keys are normalised before pairing, and returned
+  `frozenset` keys are normalised either way, matching the docstring. The
+  `kct voltage-map-merge` CLI path (already-normalised input) is unchanged.
+
+- **`kct probe` / `kct apply` items files now validate fields per item type**
+  (Issue #9618). A field meaningless for the item's `type` — a `segment`
+  carrying `mid`, a `via` carrying `layer` or `width` — is rejected with an
+  error naming the 1-based item index and the offending field(s), instead of
+  being silently dropped; a segment with `mid` is told to use
+  `"type": "arc"`. An arc missing `mid` now raises that indexed diagnostic
+  instead of `KeyError`.
+
+- **`kct route --complete` no longer refuses links on pads that already have copper or sit beside a high-clearance sibling pad** (Issue #9636). A link whose pad already carries a (narrower) track of the net now starts from that kept copper instead of re-escaping the pin at class width; the other pad of the same footprint no longer walls a pad in through its class keep-out (copper is held to the gap the part itself leaves); `kct net-status` / the stuck classifier no longer calls a two-pad part's own other pad a "committed strict copper" blocker; and a refusal for trace width names the width tried and the widest trace that would leave the pad.
+
+- **`kct check` no longer compares a sibling revision against the wrong schematic** (Issue #9637).
+  `project.kct`'s `artifacts.schematic` is now used for LVS / ERC / netlist-sync discovery only
+  when the board being checked is the board the spec names (`artifacts.pcb` / `pcb_routed`,
+  stage suffixes ignored); otherwise discovery falls through to the sibling schematic. The
+  `spec_conformance` category is skipped with `board_not_spec_artifact` for such a board. The
+  human output gains a `Schematic:` line and `meta_checks.schematic` (`path`, `source`) names the
+  schematic used and how it was found.
+
+- **`kct pcb prune` and `kct optimize-traces` no longer undo shaped near-pad geometry into creepage failures** (Issue #9640). `pcb prune` takes `--voltage-map` (plus `--creepage-standard`, `--pollution-degree`, `--material-group`, `--hv-threshold`) and drops any net's plan that leaves a pair further under its creepage requirement, reporting `rejected_by_creepage`, `creepage_pairs_checked` and `creepage_pairs_unchecked`. `optimize-traces`' whole-board creepage audit now compares per-pair shortfall instead of only the set of failing pairs, so under a range/`_pair_bounds` map a rewrite can no longer deepen a pair that already failed; its JSON gains the same pair lists and before/after failure counts. `optimize-traces` also leaves nets that own a locked track untouched (`locked_nets_skipped`); both commands' `--help` say what locking protects.
+
+- **`silk_pad_clearance` compares board-level silk in the pads' frame** (Issue #9642). Board-level `gr_line` / `gr_arc` (and other `gr_*` shapes) on boards whose origin is not (0, 0) were compared against board-relative pads at their raw file coordinates, producing false errors in open board and missing real overlaps. The rule now shifts them by the board origin, and reports their location in the same frame as `silk_overlap`. The pin-1 marker rule's board-level silk and the `silkscreen_line_width` / silk-coverage locations got the same shift.
+
+- **`kct route-link` honors `_pair_bounds` caps when a paired net is missing from the voltage map** (Issue #9644). The omitted-net fallback now bounds the pair's ΔV by an authored device cap, matching `kct creepage` (e.g. a 300 V net capped at 40 V routes to a 1.100 mm floor, not 3.200 mm); a cap below `--hv-threshold` keeps the pair's floor at the capped lookup (25 V → 0.500 mm), as the census still scores the pair there, and an uncapped pair keeps the full spacing. The "absent from the voltage map" typo warning is unchanged.
+
+- **`kct pcb current-paths-audit` / `kct check --current-paths` no longer judge a sense branch buried in an endpoint pad at the full declared current** (Issue #9647). A thin branch (Kelvin/sense tap) whose first segment lies wholly inside a large endpoint pad was added to the resolved path as trunk copper, so the audit reported the path's minimum width as the tap's neck and `path_ampacity` raised a false "too narrow / would fuse" error on exactly the nets that carry sense taps. Wholly pad-internal copper now counts as path evidence only where it forms the resolved route's chained continuation from its pad attachment to the pad terminal -- across segment and width changes, and for every resolved parallel arm; a branch hanging off the route inside the pad is excluded at either endpoint, even when it shares the trunk's own attachment point, while pad-internal trunk pieces and stubs to vias dropped inside a pad stay in the result.
+
+- **`path_ampacity` credits a fully wired buttress wire** (Issue #9648). A
+  leg `reinforcement_incomplete` accepts as fully wired (two end anchors, continuous
+  mask opening, open rings) now has its wire's copper cross-section added to the
+  trace's in both the IPC-2221 width check and the Onderdonk fusing check, so the
+  documented `kct pcb reinforce` build no longer leaves dozens of "too narrow"
+  errors on legs it wired completely. Messages say when a wire was counted
+  ("width 2.400mm + 16 AWG wire = 21.100mm effective") and, on a wired net, name
+  the stretch an error does belong to ("this stretch is not covered by a wire leg").
+  A leg with any `reinforcement_incomplete` finding gets no credit, and boards with
+  no wired legs check exactly as before.
+
+- **`kct pcb reinforce` mask openings are no longer refused for far-side crossings** (Issue #9649). The opening's creepage test now sees copper, pads and zone fills on the opening's own face plus through-plated features (vias, PTH pads) on any layer, instead of treating every layer's copper as an obstacle; a bottom-layer trunk crossed on the top layer gets its opening. Far-face copper still blocks where a non-plated opening shortens the surface creepage path -- an NPTH bore, an `Edge.Cuts` slot/cutout or the board outline -- with the far face tested only for samples within the requirement of such an opening. The anchor-hole test stays layer-agnostic. A refusal now also names the obstacle's layer (or `through`), kind (`track`/`via`/`pad`/`zone`) and coordinates -- in the CLI line, the JSON `refused_openings` entries (`obstacle_layer`, `obstacle_kind`, `obstacle_at`, additive) and the leg's `mask_reason` -- which is also where the leg would have to be split to open around a same-face blocker.
+
+- **`path_ampacity` judges the unwired hole-to-pad stub of a wired leg at its
+  copper width** (Issue #9654). A buttress wire is soldered between its two
+  anchor holes, but the credit added in #9648 covered the whole leg polyline,
+  including the short run from the component pad to the first anchor. The rule
+  now splits a segment lying on a wired leg at the anchors: only the stretch
+  between them gets the wire's cross-section, and the bare stubs at each end
+  are judged — and reported, at their own location and width — like any other
+  uncovered copper ("width 2.000mm; this stretch is not covered by a wire leg").
+  Fusing is judged per stretch the same way. Legs without a recorded anchor
+  range and boards without wired legs check exactly as before.
+
+- **`kct creepage export-rules` no longer collapses signed voltages onto one
+  magnitude domain** (Issue #9659). Nets of opposite polarity (`+150 V` vs
+  `-150 V`) or sign-flipping ranges (`[-150, +150]`) used to share a single
+  `kct_150V` class, so no clearance rule was emitted between them and the
+  exported KiCad rules held those pairs at the DRU floor while the census read
+  them as 300 V apart. Domains are now keyed by signed interval and pairs are
+  differenced end-to-end (`dv = max(|a.hi - b.lo|, |b.hi - a.lo|)`), so a
+  +150/-150 pair gets its 3.2 mm rule (IEC 60664-1 basic, PD2/IIIa) and a
+  swinging `[-150, +150]` domain gets a same-class rule against itself.
+  All-positive scalar maps keep their exact previous netclass and rule names.
+
+- **`optimize-traces` pad-escape guard now follows each segment's own layer on a
+  multi-layer Kelvin branch** (Issue #9660). The guard resolved the guarded
+  copper layer from the chain's first segment only, so on a Kelvin branch whose
+  legs meet through a via (the `KelvinBoardGate.optimize_net` path) openings on
+  any other layer were missed while openings that cannot expose the segment's
+  layer could falsely veto its rewrite. The layer is now resolved per segment:
+  new copper is checked against the openings of its own layer, the
+  surviving-endpoint and already-carried-copper comparisons also require the
+  same layer, and a mixed-layer branch is guarded on every layer it touches.
+
+- **`route-auto` stale-write guard closes its load-window race** (Issue
+  #9663). The output file's identity snapshot was taken after the board was
+  read and parsed, so an external edit landing inside that window was part of
+  the signature yet missing from the run's in-memory copy, and the save
+  silently clobbered it. The snapshot is now taken before the board file is
+  read; a write between the snapshot and the read only false-rejects (the
+  safe direction).
+
+- **`merge_voltage_scenarios` refuses a net spelled two ways in one scenario**
+  (Issue #9665). A scenario map carrying both `/VCC` and `VCC` previously kept
+  only whichever spelling came last in insertion order, silently dropping the
+  other declared potential from the merged envelope. The merge now raises
+  `ValueError` naming both authored spellings — matching every other
+  malformed-input path in the function. Spellings may still differ *across*
+  scenarios; only collisions within one map are refused.
+
+- **`(severity ignore)` DRU rules no longer floor routing clearance** (Issue #9670). `kct route`'s `.kicad_dru` reader honoured `(severity ignore)` for conditional rules only: an ignored unconditional or via-scoped clearance rule still floored the run, so a board whose sidecar carried `(rule ... (severity ignore) (constraint clearance (min 0.9mm)))` was routed at 0.9 mm by a rule that enforces nothing. An ignored rule is now skipped in all three layers (unconditional, via-scoped, conditional), and the `board_clearance_rules` docstring no longer claims `memberOfFootprint` matches case-insensitively -- it is case-sensitive with `*` / `?` wildcards, as probed on `kicad-cli` 10.0.6. This can lower a resolved clearance on a board that carries such a rule; none of this repo's `boards/*/output/*.kicad_dru` does.
+
+- **Copper arcs are no longer invisible to `kct check`'s pairwise clearance/short rules** (Issue #9673). Authored `(arc ...)` track copper is now collected beside segments, pads and vias, measured through the same 1 um-sagitta chord tessellation `kct probe` uses, and reported as the arc itself: a foreign-net segment crossing an applied arc's apex now reports `clearance_arc_segment` (`SHORT: ...`) instead of reading clean, and arc-vs-pad / arc-vs-via / arc-vs-arc pairs get `clearance_arc_pad` / `clearance_arc_via` / `clearance_arc_arc`. Findings name the arc by its geometry descriptor (`Arc@layer:w<width>:<start>~<mid>~<end>`), and the segment-endpoint via exemption applies at authored arc endpoints only. `kct probe`'s arc items keep their covering-tessellation check pass, so probe and post-`apply` `kct check` agree.
+
+- **`kct apply --checked` no longer reports items that dedupe skipped** (Issue #9674). An item whose dedupe key is already on the board is skipped by `add_trace`/`add_via` dedupe (a segment's key is net, layer, unordered endpoints and width; a via's is net, position and layers); the JSON report now carries `items_written` / `items_skipped_as_duplicate` and the text line says how many were skipped, so an all-duplicate batch reports `wrote 0 item(s)` instead of claiming a write that did not happen. A via's size and drill are outside its key, so a skipped via conflicts when none of the vias sharing its key matches both requested dimensions: it is not written, is counted under `items_skipped_conflicting`, and the text output names the existing and requested size/drill — an upsize request can no longer read as success. Arcs have no dedupe path and are appended on every successful apply. Docs for `kct probe` and the `probe_items` / `apply_items_checked` MCP tools now list the full 13-category check set, including the net-agnostic `physical_copper_gap` / `copper_sliver` fab passes (a same-net parallel track can fail the gap pass) and `tht_smd_spacing`.
+
+- **`path_ampacity` no longer counts an in-pad sense tap seeded at the trunk's own off-centre landing** (Issue #9677). When no copper reaches the endpoint pad's centre, the resolver's fallback used to keep any buried segment under the route's landing point -- including a sense tap's first segment where the tap continues out of the pad -- so the resolved path inherited the tap's 0.3 mm neck and the check judged the tap at the full declared current. Wholly pad-internal copper that feeds an external edge leaving the pad where the declared route does not land is now excluded by pad connectivity, while copper that genuinely ends inside the pad, spans the route's own landings, or chains to the pad centre is still kept as path evidence.
+
+- **MCP `measure_clearance` no longer skips authored copper arcs** (Issue #9684). The per-layer collector now walks `(arc ...)` copper beside segments, pads and vias, adapting each arc through the same shared validator element `kct check` uses, so a net pair that shorts at an arc no longer reports a false positive gap (or `No copper elements found`) through MCP. Measurements name the arc (`Arc-<uuid>`, type `arc`) and its signed minimum agrees with the CLI `clearance_arc_*` finding on the same board.
+
+- **`kct route --voltage-map` audits committed copper against the board edge** (Issue #9685). The post-route HV pairwise gate had no copper-vs-`Edge.Cuts` model at all, so `route --complete --voltage-map` could commit a track closer to the board edge than the map's creepage table requires and still exit 0 with a SUCCESS banner, while `kct creepage` failed the same board's `net vs <board edge>` rows (the reporter's board: a gate track 1.50 mm from the edge against a 2.0 mm requirement). The audit now scores one copper-vs-board-edge row per HV net at the same requirement the census computes -- worst-case interval differencing against the map's `_edge_voltage` reference (default 0 V), the same standard lookup, no `_pair_bounds` -- so the `--complete` per-link rollback and the final exit-code gate both see edge shortfalls: the link is rolled back and reported (`creepage-rolled-back`, blocking net `<board edge>`) or the run exits non-zero. The `--complete-report` JSON gains a `creepage_gate` object (`committed_routes_verified`, `rolled_back`, `checks`) and the run summary states how many committed routes the voltage-map gate verified.
+
+- **`kct check` measures Edge.Cuts arcs, not their two chords** (Issue #9689). `get_board_outline_segments` replaced every Edge.Cuts arc — board-level `gr_arc` and footprint `fp_arc` alike — with the two chords start→mid and mid→end, ignoring the arc's sagitta (about `0.29 × r` for a 180° arc: 3.5 mm at r = 12 mm, far beyond any 0.5 mm edge clearance). `EdgeClearanceRule` therefore missed copper inside an arc's bulge that kicad-cli flags, and flagged copper clearing the true arc. Arcs now reach the rule through the certified bounded-error tessellator (10 nm Hausdorff bound, preserved endpoints, midpoint and sweep), and the rule charges that certified bound against measured clearances on traces, vias, pads and zone vertices, keeping the existing 0.1 µm straight-edge tolerance exact for straight outlines. Curved outlines also become slightly denser: cubic tessellation in the same path now uses the same 10 nm bound instead of its 0.1 µm default, and circle rings report their certified sagitta. Other consumers of the segment list (creepage obstacles, connector access, silkscreen and placement distances, board scripts) inherit the denser chain unchanged — the list stays a plain iterable of board-relative endpoint pairs, now carrying its certified error as `max_error_mm` for distance-measuring callers.
+
+- **`kct check` flags copper inside filled Edge.Cuts cut-outs** (Issue #9690). A filled `gr_circle`/`gr_poly`/`gr_rect` on Edge.Cuts (a solid `(fill ...)` token, or — for circle/rect — no fill token with a zero stroke width, KiCad's legacy default) is a cut-out region, and kicad-cli's `copper_edge_clearance` reports copper anywhere inside it with actual 0.0 mm. kct read only stroke geometry, so a deep-interior track over such a shape passed. The edge-clearance rule now treats a trace (start/end/midpoint), via, pad or zone vertex inside a filled region as gap 0; explicitly unfilled shapes (`(fill no)`/`(fill none)`) keep their stroke-only reading, and a `gr_poly` with no fill token is never filled (all black-box probed on the pinned kicad-cli 10.0.6 image). Independently of fill, a `gr_circle`'s tessellated ring and a `gr_poly`'s closed vertex chain are now board-outline strokes in `get_board_outline_segments`, so copper that just misses a cut-out boundary (all sample points outside) or straddles it is measured against the boundary exactly as kicad-cli measures it — for filled and `(fill no)` shapes alike.
+
+- **`kct check` flags copper inside footprint-local filled Edge.Cuts cut-outs** (Issue #9692). An `fp_circle`/`fp_poly`/`fp_rect` on Edge.Cuts inside a footprint resolves to a filled cut-out under the same KiCad rules as its board-level sibling (explicit `(fill yes)`/`(fill solid)` token; or no fill token with a zero effective stroke width for circle/rect, never for poly), and kicad-cli's `copper_edge_clearance` reports copper inside it with actual 0.0 mm. kct read only the stroke geometry the footprint outline reader re-emits, so a deep-interior track over a filled footprint shape passed (a `fill yes` `fp_poly` over a 3 mm probe grid: kicad-cli flagged 146 tracks, kct 24). The edge-clearance rule now also consumes footprint-local filled regions in the footprint's rotated board frame, so traces, vias, pads and zone vertices inside one report gap 0; `(fill no)` shapes keep their stroke-only reading (native parity pinned against the pinned kicad-cli 10.0.6 image, rotated footprints included).
+
+- **Grid router: the C++ backend no longer fires the own-net slit-band gate-off retry on a wall-clock-timed-out search** (Issue #9696). The wrapper's retry predicate now mirrors the pure-Python pathfinder's deadline guard: a first search that ended on its per-net wall-clock deadline (`FAILURE_TIMEOUT`) is a drained budget, not a gate-caused failure, so it is returned as-is instead of paying a second full search that would fail the same way. Both backends now make the same gate-off retry decision, so a net can no longer come back routed from the C++ engine and unrouted from Python on this path; ordinary no-path exhaustion and gate-caused failures still get their one counted, logged retry.
+
+- **Arc clearance now measures the true arc, not a 1-2 um-wide covering tessellation** (Issue #9702). `kct check`'s pairwise arc clearance verdict is an exact capsule measurement along the authored centreline (round end caps included), and arc pairs are compared against the arc acceptance band probed on pinned kicad-cli 10.0.6 (490 nm-short gaps pass, 500 nm-short ones flag -- all four orientations share one band). A gap at or above the requirement is never flagged, the reported `actual` is the real edge-to-edge distance (matching kicad-cli's own number), and `kct apply --checked` no longer refuses an arc placed exactly at the clearance: `kct probe`, checked apply and `kct check` on the saved board agree at the minimum. The netclass copper rule consumes the same measured band, and the probe's non-pairwise arc stand-in now carries the authored width at a 0.1 um sagitta, so it no longer reads 1 um per side wider than the saved board's own check.
+
+- **`kct creepage` measures cross-face surface paths through non-plated bores,
+  milled slots and the board outline** (Issue #9704). The census paired
+  conductors per copper layer, so a path crossing from one board face to the
+  other -- down the wall of an NPTH / mounting hole or a milled slot, or around
+  the board edge -- was never measured: an HV run on B.Cu and another net's
+  track on F.Cu could sit 3.75 mm of surface path apart through a bore while
+  the report showed no row at all. Each rim now contributes
+  `conductor-on-face-A -> rim` + board thickness + `rim -> conductor-on-face-B`
+  as a candidate minimum, so a result can only get stricter, never looser; the
+  binding row names the bore/slot/edge in a new `via_bore` field. Board
+  thickness comes from the stackup strata sum when the file declares one, else
+  a reported 1.6 mm default.
+
+- **The routed-DRC gate fails when the solder-mask check cannot run** (Issue #9706). The CI job runs on the pinned KiCad toolchain. The gate reports incomplete mask coverage even on boards with no identity allowances. Boards 01, 02, 03, 05 and 07 now count every blocking `mask_to_copper` finding.
+
+- **Silkscreen repair and reference placement no longer build zeroed `DesignRules` placeholders** (Issue #9707). `check_silk_hole_overlap` and `Pin1MarkerRule.check` ignore their design-rules argument (the hole-overlap threshold is the shared `SILK_HOLE_CLEARANCE_MM` constant and the pin-1 check is purely geometric), so both now accept a PCB-only call; `SilkScreenRepairer._pin1_marker_refs`, `SilkScreenRepairer._measure_hole_residual` and `references_over_holes` drop their `DesignRules(min_trace_width_mm=0.0, ...)` stand-ins and call the checks with the PCB alone. This keeps the manufacturer-propagation lint (`MFR001`) green on `main` without new allowlist entries.
+
+- **Lattice engine routes pads sealed inside their own slit-band shell** (Issue #9708). Since the same-net pad slit band (#9060), a pad whose whole near escape cloud sits inside the fab `pad_spacing` band around its own outline declined `no-path`: every outgoing lattice edge of the cloud is band-interior judged per-edge, even though the same straight pad exit as one segment unions the pad and is manufacturing-legal (subdividing it into lattice edges changed the verdict), and the nearby vias were via-in-pad. Such a sealed pad now gains far escape landings that keep the band detection edge from every own-net SMD pad, so the router threads the straight exit out through the shell on connected copper the validator accepts. Pads that already escape keep their stub sets byte-for-byte, and genuine parallel-band slit legs stay rejected.
+
+- **`kct optimize-placement` spaces bipolar and swinging HV pairs at their full
+  voltage difference** (Issue #9710). `--voltage-map` collapsed every net to
+  `max(|lo|, |hi|)` and `--hv-domains` took `abs()` of each declared voltage, so
+  a `+150 V` / `-150 V` pair, or two nets each swinging `[-150, +150]`, reached
+  the creepage keepout as a 0 V pair and got no spacing at all. Domains are
+  still chosen by largest magnitude, but the required spacing is now looked up
+  at the signed, end-to-end interval difference the `kct creepage` census uses
+  (300 V -> 3.2 mm at PD2 / IIIa in that example). Required spacing can only
+  rise; all-positive scalar maps are unchanged.
+
+- **`kct check --fab-dfm-result` counts arc clearance findings** (Issue #9713).
+  The four `clearance_arc_*` pair ids added by #9673 were attributed to no
+  fab DFM parity row, so arc clearance errors under-counted both spacing
+  categories. `clearance_arc_arc`, `clearance_arc_segment` and
+  `clearance_arc_via` now count toward `trace_spacing`, and
+  `clearance_arc_pad` toward `pad_spacing`; the parity table version moves
+  with the content.
+
+- **`kct route-auto` emits copper at the net's class width** (Issue #9716). The
+  global corridor materialised every net at the board-default
+  `DesignRules.trace_width`, so a `BUS` net authored into a 0.6 mm `Wide`
+  netclass or a `PHASE_A` net name-classified `HIGH_CURRENT_SIGNAL` (0.4 mm)
+  came back at 0.2 mm — a current-capacity defect. The corridor now resolves
+  the width with the census's priority (authored `.kicad_pro` netclass first,
+  then the classification map, then the rule default); nets with no class
+  override keep the default width, and sub-class copper the hierarchical
+  strategy still produces stays reported via `necked_copper`.
+
+- **`kct route` lock files no longer dirty `git status`** (Issue #9720). The
+  advisory lock, its `.guard` sibling and the staging temps
+  (`.<output name>.kct-route.lock*`) are gitignored, so routing an output inside
+  a git repository no longer shows untracked runtime state.
+
+- **`kct check` copper-to-edge verdicts now use KiCad's acceptance band** (Issue #9724). The #9619 probe's follow-up leg measured `copper_edge_clearance` on pinned KiCad 10.0.6 (straight rectangular edge, 0.5 mm `min_copper_edge_clearance`, 10 nm steps refined to 1 nm): a 500 nm shortfall is accepted and 501 nm flagged -- the same cut-off as copper clearance -- so `edge.py`'s copper-to-edge comparisons (traces, SMD pads, zone copper) now ride `drc_clear()`/`KICAD_CLEARANCE_BAND_MM` instead of the 1e-4 float epsilon. Copper-to-edge findings 100-500 nm below the requirement that `kct check` used to report are now accepted, matching `kicad-cli pcb drc` verdict-for-verdict (the 500/501 nm boundary is pinned black-box in `tests/test_clearance_slack_kicad_band_9619.py`). Via and through-hole-pad verdicts against `min_hole_to_edge_mm` are unchanged at the 1e-4 epsilon: the copper-edge probe cannot establish a tolerance for a separate hole minimum, so those branches keep flagging any shortfall beyond 0.1 um.
+
+- **A tripled layer change no longer makes a whole net `ambiguous`**
+  (Issue #9725). Two or more same-net vias in a row, each joined directly to
+  the next by a bar on both of the same two layers at a pitch of at most twice
+  the largest pad diameter in the row, now resolve as one layer change whose
+  capacity is the sum of the barrels. Dividing either straight bar into
+  collinear track segments preserves that rating and the reinforcement anchors,
+  including overlapping pieces and changes in track width. Overlapping pieces
+  of one downstream lane keep the same drilled anchor positions. Where straight
+  tracks connect through their rounded ends, the audit measures the copper
+  width at the joint.
+  A barrel missing either bar, a wider pitch, an
+  unmodeled via or pad touching a bar, or copper doubled on both layers through
+  the row still stays `ambiguous`. A bypass that touches a feeder ahead of the
+  row also stays ambiguous, including when the feeder is split at a barrel.
+  After a genuine via row, a return that touches only the edge of a downstream
+  lane is reported with both physical branches and receives no anchor on the shunted lane.
+  `kct pcb reinforce` can anchor the straight lane between via rows when
+  every route between the declared pads traverses that lane, even if one
+  track runs through several rows. Splitting the track at a barrel or inside
+  the lane preserves its wire ends. A separate return touching the edge of
+  a track or joining midway leaves the bypassed track unanchored and reported
+  as unhandled. The `ambiguous` witness names both
+  branches of the loop (`[loop branches: ...]` and `loop_branches` in JSON).
+
+- **`kct check` no longer reports off-path copper for match groups it skips** (Issue #9726). A partially routed group — any unrouted member, an unrouted differential-pair leg, or fewer than two measured lanes — is omitted from the skew report and now emits no off-path copper warnings either; the warning appears only alongside a derived skew figure, for every single-ended member and both legs of each differential pair of the eligible group.
+
+- **`kct pcb reinforce` mask-opening refusals report the minimum gap over the run** (Issue #9731). `RefusedOpening.actual_mm` (and the `mask_reason` text, the CLI line and the JSON `refused_openings` entry) carried the first failing sample's gap along the exposed run, so a blocker crossing the strip read as a near-miss ("6.208 mm, need 6.300 mm") when the true clearance was 0.000 mm. The refusal now reports the minimum gap to the chosen blocker over all samples of the run; which obstacle is named and its location are unchanged.
+
+- **`kct route` no longer demotes boundary-exact nets demoted by C++ float32 coordinate noise** (Issue #9734). The C++ backend's `Segment`/`Via` structs store float32 coordinates, whose ulp at board scale (~1.5e-5 mm at 130 mm) round-tripped grid-exact values like `132.855` as `132.854996`; pairs designed to sit exactly at the DRC clearance boundary `(w_a + w_b) / 2 + trace_clearance` landed a few nanometres short, and the finalize segment-vs-segment SHORT gate correctly refused to ship them -- on board 05 this demoted `VCP` to unrouted (route exit 3, 36/37 nets) and the chained completion pass declined it `no-path`. Every C++-emitted segment endpoint and via coordinate is now snapped back onto the 4-decimal (0.1 um) lattice at the backend boundary, the same contract `RoutingGrid.grid_to_world` already applies to Python-backend geometry, so both backends emit identical, lattice-exact copper. Board 05's unattended route is green again on seeds 42/7/1337 (`kct route` exit 0, 37/37 nets, 0 DRC errors/warnings/unconnected, copper + label LVS clean on the pinned toolchain).
+
+- **`kct creepage` uses the board file's `(general (thickness X))` for
+  cross-face paths** (Issue #9746). With no stackup declared, the bore, slot
+  and edge-wrap paths always assumed a 1.6 mm board, so on a 0.8 mm board a
+  path through a mounting hole was reported 0.8 mm longer than it is (3.75 mm
+  instead of 2.95 mm) -- the optimistic direction. The thickness now comes
+  from the stackup strata sum, else the board header's `general` thickness,
+  else the 1.6 mm default; `board_thickness_source` reports `"general"` for
+  the new middle case. The header value is exposed as `PCB.general_thickness`.
+
+- **`kct readiness --generate` no longer cuts doubled power copper its own check gate requires** (Issue #9747). The cleanup's prune step now loads the same current-paths sidecar (explicit `--current-paths` in `check_args`, else auto-discovered beside the board) that the `kct_check` gate loads, so a bar that would drop below its declared current's IPC-2221 width on any layer is kept -- a 2-layer board carrying a pulsed path as the same wide bar on both outer layers no longer fails tapeout with `path_ampacity` errors the cleanup itself introduced. When a pre/post-cleanup comparison confirms the cleanup introduced a blocking `kct_check` finding, the blocker now names `copper_cleanup` and suggests `--skip-cleanup` instead of pointing at the committed board. A malformed sidecar is recorded as a failed prune step rather than pruning without declarations.
+
+- **`kct optimize-traces --drc-aware --mfr jlcpcb` no longer breaks mask-clean pad escapes** (Issue #9748). The pad-escape guard now vetoes two rewrite classes it missed: a last leg re-angled so it enters a pad's mask opening off-axis (a shallow crossing leaves copper beside the pad that the one-clean-entry allowance does not cover), and same-net copper slid into the mask-to-copper clearance band around another pad's opening (the JLCPCB policy floor, 0.09 mm). The `--drc-aware` referee also counts `mask_to_copper` now, over the pure-Python mask snapshot with the same policy `kct check --mfr` engages: growth in that category forces the per-net rollback even at a flat total, and the `DRC errors:` summary line reports `incl. mask_to_copper screen` when the count is included or `mask_to_copper not evaluated` when the snapshot cannot model the board (custom/chamfered pads, mask graphics, project `.kicad_dru` rules) — it never again claims bare `no regressions` while the mask rule went unseen.
+
+- **`kct check` no longer errors on a same-net bar wider than its own pad, or on a track entering a custom pad** (Issue #9750). A straight segment whose copper covers the pad's whole perimeter band (a bus bar onto a through-hole lead) now reads `within_own_pad` (info) for round and square pads alike, instead of failing the one-crossing allowance meant for narrower tracks; and `pad:custom` owners (e.g. the stock SOT-89 tab) join the `within_own_pad` class with conditions measured against the pad's real copper outline. Chamfered, padstack and solder-mask-defined pads keep their measured verdict, and pass-through/straddling copper still errors.
+
+- **`kct` mirrors padstack-nested custom-pad primitives on both flip paths and exchanges the front/back blocks like KiCad's `Flip`** (Issue #9752). `flip_footprint_children_to_back` (library-footprint back placement) now walks every nested `(primitives ...)` block of a per-layer padstack instead of only the top-level one, reorders three-point `gr_arc` endpoints, and — measured against `pcbnew` 10.0.6 `Flip` on a layer-asymmetric padstack, now pinned by golden fixture pad 7 — exchanges the F.Cu (top-level) and B.Cu (padstack) blocks. The mirror-strategy applicator uses the same shared transform, so the two paths cannot drift again.
+
+- **Silk text boxes use measured advances for the remaining ASCII punctuation** (Issue #9754). `# @ & $ * = < > [ ] { } " , ; | ^ ` ~ \` now have probe-measured advances and side bearings instead of the widest-glyph fallback, so board-info and user labels containing punctuation get boxes that hug the plotted ink. The 28-quanta fallback is now a measured bound over every printable-ASCII glyph and only serves non-ASCII text.
+
+- **`kct optimize-traces` now accepts `--pour-slots` and `--pour-slots-pack`** (Issue #9757). The public command can run the existing pour cleanup and report its result. When the final creepage check restores the input, the report clears the discarded cleanup result.
+
+- **Footprint Edge.Cuts arcs and rounded rects are board edge again** (Issue #9759).
+  An `fp_poly` whose `(pts ...)` carries `(arc ...)` segments no longer loses
+  those arcs from the stroke outline, and an `fp_rect` with `(radius N)` no
+  longer reports square corners: `PCB.get_board_outline_segments`, board
+  geometry, boardview, the router outline reader and board bounds now follow
+  the authored arc and rounded corner, through the same reading the filled
+  cut-out side uses (#9692). Such a footprint cut-out inside the board
+  outline subtracts its true area from board geometry (router, placement,
+  keep-out and panel inputs), and a stadium-shaped `fp_rect` whose radius is
+  half its width keeps the board outline. `kct check`'s edge-clearance rule therefore
+  flags copper just outside an arc bulge or rounded corner (and copper in an
+  inward arc's notch) and stops flagging copper near a square corner the
+  rect does not have, matching pinned kicad-cli 10.0.6 on every probe.
+
+- **`kct check` diff-pair skew no longer counts defect copper** (Issue #9767). The
+  same #9304 classifier the match-group producer uses now corrects each leg of a
+  differential pair before the difference is taken — in `derive_pair_skews`
+  (mm and ps, with the correction charged at the defect copper's own layer
+  delay and the reported per-layer lengths kept consistent), the scalar mm API
+  (`derive_skew_data` / `derive_skew_limits`, also the PCB retuning reader) and
+  the series-chain sums of `derive_chain_skew`. A dead-end branch or
+  terminal-rooted loop on one leg no longer inflates that leg's skew figure;
+  rejoined length-matching copper, sub-epsilon structures and unavailable
+  classifications keep the raw measurement, and `measure_pcb_net` retains its
+  KiCad length contract. Measured on the committed board artifacts, every
+  diff-pair leg classifies defect = 0.000 mm, so no committed figure moves.
+
+- **`kct` exchanges the whole front/back padstack shape definition when flipping a one-sided custom pad** (Issue #9773). A `front_inner_back` padstack whose outer sides are not both custom (one side a plain shape with no `(primitives ...)` block) previously skipped the front/back exchange entirely, leaving the copper and stale shape metadata on the wrong layer. Measured against `pcbnew` 10.0.6 `Flip` on the CI-pinned image (golden fixture pads 8-11), KiCad moves the shape, size, custom options and primitives together; the shared transform used by both the recovery mirror and library back placement now does the same.
+
+- **The shared silkscreen pass preserves joined pin-1 marks while clearing pads** (Issue #9800). It can shift a connected line mark intact, trim a free footprint-outline end at the board edge, and finish reference placement in one save. Both line edits respect same-side printed text boxes, tables and footprint fields. On the USB joystick board this keeps the J3 polarity mark and all six J1 outline strokes.
+
+- **Board check reports use the current fabrication parity table** (Issue #9802). Board 06's readiness and manufacturing reports and Board 09's development report now carry the current version. The committed report check also verifies the digest and byte count for each serialized copper or mask geometry layer.
+
+- **Extended-CI flake in the JSON stdout contract fixed for `render` / `zones fill`** (Issue #9803). The two leaves timed out against the test's 50 s subprocess deadline because the deadline also charged the time their `kicad-cli` calls spent queued for the shared `KCT_NATIVE_MAX_CONCURRENCY` slots (the gate deliberately never credits subprocess timeouts). The `render` leaf now uses `--no-3d` (both real SVG exports remain), and the contract helper extends its deadline by exactly the child's measured slot-queue wait, read back from the gate's new `waiting` heartbeat permit records — so the 50 s own-work budget, the memory bound and hang detection are unchanged.
+
+- **`kct zones relieve` works from the unified CLI** (Issue #9808). The repair
+  command that `zones fill` warnings and the tapeout docs point users at was
+  rejected by `kct` with `invalid choice: 'relieve'`; the unified parser now
+  registers it with the same `pcb`, `-o/--output`, `--format` and quiet flags
+  as the standalone `zones_cmd` entry, accepts `-q` both before and after the
+  command, and forwards the handler's exit status.
+
+- **`kct pcb reinforce` keeps wire end holes out of courtyards** (Issue #9815).
+  End-anchor candidates are now tested with the same hole-vs-courtyard
+  geometry `kct check` uses for `wire_run_courtyard_overlap` (pad annulus plus
+  fillet clearance, courtyards on both sides, the terminating part exempt), so
+  an end hole under an opposite-side part is refused as `anchor_courtyard`,
+  naming the footprint, and the anchor slides inward within `--max-end-shift`.
+  If no position clears, the leg is reported `partial` instead of anchored in
+  the courtyard. JSON `refused` entries gain `obstacle_footprint` /
+  `obstacle_side`.
+
+- **`redundant_copper_staircase` only suggests legal shortcuts** (Issue #9817).
+  The fewer-bend path is now cleared at the net-class pair requirement
+  `netclass_clearance_copper` enforces (the larger of the two nets' classes,
+  not just the fab floor), may put no new copper in a pad's mask-opening zone
+  (the opening grown by the active `mask_to_copper` policy clearance), and a
+  staircase chain now ends at same-net pad copper and via centres instead of
+  walking through them. Routes that are already the minimum legal route are no
+  longer flagged; genuine staircases with a legal shortcut still are.
+
+- **Saved coordinates keep 0.0001 mm precision past 100 mm** (Issue #9818).
+  The S-expression writer formatted newly written floats with six
+  significant digits, so `147.5625` was saved as `147.562`, which tilted
+  exact 45-degree copper (e.g. from `PCB.add_trace`) off-angle in the fleet
+  angle census. New floats of magnitude 1 or more are now written with up
+  to six decimals (1 nm), trailing zeros trimmed. Smaller values keep their
+  six significant digits. Parsed numeric tokens keep their original
+  spelling, so files that are only loaded and saved come out byte-identical.
+
+- **`kct creepage` measures cross-face paths using the finished thickness selected for purchase** (Issue #9825). Supply `--order-thickness-mm` to check the bore or edge path against that thickness. The report identifies the source and shows conflicting PCB header and stackup values.
+
+- **Plane-zone crossing cost survives rebuilt grids on both backends** (Issue #9826).
+  A C++ router built after load (relaxed-clearance retry, fine-grid pass,
+  diff-pair pre-phase) now copies the plane-zone marks, and a Monte Carlo /
+  evolutionary trial reset re-marks them, so foreign `PLANE` zones keep their
+  `cost_zone_foreign_plane` instead of being crossed for free. The C++ search
+  now charges that cost only on `PLANE` layers and blocks a foreign zone on any
+  other layer, matching the Python router, and its zone clear honours the layer
+  and resets the net on former zone cells.
+
+- **`kct sch pin-map` no longer joins overlapping collinear wires, and no longer reuses `_local_N` names across sheets** (Issue #9827). Two wires on one line that overlap, with no shared endpoint and no junction on the overlap, were treated as one net. A pin at one wire's end that lay inside the other wire was joined to it too. This put a CPVDD pin on the digital `+3.3V` rail and merged two LED-cathode nets. kicad-cli keeps such wires on separate nets, and pin-map now does the same. A junction or label on the overlap still joins them. Unnamed nets are also numbered across the whole hierarchy now: before, every sheet started again at `_local_1`, so unconnected nets on different sheets got the same name. The wire-graph fix also applies to the connection checks that share it (`sch_check_connections`, `sch_find_unconnected`).
+
+- **`fix-silkscreen --all` reports its repair scope** (Issue #9831). The Python and JSON reports list the active repair rules in `rules_covered`. The text output directs users to the full silkscreen check when other findings may remain.
+
+- **`kct zones` accepts trailing `-q/--quiet` on every verb** (Issue #9843).
+  `add`, `list`, `batch`, `hv-keepout` and `fill` now advertise a local
+  `-q/--quiet` after the board path, matching the spelling `zones relieve`
+  already accepts. The four modifying verbs forward it to the handler exactly
+  like the leading global flag (one `--quiet` when either position — or both —
+  is given); `zones list` accepts it for flag-surface consistency and still
+  prints the full requested text or JSON listing.
+
+- **The grid router checks a returning trace against its own via** (Issue #9844).
+  Python and C++ routing retry a candidate that leaves a narrow copper gap
+  beside its via, using the manufacturer's trace-spacing band. Straight exits
+  and copper that joins at a shoulder remain available.
+
+- **`kct stitch` keeps stub tracks out of the same-net pad slit band** (Issue #9846). With `--avoid-pad-overlap`, every leg of the emitted 0.2 mm pad-to-via track is now held to the two-region gap predicate against same-net SMD pads on the trace's own layer — the same `pad_spacing` detection edge that already seats the via annulus (#8957): a leg touching/overlapping a pad is one copper union and a gap at/beyond the edge is not a finding, but a `(0, edge)` slit (board 06's U2.B4 0.125 mm and U3.48 0.100 mm GND stubs) is refused at the placement ladder, which walks on to a legal alternative, with a commit-time backstop that drops and reports the pad (`same_net_pad_gap` skip reason) if no strategy can seat it. Pads on other layers share no copper with the track and never reject it. This clears board 06’s remaining GND gap allowance after #9019 cleared the MIPI_CLK+ taper.
+
+- **Board-level `Edge.Cuts` polygons retain their authored arcs** (Issue #9847).
+  Routing bounds, copper-to-edge clearance, board area, filled cutouts and the
+  board viewer now follow the curved boundary between polygon vertices.
+
+- **`redundant_copper_staircase` stops holding back legal shortcuts** (Issue
+  #9848). Shortcut legs are now judged with the same clearance acceptance band
+  as `netclass_clearance_copper` (an exact tie no longer rejects a leg on float
+  noise), new copper in a same-net pad's mask zone is accepted when each
+  proposed leg is one clean entry under `mask_to_copper`'s `within_own_pad`
+  criteria, and a chain node that joins same-net copper only by overlap no
+  longer splits the chain when the replacement copper keeps contact with every
+  terminal it spans. Entries through a positive mask expansion, traces that
+  merely pass a pad's zone, and candidates that would strand a via or pad keep
+  their rejection.
+
+- **A selected-net reroute keeps an inner BGA ball on its physical ring**
+  (Issue #9850). When existing copper blocks the usual escape, the router
+  checks alternate via sites and can start the route at the via. If the
+  route splits a pour into two pad-bearing islands, the pour repair can
+  join their existing through vias. On the Board 06 seed-42 fixture this
+  connects USB3_TX1− while preserving every original track and via.
+
+- **`kct route --backend cpp` emits the same taper copper as the Python backend** (Issue #9851). The native result adapter tapered each per-cell segment independently while the Python converter tapered each merged straight run once, so identical A* paths emitted different `#1018` cut positions, piece counts and widths near every fine-pitch pad (43 vs 57 pieces on the reproduction fixture). The adapter now regroups its per-cell segments into the same straight runs before tapering through the shared `neck_down` pipeline, and the Python converter's end-pad tail extends the open run (tapered once over the whole run) instead of re-tapering from the last cut point, so both backends emit identical segment bytes for the same path. The final trace reaches an off-grid pad on the outgoing side of a via, and footprints that share a reference label taper according to their own pin pitch. A source within 0.01 mm of its grid cell stays the anchor for the first emitted piece.
+
+- **Pure-Python diff-pair routing recovers all four USB3 guides on board 06**
+  (Issue #9852). The guide probe uses an A* heuristic weight of 2 on Python.
+  On the captured seed-42 USB3_RX1+ request, weight 1 took about 77 seconds
+  against a 15-second budget. Weight 2 found a clearance-checked guide in
+  about one second. All four measured guides connected their endpoints.
+  Native probes use weight 1.
+
+- **`kct check` no longer recommends staircase shortcuts that open a copper slit** (Issue
+  #9862). `redundant_copper_staircase` cleared its candidates only against netclass
+  clearance, mask openings and terminal contact, so a shortcut whose replacement copper
+  hugs a same-net branch of another path (board 03 `RESET`, `BTN4`: 0.0828 mm vs the
+  0.1016 mm floor) or a filled zone passed every gate and produced a new
+  `physical_copper_gap` error once applied. Each candidate is now judged, complete at its
+  emitted width, against the copper that remains after the original chain is removed --
+  same-net branches and zone fills included -- under the active physical-gap policy (an
+  explicit `--physical-copper-gap`, else the fab-view bands, where zone-fill gaps stay
+  informational); a rejected bend falls through to the next candidate, so the same
+  endpoints can still get a legal alternative.
+
+- **`kct pcb add-fiducials` respects footprint-owned antenna keepouts and pads-only rule areas** (Issue #9878). A keepout on one copper side still leaves the opposite side available for fiducials.
+
+- **`kct readiness --generate` records assembly prep in the manufacturing
+  manifest** (Issue #9879). The on-disk and packaged manifests now report the
+  fiducial and board-identification outcomes, including explicit skip flags.
+
+- **The Board 02 generator clears the D9 copper gap and C1 solder-mask opening on a fresh seed-42 route** (Issue #9880). Fresh builds retain the board’s net-class widths and preferred layers. The fabrication and assembly package includes the resulting copper and reviewed drill positions.
+
+- **`kct route` can recover a power pad stranded on a mixed-net two-terminal footprint** (Issue #9883). When KiCad still reports the pad open after stitching exhausts its via sites, the router retries with a legal via and stub reserved before signal routing. It publishes the retry only after the saved copper passes the connectivity checks.
+
+- **The lattice router can replace an unequal-via differential-pair escape with
+  a legal balanced pair** (Issue #9884). It compares the longer electrical
+  path and the skew, accounts for uncoupled copper when choosing a gateway,
+  and shortens same-footprint links while leaving room for neighboring plane
+  vias.
+
+- **`kct check` measures copper gaps consistently after unrelated routing edits** (Issue #9886). Either side can supply the more closely facing edge, and parallel boundaries keep both closest locations when they expose different copper. The JLCPCB check consistently reports the 0.041 mm JOY_X track-to-via gap on board 03 and the 0.1345 mm MIPI pad-to-track gap on board 07. Board 07 recognizes connections at the ends of rectangular pads and checks new ground stubs against neighboring pads.
+
+- **Board 06 clears both ground mask-to-copper errors at U1 pad 32** (Issue #9891). The nine-pair recipe reconnects the pad to its existing ground via with a centered trace and preserves the adjoining ground branch.
+
+- **Board 06 clears the PCIe receive pair's two pad openings on U3** (Issue #9891). The seed-42 fixture keeps the original via sizes and pair length difference. The JLCPCB check clears eight mask-to-copper errors.
+
+- **Board 06’s seed-42 recipe clears the PCIe transmitter pad exits** (Issue #9891). The two ends of the pair keep their original track centerlines and lengths. The fixture now checks both transmitter nets without mask allowances.
+
+- **Board 06 repairs both mirrored USB2 data-pad departures on J1** (Issue #9891). On the clean seed-42 nine-pair fixture, the two barrels keep their drills and clear their pad openings. The existing manufacturing check clears four mask-to-copper errors.
+
+- **Board 07's four-layer seed-42 recipe clears its remaining 18 solder-mask errors** (Issue #9892). The recipe keeps the address, ground and serial pad exits clear, checks the finished timing and verifies the exported manufacturing bundle. All nine mask allowances for this fixture are retired.
+
+- **`kct fix-drc --only mask-copper` repairs same-net tracks and vias that pass too close to a pad’s mask opening** (Issue #9896). The repair checks the conductor and its joined track ends for both their own KiCad locks and locks inherited from nested groups before moving them together, verifies copper and drill clearances, and checks KiCad’s saved pad groups so a new contact cannot hide a lost connection on a partially routed net. On boards with copper pours it saves and checks freshly refilled zones under the original project rules. On Board 03 it clears 21 of 45 disjoint findings, including the SW2 via. The J2 track stays anchored to its via. All 27 nets remain connected, with zero native DRC errors on the saved board.
+
+- **Negotiated routing retries see the current copper** (Issue #9899). Removing a blocking net now removes its tracks and vias from the clearance checks used to reconnect the failed net and its displaced neighbours. A rolled-back retry restores the original obstacles.
+
+- **`kct route` reports why a targeted rip-up rolled back** (Issue #9900). `victim_budget` identifies an expired deadline or an exhausted expansion budget on a victim edge. `victim_geometric` requires a drained search on every failed edge, including the Python fallback when the C++ router is active. A rejected copper commit reports `victim_commit_refused`. Other failures without a definitive cause report `victim_unproven`. The displaced nets are restored on rollback.
+
+- **The Python router finds clearance-safe BGA escapes for USB3 differential
+  pair legs during relief routing** (Issue #9901). It checks foreign copper
+  against the physical via diameter and uses a more goal-directed search for
+  a failed two-terminal pair leg within its existing search budget.
+
+- **Via relocation no longer blocked board-wide by slotted or offset foreign pads** (Issue #9902). The shared hole-floor checks behind `kct fix-vias --relocate-in-pad`, the drill-clearance slide gate and the copper-gap via repair failed closed on any foreign pad whose drill they could not model -- a slot, a drill offset or a `custom` pad -- with no distance test, so one USB-C shield slot vetoed every via move on the board however far away (Board 03: a via 41.662 mm from J1 was refused). Slot drills are now modelled as their rotated stadium at the pad anchor and offset drills as discs with the offset displacing the copper (matching KiCad's own placement, pinned against the KiCad 10 image's drill and gerber exports), so verdicts are real distance tests; `custom` pads use their exact anchor-plus-primitives outline. Genuinely unprovable geometry (malformed drills, refused custom primitives) still fails closed with the same named obstruction. The landing and its connecting stubs check the copper left around plated and unplated holes, including offset slots and trapezoidal lands. Through drills keep their clearance across the stack, including on pads with only mask layers. Unplated slots also use the board’s copper-to-edge clearance. The landing and connecting tracks use the applicable board, netclass, pad, footprint and custom copper clearances, including same-net physical rules. Track-specific rules also cover the copper replacing the source via. Round drills use the applicable project and pair spacing.
+
+- **Board 05’s revision-B routing clears trace and via intrusions into solder-mask openings** (Issue #9921). The recipe restores the back ground plane and leaves at least 0.2 mm between the front pour and each assembly fiducial opening. The stock U2 and U3 land patterns and the remaining pour-to-mask gaps still block manufacturing.
+
+- **Board 05 revision B clears 11 of the 20 front-pour slot warnings with 45°-only copper** (Issue #9921). Five U2 signal escapes are repacked with horizontal, vertical and 45° segments and the two redundant U2/U3 GND escapes are dropped, so the manufacturer report goes from 14 errors / 38 warnings to 14 / 27 with zero waivers and no 45° exemptions. Nine pour-slot advisories remain open (seven on the power/GND_SENSE bank, two short IREF/SENSE_IN and EN_A/PWM_A overlaps that need a ground-plane or pad-edge criterion); the 14 thermal-aperture errors and 18 lead/barrel warnings are unchanged.
+
+- **Board 05’s revision-B recipe restores 0.2 mm of ground-pour clearance at 78 pads, including 23 numbered U2 leads** (Issue #9921). This clears 91 of the 96 pour-to-mask-opening warnings. Five openings at U3 still need a zone-specific clearance. Four U1 traces now leave their pad centres at 45 degrees, clearing four narrow slots in the front ground pour.
+
+- **Board 05’s revision-B manufacturing package includes the reviewed copper and its matching KiCad rules** (Issue #9921). The editable project includes the net-class map needed to reproduce the motor track-width rules. The recipe clears reference text from drilled holes before running the electrical and manufacturing checks. Its placement check covers all 42 assembly parts, including six through-hole parts, and excludes the three mechanical fiducials.
+
+- **Board 05’s U2 thermal mask opening belongs to grounded pad 29** (Issue #9921). The revision-B footprint preserves the copper, mask and stencil geometry. Its JLCPCB check clears all 14 thermal opening errors. The manufacturing gate still reports 18 unaccepted mask warnings.
+
+- **Board 05 moves six U2 thermal vias clear of the exposed-pad mask opening** (Issue #9921). The revision-B recipe increases the gap from 0.16 mm to 0.26 mm. Nine pour-slot warnings still hold the manufacturing package for review.
+
+- **Board 05's U3 signal lands follow TI's DGN0008C example layout** (Issue #9921). The eight TPS7A1650DGNR lands become 1.4 × 0.45 mm on 4.4 mm row centres (drawing 4218838/A), with the exposed pad, thermal vias, courtyard and silk unchanged and 1:1 mask/paste. The twelve adjacent-lead JLCPCB warnings (0.15 mm) clear at 0.20 mm; the report moves from 0 errors / 27 warnings to 0 / 15. The manufacturing gate still reports the six U2 barrel warnings and nine pour-slot advisories.
+
+- **Board 05’s front ground pour holds a 0.200 mm clearance at five stock U3 solder-mask openings** (Issue #9921). The routed recipe and manufacturing exporter retain the same pad-specific rule. This clears the five remaining pour-to-opening warnings.
+
+- **`kct route`'s Python Pathfinder scores rotated foreign pads by their real shape** (Issue #9923). The world-coordinate via-placement check stored each foreign pad as its pre-rotation `(x, y, width, height)` box, so a pad turned away from the board axes under-reached toward a via placed off its long side: four pinned KiCad 10.0.6 clearance violations (conformance seeds 1/44/135/151, native gaps 0.1600-0.1933 mm against a 0.20 mm rule) were accepted on otherwise clear cells. The pad context now carries the clearance kernel's exact `KPad` (shape and rotation preserved) and the candidate via is compared with `clear`, with a board-aligned bounding box ruling out distant pads before the kernel runs. Six native-legal rotated pairs the doubled-rotation-box fix would have rejected stay accepted. The C++ backend path is unchanged (it never consumed the via foreign-pad context).
+
+- **Trace-resolver retries no longer commit vias inside a foreign pad's clearance halo** (Issue #9924). `_TraceResolverTransaction.validate_committed_geometry` now checks newly committed vias against foreign-pad copper through `RoutingGrid.worst_via_pad_deficit` — the same policy the ordinary pathfinder commit gate and the C++ validator's via-pad branch (violation type 8) already enforce — preserving per-component floors, the same-component carve-out, same-net handling and the via's drilled layer span. The Epic #5509 group 12 conformance adapter drives this production path for `pad-via` pairs, including a matched-project-rules reading.
+
+- **Board 06's four-channel LVDS assembly reproduces its Tier 1 release** (Issue #9931). The seed-42 recipe clears the eight staircase warnings, keeps through vias off SMT lands, and places front references before publication so repeat export preserves the finished board.
+
+- **`kct route` relief rescues report why each displaced victim failed to re-land** (Issue #9936). The no-net-loss rollback line is now preceded by a per-victim measured exit attributed to the net actually searched (for example `USB3_TX2+ -- J1.B2->U2.F2: wall deadline hit at 290816 expansions (search cut short)`), read from the pathfinder's stop telemetry: wall deadline, iteration cap, a drained frontier (a proof no path exists at that occupancy), or the C++ backend's structured diagnostics naming the closing copper. Displaced two-terminal diff-pair victims also re-land under the same modest goal bias #9901 gave the rescued leg. The victim goal bias applies only to the pure-Python router (inherited #9901 scope); it does not fire on the default C++ backend.
+
+- **`kct zones fill` no longer reports success with an empty copper pour after a KiCad capability probe times out** (Issue #9938). When the `kicad-cli pcb drc --help` probe was killed, timed out or empty, the fill dropped both `--refill-zones` and `--save-board`; on KiCad 10 the plain DRC then wrote a report, saved nothing, and the command printed `Zones filled` over a board byte-identical to its unfilled input (10.376 mm² of F.Cu instead of 255.033 mm² on a 20 × 20 mm control, with zero DRC errors). An inconclusive probe now requests the explicit refill and save and lets kicad-cli's own parser decide; a definitive `Unknown argument: --refill-zones` rejection restores the original copper and retries once without the flags. Every flag-driven run must end in a verified on-disk save, so a report written over an unchanged board is an explicit failure, and a failed fill leaves a pre-existing `--output` file as the caller had it. The post-fill thermal remediation now skips its first refill only when the completed fill invocation verifiably saved copper, never on the strength of a later help reply.
+
+- **`kct fix-drc --only mask-copper` can move a shared track junction while keeping its via fixed** (Issue #9939). The repair checks the attached tracks and preserves their connections while increasing clearance from the pad's mask opening.
+
+- **`kct fix-drc --only mask-copper` bridges two aligned same-net pads** (Issue #9939). An overlapping same-net run that grazes one pad's opening and reaches a second pad of its net with centres on a common axis now slides onto the line through both pad centres, its far join slides along its own direction to meet that line, and the short lead into the second pad becomes the entry to the first. The edit stays inside the verified save, refill and rollback transaction. On Board 03 it clears the J1/A4 VBUS mask-to-copper error (2 → 1 errors, 425 → 427 warnings, zero waivers, zero off-angle tracks); the U1/25 via still declines.
+
+- **`kct fix-drc --only mask-copper` slides a pad-edge chamfer out of the opening** (Issue #9939). A 45° chamfer that leaves a pad at its outer edge and turns into a perpendicular same-net run now slides outward along the pad lead while its far end follows the downstream run, so every angle and both run anchors are kept. It runs before the plain recentre, which skews such a chamfer into the pad, and goes through the same verified save, refill and rollback transaction. On the committed Board 03 this clears the U1/33 and U1/42 own-pad entries (18 → 16 mask errors on the pinned toolchain, zero new error identities, zero off-angle tracks); U1/17 still declines because a via sits at the chamfer's far end.
+
+- **`kct fix-drc --only mask-copper` slides a jog or chamfer that only grazes a pad opening** (Issue #9939). A same-net track that stops just short of the mask gap beside a pad (a disjoint pass-through finding) is now tried first as a jog or chamfer between its runs: the junctions follow the runs, so every angle is kept, up to 0.25 mm. Perpendicular recentring is the fallback, and the verified command still rolls back a slide that creates a mask or DRC finding. On the committed Board 03 the public command now converges at 13 mask errors (was 15), clearing the C7/1 and R3/2 openings with no new error identities.
+
+- **`kct fix-drc --only mask-copper` carries an escape that stops on its pad's edge into the pad** (Issue #9939). A same-net track whose end sits exactly on its pin's edge, and whose recentre to the pad centre would crowd the neighbouring pin, now slides on along its own line by the shortest 0.005 mm multiple (never more than the track width) that puts its whole end cap on the pad. Nothing else moves, the old end stays covered so every joined track or via keeps its contact, and the move is undone if the verified re-check does not clear the finding. This is the Board 03 U1/17 XTAL1 case (`would_violate_clearance` before).
+
+- **`kct fix-drc --only mask-copper` can swap the legs of an elbow that hugs a pad edge** (Issue #9939). An overlapping pass-through track that runs along a pad's edge and turns in at its corner is never an own-pad entry. When it and exactly one other same-net track form a two-leg chain between two fixed anchors, the repair now takes the mirror elbow so the corner lands strictly inside the pad. Both legs keep their length and angle, and the corner ends keep their original spacing through a move or rollback. Native electrical clearance checks still apply with `--no-connectivity-check`. The move is declined if it would split the net's copper, crowd other-net copper, touch a locked or generated track, or leave the corner outside the pad. A via that reaches a track an earlier repair already moved now waits for the next pass instead of editing it twice and rolling both back. On the committed Board 03 the public command now converges at 18 mask errors (was 25), with no new error identities, no off-angle tracks, and zero native violations or opens on saved and refilled copper.
+
+- **`kct fix-drc --only mask-copper` repairs a pad-edge elbow whose corner lands beside the pad** (Issue #9939). The swapped track enters the pad in a straight line and its other leg clears the pad’s mask opening by the manufacturer’s minimum plus `--margin` (0.02 mm by default). The repair honors pad, footprint and board mask expansion and checks the gap on the plotted result before saving. On the committed Board 03 it clears the R3/2 opening, reducing the remaining mask errors from 13 to 12 while preserving the trace angles.
+
+- **`kct fix-drc --only mask-copper` slides a swapped pad-edge elbow out along the pad's lead when its entry would not be clean** (Issue #9939). The elbow swap is now held to the mask rule before anything moves: a swapped leg that overlaps the pad's opening has to be one clean entry, and one that misses it has to clear the opening by the manufacturer's minimum plus `--margin` (0.02 mm by default). When the entry leg fails that test and a pad lead continues from its far end, the repair slides the swapped corner out along the lead until both swapped legs clear the opening. The lead keeps its line and becomes the pad's only entry, every track angle is kept, and a slide that would split the net, crowd other-net copper, touch a locked track or crowd another opening is declined. A swap on a solder-mask-defined pad is declined as well, because the rule reports every entry there. On the committed Board 03 this clears the R4/2 opening that the swap had traded for a new finding: the public command converges at 4 mask errors instead of 5, with no new error identities and no off-angle tracks.
+
+- **`kct fix-drc --only mask-copper` can slide a jog out of a pad opening** (Issue #9939). When a diagonal track between two parallel runs enters a same-net pad opening, the repair translates the jog (and any coincident copies) along those runs instead of recentring its end. Every track keeps its angle, the far ends of both runs stay fixed, and the move is declined if it would split the net's copper, crowd other-net copper or leave a run too short. On the committed Board 03 the public command now converges at 25 mask errors (was 35 after #10068), with no new error identities and no off-angle tracks.
+
+- **`kct fix-drc --only mask-copper` can repair pad-edge elbows with an orthogonal corner and preserve track connections across zone refills** (Issue #9939). When the mirrored elbow cannot clear the mask opening, the repairer tries two 90° corners using pairwise project netclass clearances. It defers the move if the outer anchor sits on a via with its own finding. After each refill, it checks connections on edited nets and nets with copper pours. On committed Board 03, the repair clears R12/2, SW1/1 and J1/A6. The independent check goes from 72 errors and 395 warnings on the input to 5 errors and 420 warnings on the saved board, with zero waivers on either board.
+
+- **`kct fix-drc --only mask-copper` can clear a shared pad exit** (Issue #9939). When moving a whole track would violate copper clearance, the repair can shorten overlapping outgoing tracks and slide their joined leads within the pad. It preserves the track angles and fixed endpoints, and checks the moved copper against project and manufacturer clearances. On Board 03 this clears three manufacturing errors at U1/18.
+
+- **`kct fix-drc --only mask-copper` can extend a track that already touches another track at its fixed end** (Issue #9939). The repair checks the copper at the coordinates written to the board. When an extension covers the entire original track, a tangent contact at its far end stays valid.
+
+- **Verified mask repairs preserve routed trace angles** (Issue #9939). When moving a junction would skew an existing horizontal, vertical or 45° track, `kct fix-drc --only mask-copper` tries two connected, angle-aligned alternatives. It checks the new copper against nearby contacts, the mask openings and the project's clearance rules, including traces that moved with the junction. A rejected repair restores its copper and group membership. The final saved board is checked for newly off-angle tracks after any zone refill.
+
+- **`kct fix-drc --only mask-copper` relocates disjoint vias around blocked destinations** (Issue #9939). When a pass-through via's shortest escape is vetoed by copper, pad or drill clearance, the verified repair now searches bounded alternative displacements (24 directions, ascending magnitude) validated against the project's authored net classes on every spanned layer, instead of declining. Each anchored approach keeps its own line and reaches the moved centre through a short 0/45/90/135-degree connection wholly inside the new via land, written at the file's full coordinate precision so no off-angle copper appears; a via with no legal candidate stays in place with its reason. On the matched Board 03 input the public command now converges 27 → 22 mask errors (R4/1, U2/2, U2/4, C5/1 and U1/13 cleared; U1/25 remains refused), preserving all 27 pad groups across 142 pads and the board's off-angle segment set, with zero native errors or opens on saved and independently refilled copper.
+
+- **`kct fix-drc --only mask-copper` can move the bend between a fixed via and a pad** (Issue #9939). The repair can turn outside the mask opening and enter the pad on a straight track while keeping both endpoints fixed.
+
+- **`kct fix-drc --only mask-copper` relocates a disjoint via by sliding a blocking foreign-net jog along its parallel runs** (Issue #9939). When every stationary destination that clears a pad's solder-mask opening is blocked only by a foreign-net straight jog bounded at both ends by parallel continuing runs, the verified repair now slides that jog (and any coincident copies) the minimum distance along those runs while keeping the via's own approaches aligned through elbow slides or in-land connections, gated on locks, generator ownership, displacement, project and manufacturer clearances, mask openings, and multi-net connectivity rollback. On Board 03 it clears the final U1/25 JOY_BTN via mask-to-copper error (72 → 0 errors across two passes, zero waivers, zero off-angle tracks, 27 pad groups across 142 pads preserved).
+
+- **`kct fix-drc` can clear a via beside a mask opening when its attached track already has a mask finding** (Issue #9939). The verified repair searches for a bounded via move that preserves the track’s original line and identity.
+
+- **Starved-thermal remediation no longer silently skips its refill DRC on an inconclusive capability probe** (Issue #9946). `_kicad_drc_report(refill=True)` now passes `--refill-zones --save-board` unless the probe *definitively* said the flag is unsupported; a KiCad 8/9-style `Unknown argument: --refill-zones` rejection is retried once without the flags (and the definitive answer memoised), and a refill that could not run with the flags logs a WARNING instead of degrading to a read-only DRC in silence. The input net table stays snapshotted and restored around every launch.
+
+- **The Board 06 nine-pair fixture clears the J4 reset pad's solder-mask opening** (Issue #9954). The generator moves the first MIPI_RST via, joins the front track inside the pad and trims the overlapping inner track.
+
+- **Board 07's publisher now writes public release summaries that describe the shipped
+  package** (Issue #9955). `boards/07-matchgroup-test/output/build.json` and
+  `output/status.json` used to carry the routing-stage builder's copy verbatim: `pcb` and
+  `evidence` pointed at staging paths that do not resolve from `output/`, and the files
+  still said manufacturing was incomplete and an export was required after the gated
+  release had passed its post-export checks. The publisher derives both summaries from the
+  staging build's own summary, keeping the recorded routing facts (`parts`, `bound_pads`,
+  `routing_method`, `hardware_tested`, `routed`) while pointing at the published routed
+  PCB, `readiness/validation.json`, the `readiness.json` receipt and `manufacturing.zip`,
+  and marking the package complete. Stale summaries on an otherwise-current bundle are
+  repaired through the same gated transaction: a dry run names the two files, a successful
+  publish rewrites exactly them, a repeat proposes zero changes, and any refused
+  publication (mismatched rules or a not-ready receipt) leaves the committed release
+  byte-for-byte intact. The staging builder's own summaries and the design-preflight
+  `validation.json` keep describing their own scope.
+
+- **The reference settle pass in `legalize_silk` cannot loop indefinitely** (Issue #9957). `SilkRefPlacer.plan(settle=True)` runs at most 32 rounds, and references still waiting for a retry round when it stops are listed in the new `PlaceSilkRefsResult.unsettled_refs` instead of being dropped. The suspected mutual displacement could not be reproduced: a candidate is always checked against the other references' current positions, so a placed reference only ever moves to a larger courtyard margin. Boards that settle within the cap, which includes every board in this repository, plan exactly as before.
+
+- **`kct fix-drc --only mask-copper` no longer aborts the repair batch when two nudges share a track endpoint** (Issue #9958). A pass-through nudge whose conductor an earlier move in the same plan already dragged is deferred with a `segment_end_already_moved` skip instead of stacking a second edit on the shared endpoint, and the verifier undoes grouped moves in reverse application order so overlapping edits that do get through still roll back exactly. A failed batch no longer reports `recheck_unavailable` for actions that already carry a specific disposition, so each action appears under exactly one reason in the JSON.
+
+- **A DRC retry can no longer inherit the rejected attempt's report** (Issue #9959). `run_kicad_drc_command` now clears the report path named by the argv (`--output`/`-o`, separate or joined) immediately before **every** launch — first attempt and flag-less retry alike — so a retry that writes nothing is judged as "no report" instead of reading the previous attempt's file as a clean result. The reset moved out of the callers: `_run_drc_once` and the starved-thermal `_kicad_drc_report` argv builder no longer unlink anything, making argv inspection side-effect-free. Native connectivity reconciliation now reads its report from a fresh path in a private directory and validates it: on an accepted exit code (0 or 5) with a missing, empty, malformed or incomplete report, it emits a `RuntimeWarning` naming the cause and keeps the internal connectivity findings instead of silently substituting an empty native result. A complete fresh report with zero relationships still yields zero native relationships.
+
+- **Board 07 clears the single-ended DDR pad escapes before length tuning** (Issue #9960). The four-layer fixture moves the first track bend beyond the pad opening while preserving the pad connection and checking nearby copper.
+
+- **`kct route` under-detects progress on pad-escape boards** (Issue #9963). The known-failure progress test for a partially connected net measured connectivity over the raw physical pads, but the negotiated search routes against escape endpoints (`_escape_pad_overrides`), and the escape stub copper never enters the net's route list — so a re-search that genuinely gained a terminal at an escape endpoint read as no-progress and kept the net's failure streak and search back-off. Progress is now measured over the routing-terminal pads (escape-substituted), matching the loop's own `pads_by_net` view. A no-progress re-search whose entry copper can no longer be re-landed legally also ratchets the failure entry to the kept result, so a second search of the net in the same iteration cannot re-land the superseded entry copper beside it.
+
+- **`kct zones fill --output` names the saved PCB in its thermal-asymmetry warning** (Issue #9972). The suggested `kct zones relieve` command quotes paths with spaces and is shown only when the fill is published.
+
+- **`kct export` checks saved zone copper against the fabricator rules it ships** (Issue #9987). On Board 06, five 0.30 mm zone clearance rules took effect after routing. Export used to plot the earlier pours, leaving 499 native clearance errors on the archived board. Export now compares the saved copper with a native refill of a scratch copy under the final rules and preserves the PCB bytes when they agree. When a refill is needed, KiCad saves it before export plots the Gerbers, archives the project or records its hashes.
+  A hidden `.<board>.kicad_pcb.zonefill` sidecar records the PCB and rule hashes so an unchanged export can reuse its result. Restoring or editing the PCB invalidates the record. Dry runs and bundles that contain neither Gerbers nor a project ZIP keep their existing behavior. A named `--stackup-id` stays bound to the bytes that ship.
+
+- **Board 06 clears the U4 reset and USB-C configuration-channel pad departures in the nine-pair recipe** (Issue #9989). The seed-42 regeneration rewrites the five flagged sideband escapes as one straight neck under the impedance neck-down exemption, slides the U1.12 escape via out of the mask ring dam with an inner-layer extension, and keeps every original trunk destination; the strict JLCPCB mask-to-copper report drops from 91 to the known 76 errors with no new findings.
+
+- **Named-stackup export survives its own silk repair** (Issue #9990). The
+  default silk legalisation pass re-saves the board in place, which made
+  `kct export --stackup-id` fail with `PCB changed during manufacturing
+  export` after the package files were already written. The pass now reports
+  the sha256 of the bytes it wrote and the export re-binds the ordering
+  record to those bytes through the same validation as at the start, so the
+  record describes the repaired PCB that ships while any external edit still
+  fails the change guard.
+
+- **Named-stackup export preserves independent PCB saves during silk repair** (Issue #9990). The silk pass verifies its input against the checked board and reports the digest of its repaired bytes. An intervening save stops export before the ordering record or manifest is written.
+
+- **Board 06 finishes its silkscreen after a route-only regeneration** (Issue #10003). The nine-pair fixture now applies the shared JLCPCB silk pass before the differential-pair regression checks the saved board.
+
+- **Board 06 runs its first pour-repair pass on stitched KiCad 10 copper** (Issue #10007). The recipe refills the stitched zones before placing bridges, and the repair and connectivity audit resolve both named and numbered net references.
+
+- **Flipping a footprint mirrors its embedded zones through the board's copper stack** (Issue #10010). Keepouts and filled copper use the same inner layers as direct back-side placement, including when a footprint is flipped immediately after insertion.
+
+- **`kct readiness` names files changed during verification** (Issue #10011).
+  When a concurrent edit blocks publication, the report lists the added, modified
+  and removed files in the original board directory and its checked external inputs.
+
+- **`kct readiness` keeps fill evidence scoped to the selected board** (Issue #10012). The saved and refilled snapshots retain its project, rules and local libraries. Repeating verification or a blocked generation replaces both snapshots and their receipt, including when a rule file has been removed.
+
+- **`kct build-native` explains the optional placement and DRC backends in installed packages** (Issue #10013). A wheel can build the native router and use Python fallbacks for placement and DRC. Repeating the build skips an up-to-date router.
+
+- **`kct pcb reinforce --voltage-map` no longer accepts anchors that `kct creepage` fails** (Issue #10015). The pairwise table is built without the `--hv-threshold` floor, so a sub-threshold pair (e.g. 0 V vs 15 V under the default 30 V) now carries its standard-derived clearance into anchor placement, end-offset search and `--max-end-shift`. `--hv-threshold` is still accepted but no longer exempts pairs involving the reinforced net.
+
+- **Declared current paths measure overlapping tracks at their physical width** (Issue #10016).
+  A thin track extending beyond a wide trunk keeps its separate tail. Thin
+  loops attached at one junction produce a located ampacity warning. Wholly
+  buried tracks preserve wire and parallel reinforcement on a series feeder.
+  `kct pcb prune` identifies retained loop copper and preserves DRC verification
+  when its last pass finds no further edits.
+
+- **`kct check` evaluates solder-mask clearance on KiCad 10.0.8** (Issue #10021).
+  The native plot comparison passed on matching 10.0.8 CLI and Python bindings.
+  For an unqualified version, the coverage note explains how to complete the
+  check and why it blocks sign-off.
+
+- **`kct route --format json` identifies a post-route DRC failure on fully connected copper** (Issue #10049). On a direct routing attempt with all escalation disabled, a DRC-only exit 3 sets `summary.failure_reason` to `"post_route_drc"` and `summary.verdict` to `"failed"`. The default `--auto-layers` path reports the same key (Issue #10057).
+
+- **Named-stackup manufacturing exports bind a zone refill to the PCB KiCad saved** (Issue #10050). A required refill runs on a private copy with the selected project and rule files. The exporter checks the source before publishing and uses the saved refill's digest for the zone-fill marker and stackup ordering record.
+
+- **`kct route --format json` reports the post-route DRC failure on every path** (Issue #10057). The default `--auto-layers` path now exits 3 and emits `summary.failure_reason = "post_route_drc"` with `summary.verdict` `"failed"` when verified post-route DRC is the sole failure on fully connected copper, exactly like the direct `--layers N` / `--no-auto-layers` path (Issue #10049). Other exit-3 causes still omit the key, and the layer/rule/combined escalation tails print a `ROUTING FAILED: DRC violations detected` banner instead of `SUCCESS` for this case.
+
+- **The Python grid router can escape a connector pad trapped by preserved copper** (Issue #10067). When the other terminal has a through via, it can try a clearance-checked departure to the opposite board surface. This connects Board 06’s USB3_RX1− without moving existing traces or vias.
+
+- **Board 06’s nine-pair fixture clears the PCIe receiver mask openings at J3** (Issue #10078). The seed-42 recipe widens both connector exits along their routed centerlines, preserving their lengths and checking the project’s clearance and skew limits before saving the pair.
+
+- **Board 06's MIPI clock pad exits clear the strict mask check** (Issue #10083).
+  The seed-42 recipe now rebuilds the four J4/U4 clock exits at trunk width and
+  moves both negative-rail vias outward. It checks clearance and clock skew,
+  then verifies the refilled candidate against the board's authored rule areas
+  and custom rules. A rejected proposal preserves the original copper. This retires the
+  `MIPI_CLK+` and `MIPI_CLK-` `mask_to_copper` allowances in the Board 06
+  fixture gate, so the unmodified fixture's 11 clock findings now fail it.
+
+- **`kct check` stops warning about a buried stroke near a T-junction when the feeder is split** (Issue #10085). A narrow stroke wholly inside the declared feeder's copper no longer turns into an `uncovered copper` warning just because the feeder was drawn as two pieces and an off-route continuation's round cap touches the stroke; the stroke only warns when its copper genuinely leaves the declared carriers.
+
+- **The Python grid router accepts arrival on any copper layer electrically joined to a generated escape endpoint** (Issue #10088). Escape terminals that end at a pad-connected via barrel admit the barrel's drilled span while keeping surface-only terminals and restricted blind/buried/micro vias to their connected layers. This connects Board 06's remaining USB3_RX2− route on B.Cu without disturbing preserved copper.
+
+- **A refused named-stackup silk repair no longer leaves generated DRC sidecars behind** (Issue #10091). When `kct export --stackup-id` stops because the requested silk legalisation could not run, the `.kicad_pro` and `.kicad_dru` beside the board are left exactly as they were found: absent siblings stay absent, authored files keep their bytes, and an editor save that lands while the export runs is preserved. The error text, exit status and package refusal are unchanged, and ordinary preflight failures still emit the rules as before.
+
+- **Checked PCB rewrites keep readable recovery copies for relative board links** (Issue #10102). Project cleanup finds the selected board’s recovery copies inside its directory tree and preserves the linked source. The recovery API orders copies by their marker timestamps.
+
+- **Readiness releases the selected schematic and its complete hierarchy** (Issue #10107). Manufacturing exports package the selected root sheet and its children for projects with separate PCB and schematic directories. Release sign-off and the JLCPCB preview verify the root and every child against the receipt. Receipts distinguish the editable PCB from fill snapshots and track the in-project `project.kct` that selected the schematic.
+
+- **`kicad_project.zip` delivers one project KiCad can open** (Issue #10108). `kct export` and `kct readiness --generate` package the board, its rules, the project file and the root sheet under the root sheet's basename, so KiCad opens the schematic and the board together and native schematic parity runs on the extracted board. A revisioned `board_v07` board or a `board_routed.kicad_pcb` checked against `board.kicad_sch` is delivered as `board.kicad_pcb`, `board.kicad_pro` and `board.kicad_dru`; a `VERSION.md` member records the working revision and which checked file each member came from, and the packaged project names itself correctly in `meta.filename`. The renaming happens in the archive only: the checked files are not modified, `kct readiness --verify` still binds every member to its source, and a `VERSION.md` kept beside the board travels with the project.
+
+- **Standalone project export refuses an incomplete hierarchy** (Issue #10108). `kct export` with an explicit root sheet now errors, pointing to `kct readiness --sch ... --project-root`, when a child sheet is outside the board directory or missing, instead of writing a ZIP with an empty schematic BOM. A rejected project archive leaves the previous package and its manifest intact.
+
+- **`kct route` skips fabrication checks when looking for partially routed nets** (Issue #10110). The rescue loop runs `kct check --only connectivity` to find disconnected pads. This avoids exporting Gerbers and inspecting mask geometry during the probe. Candidate routes still go through their normal acceptance and DRC checks.
+
+- **Board 06's MIPI data pad exits clear the strict mask check** (Issue #10113).
+  The seed-42 recipe now rebuilds the three offending J4/U4 data exits as one
+  straight axis piece whose corner sits inside the pad land plus one 45-degree
+  rejoin, extending each trunk along its own line so both rails shorten equally
+  and the pair keeps its measured skew. It checks the differential budget and
+  clearance to copper, including unnumbered fiducial pads. It verifies the
+  refilled candidate against the board's authored rule areas and custom
+  rules. A rejected proposal preserves the original copper. This retires the
+  `MIPI_D0+` and `MIPI_D0-`
+  `mask_to_copper` allowances in the Board 06 fixture gate, so the unmodified
+  fixture's six data findings now fail it.
+
+- **`pour_slot` no longer reports packed parallel tracks** (Issue #10121). The checker and `--pour-slots` cleanup account for the board minimum and the clearance between the local pour and each track. Board 05’s nine former advisories have gaps of 0.250, 0.275 or 0.395 mm, all below the 0.400 mm needed for any strip to remain. KiCad 10.0.6 shows the front pour stays connected around these blind channels, which end at the pads and escape vias. The 0.550 mm dropped-strip control still warns and the 0.395 mm pad-exit control clears. With 0.400 mm and 0.200 mm clearances and a 0.300 mm minimum thickness, a 0.650 mm gap warns and a 0.950 mm gap clears. Track-width and named-area exemptions use the measured track geometry. When a custom clearance rule remains unresolved, the checker names it in a possible-slot warning and cleanup leaves that pair in place. Board and footprint keepouts now suppress moves on each layer where they forbid copper pours, including layers selected by a wildcard.
+
+- **`kct check` evaluates net-class patterns containing `+`, `.` and parentheses** (Issue #10122). Supply names such as `+3.3V` and generated names such as `Net-(U5-CAPP)` now resolve through the native-verified matcher instead of reporting `netclass_clearance_unsupported` and skipping the copper check. The parenthesized spelling also covers KiCad's unparenthesized form (`Net-U5-CAPP`), while similarly named nets (`+3x3V`, `Net-(U5-CAPX)`) correctly keep the default class. Syntax outside the verified subset — alternation, brackets, braces, backslashes, quantified or nested groups — still reports the explicit unsupported result.
+
+- **`kct route --stitch-power-planes` no longer adds a stub and via to SMD pads already bonded to the plane by filled copper** (Issue #10136). A pad is skipped only when current, layer-specific fill (solid or thermal spokes) touches it and shares a copper-contact component with the net's plane; outline-only zones, stale fills, isolated surface islands and disabled pad connections still get a legal stitch, and forced native-open repairs still win. Skipped pads and the reason are listed under `pour_bonded` in the stitch result.
+
+- **`kct readiness` ignores renders under a declared output root of any name** (Issue #10163). With `[readiness] output_root = "release"` (or `out`, `build/release`, ...), files under `<output_root>/renders/`, `<output_root>/manufacturing/renders/` and `<output_dir>/renders/` are no longer hashed into `readiness.json` `inputs`, so re-rendering them no longer invalidates the committed receipt. Board-local `output/renders/` exclusions are unchanged.
+
+- **Router via-elbow guard now sees footprint copper polygons** (Issue #10164). `covered_via_elbow` modelled pads, tracks, vias and authored arcs but not `fp_poly` copper (a net tie's pad-joining copper), which the fabrication gap check grades under the trace band. Those polygons are now part of the guard's local model, and an unmeasurable one on the layer fails closed.
+
+- **`tht_smd_spacing` now names both pads in findings and loads its JLCPCB bands from the manufacturer profile** (Issue #10172). Findings print both footprint-pad names (e.g. `J1.1 to R1.1`) alongside side and copper-edge gap while keeping the existing stable `items` keys in JSON, baselines, and waivers; the 2.032 / 3.05 mm JLCPCB danger/warning bands now live in `jlcpcb.yaml`'s `dfm_thresholds` table with #9421 provenance and flow into `DRCChecker.check_tht_smd_spacing`.
+
+- **`kct readiness --generate` writes a reproducible `gerbers/gerbers.zip`** (Issue #10174). The Gerber creation dates are pinned to a valid `SOURCE_DATE_EPOCH`, or to a fixed constant when it is unset, so regenerating an unchanged board gives a byte-identical ZIP and the manifest hash can be confirmed later. Standalone Gerber exports and sign-off timestamps are unchanged.
+
+- **`kct route` and `kct optimize-traces` honour project netclass `track_width` on re-runs** (Issue #10189). `load_pcb_for_routing` now feeds non-`Default` project netclass `track_width` declarations (resolved via `authored_netclass_widths` across both `netclass_assignments` and `netclass_patterns`) into per-net routing widths ahead of the router's name-classified defaults while keeping explicit `--trace-width`, `--net-class-map` and board-wide `Default` precedence intact. Re-running `kct route` after editing a class's `track_width` in `.kicad_pro` re-routes only the nets whose existing copper disagrees with the updated width, leaving other classes' copper unchanged; `kct optimize-traces` likewise updates rewritten segments to their project class `track_width` when collision-safe. A short wide join no longer hides an old-width trunk. Curved tracks retain their shape during optimization, and a whole-net reroute with `--nets` replaces the selected net's old arcs. Direct and inherited KiCad locks protect routed copper during either operation.
+
+- **Board 04 decouples U2 pin 1 with C15 and C16 placed beside it** (Issue #10194). Both caps now sit 2.64 mm and 2.84 mm from U2.1 on the same side (was 16.85 and 17.05 mm), so the two temporary `bypass_distance` waivers are gone. C11 moves 0.9 mm to make room, the board-local fingerprint and manufacturing/readiness evidence are re-pinned, and the recipe's `_report_staircase` override matches the rule's current signature so Board 04 regenerates again. The manufacturing manifest now reports DRC findings for the final routed PCB.
+
+- **`--prove-pour-stubs` reports partial coverage** (Issue #10211). When the proof evaluates only some candidate branches, `redundant_copper_pour_stub` records coverage `1` and reports how many of the discovered branches it checked. A warning log explains why it skipped each remaining candidate.
+
+- **MCP `optimize_placement` checks designated decoupling capacitors** (Issue #10219). Previews and saved boards use the same side, supply-pad distance and capacitance-order checks. Set `decoupling_radius_mm` to override the 6 mm default. Requested output is saved even when the result is infeasible.
+
+- **`kct placement optimize` places designated bypass capacitors at their IC pins** (Issue #10225). Ordinary and routing-aware placement honor schematic associations and `KCT_Decouples`. Both modes preserve fixed footprints and locks inherited from KiCad groups. Before saving, they check that the capacitor and its target pin both have copper on the designated side, meet the distance limit and follow capacitance order. Set the maximum distance with `--decoupling-radius MM` (default 6 mm).
+
+- **`kct placement optimize --strategy evolutionary` reports wire length for the winning placement** (Issue #10228). Dry runs and saves now complete, and the reported length uses the pad centers at the winning footprint positions and rotations.
+
+- **Board 06 clears the solder-mask openings at both USB2 transceiver pads** (Issue #10235). The nine-pair recipe reroutes the two front copper exits together and verifies their impedance, coupling and delay skew before saving.
+
+- **Offline JLCPCB parts search recognizes Basic and Preferred components in jlcparts snapshots** (Issue #10239). Lookups report the assembly tier, search ranks those parts ahead of Extended parts before applying the result limit, and the 3D coverage report groups them correctly.
+
+- **Schematic net identity is now one answer across `get_net_for_pin`, `get_all_pin_nets` and `extract_netlist`** (Issue #10240). A rail carrying two names (e.g. two `VDD_LOCAL` labels plus a `+3V3` power symbol) used to resolve to `+3V3` for one pin and `VDD_LOCAL` for another, and `extract_netlist` picked the label over the power symbol. Same-named labels on separate wire branches now join, and the winning name follows KiCad's priority (global label, power symbol, local label, hierarchical label). Board LVS builds on this identity, so expected net names can change for schematics that name one rail twice.
+
+- **Schematic-only `kct sch re-annotate` keeps native KiCad units under one package reference** (Issue #10244). The mapping and saved schematic now agree for multi-unit parts such as quad gates. If per-sheet numbering would split a shared package, the command reports it before writing.
+
+- **Board 04 checks three front solder-mask openings before manufacturing export** (Issue #10249). Alternate routes can keep their copper when the C16/2, U2/25 and U2/5 openings meet the JLCPCB clearance floor. The recipe stops before packaging if an opening is missing or its clearance cannot be verified.
+
+- **`kct pcb center-on-sheet` keeps the reinforcement record in step with the board** (Issue #10250). The command now applies the same translation to the sheet-absolute anchors, leg endpoints and parallel-copy coordinates in `<board>.reinforcement.json` (written beside `-o` output, listed as `sidecar` in the JSON result, untouched on `--dry-run`), and stages the PCB and record together so a failure leaves the pair unchanged. An unreadable sidecar now fails before anything is written.
+  An explicit output copies an already-centered pair. Overlapping input and output paths, or an output with a wire record absent from the input, produce an error before either file is written.
+  A concurrent export refuses an input pair being centered. Saving through a board symlink also makes an older wire list stored beside the symlink available through both board names, including after later moves.
+
+<!-- CI integration: the export dry-run test fix for #10535 came from main. -->
+
+- **Board 06 clears all eight USB2 solder-mask findings at J1** (Issue #10258). The seed-42 nine-pair fixture moves the two A-side vias clear of the connector openings and joins the negative trace at the mirrored B7 pad while preserving the USB2 electrical limits.
+
+- **`kct route --stitch-power-planes` checks the refilled board before adding copper** (Issue #10261). Pads already connected through a surface pour keep their existing copper after signal routing. The router saves a fresh fill when an isolated pad needs a stitch. If KiCad cannot save that fill, the command retains the pre-stitch board and exits with code 10 (unverified).
+
+- **`kct fix-drc --only mask-copper` preserves a pad's direct via connection** (Issue #10264). When a tented via overlaps a same-net pad opening, the repair can move it clear and reconnect the pad with a straight track. The verified repair checks the saved copper after refilling pours.
+
+- **The lattice router can join aligned pads on an intermediate differential-pair component with a straight trace** (Issue #10265). It checks the trace against copper clearance and reserved via space before replacing the original pad-entry detour.
+
+- **Board 06 clears six power-net solder-mask errors** (Issue #10267). The seed-42 nine-pair recipe keeps the original +1V2 and +3V3 vias and reroutes their front-copper departures at U2/D3, U3/25 and U3/36.
+
+- **`kct check` detects dangling tips on duplicated tracks** (Issue #10268). Exact copies of a dead-end branch now produce one dangling-track warning regardless of their direction.
+
+- **`kct check` detects spurs alongside their parent tracks** (Issue #10269). The checker reports an open tip when its only contact is the side of the track that already holds the branch.
+
+- **`kct fix-drc --only mask-copper` can clear a pad-to-pad bend while preserving trace length** (Issue #10270). The repair splits the straight leg between the two pad centers and checks each original track's clearance. Verification rolls back a repair if KiCad measures a smaller gap for an existing clearance error.
+
+- **Board 06 clears two JLCPCB solder-mask errors at the USB-C connector** (Issue #10276). The seed-42 recipe reroutes the USB3 RX2 pair at J1 pads A10 and A11 while keeping the original vias and 0.275 mm trace width.
+
+- **Router-assigned net classes now appear in KiCad schematic netlist exports and the Board Setup assignment table** (Issue #10277). Literal project patterns preserve names containing punctuation and the router keeps track of its entries across reroutes.
+
+- **Fewer false `silk_overlap` warnings on radial capacitors** (Issue #10280). The silkscreen check recognizes overlapping fill strokes and their circular outline as one negative polarity mark. Independent strokes crossing the mark still trigger warnings.
+
+- **`kct fix-silkscreen` honors manufacturer order profiles and aliases** (Issue #10281). The `--all` pass and individual silk width, text height and pad clearance repairs now use the requested layer count and copper weight with profiles such as `jlcpcb-tier1`.
+
+- **Manufacturing export now warns when it changes DRC settings in an existing KiCad project** (Issue #10284). The warning names the affected `.kicad_pro` file and asks you to rerun KiCad DRC against the packaged settings.
+
+- **Board 06 clears three solder-mask errors at the USB3 receiver BGA** (Issue #10285). The seed-42 recipe moves the two existing U2 RX2 vias and reconnects them at full trace width after checking both mask layers and the pair's delay.
+
+- **Board 06 clears four USB3 transmitter mask errors at J1/A3 and U2/B3** (Issue #10290). The seed-42 recipe moves the two full-width escape vias together while preserving the inner power plane and the pair’s delay budget.
+
+- **Current-path ampacity recognizes doubled copper up to a plated terminal** (Issue #10291). Matched front and back entries that bend inside the pad are measured at their actual widths on each layer.
+
+- **Board 06 keeps the USB3_TX2+ connector exit clear of its solder-mask opening** (Issue #10294). The seed-42 recipe moves the first diagonal inside J1/B2 while preserving the 0.275 mm trace width, differential-pair timing and downstream copper.
+
+- `kct check` now reports a skipped wire reinforcement check when a branched run has no supported wire leg. A net with two T-junctions could previously stop the entire check with an IndexError. Other fabrication checks continue, and the skipped run receives no wire credit. (Issue #10295)
+
+- **Board 06 clears the three USB3 RX1 solder-mask errors** (Issue #10297). The seed-42 recipe moves the connector and BGA vias together, preserves the BGA's bottom-layer connection and checks the repaired pair against the project's skew limit.
+
+- **`kct check` keeps plated-pad ampacity when a straight entry is split** (Issue #10300). Subdividing a matching in-pad entry at a collinear vertex no longer halves the reported current capacity: both layers' chained pieces from the pad centre to the shared arm landing stay one two-layer group, judged at each layer's narrowest piece, and every piece stays covered power-path evidence.
+
+- **`kct datasheet extract-package` and `suggest-footprint` are available from the public CLI** (Issue #10301). Both accept the same PDF, pages, format and output options as the standalone datasheet parser.
+
+- **Datasheet extraction distinguishes pin counts from lead pitch** (Issue #10303). Package comparisons keep dimensions with their own row, and footprint suggestions identify pitch estimates. QFP suggestions use the library's family and pin-count naming.
+
+- **Silkscreen checks use the round mask opening on circular pads** (Issue #10306). A clear ring around a plated wire landing passes, and a stroke that reaches the opening still raises `silk_over_copper`.
+
+- **Board 06's full recipe grades the manufacturing bundle it delivers** (Issue #10308). `--step all` now runs its `kct check` gate after the manufacturing export, so the verdict covers the silkscreen-repaired PCB, the fresh manifest and the archived project copy instead of a pre-export snapshot that had no bundle to verify and could never pass on a fresh output directory.
+
+- **`kct sync` reconciles sourcing fields** (Issue #10310). Newly placed, replaced and existing footprints inherit the schematic’s LCSC, MPN and manufacturer fields. Local footprint libraries resolve during both analysis and application.
+
+- **Chain skew checks verify the two conductors form a series path** (Issue #10314). Parallel parts on one leg, forks and rings are excluded from end-to-end skew measurements.
+
+- Declared current paths recognize a single wide trace end enclosing the full drill on a round plated terminal, including when its centerline stops outside the land (#10318).
+
+- **Wire courtyard checks follow fitted wires between their anchors** (Issue #10321). Bare copper on a mixed path no longer triggers wire-run collisions. Anchor fillets are checked on both faces.
+
+- The mask-to-copper assessment recognizes separate, unnumbered mask apertures contained by a single numbered copper land in the same footprint. It reports the land reference while preserving the aperture UUID and checking surrounding copper.
+
+- Generated schematic symbols inherit their library Datasheet and preserve an explicit instance override exactly once.
+
+- **`kct check` silk-to-pad clearance follows footprint-level mask margins**
+  (Issue #10326). `silk_pad_clearance` measured the mask aperture with the
+  board margin whenever a pad carried no local override, so a footprint's
+  `solder_mask_margin` was skipped: a real 0.065 mm gap went unreported, and a
+  smaller footprint override of a larger board margin produced a false
+  zero-clearance error. The aperture margin now resolves pad, then footprint,
+  then board through the shared `pad_mask_margin` resolver.
+
+- **Datasheet extraction no longer reads a bare `P<digits>` token as a measured lead pitch** (Issue #10328). In a package
+  table row, a stray `P48`, `(P48)` or `p 113` reached `PackageInfo.pitch` as a measured value with confidence 1.0. The
+  single-letter `P` form now needs a unit (`P0.8mm`, `P50 mil`) or an assignment separator (`P=0.8`); the word `pitch`
+  and `e =` assignments are unchanged. A stray token before an explicit `pitch = 0.80` no longer masks that measurement,
+  and a row with only the stray token falls back to the family's inferred pitch at reduced confidence.
+
+- **`kct route-link` accepts the finished board thickness** (Issue #10331). Use `--order-thickness-mm` to run the baseline and per-link creepage checks on a standalone board with differing header and stackup thicknesses.
+
+- **Hierarchical net names no longer change when an unrelated sheet reuses a label** (Issue #10334). In a multi-sheet design, `Schematic.extract_netlist(hierarchical=True)` and `build_netlist_from_schematic()` now always name a local or hierarchical-label net with its owning sheet-instance path (`/NAME` at the root, `/Sheet/NAME` in a child), instead of qualifying only when two sheets happened to share the text. Global and power names, single-sheet schematics and automatically generated names are unchanged.
+
+- Recognize a wide track ending off-centre on a via in branch current-path checks when the track end covers the entire drill (Issue #10338).
+
+- **Branch ampacity checks count the full packed transfer-via row when the feed bends at the first barrel** (Issue #10340).
+
+- **Route links around project-defined copper clearances** (Issue #10343). Candidate search, geometric checks and blocker diagnostics use net-pair and layer rules from the adjacent KiCad design rules file.
+
+- **Silkscreen repair honors footprint solder-mask margins** (Issue #10346).
+  Line clipping and pin-1 marker placement now use the same pad, footprint,
+  and board margins as the clearance check, including legacy zero-margin inheritance.
+
+- Unproved current-path endpoint fanouts now identify the affected pad and its location in the selected coordinate frame (Issue #10347).
+
+- Global fiducial placement avoids visible silkscreen on its own side and hides new fiducial silk references so they do not print over nearby pads.
+
+- **The assembly silkscreen check accepts hidden references on unpopulated mounting holes** (Issue #10350). A footprint excluded from both BOM and placement whose pads are all unnumbered, unnetted NPTH is exempt regardless of its footprint name.
+
+- **`kct creepage` counts each pad pair by its final verdict** (Issue #10358).
+  With scoped exceptions, JSON reports raw failures accepted by a waiver in
+  `gate_waived_count`. The existing `waived_count` counts whole-row waiver flags.
+  A valid exception outside the audited pairs produces a warning even when the
+  high-voltage selection is empty.
+
+- **Current-path resolution accepts through vias with a routed inner-layer exit** (Issue #10359). A via missing its receiving connection still leaves the path ambiguous.
+
+- **Datasheet pitch extraction no longer truncates a measurement with a letter attached** (Issue #10362). `e=1.27mmA` or `pitch 1.27B` used to report a 1.0 mm pitch (or a dropped 0.0 for sub-millimetre values) as a measurement; such a token is now treated as ambiguous, the search continues to a later valid pitch, and otherwise the inferred package default is used.
+
+- **Reinforcement wire clearance now includes same-net component lead holes.** The courtyard check reports when a fitted wire overlaps a separate plated drill on the opposite side of the board. The diagnostic identifies the component pin and interference depth. Verified wire-end holes and solder contact alongside a pad remain valid. (#10365)
+
+- **Untented via mask openings follow the board's `pad_to_mask_clearance`** (Issue #10384). `silk_over_copper` and the silk reference-placement keepouts sized an untented via's opening with the manufacturer profile's margin while pads used the board's declared clearance. Both now resolve one margin, which is the opening KiCad plots: on KiCad 10.0.6 an untented via flashes its size plus twice `pad_to_mask_clearance`. A via has no per-via margin override, so the board's clearance applies to every untented via, and the profile's margin is used only when the board declares none.
+
+- **Readiness evidence says why LCSC stock went unverified** (Issue #10386). The
+  `bom_lcsc_stock` preflight recorded the same "Stock not verified" warning whether
+  the generating host had no offline catalog, had one it could not read, or had
+  searched one that does not list the part, so a bundle regenerated on a worker
+  without `kct parts sync-catalog` read like a finding about the board. The check now
+  records a `sources` block (`parts_cache`, `offline_catalog`) naming the state each
+  lookup reached: `hit`, `miss`, `missing`, `unreadable` or `not_consulted`. It
+  travels from `manifest.json` into `metrics.lcsc_stock_order` in `readiness.json`
+  and a "parts data sources" line in the manufacturing `README.txt`, the unverified
+  warning names the condition, and `--verify` keeps the producer's record rather
+  than the verifying host's. Verdicts and severities are unchanged, and a bundle
+  recorded without the block verifies as before and claims nothing about sources.
+
+- **Current-path resolution recognises a Kelvin sense tap that leaves its through via on an inner layer** (Issue #10387). The tap is listed in `PathResolution.sense_taps` instead of leaving the force path ambiguous; a tap whose receiving trace ends in open copper, or whose via has no receiving trace, still leaves it ambiguous.
+
+- **Silkscreen checks use the round mask opening on untented vias** (Issue #10390).
+  A stroke in the corner of the via's bounding square but outside the plotted circle
+  no longer raises `silk_over_copper`, and reference placement no longer treats that
+  corner as an obstacle.
+
+- **JLCPCB silkscreen checks stop at exposed pad and untented-via copper** (Issue #10391).
+  A stroke wholly in the ring between copper and an expanded mask opening clears
+  `silk_over_copper`. Reference placement still avoids the full opening.
+
+- **`kct route-link` keeps tracks out of non-plated mounting holes** (Issue #10393). A straight link no longer crosses the opening of an `np_thru_hole` pad: the drill now demands a `hole_clearance` (default 0.25 mm, KiCad's `min_hole_clearance`) from tracks and vias on every copper layer, and annular copper on the pad is treated as unnetted foreign copper. The link detours instead of committing a track that native DRC rolls back.
+
+- **`kct check` ignores a reinforcement sidecar entry that is not an object** (Issue #10398).
+  `load_wires_if_present` returns only the JSON objects in the `wires` list of
+  `<board>.reinforcement.json`, in file order with their fields untouched, so a hand-edited
+  `null` or scalar beside the records no longer reaches the validation rules; a list with no
+  objects reads as no wires, and an absent or unreadable sidecar still reads as none. Nothing
+  on disk is changed: the lower-level `load_wires` keeps returning every entry for the writers.
+
+- **`kct pcb reinforce` refuses a wire-list sidecar entry that is not an object** (Issue #10401).
+  When `<board>.reinforcement.json` holds `null`, a number, a string, an array or a boolean among
+  its `wires`, every pass that reads the list as records -- `--net` when it records wires,
+  `--clear`, `--replace`, `--adopt`, and `--list-wires` in text or with `--net` -- exits 1 with
+  `<sidecar>: wires[<i>] is <type>, not a JSON object` instead of raising a traceback, and writes
+  nothing: input and output boards and sidecars keep their bytes, including the `-o` output board,
+  whose sidecar `--clear` used to reach only after saving it. `--list-wires --format json` without
+  `--net` still prints the file as it stands.
+
+- The `kct fix-drc --dry-run` text preview counts targeted findings without a proposed repair and consistently describes predicted changes. (#10404)
+
+- Bypass distance checks measure the closest pair of copper lands for a designated pin with a repeated pad number, including regulator output tabs. (#10405)
+
+- **`kct readiness` can stage a board under a symlinked temporary directory** (Issue #10408). Generation and verification use a consistent path for the selected schematic, including with the default macOS temporary directory.
+
+- Silkscreen overlap detection recognizes radial polarity hatching clipped around a circular pad opening. (#10409)
+
+- **`silk_overlap` no longer flags a radial capacitor's positive-lead mark** (Issue #10411). The silkscreen overlap check recognizes the two strokes of the mark while preserving collisions with nearby artwork.
+
+- The pin-1 check and silkscreen repair recognize visible positive marks at the rim of large radial capacitors on either face (Issue #10417). Rotating a footprint no longer makes a hatch stroke midway between its pads count as a polarity mark.
+
+- **`kct pcb reinforce --clear` and `--replace` check the destination wire records before removing anchors or parallel copies** (Issue #10419). An unreadable reinforcement sidecar, including a directory or a dangling symlink, makes the command exit 1 and report the path before writing the PCB or copying project files. With `-o`, the check uses the output board’s sidecar. Readable symlinks and boards without sidecars remain supported.
+
+- Differential-pair detection respects hierarchical supply names and Power-class POS/NEG terminals, avoiding spurious skew measurements on power distribution. Explicit pair declarations and differential constraints still take precedence for Power-class terminals.
+
+- **Board 01's release packager no longer narrows its Power tracks below the board's minimum** (Issue #10421). `boards/01-voltage-divider/generate_design.py` now authors the `Power` net class in the project it emits (0.50 mm tracks, 0.20 mm clearance, 0.8 mm vias on VIN, VOUT and GND), so the reviewed width reaches the routed project as authored intent instead of a router-declared clone at the 0.127 mm fabrication floor. `package_release.py` with its default cleanup now leaves both VIN and all seven VOUT segments at 0.500 mm, and the shipped `kct check` evidence carries no `netclass_sidecar_mismatch` or `spec_conformance_min_trace` finding. A designer-authored class is never relaxed, so board 01's routed `.kicad_dru` no longer carries the attach-zone exemption and its GND pour keeps the class clearance from Power copper inside footprints.
+
+- Assembly BOM enrichment checks explicit schematic MPNs and resistor tolerance and power requirements before assigning catalogue parts, including cached matches. Wire solder landings no longer receive generic component suggestions. **LCSC reuse now checks each receiving reference and needs positive catalogue evidence** (Issue #10424). A shared code is accepted or refused per reference (a sibling with a tighter tolerance/power rating stays blank without evicting the cache entry its neighbour uses); a chip-resistor row needs a catalogue record that establishes its chip package, and ratings come from the structured `tolerance`/`power_rating` fields or an unambiguous "rated power" description.
+
+- **Editable-project checks recognize KiCad’s root-relative footprint links** (Issue #10425). Root and child sheets resolve to their placed symbols, including repeated sheets with multiple project annotations. The audit flags a board link that includes an extra schematic root UUID.
+
+- **Boards created from schematics retain native KiCad footprint-to-symbol links** (Issue #10428). Cross-probing and board updates use those links. The Python netlist reader binds pads to the unit selected for each placement of a shared sheet.
+
+- **Board 05’s freshly generated routing project, manufacturing map and copper agree on every net class** (Issue #10430).
+  The recipe overlays the board's reviewed `net_class_map.json` on the router's
+  default map, as `kct route` does, and declares the result with the route CLI's
+  class and width writers, then verifies the staged board: the motor nets resolve
+  to `Motor power` at 0.5 mm and GND to `Ground plane` instead of the name
+  classifier's `Digital`, `Audio` and `Power` labels, and each class carries its own
+  width (`Differential` 0.15 mm). The map now records every routed net with its
+  pad-escape neck floor; 33 below-class segments are widened and three fanout vias
+  are adjusted so every motor net keeps at least the 0.2 mm class clearance. This
+  clears the 8 project and 24 width findings that blocked the revision-B
+  manufacturing gate. The remaining pour-slot warnings stay with Issue #10121.
+
+- `kct parts search --in-stock` now discards zero-stock parts returned by the live supplier. The search reports incomplete coverage when the supplier's paginated count includes excluded rows or inventory is malformed.
+
+- **Board 00's readiness evidence is re-pinned with `LED_ANODE` and its fiducial pours reconciled** (Issue #10448). The `boards/00-simple-led` recipe files `LED_ANODE` under `Digital` at 0.127 mm in the net-class sidecar and in the copper, matching the routed project, and widens each fiducial pad's clearance so the pour stays 1 mm from the fiducial mask openings. `kct check --mfr jlcpcb` on the committed board reports 0 warnings on pinned KiCad 10.0.6, where it reported 1 `netclass_sidecar_mismatch` and 3 `mask_to_copper`.
+
+- **Board 04 finalizes C11’s front silkscreen before its manufacturing checks** (Issue #10449). Forced re-exports bind the DRC report, preflight entry and packaged PCB to the same artwork.
+
+- **Board 06 declares its `LVTTL`, `LVDS` and `Power` net classes in the source project** (Issue #10450). `assembled-demo/generate.py` authors each class from the routing map it already writes: `LVTTL` 0.200 mm on IN1–IN4/OUT1–OUT4, `LVDS` 0.260 mm on the eight pair legs and `Power` 0.300 mm on `+3V3`/`GND`, each with 0.600/0.300 mm vias. `kct route` now carries those authored declarations into the routed project instead of restating them from the router's classes. The committed routed project had declared 0.102 mm for both signal classes and `kct check --mfr jlcpcb-tier1` reported 16 `netclass_sidecar_mismatch` warnings; a fresh route also declared `Power` at the router's stock 0.500 mm against 0.300 mm copper, two `netclass_track_width_mismatch` warnings. Both are gone, the copper is unchanged and the bundle is re-pinned on the pinned toolchain. Because the classes are authored rather than router-declared, the routed `.kicad_dru` no longer carries router-era `Power` relaxations (the attach-zone block and the same-footprint and coupled-pair exemptions): the authored 0.200 mm `Power` clearance now applies everywhere, the planes keep 0.050 mm more copper around opposite-net vias inside courtyards, and both DRC engines pass. The LVDS pair gap and skew rules are unchanged.
+
+- **Board 07 now checks and publishes the reviewed SDRAM routing with separate power and signal widths** (Issue #10451). The native project, routing sidecar and copper use a 0.200 mm minimum for power and ground and a 0.180 mm minimum for auxiliary signals. The SDRAM traces keep their 0.180 mm width, 50 Ω impedance target and length-matching budgets. The KiCad 10.0.6 readiness evidence and manufacturing archive include the corrected design.
+
+- **`kct create-pcb` reports the requested and fitted placement grid pitches** when it compresses an overcrowded grid (Issue #10470).
+
+- **A second solder-mask opening over a buttress-wire anchor no longer reads `unverified_registration`** (Issue #10477). The `reinforcement_clearance` entry of `kct export`'s preflight report accepted an anchor only when its copper flash was concentric with *every* plotted mask opening standing on it, so where mask openings merge near an anchor -- adjacent pad expansions bridged into one region, or an anchor inside a larger mask cutout -- a genuinely open, registered anchor was reported incomplete instead of its two distances. One concentric opening now corroborates the anchor, and the other openings still add their mask area to both minima. A mask shifted by less than the opening's radius, with or without a second opening, and an anchor without its copper flash are still reported `unverified_registration`, and valid measurements on the other face are kept.
+
+- Manufacturing export includes project-local `*.3dshapes` libraries and their license files in the KiCad project ZIP. Readiness verifies their contents. (#10495)
+
+- **`kct parts alternatives` checks electrical compatibility before ranking substitutes** (Issue #10499). Chip resistors, MLCCs and discrete SMD inductors must match the package and nominal value and meet published ratings. Other devices require a matching manufacturer, complete part number and package.
+
+- **`kct parts alternatives` reports where each stock count comes from** (Issue #10500). The command reads the offline jlcparts catalog, but its JSON gave only a bare `stock` number for the source part and each candidate, and the text table headed that column `Stock`, so a BOM consumer could not tell a cached catalog count from verified inventory. Every JSON row now keeps its integer `stock` and adds the `inventory` object that `parts lookup` and `parts search` already emit. For a catalog row with no recorded observation time it reads `source: "offline_catalog"`, `observed_at: null` and `stock_verified: false`, with the local read time in `read_at`. The text column is now headed `Offline catalog stock`.
+
+- `kct parts stock` now accepts distributor queries through the main CLI, including multiple manufacturer part numbers, quantity, cache settings and JSON output.
+
+- **`kct route-link` keeps the board's own hole clearance from non-plated holes** (Issue #10504). The gap a link kept from a bare drill was a fixed 0.25 mm (#10393); it is now at least the `hole_clearance` the board resolves -- `.kicad_pro` `min_hole_clearance`, or a `.kicad_dru` `hole_clearance` rule the NPTH pad matches -- whether or not the board declares a copper rule, so a link no longer commits a track that native DRC rolls back. A larger `hole_clearance` or per-net floor still wins. `--probe` now reports a blocking drill as kind `hole`; a pad is still `pad`.
+
+- Explain how to recover when a native solder-mask check runs out of temporary disk space.
+
+- **`kct check` keeps short routed via entries in current-path coverage** (Issue #10511). A routed bend whose end already reaches the via is no longer bypassed by a redundant landing, including when the feeder run is split at a vertex near the bend.
+
+- **`kct analyze reference-coverage` reports `not_applicable` on a layer a net only passes through on a via** (Issue #10515). A known reference side with no routed copper on that layer previously reported `coverage: "none"`, the same value as a trace routed entirely over a void, so consumers hunting unreferenced copper had to also consult `length_mm`. `"none"` now means positive-length copper with no reference, while a side with missing saved fill still reports `"unknown"`.
+
+- **Export preflight and readiness report incomplete LCSC stock coverage** (Issue #10523). A BOM with both checked and unresolved order codes now identifies the unresolved codes alongside any recorded shortages.
+
+- **BOM overlays expand reference ranges with matching suffixes** (Issue #10530). A row for `Q1A-Q4A` now applies to `Q1A`, `Q2A`, `Q3A`, and `Q4A`. A padded suffixed range such as `Q01A-Q03A` selects `Q01A` through `Q03A`. Mixed suffixed spellings such as `Q01A-Q1A` stay literal. An existing unsuffixed range such as `R01-R02` selects `R1` and `R2`.
+
+- **Native solder-mask export accepts Docker's platform mismatch notice** (Issue #10531).
+  A successful Docker export on an arm64 host retains mask coverage when its only
+  diagnostic is the recognized amd64 image notice. The export records the notice
+  in `export_identity.suppressed_stderr`.
+
+- **`kct export` no longer fails when simulation evidence cannot be packaged** (Issue #10539). An `OSError` while writing an evidence file (a path too long, a full disk) is now a warning: the export succeeds, the file is left out of `manifest.json` and the README, and the next export completes the bundle. A case named `declaration.json` is `invalid` instead of colliding with the packaged declaration. The destination-conflict guards still stop the export and preserve the authored file.
+
+- **`kct route` declares a router class at the width the copper uses, even when the project's `Default` is wider** (Issue #10555). The DRC-constraint sidecar writer creates each router class as a clone of `Default`, and the stricter-wins merge (#7385) then could not lower it: a `Differential` class routed at 0.15 mm was declared at `Default`'s 0.20 mm. Track width is now written exactly for a class that a valid kct project stamp and the recorded `meta.kct_router_netclasses` entry prove kct created and nobody edited since. Clearance and via dimensions keep the stricter-wins merge, and a missing or stale stamp, or a same-named class kct never recorded, keeps the merge for width too, so a width you raise in KiCad survives both a re-route's sidecar regeneration and the final project write.
+
+- **`kct pcb reinforce` names the malformed coordinate in a wire-list sidecar instead of raising a traceback** (Issue #10559).
+  When a record in `<board>.reinforcement.json` holds a nested coordinate a writer cannot use -- an anchor, leg
+  end, `polyline` point, stitching via or `copy_segments` endpoint that is not an object with numeric `x` and
+  `y`, or a point list that is not an array -- every pass that reads the list as records exits 1 with
+  `<sidecar>: wires[<i>].<field> is <type>, expected <shape>`, such as
+  `wires[1].anchors[0] is a string, expected an object with numeric 'x' and 'y'` or
+  `wires[0].leg_start has no 'y', expected a number`, where `<i>` is the entry's position in the file. The
+  index names the entry before any sorting, so `--net` on another net refuses the same way. `--clear`,
+  `--replace`, `--adopt`, `--list-wires` in text, a pass that records wires and `kct pcb center-on-sheet`
+  before a nonzero move all refuse before writing either file; input and output boards and sidecars keep their
+  bytes. Read-only consumers and `--list-wires --format json` still pass such a record through unchanged.
+  `--list-wires` and `--adopt` now print the sidecar path once in that message, not twice.
+
+- **Board 03's `usb_geometry()` measures the USB common run inside its window, however KiCad splits a track** (Issue #10561). Each In2.Cu centerline is clipped to the measurement window before connectivity and coupling are measured, and contiguous collinear pieces of one width are joined (including slivers a few nanometres long), so subdividing a track no longer flips the gate between `Missing USB common run` and a passing length. The fix is staged at `boards/03-usb-joystick/engineering/routing_plan_10561.py` until the producer-run reissue owned by #8900 moves it into the live recipe and archive; the live `routing_plan.py` is unchanged.
+
+- **The Board 00 manufacturing package now ships the regenerated schematic** (Issue #10566). The connector, resistor and LED carry the Datasheet values from the pinned KiCad libraries in both the maintained schematic and the editable project ZIP.
+
+- **Board 03's engineering recipe can stage its two USB trace widths in a KiCad project** (Issue #10575). The connector pair uses 0.20 mm on In2.Cu and the MCU pair uses 0.25 mm on F.Cu. Both widths survive repeated fabrication-rule generation and project-aware trace edits.
+
+- **Board 05’s editable project preserves schematic sourcing and no-connect fields** (Issue #10577). The revision-B PCB carries the MPN, LCSC number and datasheet for each placed part and gives all nine explicitly unused pads their schematic net names.
+
+- **A purchasing terminal map can no longer land on a footprint its row does not
+  list** (Issue #10582). When a `purchasing` row declares `refs`, every mapped
+  `terminals[].ref` must be one of them. Previously a `ref` typo that named
+  another real footprint with a matching pad and net passed the PCB check and
+  was frozen into `purchasing.json` under the wrong part. The spec error names
+  the row, terminal, offending reference and declared references, and `kct export`
+  reports it before publishing the list or replacing a previous bundle.
+
+- **`BoardGeometry.from_pcb` no longer mistakes large interior `Edge.Cuts` openings for the board exterior** (Issue #10590). Face selection now chooses the polygon with the largest enclosed exterior ring area rather than net material area, preserving the outer board outline and its interior cutout rings in `kct optimize-placement` and other geometry consumers when a cutout exceeds half the board area.
+
+- **`kct report generate` and `kct export` now use the PCB's authored title-block revision in design report headers** (Issue #10594). When no explicit snapshot `revision` override is supplied, Markdown and PDF headers show the `.kicad_pcb` `(title_block (rev ...))` value instead of defaulting to `Rev 1`, while keeping `"1"` as the fallback for unversioned boards and preserving `v1`/`v2` output directory numbering.
+
+- **Editable manufacturing ZIPs preserve net-class maps** (Issue #10595).
+  Export and readiness package the selected map beside the delivered PCB, so
+  re-exporting a renamed board retains its ampacity rules.
+
+- **`MaskCopperRepairer` gates aligned-pad bridge candidates on `is_45_aligned`** (Issue #10601). Near-aligned same-net pad pairs whose centre-to-centre vector exceeds `ANGLE_TOL_DEG` (`0.01°`) are now declined early as `pad_centres_not_aligned` before clearance evaluation or copper mutation, so library callers never write an off-angle bridge segment.
+
+- **`kct tapeout-sign-off` accepts verified render files in manufacturing bundles** (Issue #10603). A passing readiness receipt can cover the standard board images and their metadata through the selected manufacturing manifest. Fabrication and assembly files still require individual coverage.
+
+- **`kct route-link` lands on the copper of rotated, offset pads** (Issue #10604). Named pad-to-pad links now account for the offset when choosing track endpoints, fixing a dangling track that could pass the probe and fail the write.
+
+- **Routing and analysis read pad geometry consistently** (Issue #10609). Pads keep their position, size, rotation and drill diameter across equivalent KiCad numeric and whitespace spellings. Both loaders recognize spaced padstack and trapezoid fields.
+
+- **Board 03’s staged reissue recipe exports one editable-project rules file** (Issue #10611). The producer patch for #8900 verifies the routed board’s rules against `usb_joystick.kicad_dru` and preserves the project net-class map.
+
+- **`kct readiness` checks the selected net-class map** (Issue #10614). The
+  manufacturing check and its pre- and post-cleanup comparisons use the staged
+  copy of the map passed with `--net-class-map`. A failed check names that map
+  relative to the project root.
+
+- **Fine-pitch routing reserves entry lanes and escape fences only for pads with a routing target** (Issue #10616). Named single-pad nets retain their copper clearance and pin spacing. Pads that connect to another footprint or a boundary stub keep their escape lanes.
+
+- **Fine-pitch escape fences measure column pitch across unassigned (`net 0`) pins** (Issue #10623). Connected pins separated by an unassigned middle pad now keep their hard escape fences on tight columns while unassigned pads still reserve no escape lanes or fences of their own.
+
+- **Design report front matter stays valid YAML when the PCB filename contains a quote** (Issue #10624). The `title`, `subtitle` and `author` scalars in `report.md` are now escaped with the same filter as the revision line, so a board named `ctl "bench".kicad_pcb` no longer produces front matter that PyYAML and Pandoc reject, and the HTML/WeasyPrint cover shows the exact project name.
+
+- **Pour completion writes net-class width, not the board width** (Issue
+  #10627). `PourLinkCloser` closed `+5V`/`GND` pour links with pad-to-via
+  welds and routed links at the 0.20 mm board width although their `Power`
+  class is 0.50 mm, so `netclass_track_width_mismatch` fired on every new
+  segment. Candidate clearance, weld neighbour reach and the written copper
+  now use each pour net's class `trace_width` (mixed classes are welded one
+  width group at a time). A declared `neck_trace_width` does not narrow
+  completion copper, and a link or weld that cannot fit at full width stays
+  open or skipped with a diagnostic instead of emitting an undersized segment.
+  Weld stubs also keep the fab-view same-net trace slit band, so full-width
+  stubs no longer land 0.05-0.10 mm apart (`physical_copper_gap`).
+  On narrow surface pads, wide welds can start inside the land near its
+  edge and jog to the via while retaining their declared width.
+
+- **Analysis pad loader no longer reads a non-plated hole as plated** (Issue #10629). `load_pads_for_analysis` now decides `through_hole` from the parsed pad type (as `load_pcb_for_routing` does) and resolves the copper layer from the pad's authored `(layers ...)`, so `LatticePathfinder.from_board` applies the NPTH `hole_clearance` keep-out, inner-layer SMD pads keep their layer, and a quoted `thru_hole` / `B.Cu` in a pad property no longer flips either field. `MeshPathfinder` treats any drilled pad (including NPTH) as an obstacle on every copper layer.
+
+- **Pandoc PDF reports keep a literal backslash in the project title** (Issue #10630). `render_pdf_pandoc` now hands the `title`, `subtitle`, `author` and `date` cover scalars to Pandoc as literal `--metadata` values instead of letting it read them from the YAML block as Markdown, so a report named `Panel A\B` no longer fails in XeLaTeX (exit 43) and the PDF shows the complete title and revision. Titles containing quotes, such as `ctl "bench"`, are set from the name's own straight quotes instead of Pandoc's typographic ones.
+
+- **Design report cover shows `<`, `>` and `&` from the PCB filename as text** (Issue #10639). The report's cover title, subtitle and author, plus the HTML `<title>`, are now HTML-escaped the way the revision line already was, so a board named `R&D <b>x</b>.kicad_pcb` no longer renders live markup on the HTML and WeasyPrint cover.
+
+- **Pandoc PDF reports show a project name's markup characters literally** (Issue #10641). `render_pdf_pandoc` now hands the `title`, `subtitle` and `author` cover scalars to Pandoc as literal `--metadata` values, as it already did for `date`, instead of letting it read them from the YAML block as Markdown. A board named `R&D <b>x</b> *i* _j_.kicad_pcb` keeps its angle brackets and asterisks on the PDF cover instead of losing the tags and gaining italics, and a `date` that does not start with `Rev ` is treated the same way.
+
+- **`kct check` no longer errors on a straight own-pad entry that is split exactly on the pad edge** (Issue #10645). The `within_own_pad` class granted its one-crossing allowance only to a segment with an authored end strictly inside the pad, so the outer piece of a track divided on the pad boundary read as an error while the identical unsplit entry, and the same split 0.2 mm further in, read as info. The outer piece is now read through its authored continuation -- the one other same-net straight segment at the joint, of the same width and layer, collinear, with no third segment there -- and gets the same allowance when that chain ends inside the pad, still measured on its own copper. An edge-ending piece with no continuation, a bend, a change of width or layer, a branch at the joint, a pass-through, different-net copper and any exposure beyond the pad keep their verdict.
+
+- **Manufacturing reports use the board's clearance rules for pour-slot warnings** (Issue #10649). The audit and printable report use the same project net classes and custom rules as `kct check` when evaluating narrow gaps in a copper pour.
+
+- **`kct drc` no longer counts informational findings as warnings** (Issue
+  #10650). A DRC report whose only findings are `info` exited 2 under
+  `--strict` and export's DRC preflight read WARN, because the parsed report,
+  the `kct drc` counts and the `--mfr` gate each derived "warning" from "not
+  an error". Board 04's report (five warnings and six informational findings)
+  reached its manufacturing manifest as `DRC passed with 11 warning(s)`.
+  `DRCReport.warning_count` now counts only `warning`-severity findings and
+  informational ones are listed separately: an `INFO (informational,
+  non-gating)` section and `Infos:` count in the table, an `Infos` column in
+  `--format summary`, `summary.infos` in `--format json`, and a new
+  `DRCReport.infos` / `info_count` accessor. `kct stitch`'s post-stitch DRC
+  counts the same way. Errors, real warnings, unconnected items, schematic
+  parity and waivers gate exactly as before.
+
+- **Declared current paths follow the copper on offset plated pads** (Issue #10656). The checker accounts for the pad's rotated copper displacement and its selected chamfer corners when deciding whether a trace reaches the pad. This also applies when validating a `kct route-link --current-path` candidate.
+
+- **Board 02's release publisher no longer narrows its reviewed tracks to the 0.127 mm fabrication floor** (Issue #10663). `boards/02-charlieplex-led/generate_design.py` now authors the five net classes the reviewed board routes at (0.20 mm on Audio, Clock, Debug and Digital; 0.50 mm on Power; the router's own clearances; all twelve nets assigned), so the reviewed widths reach the routed project as authored intent instead of router-declared clones. `package_release.py` with its ordinary cleanup now leaves all 144 segments untouched (99 signal at 0.200 mm, 45 power at 0.500 mm), and the refreshed package passes all 11 readiness checks with the five reviewed through-hole-to-SMD spacing findings unchanged. A designer-authored class is never relaxed, so the routed `.kicad_dru` no longer carries the attach-zone exemption; the reviewed PCB, its plots and its renders are unchanged and pass both DRC engines without it.
+
+- **`kct fix-drc --only mask-copper` repairs three more same-net `mask_to_copper` shapes**
+  (Issue #10664). A pad thermally joined to its own pour with a relief gap narrower than
+  the band the rule examines gets a pad-level thermal gap past it, a redundant same-net
+  edge fragment on its pad is removed, and a via boxed in beside its own pad's opening can
+  move farther than its land with connections inside the land it sweeps. A jog slide
+  deferred behind an earlier edit of its run is taken up by the next pass, so run with
+  `--max-passes 2` or more. Board 04 is re-issued through that repair: the public check
+  reports 0 `mask_to_copper` errors on its routed PCB, and the Board 04 recipe calls the
+  repair so a fresh regen converges without a hand-edited artifact.
+
+- **A chamfered `roundrect` pad's cut corners are now missing from its copper outline** (Issue #10669). `pad_outline_is_exact()` required two or more selected corners, so a pad with a single `(chamfer ...)` corner was reported as exact and drawn as an ordinary, uncut `roundrect`: the strict connectivity check called a net complete where `kicad-cli pcb drc` reports an open. The shared pad outline now builds every selected corner as its straight cut and keeps the authored rounding on the others (a pad with two or more cut corners gets the same outline instead of an eroded size box), so strict connectivity reports what KiCad does.
+
+- **`kct check` detects acute branches along continuous tracks** (Issue #10675). A branch that meets the middle of a same-net track now gets the same `sharp_trace_corner` warning as a branch at an explicit segment split.
+
+- **A nominal 89° trace corner gets the same verdict from `kct check` and the router on every platform** (Issue #10677). The `sharp_trace_corner` rule, the `explain` acid-trap check and the router's fold-back gate now share one angle-window predicate whose 89° upper edge carries a 1e-9° float-rounding guard. Before, the computed angle of a nominal 89° corner fell a few 1e-13° either side of the threshold depending on the board position and the platform `libm` (88.99999999999999° on macOS, 89.0° on Linux), so it was flagged as an acid trap in some places and not others. The 1° lower edge and the manufacturing thresholds are unchanged.
+
+- **The installed EE-review skill explains how its model is selected** (Issue #10679). Codex CLI and opencode use the session’s selected model. Claude Code supplies an advisory Opus hint.
+
+- **Board 04's recipe ships KiCad's own pour, so a declared-solid fine-pitch pad is no longer necked**
+  (Issue #10680). The recipe's final pour was `kct zones fill`, whose foreign-pad carve keeps every
+  foreign pad `connect_pads clearance + min_thickness / 2` away (0.225 mm on the +3.3V zone). That
+  cut the pour back from U2/9 (LQFP-48 VDD, solid on +3.3V) between U2/8 and U2/10 to a 0.25 mm
+  channel and a dead-end stub, which the public `mask_to_copper` check read as an undeclared
+  thermal relief (exposed 0.4019 mm², 0.0549 mm² beside the opening) -- and it ran after the
+  #10664 repair, whose own KiCad refill had already made the pad whole. The final pour is now that
+  same authoritative refill (`kicad-cli pcb drc --refill-zones --save-board`, the fill the native
+  DRC gate measures): the pour wraps the pad's rim, U2/9 reads `own_pour_solid`, and copper LVS
+  still binds 54 pads. No allowance, `MaskEscapeIntent` or expected-stale entry is added.
+
+- **Installed skills explain how each harness selects a model** (Issue #10681). Help, HV isolation, manufacturing readiness and tapeout describe the session model in Codex CLI and opencode and the optional Claude Code hint. The HV isolation handoff recommends a capable engineering reviewer across harnesses.
+
+- **`kct mfr validate`, `kct reason` and `kct route` use the board's clearance rules for pour-slot warnings** (Issue #10683). `DRCChecker.check_all()` and `check_pour_slot()` now read the `.kicad_pro` net classes and `.kicad_dru` custom rules beside the board when no clearances are passed, so their `pour_slot` warnings match `kct check`. Loading or saving a relative board path keeps subsequent checks bound to that project across working-directory changes. A board with no project files, or one built in memory, keeps the default net-class clearance.
+
+- **Board 04's published manufacturing report records 4 `pour_slot` warnings, not 5**
+  (Issue #10684). The STM32 devboard bundle was regenerated on KiCad 10.0.6 for the
+  unchanged routed PCB; the committed count came from an earlier revision of the
+  `pour_slot` rule, so `report.md`, `check-report.json`, `readiness/kct-check.json`,
+  `drc_report.json` and `readiness.json` now agree with a fresh run.
+
+- **A nominal 1° trace corner and a short nominal 89° corner stored on KiCad's 1 nm grid each get one verdict from `kct check` and the router on every platform** (Issue #10690). The shared sharp-corner angle window now carries a 0.001° guard at both edges, replacing the 1e-9° guard on the 89° edge alone (Issue #10677). Before, the computed angle of a nominal 1° corner fell below 1° (0.9999999999999002° for 8 mm legs), so whether it was an acid trap or a collinear overlap depended on the host and the board position, and a nominal 89° corner whose 0.3 mm legs were rounded to the nanometre read 88.9999458724° and was flagged. The 88.9° and 89.1° verdicts and the 1° and 89° manufacturing thresholds are unchanged, and none of the 219 committed boards changes verdict.
+
+- **Model-selection guidance is checked across every packaged skill** (Issue
+  #10703). A regression test catches prose that presents the optional
+  `suggestedModel` hint as part of every harness’s installed frontmatter.
+
+- **`kct route` no longer reports SUCCESS when the pour completion loop raises**
+  (Issue #10710). An exception inside the KiCad-oracle completion loop used
+  to be logged as a warning and leave the stranded-pour count at `0`, so the
+  run printed its SUCCESS banner and exited `0` with every pour link still
+  open. The stranded-pad count is now reported as unknown: the run exits `10`
+  (UNVERIFIED) with the exception in its banner. The board is still saved and
+  nothing is raised out of the stage.
+
+- **`kct route-link` checks a named pad's chamfer before reporting a routable connection** (Issue #10711). The probe and write now explain when the router cannot model the pad. An omitted ratio still uses KiCad's 0.20 default.
+
+- **`kct route-link` refuses a `(chamfer ...)` token on a pad whose shape is not `roundrect`** (Issue #10720). KiCad reads such a pad as a chamfered rectangle whatever shape the file declares, so the plain outline of the declared shape claimed copper KiCad cuts away. The named-pad router now refuses it, as it already refused an unusable chamfer on a `roundrect` pad, and both routing models read the pad the same way.
+
+- **`kct route` preserves mask-entry clearance on narrow pour connections** (Issue #10723).
+  When a net class permits a narrower pad escape, its landing and via keep the
+  manufacturer's clearance from nearby same-net pads.
+
+- **`scripts/boards/refresh_bundles_6404.py --check` names a remediation that repairs the drift it reports** (Issue #10727). When only a bundle's committed check reports disagree with a fresh run (its archive is current), the verdict now says to re-run the driver with `--force-replot` and warns that a forced re-plot regenerates the whole bundle, not only the check report; the previous sentence, a plain refresh, publishes nothing for that case and left `--check` failing on the same file. Every remediation line now carries the driver invocation with the `--checked-at` a plain run requires, and the per-board `would publish N file(s)` count matches the files listed under it again: the check reports the `--check` comparison adds are listed on their own line. The printed command preserves an explicit replot, the selected ERC and build inputs, and each requested addition or removal of a known issue.
+
+- **A forced Board 04 bundle refresh preserves the editable project ZIP when every member is unchanged** (Issue #10729). Changes to copper, project files or the member list still produce a new archive.
+
+- **`kct optimize-traces --pour-slots` keeps attached tracks on the 0/45/90/135 degree set** (Issue #10734). Spreading or packing a run no longer re-aims a 45-degree leg or straight continuation joined to its end. A lone diagonal keeps its line and the joint slides to the run's shifted line; anything else at the joint is left in place and the run is jogged back to it. An edit that could not stay on the angle grid is refused with `connected track would leave the angle grid` and leaves the copper untouched.
+
+- **PDF design reports use bundled fonts** (Issue #10737). WeasyPrint uses the same typefaces for report text, code, and page headers and footers on macOS and Linux.
+
+- **`redundant_copper_staircase` reports a staircase through a sub-0.1 mm jog again**
+  (Issue #10740). The same-net junction detection added for #10667 read a run's own
+  pieces two and three steps along a tight jog as tracks held by copper alone, cut the
+  run into single segments and left the jog unreported; a track the run is endpoint-joined
+  to anywhere no longer makes a junction. A fresh Board 04 regen converges again (the
+  SWCLK and SWDIO escapes take their 45-degree exit and the reviewed USER_LED path is
+  matched), and the board-04 CI gate now judges the public `mask_to_copper` population,
+  failing closed when that pass does not run to completion.
+
+- **`kct board-metrics` counts rounded right angles consistently with the sharp-corner check** (Issue #10742). In `board.json`, a corner inside the 0.001° rounding guard below 89° now counts toward `right_angle` in both the board total and its net’s breakdown.
+
+- **Library callers that hold a `PCB` across a working-directory change keep reading the loaded board's own project** (Issue #10743). `KiCadPCBExporter.apply_to()`, `relocate_pad_edge_vias()`, `BypassCapDistanceCheck`, the pour-stub proof (`prove_pour_stubs()` / `select_pour_stubs()`) and the design-decision helpers (`get_decisions()`, `record_decision()`, `get_decision_store()`, `save_decisions()`) resolved the `.kicad_pro` / `.kicad_dru`, schematic or decisions ledger beside the caller-visible relative `pcb.path`, so after a `chdir` they read whatever sat beside that name in the new directory -- the hazard #10683 closed for `DRCChecker`. They now use `PCB.source_path`, staying bound to the project the board was loaded from or last saved to. `pcb.path` is unchanged, a board built in memory keeps its defaults, and an explicit `clearance_rules`, `schematic_path` or `rule_files` still wins.
+
+- **Board 04 uses the reviewed 0.30 mm mechanical through vias for the STM32 ground bonds** (Issue #10752). The regenerated JLCPCB package includes the current Power-class ground welds and 0.15 mm drills at all four VSS pins.
+
+- **A manufacturing package's curated README verifies against its own manifest**
+  (Issue #10755). `ManufacturingConfig(readme_text=...)` makes the package
+  writer deliver that text as `README.txt` instead of the generated file listing,
+  before the manifest hashes the bundle, so `verify_manifest` passes on the
+  README that ships. Board 04's recipe, which rewrote `README.txt` after
+  `export` had hashed the generic one, hands its paid-drill ordering
+  instructions to the exporter and now refuses an export whose manifest does not
+  verify.
+
+- **`kct check` no longer errors on a same-net track ending on a thermal land that two pads of one terminal describe** (Issue #10758). A footprint could describe the same copper and solder-mask opening as a copper-only pad with a smaller copper-and-mask pad of the same number inside it, or as that pad under a separate mask-only aperture (Issue #10323); a track ending on the land under mask short of the opening was an error through the first description and info through the second, although the pinned plot is identical. The `mask_to_copper` own-land classes now read both descriptions against the same copper -- the opening's pad and the one copper-only pad of its terminal that contains the aperture -- so both give the same verdict, and the opening keeps its own identity in the evidence. A second pad of the terminal at the opening, a pad of another number, net or footprint, an aperture overhanging its copper and a pad with an opening of its own keep the previous verdict.
+
+- **Board 04's staircase compression judges its replacements under the board's mask
+  policy** (Issue #10760). `compress_staircases` built its `redundant_copper` rule bare,
+  so the rule's mask gate ran at 0 mm while the reviewed gate judges `mask_to_copper` at
+  the `jlcpcb-tier1` distances; the bare rule accepted a USER_LED replacement whose
+  diagonal crosses the band beside U2/25's opening, copper the native pass then reported
+  at 0.0000 mm against 0.090 mm. The compressor now takes the rule's configuration from
+  `DRCChecker.redundant_copper_rule()` (the strictest of the policy's clearance and
+  warning distance, 0.150 mm today) and re-validates each accepted path with the rule's
+  own mask gate. The U2/25 replacement is refused; the legitimate D1/2 entry of the same
+  segment still passes, and a fresh regen collapses the same four chains as before.
+
+- **`kct route --format json` reports the connectivity of the saved PCB** (Issue #10761). A net left open in the written board appears in the partial or failed routes with its disconnected pads. Completion counts, success rates and placement results use the same measurement.
+
+- **Board 04 checks both supply currents after routing** (Issue #10762).
+  The recipe adds the declared 0.5 A on +5V and 0.3 A on +3.3V to the
+  routed board’s selected net-class map. Automatic ampacity checks use
+  those targets in both the build directory and the editable KiCad project.
+
+- **The Board 04 bundle publisher compares schematic parity against the board's own root schematic** (Issue #10764). `scripts/boards/refresh_bundles_6404.py` staged only the routed PCB, its project and its rules for `--schematic-parity`, so pinned KiCad printed `Failed to fetch schematic netlist for parity tests.`, wrote an empty `schematic_parity` array, and the gate recorded `0 parity` for a comparison that never ran. The gate now stages the root sheet under the board's name, with the local library tables and symbol libraries, through the same `stage_pcb_for_parity` that `kct drc` uses. It refuses when KiCad skips the comparison, exits non-zero, or writes a report with no `schematic_parity` array, and its refusal names the parity findings by kind.
+
+- **Board 04’s editable KiCad project uses the schematic’s net names and component fields** (Issue #10766). The STM32 recipe writes the nine sheet-local signal names and all 31 intentional no-connect identities, carries the regulator sourcing and IC datasheets into the PCB, and routes only nets with multiple pads.
+
+- **Board 04 staircase repair preserves mid-track taps** (Issue #10770). The recipe retains pad connections when it straightens a tapped track and reports any staircase it cannot safely repair.
+
+- **Place silkscreen references on boards with rounded slots** (Issue #10777). Valid board and footprint Edge.Cuts arcs participate in the material and edge-clearance checks using the certified outline approximation.
+
+- **Board 04's fragment cleanup preserves track taps** (Issue #10781). The recipe reports and skips a corner replacement when it would disconnect copper attached to the original run.
+
+- Reject repeated readiness `--voltage-map` options with a diagnostic explaining that each receipt covers one operating state (#10782).
+
+- **`kct optimize-traces`, `fix-drc` and pour stitching no longer refuse a clean entry into a thermal land that two pads of one terminal describe** (Issue #10784). The `mask_to_copper` checker judges a same-net track against the whole land when a footprint writes one terminal as a copper-only pad with a smaller copper-and-mask pad of the same number inside it (Issue #10758), but the prospective check those tools run on copper they may draw -- `clean_own_pad_entry` -- was handed the inner pad alone, so a track ending on the land under mask short of the opening read as a defect where the checker reads `within_own_pad`. The land resolution now lives in one shared `resolve_mask_land` over a footprint's pads that the checker and every caller with that inventory use: the optimizer's mask-opening gate (which also stops charging the gap outright when the copper is the land's own entry), `repair_mask_copper`'s opening model and the stitch weld's entry lands. A footprint with a pad those models cannot read keeps each pad's own copper, as before. A separate mask-only aperture over a numbered land (Issue #10323) was measured unreachable through every caller and is unchanged except that the repairer's opening model now carries the resolved land too.
+
+- Creepage measurements around rounded slots reuse obstacle interiors when testing visibility between slot vertices.
+
+- Recognize trace contacts on the authored copper of connected SMD custom pads, including SOT-89 collector tabs, in current-path audit and ampacity checks.
+
+- **`fix-drc` mask-copper gap checks accept a clean leg ending on a two-pad resolved land short of its opening** (Issue #10801). `_swapped_elbow_unclear`, `_slide_swapped_elbow_along_lead`, and `_via_elbow_or_tail_plan` in `drc/repair_mask_copper.py` now defer to `clean_own_pad_entry` against `MaskOpening.copper` when a disjoint leg falls below the policy gap beside a resolved enclosing land, leaving ordinary pad gap refusals unchanged. `_other_opening_reason` also filters to pads that actually open a mask on the judged layer (and checks `would_leave_own_pad` against each masked pad's resolved land), so a copper-only enclosing land no longer blocks repairs to its own terminal's aperture.
+
+- **The `kct route --mfr` trace optimizer declines a shortcut that lays same-net copper across a separate mask-only aperture** (Issue #10802). The optimizer's mask-opening gate modelled a pad's opening only when the pad had a net, a standard shape and an authored mask layer, so an unnumbered `F.Mask`-only aperture over a numbered land (the `Package_SO:HTSSOP-24-1EP_..._Mask2.4x2.98mm` shape, Issue #10323) was never judged and a board carrying only that footprint got no gate at all. The gate now resolves the aperture to its land through the same `resolve_mask_land` the checker uses and keys the opening by the land's net and copper layer: a same-net track across or along the aperture is declined, a clean entry into the land is kept, and an aperture that is not exactly one land's stays unmodelled. None of the pinned boards 00-07 carries the pad form, so their optimizer output is unchanged.
+
+- Accept exact fabrication gap limits when coordinate subtraction introduces floating-point rounding at an error or warning boundary.
+
+- **Later pages of `kct parts search` are labelled in text output** (Issue #10810). The results heading names the current page whenever `--page` is greater than 1, including the last page, and the next-page hint now follows the heading instead of preceding it. When a later page cannot fall back to the offline catalogue, the refusal keeps the sanitized live-service failure that page 1 already reports.
+
+- **Silkscreen reference placement names a sub-0.01 mm endpoint gap on curved board outlines** (Issue #10811). Arcs make the outline walk join only coincident endpoints, so an authored gap under 0.01 mm beside a `gr_arc` refused placement with the generic `open or branched contour`. The refusal is unchanged and still writes nothing, but the reason now reads `board outline unavailable: gap < 0.01 mm at an arc join (open contour)`, or `... in an outline with arcs ...` when the gap sits between straight segments; a genuinely open outline keeps the generic message.
+
+- **`kct pcb prune` reports redundant signal branches that only a cut with their vias can take, and takes them on a net named in `--nets`** (Issue #10819). The generic pass never removes a via, so a back path that duplicates a front corridor between two vias, or a spur that ends in a via, stayed in place unreported: cutting the tracks alone leaves each via joined on one layer (`via_dangling`), so the pass cut the loop's other side or nothing, and proposed "one segment removed, zero vias". Both branches are now listed under `uncut_loops` (text: `loop left in place`) with their segments, the vias a selected-net run takes and the terminals the surviving copper still reaches. Naming the net with `--nets` takes the cut together with those vias -- a via the cut strands on one layer goes only when nothing would miss it (no pad, zone or lock attaches, and every surviving track attachment stays anchored without it), so a via in a pour and a locked via are never taken. A net the current-paths sidecar declares keeps the declared-current planner, and every cut still passes the per-net `pcb drc --refill-zones` trial. The JSON lists the layer transfers a cut takes as `nets[].removed_vias`, and a pass whose only edits are the stubs centring overlap-held ends now counts as a change, so its board is written instead of left untouched.
+
+- **The board bundle publisher refuses a saved-fill DRC or check report from a run that did not complete** (Issue #10823). `scripts/boards/refresh_bundles_6404.py` checked only whether a report file existed: a `kicad-cli` that exited non-zero, a truncated report, or one without its `violations` or `unconnected_items` array counted as a clean saved-fill DRC, and a `kct check` or board check script that crashed after a partial write read as having run. Both gates now require a completed run with a complete report that agrees with its exit status, and refuse through `GateFailure`, so `--check` reports `REFUSED` instead of `DRIFT` and nothing is published for the board.
+
+- **Current-path via-fanout bounds measure a `custom` pad by its authored copper, not its anchor** (Issue #10824). `_endpoint_via_array` and `_candidate_via_array_leg_count` bounded stub length and via span by the diagonal of `pad.size`, which for a `custom` pad is only the anchor rectangle. A fanout whose stubs ran past that anchor but stayed inside the real land (a SOT-89 tab, for one) resolved as an ordinary branch when it should have been `ambiguous`, and a proved pad-to-trunk array on the same land was falsely refused as `ambiguous`. Both bounds now use the authored outline's diameter, with the nominal box kept for shapes without primitives.
+
+- **Board 04 manufacturing repair requires the reissued PCB’s pad and net identities** (Issue #10827). The recipe rejects the previous fingerprint and reports a missing schematic-qualified signal before publishing repairs.
+
+- **`assembly_smd_land_pattern` names the placed part on unassessed findings** (Issue #10830). A two-terminal SMD reference with no `bom_entries` assignment still reports `mpn: null` and stays unassessed, but its finding now carries the placed footprint's own MPN property as `pcb_mpn` with `mpn_source: "pcb_property"`, and the text report tags it `[pcb MPN ...]` so it is distinguishable from a reviewed assignment. The aliases (`MPN`, `mfr_pn`, `manufacturer_pn`, `pn`, case-insensitive) and last-populated-wins precedence are shared with the PCB BOM reader through one helper. A footprint value or library name never yields an MPN, and a PCB MPN is never used to apply a drawing declared for another reference.
+
+- **A `min_finished_width_mm` trace class no longer over-derates artwork wider than the floor** (Issue #10835).
+  The finished-width floor used to replace the process tolerance for any segment at or above it, so a
+  20 mm trunk in a class confirmed at 5.45 mm was screened at 5.45 mm -- more strictly than the same
+  trunk with no order confirmation at all -- and reported a spurious `finished_width_shortfall`. At or
+  above the floor the path is now held to the looser of the floor and the fallback tolerance (order
+  default, else the manufacturer profile): under JLCPCB's −20 % that trunk is screened at 16 mm. A
+  confirmation can now only ever relax the screen, and only a fallback bound that applies to the artwork (an order-default floor above the artwork is ignored) counts. Segments narrower than the floor and a floor with
+  no fallback are unchanged.
+
+- **`path_ampacity` cites the bound that gave a finished width, not the class entry it superseded**
+  (Issue #10839). A `min_finished_width_mm` trace class governs only copper at or above the floor; a
+  narrower neck takes the fallback's figure (the order default's, else the manufacturer profile's).
+  The finding and the `path_ampacity_screenings` record used to attribute that figure to the floor
+  and cite the order confirmation, sending the reader to check data that never produced the number:
+  a 5.0 mm neck at 7.5 A under JLCPCB's −20 % reported `derated to 4.000mm by min 5.45mm
+  track-width tolerance (order confirmed: ...)`. The finding now names the fallback with its own
+  bound, source, basis and retrieval date; the record's `tolerance` / `tolerance_source` are those
+  of the element that decides its status (`manufacturer_profile` or `order_default` for such a
+  neck); and every `elements` entry, and a group's `members` entries, carry the `tolerance` and
+  `tolerance_source` behind their own `derated_width_mm`, so a path mixing a floor-governed bar with
+  a fallback-governed neck reports each width with the data that produced it. `kct check --verbose`
+  marks such an element and prints one provenance line per bound. Widths, required widths, verdicts
+  and severities are unchanged.
+
+- **Board 07's TMDS_D2 pair stays inside its skew rule after the pad-exit splice** (Issue #10843).
+  The #10627 F1 (TMDS_D2_N) exit ended in a 25 µm stub that bent the track inside
+  its via; KiCad measures an in-via bend as the straight chord to the via centre, so
+  that leg alone measured 6.8 µm shorter and the splice increased skew by 6.8 µm,
+  leaving the seed-42 coupled pair 2.3 µm over its 0.4838 mm rule. E1 now takes the
+  same stub, so both legs shorten equally and the router's 0.479 mm skew survives
+  the recipe; the 0.20 mm clearance from F1 to the +1V8 via is unchanged.
+
+- **`kct readiness --verify` recognizes a package’s reviewed through-hole to SMD assembly gaps** (Issue #10844). Verification matches the checked PCB, manufacturer profile and measured findings to the packaged report. A changed gap or clearance requirement needs fresh acknowledgment.
+
+- **`kct fix-drc --only acute-branch` keeps a tap together with the staircase
+  its right-angle entry uncovers** (Issue #10847). A right-angle landing can
+  turn the carrier it lands on into a `redundant_copper` staircase the rule
+  could not report under the 45-degree tap (Board 03's JOY_X trunk). The repair
+  now hands that finding to the redundant-copper repairer's own planner, on the
+  tap's net and layer only, and keeps the tap and the rewrite as one candidate
+  when every uncovered finding clears; the saved-board checks then judge the
+  two together. When the rewrite is refused (a locked track, a path the board
+  cannot reproduce, a check that fails on the saved board) the tap is put back
+  as well and the corner is reported with `new_redundant_copper_staircase`, as
+  before. The standard repair takes the pair by default; there is no new
+  option. The JSON report's `repaired` counts the corners cleared, and its
+  `edits` lists the rewrite with `kind: rewrite_chain`.
+
+- **Board 07's final retune holds `TMDS_D2` to its native mm skew rule as well as its ps budget** (Issue #10849). The recipe passes `retune_pcb` a pair-local copy of the net-class map that carries the warning-severity `.kicad_dru` limit as the pair's cap, so a splice that leaves the pair a few micrometres over the rule is tuned back instead of reported `already_satisfied`; every other pair, ordinary `retune_pcb` callers and the lattice router keep their time-domain targets.
+
+- **Board builders can retain selected router class widths in the KiCad project** (Issue #10854). Board 03’s staged reissue uses its 0.50 mm power and 0.20 mm clock preferences through zone fill and final rule export.
+
+- **`kct finished-width` no longer fails on drill-to-drill-only native DRC rows** (Issue #10865). `hole_to_hole` and `holes_co_located` findings are non-gating for the width screen: it widens only routed segment and arc copper about the authored centerlines, so drill positions and diameters are identical at both widths. The non-gating table now uses the real kicad-cli key `footprint_filters_mismatch` and drops the dead `item_not_allowed`, `footprint_filters` and `schematic_parity` spellings; `items_not_allowed`, the generic diagnostics and every other type not shown to be width-independent still fail closed and are named in `unmodelled_native_types`. A test pins every kicad-cli 10.0.6 DRC key to exactly one disposition.
+
+- **Routing and mask checks recognize `F&B.Mask` on both board faces** (Issue #10869). The link router also honors separate solder-mask openings regardless of their pad number and measures each opening against the copper land on its own layer.
+
+- **`kct pcb strip --region` no longer writes a zero-length track when an endpoint lies exactly on the strip box** (Issue #10871). Region membership is now inclusive on KiCad's 1 nm coordinate grid, so a track whose endpoint sits on a box edge is removed on a sheet-centred board (origin 108.5, 57.5) exactly as it is on a board at the sheet origin, in either direction and at box corners. Previously the origin subtraction turned `151.68 - 108.5` into `43.18000000000001`, which a raw comparison classified as outside; the track was then clipped to a point that pinned KiCad reported as `track_dangling`. A segment ending genuinely outside the edge keeps its real piece (1 nm stays 1 nm, 0.010 mm stays 0.010 mm), the in-memory `pcb.segments` inventory now agrees with the saved file and the `--format json` counts, and a segment spanning the box with both endpoints outside is still skipped and reported.
+
+- **Native solder-mask checks create the configured scratch directory on first use** (Issue #10876). A new nested scratch path now works for both attributed copper checks and standalone mask exports.
+
+- **Editable manufacturing ZIPs retain current-path and reinforcement inputs** (Issue #10878). The selected sidecars follow the delivered PCB name so checks can rediscover them after extraction.
+
+- **`kct optimize-traces --drc-aware --pour-slots` no longer saves a cleanup edit that breaks the manufacturer's mask rule** (Issue #10883). The final pour-slot pass refereed each spread or pack with native DRC counts only, so on Board 03 a VCC spread was written with `success=true` while a fresh `kct check --mfr jlcpcb-tier1` reported a new `mask_to_copper` error at C1 pad 1. The pass now applies the same manufacturer mask screen the per-net pass already uses: an edit whose screen count rises is reverted and left alone with the reason (`referee rejected (mask_to_copper +1)`), independent clean edits are kept, and a pack that moves the run away from the opening still lands. The `pour_slots` summary reports the check actually performed in `mask_to_copper` (`screened`, `partial` when the pure mask snapshot could not model every opening — `mask_to_copper_gaps` names what, for example `custom-rules` for a `.kicad_dru` — or `not_evaluated` when it modeled none) and `off` without `--drc-aware`; the text summary carries the same note on its `Pour slots:` line.
+
+- **`kct creepage --pair` / `--pair-groups` and `kct finished-width --pair` accept `<board edge>` as an endpoint** (Issue #10887). A selected conductor-to-edge pair is now measured against the board outline, using the configured edge voltage, without running the full edge census; conductor-only selections and full censuses are unchanged.
+
+- **`kct pcb current-paths-audit` no longer loses endpoint evidence to a remote
+  plated parallel rail** (Issue #10889). A direct, unsplit pair of coincident
+  tracks between two plated pad hubs is recognized as one span during the local
+  endpoint walk, so a via-fed load sharing a source with a doubled rail resolves
+  instead of reporting an unproved endpoint. The rail is still credited only to
+  the declaration that actually routes over it.
+
+- **KiCad net-class agreement** (Issue #10894). The checker warns when a sidecar assigns a named class to a net that resolves only to Default in the project. Copper sizing still uses the existing fabrication rules for Default.
+
+- **Concurrent first use of a shared datasheet cache no longer fails** (Issue
+  #10898). Two processes opening the same new cache could both read an empty
+  `schema_version` row, and the loser raised `sqlite3.IntegrityError: UNIQUE
+  constraint failed: meta.key` while constructing `DatasheetManager`, before any
+  search or download started. The version-row insert is now idempotent, so both
+  finish initialization and the cache keeps exactly one `schema_version` row.
+
+- **Editable manufacturing projects** (Issue #10900). Export and readiness include the selected current-path declarations beside the delivered PCB. An extracted project can repeat its current-path checks after a board rename.
+
+- **Manufacturing export warns about nonpositive Gerber job track spacing** when the project declares a positive board clearance minimum. The manifest identifies the affected layer group and both values (Issue #10904).
+
+- **`path_ampacity` checks pulsed current paths at minimum finished copper width** (Issue #10910).
+  The Onderdonk adiabatic fusing check now evaluates each resolved span using the
+  tolerance-derated copper width (with zero finished width reporting a `0A` fusing limit
+  instead of raising), while any buttress reinforcement wire retains its full un-derated
+  equivalent cross-section. Findings report both the finished limiting width and the nominal
+  effective width when tolerance derating reduces the section.
+
+- **`kct finished-width` validates electrical states before starting native DRC** (Issue #10912). Invalid voltage maps and pair bounds fail before KiCad runs. The CLI reference documents the shared `--pair-groups` format for `creepage` and `finished-width`.
+
+- **Footprint flips no longer mirror text on side-neutral layers** (Issue
+  #10918). KiCad's flip toggles `(justify mirror)` only on a text whose layer
+  is side-specific (`F.*`, `B.*`, `In<N>.Cu`) and leaves `Cmts.User`,
+  `Dwgs.User`, `Edge.Cuts` and `User.N` text exactly as authored. Back-side
+  placement (`PCB.add_footprint_from_file(..., layer="B.Cu")`) added `mirror`
+  to every text, so user-layer notes came out mirrored and a pre-mirrored
+  front text stayed mirrored; `kct pcb move-footprint --side back` and
+  `kct pcb modify flip` toggled `mirror` on every layer and left the parsed
+  footprint texts' justification stale until reload. Both paths now share one
+  layer-gated toggle.
+
+- Creating a PCB preserves each linked schematic symbol’s Datasheet field, including instance overrides; an empty or `~` Datasheet keeps the footprint’s library value.
+
+- **Flipping a footprint mirrors its inner copper layers through the board stack** (Issue #10928). Footprint text, graphics and pads with explicitly named inner layers now move to their opposite layers when moved to the other side of a multilayer board.
+
+- **`keep_texts_upright` now swaps the justification of the parsed footprint texts too** (Issue #10930). The keep-upright turn that ends a relative rotate (`kct pcb modify rotate`) or a footprint flip (`kct pcb move-footprint --side back`, `kct pcb modify flip`) rewrote a turned text's angle in both `fp.texts` and the S-expression node, but swapped its `justify` (`left <-> right`, `top <-> bottom`) in the node only -- so the silkscreen and pin-1 validators, which read `fp.texts`, saw the pre-turn justification until the board was reloaded. `FootprintText.justify` is now mapped through the same swap, with `mirror` and the token order left as they were.
+
+- **`kct optimize-traces --drc-aware` no longer saves a rewrite that moves a
+  mask exposure to another opening** (Issue #10935). The per-net referee
+  compared `mask_to_copper` as one board-wide total, so a rewrite that
+  cleared an exposure at one opening and created one at another passed the
+  rollback gate at a flat total while a fresh `kct check --mfr` reported an
+  error at an opening that was clean on the input. The referee now keys the
+  screen per opening (`mask_to_copper@<mask layer>:<opening uuid>`, the same
+  keys the `--pour-slots` cleanup compares) and the per-net rollback gate
+  rejects growth of any of them; `MaskExposureScreen.count`'s whole-board
+  contract is unchanged, and a board the screen cannot model behaves as
+  before. With `--verbose`, a rolled-back swap is reported as
+  `[new violations: mask_to_copper@F.Mask:<uuid>=1]`.
+
+- Assembly exports support a verified placement centre keyed by footprint in the project CPL sidecar. Formed through-hole leads and asymmetric copper lands can now retain the correct component body position.
+
+- **Editable manufacturing ZIPs preserve the power inputs used by readiness** (Issue #10939). A renamed board carries its reinforcement record under its new name. Readiness checks the record against the source bytes and stages explicit current-path declarations with the board it checks.
+
+- **`kct pcb current-paths-audit` no longer reports a proved via array as an
+  unproved fanout beside a remote plated parallel rail** (Issue #10941). The
+  via-array endpoint proof now recognizes the same direct, unsplit pair of
+  coincident tracks between two remote plated pads as the single-via walk
+  (Issue #10889), so an array-fed declaration resolves and credits only its own
+  array copper. Damaged arrays, missing barrels, dangling legs and Kelvin taps
+  still fail closed with the remote rail doubled.
+
+- Current-path diagnostics now distinguish a pad with a physical track or via bond whose current attachment is unmodeled from a pad with no routed contact. Both cases continue to fail the current check.
+
+- **Current-path audits and ampacity checks attribute parallel copper to the declarations that traverse it** (Issue #10949). Parallel groups are credited only to the declared source-to-sink paths that cross them; a separate load connected at one takeoff retains its own copper width and coverage.
+
+- **Current-path diagnostics identify contact-only loop branches** (Issue #10961). The ampacity and current-path reports now distinguish a copper contact from a via barrel when neither branch layer nor routed segment is present.
+
+- **Staircase suggestions and redundant-copper repairs respect conditional project clearances** (Issue #10963). Candidate bends now check nearby tracks, pads and vias against the project rules for their nets and copper layer.
+
+- **`kct readiness` rejects a stray current-path declaration inside `kicad_project.zip`** (Issue #10969). Verification compared only the declaration member named for the checked board, so a resealed archive could carry `other.current_paths.json`, or a bare `current_paths.json` beside the stem-keyed one, without a checked source. Both are now reported the same way as a stray reinforcement record; the one declaration member the check selected is still accepted, and its missing, differing and no-source results are unchanged.
+
+- **Current-path checks include inner-layer tracks inside plated terminals** (Issue #10971). When all layers of a parallel connection reach the same landing, the audit covers their entries and the ampacity check uses the narrowest section of each layer.
+
+- The JLCPCB and JLCPCB Tier 1 dimension checks now flag plated oval holes whose overall length is less than twice their width. The finding identifies the footprint and pad.
+
+- Same-net mask diagnostics use a straight track’s authored endpoints to distinguish a pad entry from a rounded cap overlapping the opening.
+
+- **`kct optimize-traces` enforces conditional `.kicad_dru` copper clearances without `--drc-aware`** (Issue #10980). Candidate staircase, lateral-jog, and other trace rewrites now evaluate `clearance` and `physical_clearance` rules per copper pair (tracks, vias, and pads) via `BoardClearanceRules`, keep unaffected pairs at the board's base clearance, and fail closed when `.kicad_dru` fails to parse.
+
+- **The ordered-copper receipt cites the capability entry it matched** (Issue #10983). `kct export` no longer stamps every JLCPCB build with the copper-weight article and `2026-10-18`: the four-layer 2 oz / 1 oz and 2 oz / 2 oz builds now cite the stackup selector and their `2026-11-29` reading, and a build whose profile entry records no provenance (the `design_rules` builds) carries no `Source` line rather than a date describing a different check. `manifest.json`'s `ordered_copper` carries the same `source` / `source_verified`.
+
+- **`kct creepage` reports the outer-face copper gaps of an internally bound pair** (Issue #10984). When an internal layer binds a conductor pair, the buried witness is identified and the direct copper gap on each outer face is reported; a face without both nets reads `no common pair` instead of being omitted. Values are labelled net-wide geometric direct same-face distances, not a surface path around a slot, a through-air path around a sidewall, or a solid-insulation qualification, and the text output prints them under the binding row without `--witness`.
+
+- **`pour_slot` no longer reports a track that lies inside its own pad** (Issue
+  #10987). A segment whose copper, rounded ends included, stays within same-layer,
+  same-net land adds nothing beyond the pad, so it cannot carve a track-induced slot
+  in the pour; the advisory and `kct optimize-traces --pour-slots` now judge each
+  pair over only the part of the run that leaves the land. A track that extends past
+  a pad is still reported for its exposed interval. For plated pads with
+  different lands on different layers, the check uses the land on the track's
+  layer. Copper on another net cannot cover the track.
+
+- Part availability now checks the total fitted demand for each LCSC code across BOM lines, uses that quantity for price breaks, and keeps separate order codes and unpopulated references from distorting stock checks.
+
+- **The finished-width regression suite passes for all eight tolerance-source cases** (Issue #11003). The tests check which tolerance each current-path calculation uses and where its fallback came from.
+
+- Current-path loop witnesses list the source track UUIDs for each branch and identify single-track branches directly in the diagnostic (#11011).
+
+- **`kct finished-width` uses the PCB's declared copper stack for current-path checks** (Issue #11014). The receipt reports the source stack weights and how the stack resolved (`declared` / `fallback` / `unmatched`); a declared stack with no matching fab profile entry still screens, inherits no profile `trace_width_tolerance`, and notes so.
+
+- Voltage-mapped mask repairs, trace optimization and PCB pruning now reject edits that deepen a through-air clearance failure even when the surface path clears its creepage requirement. Mask repair reports identify which measurement worsened.
+
+- Assembly preflight reports populated SMD placements with an unexpected pad count when another BOM row supplies the land drawing for the same MPN. (#11023)
+
+- **`path_ampacity` checks the combined pulse on shared traces against the adiabatic fusing limit** (Issue #11029).
+  Current-path operating cases now sum coincident pulses on a conductor shared by several paths and
+  compare the total with the Onderdonk limit at the finished copper width, crediting a reinforcement
+  wire only along its bonded interval. Findings identify missing pulse timing, direction, or
+  parallel-current information when the pulse exposure cannot be established.
+
+- **Board 03's producer refreshes the three public native reports it ships**
+  (Issue #11030). `regenerate_boards_03_04_6076.py` now writes
+  `output/manufacturing/native-drc.json`, `native-refilled-drc.json` and
+  `native-erc.json` from the pinned toolchain's own checks of the final routed
+  PCB, an independent refill of it and the final schematic, before the manifest
+  and `manufacturing.zip` are rebuilt, so both bind the bytes the receipt is
+  earned on instead of re-shipping whatever report an earlier run left behind.
+  A report that cannot be obtained, or that kicad-cli produced for another file,
+  another KiCad, or with a library table the board needs missing, fails the
+  package with the previous reports, manifest and archive left untouched; a
+  repeated run on an already-refreshed output directory rewrites nothing.
+  The public Board 03 reissue itself stays in #8900.
+
+- **`kct parts availability` shows a low-stock row's own quantity beside a shared order code's combined demand** (Issue #11034). The stock line now reads `(need 5)` for an unshared part and `(need 5 for this row, 15 for this code)` when other rows buy the same code, instead of always printing the combined figure as "for this code". The `total_cost` docstring now also records that shared order codes are apportioned across their rows.
+
+- **`kct export` keeps an empty `--exposed-space-*-source` and the exposed
+  space screen survives a corrupt deflate member** (Issue #11035). The unified
+  `kct export` forwarded the two sources on truthiness, so
+  `--exposed-space-reduction-source ""` was dropped and a standard export ran
+  with the screen off (exit 0); the empty string now reaches the standalone
+  command and is refused with ``space_reduction_source must name where the
+  figure comes from, got ''`` before any output is written. The screen's
+  per-member reader also catches `EOFError` and `zlib.error`, as the
+  reinforcement-clearance reader does: a corrupt or truncated deflate stream
+  marks only that face `missing_artwork` and the other face keeps its findings,
+  where the error used to escape the screen and lose both.
+
+- **The per-barrel via-row sharing failure names a reinforcement-wire endpoint** (Issue #11043). When `path_ampacity` reports that a multi-via layer change meets the aggregate barrel rating but its hottest barrel exceeds its own limit, and a verified wire ends on one of the barrels, the finding now carries the same endpoint clause as the aggregate layer-change finding: the reported capacity covers the plated barrels only, and through-wire and solder-joint capacity needs separate qualification. Without a verified wire the message is unchanged.
+
+- **`fix-drc --only mask-copper` flips a boundary-hugging elbow leg again**
+  (Issue #11048). A same-net track whose authored end lies exactly on its
+  own pad's edge read `same-net own-pad entry` whatever its heading there, so
+  the mirror elbow flip -- offered to `same-net pass-through` findings only
+  -- was withheld and the leg came back `finding_not_cleared`. The label is
+  now heading-aware on the boundary: an end on the edge is an entry unless
+  the track runs along that edge (its centreline parallel to it within 5
+  degrees), while an escape stopped on the edge still reads `own-pad entry`
+  and is carried on into the pad (issue #9939).
+
+- **`kct optimize-traces` refuses a board whose `.kicad_dru` cannot be parsed**
+  (Issue #11053). A broken custom-rules file used to reject every rewrite
+  silently: the command wrote the unchanged board, reported `saved: true` and
+  exited `0`, indistinguishable from an already-optimal board. It now stops
+  before building the routing grid, names the `.kicad_dru` path and the
+  parse or validation reason on stderr (or in the standard
+  `{"error": ..., "saved": false, "success": false}` document under
+  `--format json`), writes nothing, and exits `1`.
+
+- **`BoardRulesCollisionChecker` fails closed on an unresolvable neighbour net name or a missing grid** (Issue #11054). The `kct optimize-traces` board-rules wrapper (Issue #10980) handed a routed neighbour whose net id had no resolvable name to `BoardClearanceRules` as `""` -- unassigned copper, a decided value -- so every `NetName` condition evaluated false and the conditional rule was silently skipped; such a neighbour is now *unknown*, which the rules resolve to the largest clearance any undecided rule could demand (net 0, which really is unassigned, keeps its decided value). A wrapper built with no grid (the `TraceOptimizer(..., board_rules=...)` entry point over a collision checker that exposes no `grid`) enforced nothing; it now refuses every move and logs why.
+
+- **A padstack land with no corner ratio is now square, as KiCad 10 plots it** (Issue #11060).
+  A `(padstack (layer ...))` entry of `roundrect` shape that omits
+  `(roundrect_rratio ...)` was modelled with the 0.25 default that belongs to the pad's
+  own front land. KiCad plots that layer with square corners and writes an explicit zero
+  when it saves the board, so `kct check --only pour_slot` reported one warning on an
+  authored board and none on the same board after a KiCad save. Omitted and `0` now give
+  the same verdict; an authored 0.25 or 0.5 is unchanged. `kct route-link` and the oracle
+  completion loop read the same padstack lands and see the square too. The native Gerber
+  reader now reads KiCad's zero-radius `%AMRoundRect` flash as that square instead of
+  rejecting the complete layer with `Nonpositive macro circle in macro RoundRect`. A
+  negative macro circle or line size, a macro that produces no geometry and a zero-size
+  standard aperture are still rejected.
+
+- **`kct export` no longer reports the exposed space screen `OK` with complete
+  coverage when a face plots a single named copper object and no target
+  resolves** (Issue #11064). The screen's per-face coverage flagged a missing
+  net-class target only after the fewer-than-two-objects early return, so a
+  board whose exposed faces each hold at most one plotted copper object -- one
+  named pad, no explicit `--exposed-space-target` and a project with no net
+  classes, or an unreadable `.kicad_pro` behind an explicit floor -- reported
+  `status: OK`, `coverage.status: complete` and the message ``Exposed space
+  screen not measured ()`` for a screen that had judged nothing. Both
+  class-resolution checks now run before the early return: such a face is
+  `WARN` with `incomplete` coverage and a `<Layer>:unresolved_class` reason
+  whose detail names the missing target or the project problem, and the "not
+  measured" message no longer renders an empty reason list. A face with no
+  named net (empty, or copper plotted without a net attribute) and a
+  one-object face with a usable explicit or class target keep their `OK`
+  result, as do the two-feature measurements and the missing-artwork
+  diagnostics.
+
+- **A pattern-level `land_pattern` paste aperture must have equal axes when a circular numbered pad inherits it** (Issue #11066). A `bom_entries[].land_pattern` `paste` with no `shape` of its own takes the owning pad's copper shape, so a `1.0 x 2.0 mm` default inherited by a `shape: circle` pad resolved to a non-circular stencil aperture that passed validation; `SmdLandPattern` now rejects it with the same `paste aperture with shape 'circle' requires equal width and height` error the per-pad `paste` already raised. A circular pad that declares its own `paste`, and axes that differ by no more than 0.001 mm, are unaffected.
+
+- **`kct optimize-traces --pour-slots` keeps the pour's clearance when it reroutes a pad-ended run**
+  (Issue #11071). The replacement approach was searched at the netclass clearance alone, so on
+  Board 03 it only re-created the slot it was meant to clear, and a junction snapped to a track
+  end carrying the board origin's float noise matched no route-grid cell and was never reached
+  (`reached 2 of 8 offered`). The search now clears every track the run slots a pour with by that
+  pair's fill threshold plus the spread margin, searches a junction again with the project rules
+  alone when that floor leaves it unreachable, and refuses an approach that would run beside any
+  track for longer than the threshold whatever its segments' directions -- an alternating sequence
+  of short diagonals clears the parallel-track detector and still excludes the pour -- flooring that
+  track and searching once more. An approach that would leave the junction the run left behind
+  dangling is not offered; a junction a same-net via meets counts as held, since KiCad joins a
+  track end to a via whose copper overlaps its cap (Board 03's `VCC` via sits 0.06 mm beside the
+  end). When nothing passes, the original is kept and the reason names the tracks it would run
+  beside (`would run beside ISP_MOSI for 1.75 mm`), the track the detector finds it parallel to
+  (`would slot ISP_MOSI (0.71 mm)`) or the end it would strand.
+
+- **Concurrent `query_move` calls on one placement session no longer corrupt the heap or return wrong results** (Issue #11072). `PlacementSession` now serialises its public methods with a per-session lock, so a hypothetical move one caller is evaluating is never seen by another, and `SpatialIndex` serialises access to its `rtree` index, so concurrent callers never overlap inside the native library. Previously, parallel MCP `query_move` calls intermittently segfaulted in `rtree.Index.__del__` when the session was released.
+
+- **`kct creepage --witness` identifies concentric board edges and cutouts** (Issue #11086, #10891). Contours sharing a rounded center have distinct, stable IDs. Edge witnesses show the governing wall point alongside the copper point and the separate exterior-perimeter measurement.
+
+- **`kct fix-drc --only mask-copper` repairs an overlapping same-net chamfer** (Issue #11092). When a track’s rounded cap overlaps a pad opening and its endpoints lie outside, the repair can slide the chamfer along its two connected runs while checking copper clearance, fixed contacts and mask openings.
+
+- **`kct optimize-traces --pour-slots` refuses a spread or reroute whose pour fill does not return** (Issue #11094). Clearing the parallel-track census was accepted as a repair even when the plotted fill disagreed: a replacement approach could leave the old gap empty or orphan a piece of the pour. Each candidate is now refilled by kicad-cli and its pour measured against the unedited board; pour area lost (whole mm^2, rounded up) or a gap that stays empty reverts the edit like a DRC regression, and the `left alone` reason names it (`referee rejected (pour_fill +6)`, `referee rejected (pour_fill +1 at F.Cu (41.25, 21.00))`). A packing removes the strip on purpose and is not asked to fill it; when the refill cannot run or its fill cannot be read the referee reports itself unavailable rather than passing the edit.
+
+- **`kct route-link --join-track` reaches a junction on a track's own end on a centred board** (Issue #11095). The branch's goal was the raw end, which carries the board origin's float noise once the schema subtracts it, so it matched no route-grid cell and the junction was silently dropped in favour of a farther one. The goal is now the grid's 2-decimal point; the junction, the split and the reported coordinate are unchanged.
+
+- Manufacturing reports now use the source PCB’s declared order thickness when checking creepage on a staged export.
+
+- **`kct export --stackup-id` accepts the registered JLCPCB manufacturer aliases** (Issue #11103). `--mfr jlc`, `--mfr lcsc` and the `jlcpcb-tier1` spellings (`jlcpcb_tier1`, `jlcpcb-capabilityplus`, ...) no longer fail with "JLCPCB construction requires a JLCPCB manufacturer"; the construction check now resolves the manufacturer through the alias registry, and a non-JLCPCB manufacturer is still refused.
+
+- **Predictive warnings no longer reflect another caller's hypothetical move** (Issue #11108). `PredictiveAnalyzer.analyze_move` now reads component, pin and DRC state under the placement session's lock, and the MCP `query_move` and `apply_move` tools hold that lock from the `PlacementSession` operation through to the `predictions` they return. Previously, a concurrent `query_move` could be observed mid-evaluation with its transient hypothetical coordinates, dropping or altering the `routing_difficulty`, `thermal` and `intent_risk` warnings, and an `apply_move` or `undo_move` from another caller could land between a move and its response, so `move_id` and `pending_moves` described a state the caller never saw. Closes the gap left open in #11072.
+
+- Schematic generation warns when an automatically selected passive footprint conflicts with the chip size in the symbol’s MPN (Issue #11115).
+
+- **`kct finished-width` names the fallback preset by its profile key in the unmatched-stack warning** (Issue #11117). A declared stack with no matching fab profile entry now reports which entry stood in, for example `fallback '2layer_1oz' preset (0.1270 mm min clearance)` on an 8-layer 1 oz JLCPCB board, instead of a weight that several presets share. The CLI reference now documents `current_paths.design_rules.stack_resolution`, `stackup_outer_oz` and `stackup_inner_oz`, and why only a sidecar tolerance can supply a lower bound for an unmatched stack.
+
+- Native netlist JSON exports and the netlist operations API preserve component property names, values and presence flags from KiCad 10 (Issue #11118).
+
+- **Flat-link clearance names a record whose film key collides, and no longer warns on an empty declaration** (Issue #11124). When two `<board>.flat-links.json` records named the same extra film (say `max_width`) with different archives, the second record's declaration was dropped silently and its link was measured against a film it never named, then reported complete. That record is now reported `incomplete` with reason `film_conflict`, and its detail names the record, the film and both archives; the first declaration still wins for the records that agree with it, and the same archive reached by a relative and an absolute path is not a conflict. A sidecar that parses cleanly but declares no links now reports `flat_link_clearance` as `OK` with "no flat links declared, nothing to measure" instead of an unclearable `WARN`; an unreadable sidecar and an incomplete measurement still warn. Neither change applies a verdict or fails an export.
+
+- **`kct export` and `ManufacturingPackage` accept surrounding whitespace in
+  manufacturer names** (Issue #11125). For example, `--mfr ' JLC '` records
+  `jlc` in the manifest and lists `bom_jlc.csv` and `cpl_jlc.csv` in a dry run.
+
+- **MCP session tool responses no longer mix two callers' states** (Issue #11130). The MCP `undo_move`, `commit_session`, `rollback_session` and `session_status` tools now hold the placement session's lock across their whole read-operation-read sequence, closing the gap #11108 left for `query_move` and `apply_move`. A deterministic thread-gate probe measured each tool on the pre-fix code: an `apply_move` from another caller landing in the window made `undo_move` report `restored_component` at the component's still-moved position for a move it had not undone, made `commit_session` write a move to disk that `components_moved` did not list, and made `rollback_session` discard a move it did not count in `moves_discarded`; an `undo_move` landing between the two snapshots made `session_status` pair `pending_moves` with a DRC summary from a different instant. No new API, flags or config.
+
+- **`Schematic.add_symbol(auto_footprint=True)` sees every MPN property spelling the BOM does** (Issue #11136). The sourced-footprint conflict warning read only an exact `MPN` key, so a symbol whose part number was written as `mpn`, `Mfr_PN`, `Manufacturer_PN` or `PN` was sourced as that MPN by the BOM/parts path yet silently accepted a mismatched auto-selected footprint. The lookup now goes through `purchasing_field(properties, "MPN")`, matching BOM extraction: the aliases are case-insensitive and the last populated one wins, so an empty or whitespace-only `MPN` no longer hides a populated alias.
+
+- BOM availability checks now account for supplier minimum order quantities when evaluating inventory, price tiers, and alternative parts.
+
+- **MCP `apply_move` / `query_move` return the DRC delta for a move that creates a violation** (Issue #11142). A move whose `DRCDelta` was non-empty raised `AttributeError` in `_convert_drc_delta`, which read an `id` the incremental `Violation` type does not carry, leaving the session mutated with the caller told nothing. Each `DRCViolationDetail.id` is now derived from the violation's `rule_id`, location and items, so the same violation keeps one id when it is later reported as resolved.
+
+- Count project specification comparisons only when the PCB matches the declared artifact and the required and measured values are available.
+
+- **`kct fleet status` recognizes KiCad's root-sheet net names** (Issue #11158). Local labels such as `SWDIO` now match `/SWDIO` on the routed board. Global nets and nets on other sheets retain their own identities in the drift report.
+
+- **CLI commands accept mixed-case manufacturer IDs and aliases with surrounding whitespace** (Issue #11170). For example, `kct check board.kicad_pcb --mfr ' JLC '` now selects the same profile as `--mfr jlc`.
+
+- Current-path loop reports identify the physical via coordinates and copper layer pair for each barrel-only branch, even when the two branches share a displayed junction.
+
+- **Manufacturing preflight preserves warnings from native KiCad ERC text reports** (Issue #11195). Warning-only reports now match the native ERC counts. Mixed reports still flag errors.
+
+- **Current path audits reject duplicate path names** (Issue #11197). A duplicate declaration now identifies the ambiguous name before computing coverage or assigning current.
+
+- **Per-layer thermal screening recognizes centre-connected rotated pads** (Issue #11201). Coordinate roundoff within the KiCad grid no longer prevents the calculation for a verified parallel path.
+
+- **Current path screening records report pulse fusing failures and the assumed current split** (Issue #11204). A path whose Onderdonk check fails a segment now reads `pulse_fusing_failure` instead of `pass`, and its `pulse_fusing` entry lists each failed span with the layer, the current assumed on it, the fusing limit and the pulse duration, labelled `whole_pulse` or, for a parallel member, `conservative_single_remaining_layer`. Beside each failed member the record reports its share of the intact group (`intact_division`, from the parallel member screen's DC split) or names the evidence that kept that share from being bounded. Pulse-duration heating of the split is not modelled, so the conservative finding remains the verdict and the existing errors are unchanged.
+
+- **Manufacturing stock preflight checks catalog minimum orders** (Issue #11206). Export and readiness compare available stock with both the total fitted quantity and the per-part minimum. The shortfall lists the installed quantity when the minimum sets the order size.
+
+- **Assembly preflight reports land-pattern coverage for populated multi-pad SMD parts** (Issue #11212). The report counts assessed components and identifies how many multi-pad parts lack an applicable drawing. The JSON finding lists those references in `undeclared_multi_pad_references`.
+
+- **`kct pcb transplant --circuit` detects overlapping transfers to different nets** (Issue #11218).
+  Planning names both selections when they assign touching portions of the same source track,
+  arc or via to different destination nets. Separate cuts of one track can still be transferred.
+
+- **Manufacturing preflight no longer fails on excluded violations in native KiCad ERC text reports** (Issue #11225). The text-report parser now reads the ` (excluded)` suffix kicad-cli appends to an excluded entry's severity line, so excluded errors and warnings count as exclusions instead of errors, matching the JSON report path.
+
+- Recognize a paired plus and minus on an unhatched circular radial capacitor when checking silkscreen overlap. Independent ink crossing either sign still produces a finding.
+
+- **`kct submit-jlcpcb` stock gate honors catalog order minimums** (Issue #11236). The plan records each part's catalog minimum from the bundle manifest's `bom_lcsc_stock` entry, the same record `kct readiness --verify` re-judges, and the gate compares stock with `max(required, min_order or 1)` instead of the fitted quantity alone. A shortfall set by the minimum now names it, as `need 4, stock 2 (short): catalog minimum 4, 2 fitted`. `required` stays the fitted demand; a plan prepared before this change stays valid at its existing digest, and the gate reads its minimums from the manifest that plan is hash-bound to, so an older handoff is judged like a new one. Only a bundle whose manifest records no minimum is judged on the fitted quantity alone.
+
+- Recognize a painted radial capacitor’s two-stroke positive mark when it sits next to its concentric assembly courtyard. Crossings with any third stroke still report a silkscreen overlap.
+
+- **The `kct export` preflight lists undeclared multi-pad SMD parts in reference order**
+  (Issue #11241). The `assembly_smd_land_pattern` finding's
+  `undeclared_multi_pad_references` was sorted as plain strings, so a
+  transistor bank read `Q1, Q10, Q11, ... Q2, Q20` while the sibling
+  `components` list in the same finding read `Q1, Q2, Q3`. It now uses the
+  same natural reference sort, giving `Q1, Q3, Q10`. The set of references
+  and the count are unchanged.
+
+- Fixed false firmware-target mismatches for isolated KiCad no-connect pads with their own generated net. A second logical pad or routed copper on that net still produces a finding.
+
+- **Checked via moves refill copper pours before measuring clearances** (Issue #11251). The move checks the original board and candidate under the source project's rules and saves the verified copper.
+
+- **Reviewed silkscreen references use KiCad’s printed glyphs for clearance checks** (Issue #11255). Rotated labels can be restored beside a pad or pin-one mark when their printed strokes clear it. The conservative text envelope remains available when KiCad Python cannot measure a field.
+
+- **`kct export` refuses a harness wire from a purchased terminal to itself** (Issue #11258). The
+  `PURCHASED` exemption on the self-wire check is narrowed to a wire between two *different*
+  terminals of one part, so a self-loop no longer resolves as a wire or satisfies a
+  `harness: true` terminal's wiring requirement; the fault is the existing
+  `joins a point to itself`.
+
+- `kct finished-width` retains native dangling-via findings for the nominal and upper-width boards, including their locations, nets and layer spans. Each case records the enabled severities and whether the project ignores the check (#11259).
+
+- **`kct pcb transplant --circuit` catches shorts between selections** (Issue #11262).
+  Preview and write name both selections and both destination nets when copper
+  from separate source tracks, arcs or vias touches on a shared layer.
+
+- Reconciled branch verdicts on net ampacity findings report pulse fusing failures on the affected track span. JSON and text identify the declared pulse and fusing limit alongside the RMS width result, including the single-remaining-layer assumption on a parallel member.
+
+- **`kct drc` no longer gates on a finding the board owner excluded in KiCad** (Issue #11265). The DRC text-report parser now reads the ` (excluded)` suffix kicad-cli appends to an excluded entry's `Rule: …; <severity>` and `Local override; <severity>` lines, so the entry is kept as informational (`info`) instead of counting as a live error or warning -- the DRC counterpart of the ERC fix in #11225. Only the literal suffix is honoured; anything else keeps the original severity.
+
+- Ambiguous current-path audits identify a same-net track that touches a rejected via row outside a modeled connection (Issue #11281). The track's layer and endpoints, in sheet coordinates, and its UUID when the board has one appear alongside the existing loop witness in text and JSON.
+
+- **`kct drc` no longer gates on findings the board owner excluded in KiCad when it reads a native JSON DRC report** (Issue #11286). `kicad-cli pcb drc --format json --severity-all` keeps an excluded error or warning with its own `severity` and adds a boolean `"excluded": true`, but `parse_json_report` never read that key, so a waived finding still counted as live and failed the gate. The kicad-cli JSON parser now classifies such a finding as `info` -- the non-gating value the `exclusion` and `ignore` severities already had -- so it stays listed while adding nothing to `error_count`, `warning_count` or `passed`. Only the boolean `true` establishes an exclusion: an absent key, `false` or a malformed value such as the string `"false"` keeps the original severity. Geometric, unconnected-item and schematic-parity findings each stay in their own collection. The text-report counterpart is Issue #11265.
+
+- A current path crossing a round plated component pad between copper layers now reports and screens that pad's barrel (Issue #11289). The audit identifies the pad, direction, drill and capacity.
+
+- Check the occupied surface tails and terminal fillets of hand-formed reinforcement wires against native solder contacts and component courtyards when the assembly record declares their geometry.
+
+- **`kct check` measures a declared hand-soldered wire land separately from
+  ordinary pad-entry mask errors** (Issue #11294). A wire record in
+  `<board>.reinforcement.json` may carry `lands`: per land the native pad by
+  footprint reference and pad number, a bounded `contact` polygon and the
+  physical `tail` that terminates on it. `mask_to_copper` verifies the
+  declaration against the native design -- one unambiguous pad on the
+  record's net and face, positive paste evidence from the native worker, the
+  plotted opening inside the declared contact with same-net copper backing
+  all of it, the tail on the land, the tail's swept envelope clearing other
+  nets' copper by the policy clearance, and a mask web to every other opening
+  -- and a verified land's same-net routing reads `within_solder_land` (info)
+  instead of an error, naming the land and run. A refuted declaration clears
+  nothing and reports why in a `mask_to_copper_solder_land` finding: an error
+  for a board defect (opening wider than declared or backed, foreign copper
+  exposed or too close, a bridged mask opening, paste on the contact), a
+  warning for a stale or ambiguous pad, a mismatched net or face, or a tail
+  that misses the land. Undeclared pads are unchanged.
+
+- **Solder-mask attribution identifies PCB objects that share a UUID** (Issue #11295). The diagnostic lists the matching objects and their footprint references, layers and local positions where available. A noncanonical UUID spelling has its own diagnostic.
+
+- **Assembly export asks for placement-center review when a calibrated part has an uncalibrated footprint variant** (Issue #11299). When two footprints share a supplier part number and the project calibrates the pick center for only one, the other silently kept its footprint-derived center. Assembly export now names each such reference, its footprint and the part number in its review notes, and `readiness.json` (`uncalibrated_centers`) and the manufacturing manifest (`uncalibrated_placement_centers`) record the same list. Placement coordinates are unchanged; calibrating the second footprint, including with a zero offset, clears the item.
+
+- **Installed reinforcement wires retain ampacity credit across multiple taps** (Issue #11301). The audit follows the span between the recorded wire ends and checks its drilled anchors and solder-mask opening. Branches outside that span keep their own copper ratings.
+
+- Creepage reports now identify each conductor that used the implicit 0 V fallback. The voltage evidence distinguishes an omitted net from an explicitly specified 0 V conductor (issue #11303).
+
+- **`kct transient-pair-stress` detects the default case column across every
+  capture's header** (Issue #11312). The auto-detected `run` / `case` / `case_id`
+  / `run_id` column was looked up in the first capture only, so when a later
+  capture carried the run ids its mixed-run check was skipped and the report
+  was emitted with exit 0 while the swapped argument order refused. The first
+  such column in capture order is now taken, and a capture that lacks it is
+  refused as a missing column.
+
+- An ambiguous current-path audit no longer crashes when two rejected via rows are blocked by tracks that share a layer and endpoints and one of them has no UUID (Issue #11313). The unmodeled via-row track witness sorts those offenders with a missing UUID first instead of raising `TypeError`.
+
+- **Manufacturing preflight measures a compound SMD land against its declared limits** (Issue #11314). A numbered land declared with an `outline.rectangles` compound outline, together with numbered `drawing_limits` or `project_limits`, no longer reports `pad N is not placed` and downgrades a correct component to WARN: the placed land's bounding frame is measured from its placed copper, the same frame the declaration is validated with, so land width, land length and adjacent gaps are checked as for a simple pad. A compound land whose copper cannot be measured now names that reason instead.
+
+- **Two stencil windows that share an edge no longer fail the SMD land preflight** (Issue #11315). The expected window count now comes from the union of the declared windows, the same way the plotted side is counted, so an abutting pair plotted as one opening passes instead of failing beside a missing and excess area of `0.0000 mm²`. A single opening that covers separated declared windows still fails.
+
+- **A solder-land refutation no longer calls an exact-limit tail clearance
+  "under" the policy clearance** (Issue #11319). When the declared tail's wire
+  envelope measures within the construction budget of the clearance -- which
+  includes a distance slightly above it -- the `mask_to_copper_solder_land`
+  finding now reads "within the construction budget of the ... mm clearance,
+  which the measurement cannot separate from a violation"; a measured
+  violation keeps "under the ... mm clearance". The mask-to-copper guide also
+  states the tail sweep-width precedence in the order the code applies it:
+  `tail.width_mm`, else the record's `bare_diameter_mm`, else its gauge's bare
+  diameter.
+
+- **An operating loop's screening record no longer reads `pass` beside a pulse fusing failure its path already declared** (Issue #11329). `_fusing_exposures` skipped a span the per-path checks had judged at an equal or more stressful pulse before the loop could record it, so the loop record's `pulse_fusing.status` stayed `pass` with no findings while the path record read `pulse_fusing_failure`. The loop now records that span as a finding flagged `duplicate_of_path: true` and folds its record's `status` to `pulse_fusing_failure`; the error is still reported once, by the path, so the board's error count is unchanged. The `--verbose` stanza marks the loop's line `already reported by path '<name>'`.
+
+- **`kct repair-plane-split` no longer plans a second via when a relocated
+  via lands on a node that already has one** (Issue #11330). The relocation
+  always put a new via at the span's end node, even where a same-net through
+  via stood already, as it does where the signal branches to the other layer
+  at that node. The new via's hole collided with the existing one, so the
+  move was refused with `via hole too close to via` and the split stayed
+  unrepaired; had a gate let it through, the saved board would have carried
+  two coincident vias. Such a relocation now keeps the existing via, adds
+  none, and so sorts ahead of the candidates that need a via; its action
+  reads `onto the existing via at (...)`. A via of another net at the node is
+  not reused, and the move is still refused there.
+
+- **A `formed_tails` declaration bounds a routed leg that ends anywhere inside its terminal pad** (Issue #11339). `ReinforcementCourtyardRule` matched a leg to a verified tail only when the leg's endpoint sat within 2 nm of the terminal pad centre, so a trace terminating 1 um off-centre -- still well inside the pad -- brought back the very courtyard false positive the declaration was written to suppress, with no diagnostic. The leg is now matched by the path resolver's own pad-attachment test, so any endpoint on the terminal pad's copper counts. A leg ending outside that copper keeps the legacy courtyard checks, and the declaration itself is unchanged: `verify_tail` still requires `polyline[0]` at the pad centre within `COORD_TOL`.
+
+- **`kct pcb reinforce` keeps a wire record's `lands` across a re-scan** (Issue
+  #11340). `merge_wires` already carried `formed_tails` over from the record it
+  replaced, since a fresh scan of board copper cannot regenerate a tail drawn on
+  the assembly drawing, but it dropped `lands`, whose `contact` polygon and
+  `tail` polyline are equally drawing-sourced, so a declared hand-soldered land
+  silently vanished from `<board>.reinforcement.json` and lost its
+  `mask_to_copper` check. Both keys now share one carry-over: a re-scan keeps
+  whichever the new record does not supply, and a record that supplies its own
+  wins. The two keys stay separate by design -- `formed_tails` is the tail that
+  emerges on the opposite face from the recorded wire, `lands` a land on its own
+  face, so one pad is never named by both -- and the `reinforce` reference and
+  the mask-to-copper guide now say so.
+
+- **`kct drc --mfr` judges a declared finished-hole anchor against that
+  profile's rules (Issue #11341).** `fully_wired_legs()` falls back to the
+  placer's conservative floor (`min_annular_ring_mm` 0.25 mm,
+  `min_hole_to_hole_mm` 0.5 mm) when a caller passes no design rules, while
+  `check()` uses the board's profile, so a leg whose annulus sits between
+  the two (for example 0.200 mm at a 1.730 mm maximum finished hole, above
+  JLCPCB's 0.15 mm ring at two layers) was reported wired by `kct check` and
+  withheld from the wire-end review. `kct drc <pcb> --mfr <profile>` now
+  resolves that profile's rules and passes them to `explain_wire_ends()`,
+  which also accepts `design_rules` directly, as do `fitted_centerline_export()`
+  and the two private helpers. Without `--mfr` nothing changes: the floor is
+  a deliberate conservative one that withholds a leg, never credits one.
+  `kct pcb reinforce --fitted-centerline` has no profile option and stays on
+  the floor; its `--help` and the `fully_wired_legs()` docstring now say so,
+  naming the two values.
+
+- **`kct pcb sync-netlist` adds footprints from a project-local library** (Issue
+  #11354). A part whose footprint nickname is declared only in the `fp-lib-table`
+  beside the schematic (a `${KIPRJMOD}/X.pretty` URI) now resolves through that
+  table before the stock KiCad library search, instead of failing with
+  `Footprint '...' not found in library '...'`.
+
+- **Board 02's end-to-end gate passes again: no same-net `physical_copper_gap` on NODE_D** (Issue #11360). Three fixes behind the one finding. `kct optimize-traces`' connectivity salvage matched unchanged segments by direction, so a chain the optimizer handed back re-oriented counted as removed-and-re-added copper: the salvage "kept" geometry-neutral regions, the net left the guard flipped end for end, and a cleanup loop over the optimizer never reached its fixed point. Unchanged segments now match either way round. `kct pcb prune` / `cleanup_copper` could plan to cut a pad-centre stub as a redundant branch and re-add the same stub in one plan (a 45-degree track ending off-centre inside its pad after `optimize-traces`), so the file changed every pass and the cleanup ran out of passes; a stub the same plan re-ties is now kept. Board 02's recipe re-wrote the D9.1 pad escape into a one-bend exit that passed 0.1 mm over its own via's rim, below the 0.127 mm trace-spacing floor; the escape passes now judge a replacement with the router's own via-rim slit check and leave the routed chain when every one-bend exit crosses the rim.
+
+- **`kct pcb sync-netlist --dry-run` reports footprints it cannot add** (Issue
+  #11366). The preview now resolves every planned add through the same
+  non-writing `PCB.resolve_footprint_file` lookup the real run uses, so an
+  unresolvable library id surfaces the identical `Failed to add footprint for
+  <ref>: ...` error (and non-zero exit) instead of a clean-looking plan.
+
+- **`kct readiness --verify` keeps recognizing a package’s reviewed through-hole to SMD assembly gaps across DFM table revisions** (Issue #11373). The review is matched on the effective check profile (manufacturer, layers, PCB bytes, copper weights) and the measured findings; the `dfm_table` receipt serialized inside `copper_weights` now follows the table schema (#10925) and no longer invalidates an otherwise identical review.
+- **`kct readiness --known-issue` accepts located identities for `mask_to_copper`, `sharp_trace_corner` and `tht_smd_spacing`** (Issue #11373). Findings of these rules name no ref or pad, so like `redundant_copper_*` they are recorded as `rule@x/y`; Boards 01 and 02 record their reviewed warnings this way, and `refresh_readiness.py --known-issue` documents the real `rule@pad` / `rule@x/y` syntax.
+
+- **`kct route` declares the pad-escape neck on the net classes it infers, so pour pads narrower than their class are welded shut again** (Issue #11374). The router's own classes carried `neck_trace_width: null`: the lattice engine read that as the design-rule floor and necked its escapes, but the pour closer and the net-class audit read it as "no narrower escape is permitted", and since #10627 the closer welds at the full class width. A 0.50 mm `Power` stub could not leave the 0.30 mm LQFP GND pins, so board 04's 2-layer lattice route reported 9/9 signal nets and still exited 3 with 5 unconnected GND items. Inferred classes wider than the floor now declare `neck_trace_width` at the floor the engine already uses; a width the project authors keeps the designer's own declaration.
+- **The pour closer probes a stranded pad's off-centre exit lines once its centre rays are dead** (Issue #11374). A pad wider than the neck can leave along a line off its axis; board 04's `C11.2` had no centre exit at all and only the line 0.30 mm off centre reached the back-side plane.
+
+- **Board 01 ships with 0 `kct check --mfr jlcpcb` warnings and no `known_issues` advisory** (Issue #11381). The three `mask_to_copper` warnings on the global fiducials are cleared at the source: `boards/01-voltage-divider/generate_design.py` now widens each fiducial pad's copper clearance so the GND pour void reaches the 2 mm copper-free radius `kct pcb add-fiducials` itself keeps around a fiducial (the rule board 00 has applied since #10448), and the package and readiness evidence are regenerated on pinned KiCad 10.0.6. The regeneration routes VOUT with the current router (10 segments, two vias; the committed copper predated it), with BOM and CPL byte-identical, so `procurement-review.md` carries forward.
+- **Board 02 ships with 0 `kct check --mfr jlcpcb` warnings and no `known_issues` advisory** (Issue #11381). R5, C1 and C2 move so every SMD pad keeps at least 3.05 mm from the through-hole pad beside it (`tht_smd_spacing`'s observed JLC band; the five reviewed findings), and the recipe now seats any fiducial `kct pcb add-fiducials` sites inside that band at the nearest free site clear of through-hole pads (the bottom-right one sat 2.65 mm from J2.5). The re-routed release also drops the two same-net `mask_to_copper` pass-throughs and the 45-degree `NODE_B` junction: `finalize_routing.py` squares a via's two-leg trunk tap so the publisher's cleanup cannot chamfer it into an acute 3-way junction, and slides C1.1's VCC escape via out of its pad's mask opening. The three CPL moves are recorded in `ACCEPTED_CPL_MOVES`; the BOM is unchanged, and the package and readiness evidence are re-issued on pinned KiCad 10.0.6. The released front and back Gerbers meet the project's 0.20 mm copper-spacing floor.
+
+- **`PCB.import_from_schematic` / `PCB.from_schematic` add footprints from a
+  project-local library** (Issue #11387). A part whose footprint nickname is
+  declared only in the `fp-lib-table` beside the schematic (a
+  `${KIPRJMOD}/X.pretty` URI) now resolves through that table instead of
+  failing with `Footprint '...' not found in library '...'`.
+  `PCB.import_from_netlist` gains a keyword-only `schematic_path` that is
+  forwarded to `add_footprint`; omitting it keeps the stock-library-only
+  lookup unchanged.
+
+- **`kct pcb sync-netlist` finds an `fp-lib-table` kept beside the board** (Issue
+  #11388). A board kept in a different folder from its schematic can carry the
+  project's `fp-lib-table` (a `${KIPRJMOD}/X.pretty` URI) where the walk up from
+  the schematic never reaches it; `PCB.add_footprint` now takes an optional
+  `board_path` and consults that table when the schematic's does not resolve the
+  nickname, before the stock KiCad library search. The schematic's table still
+  wins where both declare the same nickname.
+
+- **Board 02's `_canonicalize_copper` now persists segment ordering and canonical UUIDs to disk** (Issue #11398). `boards/02-charlieplex-led/generate_design.py::_canonicalize_copper` now reorders top-level `segment` nodes and rewrites their `uuid` children directly in the parsed S-expression tree instead of mutating `PCB.segments`'s detached dataclass list, making copper canonicalization actually persist and remain idempotent across passes. Board 02's readiness evidence and archived `design-source.zip` are refreshed on the pinned KiCad 10.0.6 toolchain; the routed PCB copper, plots, BOM, CPL and renders are unchanged.
+
+- **`kct repair-plane-split` reports a staircase cleanup's points in one
+  coordinate system** (Issue #11400). Each `staircase_cleanup` record already
+  listed its `added` legs in sheet coordinates, but the points inside its
+  `detail` text stayed board-relative, so on a board whose origin is not
+  (0, 0) one record named the same point twice, once where KiCad shows it and
+  once off-board. The detail now moves with the legs. Report-only: the copper
+  edits, the gates and the referee decisions are unchanged.
+
+- **`kct sync` can add and replace footprints from a library beside the PCB** (Issue #11410). When the schematic is in a separate project directory, synchronization and its removed-pad scan now consult the board's `fp-lib-table` after the schematic's table. Passing a schematic path to `PCB.import_from_netlist()` enables the same lookup for a loaded or saved board.
+
+- **`kct pcb center-on-sheet` moves the drill/place origin with the board** (Issue #11411). A board whose `setup` carries an explicit `(aux_axis_origin x y)` now has that datum translated by the same grid-snapped `(dx, dy)` as the artwork, both in place and through `--output`, so `kicad-cli pcb export pos --use-drill-file-origin` gives identical CPL coordinates before and after (previously U1 at (7, -9) became (115.5, -56.5) in the reporter's repro). A board with no `aux_axis_origin` node is left byte-identical; `grid_origin` is not moved.
+
+- **`kct pcb center-on-sheet` moves footprint-owned rule areas with their footprint** (Issue #11412). A `(zone ...)` nested in a footprint (an antenna keepout, a footprint copper pour) kept its old board coordinates while its owner moved, so native DRC silently dropped the `items_not_allowed` finding for a track the keepout prohibits. The nested zone's outline and saved fill now shift by the same delta as the footprint.
+
+- **`kct pcb page-fit` moves the drill/place origin with the board** (Issue #11423). `PCB.page_fit` translated footprints and board items but never visited the root `setup` block, so an explicit `(aux_axis_origin x y)` kept its old absolute value while the artwork moved and native CPL/drill exports taken relative to that datum shifted (in the reporter's repro U1 went from `7.0000,-9.0000` to `-8.0000,16.0000`). The datum is now translated by the same grid-snapped `(dx, dy)` as the artwork, so `export_pnp` and `kicad-cli pcb export pos --use-drill-file-origin` give identical coordinates before and after. A board with no `aux_axis_origin` node is left byte-identical; `grid_origin`, `pcbplotparams` and `stackup` are not moved. Both `kct pcb page-fit` and the `page_fit` build step pick this up with no change of their own.
+
+- **`kct export` now says when its default silk pass rewrites the board, and explains the stale DRC report that follows** (Issue #11427). `kct export` legalises silkscreen by default (#9799), so on a board that was not yet legal it edits the `.kicad_pcb` before preflight reads it; a `drc_report.json` beside the board that was bound to the board's previous bytes then fails strict preflight as stale (#7190), which previously looked like an unexplained failure. Export now emits the same `Export modified …` notice it already gives for the `.kicad_dru` and `.kicad_pro`, naming the board, the edit and reference-move counts, that bound DRC reports are now stale, and `--no-silk-fix`; and the `[drc]` failure text names the export step that changed the board (the silk pass and/or the zone refill). Strict preflight, the binding check and the report itself are unchanged: the report is never rebound or rewritten, and a report that was already stale before an export that touched nothing keeps its original wording. A refused named-stackup staging reports nothing, and a `--verify-reviewed-copper` export reports the notice under its existing scratch-copy header.
+
+- **Manufacturing export keeps repaired silk references clear of via drills** (Issue #11429). When improving a reference’s association with its footprint, the placer keeps an already legal label clear of drills. The text and JSON export reports identify the original finding for each reference they move.
+
+- **`kct readiness --verify` produces repeatable mask and copper Gerber hashes** (Issue #11430). Verification uses the manufacturing export's timestamp for these plots, so repeating a check on identical films preserves the recorded digest.
+
+- **`kct creepage` measures a through-hole pad's copper where KiCad puts it, drill offset included** (Issue #11437). A pad's `(drill D (offset X Y))` moves the copper outline off the hole while the hole stays at the pad anchor; the shared pad outline ignored it, so `kct creepage` and the rules built on the same outline (`physical_gap`, `tht_smd_spacing`, `dangling_copper`, `via_under_body`, `thermal_asymmetry`, `pour_ampacity` and others) reported the drill-centre gap for both signs of the offset. Two 2.0 mm pads 10 mm apart read 8.00 mm whether the copper gap was 7.50 mm or 8.50 mm, a false pass on an 8.00 mm requirement. The offset is now applied in the pad's own axes and turned by the pad's absolute angle, matching the router, and a pad without an offset keeps its previous outline exactly. Custom-shape pads are unchanged.
+
+- **`kct check` clearance measures a through-hole pad's copper where KiCad puts it, drill offset included** (Issue #11441). The clearance kernel modelled a pad's `KPad` with one centre for both its copper and its drilled hole, so after #11437 fixed the shared pad outline the `clearance` verdict still went through the kernel and measured an offset pad's copper at its anchor, where the hole is. Two 2.0 mm through-hole pads 3 mm apart with a 0.9 mm drill offset read a 1.00 mm gap against a true 0.10 mm, a false pass on a 0.5 mm net-class clearance. `KPad` now carries the hole (`cx`/`cy`, the anchor) separately from its copper core, which `make_pad` translates by the offset rotated through the pad's absolute angle; the same displaced copper drives copper-to-edge and redundant-copper, while every hole rule keeps reading the hole at the anchor. A pad without a drill offset builds the identical `KPad` it always did. Custom-shape pads are unchanged.
+
+- **`kct finished-width` fails closed when KiCad silently discards a `.kicad_dru`** (Issue #11448). A staged rules file with a rule KiCad cannot compile (`B.Track_Width`, a `;` comment, `=~ /regex/`, a syntax error, a missing `(version 1)`, a UTF-8 BOM) previously left the screen judging the `.kicad_pro` rules alone and could issue a passing receipt. The screen now proves on the pinned `kicad-cli` that the native rule engine loaded the file before any case can pass, and records the result in a top-level `custom_rules` block: `status` is `compiled`, `not_supplied` or `failed`, with the file path and SHA-256, and on failure an `error` naming the static finding or the isolated `rule '...'` that KiCad rejected. A failed compilation sets `passed: false`, exits 1, and fails `cases.nominal` and `cases.upper` even when the native report holds no findings.
+
+- **Gerber reader expands KiCad 10's `%AMRotRect` aperture macro** (Issue #11454).
+  A `rect` pad with a non-zero rotation is plotted as this macro, built from the
+  Gerber centre-line primitive 21, and the reader rejected that primitive. The
+  reviewed-copper comparison then failed closed on every layer with
+  `Unsupported macro primitive 21 in macro RotRect`, so
+  `kct export --verify-reviewed-copper` withheld the package even when the saved
+  and the staged copper were identical. Primitive 21 now expands to a rectangle
+  rotated counterclockwise about the macro origin, with the same dark/clear
+  exposure, unit scaling and zero-size handling as the circle and vector-line
+  primitives: an identical reference and package compare as `identical`, and a
+  moved or resized rotated land still reports a copper difference. A negative
+  rectangle size, any other field count and the remaining macro primitives
+  (`5`, `6`, `7`, `22`) still reject the complete layer.
+
+- **`kct check` no longer errors on a straight own-pad entry whose joint carries a sense tap outside the mask band** (Issue #11459). The #10645 continuation walk read the outer piece of an entry split on the pad edge through its authored continuation only while the two pieces were the only tracks at the joint, so a same-net 0.25 mm sense tap forking outside the checked mask band turned the distal 2.00 mm piece back into an error (condition 4, 0 mm outside-land clearance) although the opening and the copper within its clearance band plot identically with or without it. The walk now tolerates such a fork when the main entry is still the one collinear forward piece of the same width and every other track, arc or via at the joint lies strictly outside the band the opening is measured against (the policy's warning clearance when it has one, else its clearance, plus `u`); the tap's copper is never part of the chain the entry is checked through. A branch that reaches the band -- aimed back at the pad, or wide enough at the fork to reach it -- a joint with two collinear forward pieces, a fork inside the pad, a pass-through, different-net copper and an entry with no continuous authored continuation all keep their verdict.
+
+- **Plane-via reservation preserves the clearance around reroutable signal pads** (Issue #11461). Board 05's unattended motor-controller route again connects all 46 nets and passes the native and manufacturing checks.
+
+- **The current-path audit attaches a trace to a through-hole pad's land on the trace's own layer** (Issue #11465).
+  A pad with a `front_inner_back` or `custom` padstack keeps its front shape on the pad and
+  its other lands under `(padstack ...)`, and `kct pcb current-paths-audit` tested every layer
+  against the front shape. A back trace ending 0.30 mm inside an enlarged 5.4 x 4 mm back oval
+  read `sink pad J2.1 has no routed copper touching it` on a board kicad-cli reports with
+  0 unconnected items, and the reverse stack lent the larger front oval's copper to a back
+  trace that touched nothing. Attachments, via-row geometry and the physical contact graph now
+  resolve against the authored land on the track's layer -- shape, size, offset and corner
+  ratio -- so the back trace resolves, the same trace on the front stays unresolved, and an
+  end cap that only touches the enlarged land reports
+  `touches routed copper but has no modeled terminal attachment`.
+
+- **`kct pcb current-paths-audit` locates off-land taps into parallel rails** (Issue #11474). When a terminal feed overlaps a rail member through track width outside the shared pad, the audit reports the feed as ambiguous and gives the contact layer and coordinates.
+
+- **`kct fix-drc` accounts for drill offsets on through-hole pads** (Issue #11489).
+  Clearance measurements and local reroute obstacles now follow the displaced copper land.
+
+- **`kct transient-device-stress` spec validation and `SoaCurve.limit_a` bounds**
+  (Issue #11496). Spec validation now rejects non-string (array or object)
+  values for `time_unit`, `voltage_unit`, `current_unit`, and
+  `current_sign_convention` with a field-specific `DeviceStressError` instead of
+  raising `TypeError`, normalizes whitespace-padded device IDs before checking
+  uniqueness so duplicates cannot slip through, and raises `ValueError` from
+  direct `SoaCurve.limit_a` calls outside the declared polyline `[v_min, v_max]`
+  domain instead of silently extrapolating or clamping.
+
+- **`kct pcb current-paths-audit` detects off-land contact at a shared pad center** (Issue #11516). When a feed and a parallel rail meet at the terminal center, the audit reports where their copper overlaps outside the land and marks the feed ambiguous. A junction enclosed by the land still resolves.
+
+- **Current-path audits retain mandatory series vias at ambiguous plated junctions** (Issue #11530). The factory report screens each proven barrel at the declared path current and keeps the junction's current split undetermined.
+
+- **Board 05 revision B copper and manufacturing package repaired to meet the declared 0.127 mm spacing floor** (Issue #11534). The five U2 front-layer escape pairs (`IREF`/`VM`, `CPH`/`VCP`, `DRIVER_SLEEP`/`nFAULT`, `EN_B`/`PWM_C`, `EN_A`/`PWM_B`) and the authored project/attach-zone clearance floor are raised to at least 0.127 mm, eliminating all sub-floor track, via and fill-zone gaps across all four copper layers while keeping zero native DRC/ERC/LVS/manufacturer findings and preserving the #9921 pour-deslot witness channels.
+
+- **`kct check` screens load-side traces up to an ambiguous rail junction** (Issue #11535). The manufacturing report checks each proven series trace at the declared branch current and retains the rail-contact witness. A copper bypass or direct contact between the load pad and the wider feed prevents full-current attribution.
+
+- **`kct fix-silkscreen --all` reports the final pad clearance of protected assembly marks** (Issue #11554). The text and JSON output identify the graphic, pad, measured gap, applicable limit and severity when the shared repair leaves a clearance finding.
+
+- **Routing keeps silkscreen clear of non-plated pads** (Issue #11557). The silkscreen checker and default repair now measure the pad, drilled hole, and any mask opening on the same face, including offset and slotted holes.
+
+- **Routed silkscreen clears stencil-only non-plated pads** (Issue #11561). The checker and default repair use the manufacturer's native silk-to-pad minimum on the declared stencil face. JLCPCB applies 0.150 mm there. Protected assembly marks retain their ink and report the measured clearance.
+
+### Added
+
+- **Per-call route tracing now identifies the connection, target and fence path behind each search**
+  (Issue #8486). Records drained from the C++ pathfinder's
+  `enable_per_call_timing` instrumentation carry, in addition to the existing
+  net/elapsed/budget/success fields, the chosen pad pair, the legal goal
+  bounds and layers, whether every legal goal cell was trace-fence covered,
+  the escape-fence decision (`applied`, `skipped-covered` or `none`), each
+  native search's duration and outcome, and any Python-fallback handoff
+  reason. A saved trace can now distinguish a drained fenced search from a
+  pre-empted one and name the exact destination considered — the data the
+  reported board's 942.72 s of duplicate fence-retry timeouts could not be
+  attributed with. Purely observational: the produced copper is identical
+  with tracing off and on.
+
+- **Per-call route traces now split each call's wall time into native search, Python fallback and other seconds**
+  (Issue #8486). Records drained from `enable_per_call_timing` carry
+  `native_search_seconds` (the fresh native searches), `python_fallback_seconds`
+  (the Python fallback A*) and `other_seconds` (setup, stored-route sync and
+  clearance-validation resumes), which sum to `elapsed`. A saved trace can now
+  say where the time of a slow via-blocked or timed-out call went, instead of
+  leaving it outside the recorded native searches. Purely observational: the
+  produced copper is identical with tracing off and on.
+
+- **`kct check` flags missing fiducials and board ID** (Issue #8532). New
+  `fiducials_missing` (fewer than 3 global fiducials on a populated side) and
+  `board_id_missing` (no silkscreen text naming the revision) categories,
+  warning severity. `kct readiness --generate` and `/kct:tapeout` now run
+  `pcb add-fiducials` and `pcb add-board-info` by default; opt out with
+  `--skip-fiducials` / `--skip-board-info` (recorded in README.txt and the report).
+
+- **`kct check` / `kct readiness` warn when DRC would run on KiCad's default rules** (Issue #8643). New `project_missing` / `project_default` findings (a missing or pcbnew-stock `.kicad_pro` with no `.kicad_dru`) print to stderr and appear in a new always-present `project_rules` list in `kct check --format json`; `kct readiness` records `project_default` under `warnings`. Findings are warnings and do not change the exit code.
+
+- **`kct zones relieve` retries thermal relief on stale solid pad overrides** (Issue #8659). Removes `(zone_connect 2)` from two-pad-part pads and through-hole pins, then runs the refill/DRC loop so only pads whose relief would starve go solid again. `kct zones add` / `fill` now warn when the `thermal_asymmetry` count rises.
+
+- **`kct readiness --baseline <previous>` diffs warnings against the previous revision** (Issue #8664). Warnings introduced per rule are printed and listed in `README.txt`; introduced assembly-affecting warnings fail `warning_review` unless acknowledged with `--ack-warnings`. Without `--baseline`, a notice names any previous board or bundle beside the output directory. The tapeout and manufacturing-readiness skills and Convention 4 now point at `kct check --diff OLD NEW` (`--strict` for the warning exit-code gate).
+
+- **`kct check` flags segments hidden under a longer collinear segment** (Issue #8665). New
+  `redundant_copper_covered` warning in the redundant-copper rule; the message points at
+  `kct pcb prune` (`dedupe` is unchanged).
+
+- **`kct sync` detects and fixes pad-net mismatches** (Issue #8703). `--analyze` now reports pads whose PCB net differs from the schematic (by connectivity, not net name) as `pad_net_mismatches`, and `--apply` re-assigns them from the schematic netlist; a failed net assignment is now an error instead of silent.
+
+- **New `circuit-review` agent skill reviews a schematic against IC datasheets before layout** (Issue #8704). Needs no PCB; writes a cited, confidence-graded `CIRCUIT_REVIEW.md` listing the ICs reviewed and not reviewed, with checklist items for an in-band output-filter corner, strap/mode conflicts and clamped logic inputs. Advisory only; no new rules or CLI.
+
+- **`kct sync` reports copper stranded by a pad-net change** (Issue #8705). Tracks and vias still carrying a pad's old net and attached to that pad appear under `stranded_copper` in `--analyze` (exit 2). New opt-in `--remove-stranded` (with `--apply`, subject to `--dry-run`/`--confirm`) removes them; locked tracks are never removed.
+- **`kct sync` also reports copper left on pads a footprint swap removes** (Issue #8705). Vias and stubs on a pad that exists in the old footprint but not in the replacement (matched by pad number) now appear in `stranded_copper` and are removed by `--remove-stranded`.
+
+- **`kct pcb reinforce` opens the solder mask along each wire leg** (Issue #8743). In the default `ends` mode every fully anchored leg gets a board-level `gr_line` on its own side's mask layer from anchor to anchor (width = trace width, or `--mask-width MM`), and the anchors are written with per-via tenting off. `--no-mask-opening` / `--mask-opening` override; with `--voltage-map` an opening that would break the pairwise creepage requirement is refused and reported. Re-runs are idempotent.
+
+- **`kct pcb reinforce` writes a buttress-wire list sidecar** (Issue #8744). Each
+  non-dry-run `ends` pass records one entry per wire (net, layer, anchors,
+  length, gauge, status) in `<board>.reinforcement.json`; `--format json` embeds
+  it as `wires` and `--list-wires` prints it read-only.
+
+- **`path_ampacity` / `current-paths-audit` flag a high-current path that changes layer through an undersized via** (Issue #8745, slice 4a of #8741). `PathResolution` now carries an ordered `layer_changes` record (via positions, drill, pad diameter, parallel-via count) and `kct pcb current-paths-audit` prints it (text and JSON). A layer change whose summed via-barrel capacity (IPC-2221 external formula on a 20 um plating annulus (IPC-6012 Class 2 average), 10 C rise) is below the path's design current is an error for `reinforcement_eligible` paths and a warning otherwise; waive it in `.kct_waivers.json` like any other `path_ampacity` finding.
+
+- **`kct check` verifies buttress-wire reinforcement is buildable** (Issue #8746, #8741 slice 4b). New `reinforcement_incomplete` category, active only with a `reinforcement_eligible` current path: per wire leg it checks two end anchors, a continuous solder-mask opening, mask-open anchor rings, no layer change through a via smaller than the anchor drill, and no stray anchors. Errors on nets whose ampacity waiver cites reinforcement (`reinforc|buttress|wire`), warnings otherwise.
+
+- **`kct pcb reinforce --clear` / `--replace` remove or migrate old anchors** (Issue #8747). `--clear` removes the net's anchor vias, their solder-mask openings (#8743) and their wire records in the `.reinforcement.json` sidecar (#8744), and places none; `--replace` clears then places per `--anchor-mode` in one write. Anchors are identified from the sidecar when it lists them for the net, else by `--wire-gauge` anchor size. A removal that would leave the net without its only layer link is refused and reported (its opening stays); `--dry-run` lists the anchors and openings that would go. Refill zone pours afterward.
+
+- **`kct readiness --generate --merge-lcsc-from PATH`** (Issue #8762). Merges verified LCSC numbers from a previous BOM CSV into the generated bundle, as `kct export --merge-lcsc-from` does, so a board with a seed BOM can reach READY through `--generate`. The source is recorded as `metrics.lcsc_merge_source`; an unresolved-BOM blocker now says when no merge source was supplied. Rejected with `--verify` or a missing file.
+
+- **`kct readiness --quantity N` and `--inventory-covered C123,C456`** (Issue #8807). The
+  `bom` gate's LCSC stock check can now be run for the real order size (default 5) and can
+  exclude catalog ids held in your own fab parts inventory, with the same semantics as
+  `kct export --boards` / `kct submit-jlcpcb --inventory-covered`. Both are recorded in the
+  report and `README.txt` (covered ids are listed as "held in operator inventory, not
+  stock-verified"; a covered id that is not short or not in the BOM is flagged). `--verify`
+  re-evaluates the manifest's new per-part stock data at the requested values, and refuses
+  (naming the regenerate command) on an older bundle that lacks it. `--generate` and
+  `--verify` now share one verdict function, so a shortfall is worded identically; any
+  pass/fail difference comes from the recorded stock observation (live vs unverified).
+
+- **`kct check` flags wire runs and end holes under component bodies** (Issue #8820). New
+  `wire_run_courtyard_overlap` category: a reinforced run whose envelope (wire radius + 1 mm)
+  meets a same-side courtyard, or an anchor hole that meets a courtyard on either side, is an
+  error. Blocking for readiness when a reinforcement-eligible path is declared.
+
+- **`kct check` flags staircases of short jogs; `optimize-traces` flattens them** (Issue #8831). New
+  `redundant_copper_staircase` advisory (warning) reports a monotone same-net chain of >=3
+  segments replaceable by a clear path with fewer bends, naming both endpoints and the bends
+  saved. `compress_staircase` now also absorbs trailing legs that keep descending the diagonal
+  (e.g. a V leg), so wide staircases reduce to <=2 segments.
+
+- **Versioned per-stackup DFM threshold table for JLCPCB** (Issue #8839). `jlcpcb.yaml` gains a `dfm_thresholds:` section keyed by layers x outer oz x inner oz, covering trace spacing, pad spacing, via/PTH annular ring and mask bridge. Every number carries `source_url`, `retrieved` and `basis` (capability page vs. observed JLCDFM); `kct check --mfr jlcpcb` raises its floors from it (it only tightens) and reports the entry used.
+
+- **`kct check` flags sharp trace corners and missing plated holes** (Issue #8840). New
+  `sharp_trace_corner` (acute joints, reusing the acid-trap angle logic) and
+  `missing_plated_hole` (co-located top/bottom SMD pads of one net with no same-net
+  plated hole inside both) categories, on by default; findings are warnings. Board 04's
+  recipe gains a `repair_sharp_corners` step that removes the router's two-segment
+  fold-backs before the re-pour. `track_dangling` already matches JLCDFM.
+
+- **`kct tapeout-sign-off --stage fab-dfm` records attested JLCDFM counts** (Issue #8841). Stores per-category danger/warning/good counts in the bundle manifest (`tapeout.fab_dfm`, bound to board and gerber sha256) beside kct's per-rule counts, and lists categories where the fab reports danger and kct reported nothing. Advisory, recommended before `--stage fab-review`; `readiness.json` is untouched. All 14 categories and all three levels must be attested (nothing is zero-filled), and the `kct check` report must carry a `pcb_sha256` matching the board. A stale or malformed `fab_dfm` record makes `submit-jlcpcb` preflight refuse until re-recorded.
+
+- **Net-agnostic fab-view spacing under `--mfr jlcpcb`** (Issue #8843). The
+  physical copper-gap pass now runs by default (gap < 0.10 mm `error`,
+  0.10–0.15 mm `warning`, same-net copper included), adds a 2 oz pad-to-pad
+  mask-bridge check (0.20 mm; unknown copper weight reports
+  `physical_copper_gap_incomplete`), and a new `tht_smd_spacing` rule (THT pad to SMD
+  pad, < 2.0 mm `error`, < 2.7 mm `warning`, copper edge to copper edge; pads of the same
+  footprint are never compared; vias are
+  judged by drill diameter, see #8914). Part of #8838.
+
+- **Silk-to-pad two-tier bands and a new `silk_hole_overlap` rule** (Issue #8844).
+  `silk_pad_clearance` now reports `error` at <= 0.12 mm and `warning` at
+  <= 0.18 mm on JLCPCB profiles (new `silk_to_pad_danger_mm` /
+  `silk_to_pad_warning_mm`); `silk_hole_overlap` flags silk over via/PTH/NPTH
+  drill holes, including tented vias. Both can newly fail `kct check`.
+
+- **`kct check --mfr jlcpcb` prints a "fab DFM parity" section** (Issue #8845). Lists each JLCDFM
+  category with the kct rule(s) covering it and `covered / partial / not covered`, in text output
+  and as a top-level `fab_dfm_parity` key in JSON. A danger-capable category with no kct rule
+  (THT-to-SMD, silkscreen-to-hole) makes the verdict `incomplete` instead of `pass`.
+
+- **`kct check` flags negative mask expansion and multi-piece mask openings** (Issue #8847). New default-on `mask_negative_expansion` and `mask_multi_segment` categories (warnings, advisory) built on `inspect_mask_geometry`; coverage is reported `unknown` when the mask snapshot is incomplete, but these advisory categories are non-blocking, so an `unknown` never fails `kct check` on an otherwise clean board.
+
+- **`kct submit-jlcpcb` loads `JLCPCB_*` from the project `.env`** (Issue #8859). Shell variables win; `JLCPCB_CONTACT_*` checkout details are documented in `.env.example` and printed by `--guided` on a TTY only. Never logged.
+
+- **`kct check` flags silkscreen inside graphic solder-mask openings** (Issue #8861). New
+  `silk_over_mask_opening` rule (error, fab-blocking) for silk overlapping `gr_*`/`fp_*`
+  line, circle, arc, rect and polygon shapes on `F.Mask`/`B.Mask`; messages name the
+  opening kind and overlap area. Pad/via hits remain `silk_over_copper` warnings.
+
+- **`kct check --max-off-axis-fraction` gates length-weighted off-axis copper** (Issue #8884). The worst single layer's off-axis length share (hidden by the per-segment count) is now reported in the advisory stanza and the `routing_quality` JSON (`off_axis_length_fraction`, `off_axis_length_fraction_by_layer`); exceeding the opt-in ceiling emits an error-severity `routing_quality_off_axis_fraction` violation.
+
+- **`kct parts stock` reads Mouser and DigiKey stock, price and lead time** (Issue #8892). Bring-your-own keys from the environment (`MOUSER_API_KEY`, `DIGIKEY_CLIENT_ID`/`DIGIKEY_CLIENT_SECRET`); several MPNs give a comparison sorted by availability then price. Offers carry source, region and read time, are cached with their age, and respect per-source daily quotas.
+
+- **`kct bom --check-distributor-stock` flags BOM lines with no DigiKey/Mouser stock** (Issue #8893). Needed quantity is `--quantity` × refs sharing an MPN, matched case-insensitively (the distributor APIs report their own casing). Exits 2 when any line is flagged, 0 with a notice when no distributor credentials are set. An MPN whose every lookup failed — HTTP error, exhausted quota, missing credentials — is reported as *not checked* rather than out of stock, and never flagged. Supports `--format json` and `--no-cache`.
+
+- **`kct pcb reinforce --strategy parallel|auto` reinforces short links with
+  parallel copper** (Issue #8916). `parallel` copies each selected leg, vertex
+  for vertex and at the same width, onto the opposite outer layer, tied to it
+  at both ends (the through-hole pad the leg ends on, else a stitching via) and
+  by stitching vias every ~5 mm (the board's default via, never closer than
+  `kct stitch`'s same-net spacing); no anchors, no mask opening. Every copy
+  track and via passes the anchor clearance checks (class floors, `.kicad_dru`
+  rules, `--voltage-map` creepage, hole-to-hole, hole-to-copper); a copy that
+  does not fit whole is refused and reported with the obstacle net and rule,
+  never written in part. `auto` copies a leg shorter than the minimum wire
+  length (15 mm by default) and gives every longer leg its buttress wire.
+  `wire` stays the default; `parallel`/`auto` need `--anchor-mode ends` and
+  exit with an error under `spaced`. The run report and `--format json` name
+  the strategy per leg, the wire-list sidecar records each copy (so `--clear` /
+  `--replace` remove exactly the copper the pass added, never a via or track
+  that was already on the board), `reinforcement_incomplete` no longer asks a
+  copied leg for a wire, and re-running adds no copper. `path_ampacity` judges
+  the pair on its summed cross-section, and no longer reports a stitching via
+  inside doubled copper as an under-capacity layer change. Known limit: at an
+  SMD-pad end the copy is tied by a single via, which `path_ampacity` still
+  reports under capacity at high current.
+
+- **`kct pcb current-paths-audit` reports each resolved path's narrowest copper** (Issue #8917, follow-up to #8741). `PathResolution.min_width` is surfaced as `min_width_mm`, `min_width_at` (sheet coordinates of that segment's midpoint), `min_width_layer` and `min_width_parallel_group` in `--format json`, and as a `min width 0.200 mm on F.Cu at (x, y)` line in text output, so a 0.2 mm neck on a 30 A path is visible in the command people read to judge a path rather than only in `kct check`'s `path_ampacity` error. A deliberately doubled stretch counts once at the **summed** width `path_ampacity` already prints for that parallel group (flagged as such), Kelvin sense taps are excluded, and `unresolved`/`ambiguous` paths carry `null` rather than `0`.
+
+- **`tht_smd_spacing` pairs an anchor via against an exposed via annulus**
+  (Issue #8925). JLCDFM's "THT to SMD" category also counts a small exposed
+  via pad as the SMD side (#8914 item 5: a 1.3 mm-drill anchor via 1.5 mm from
+  a 0.4 mm-drill via). A via drilled at least 1.0 mm is now judged against any
+  via annulus left untented on an outer face, with the existing 2.0 mm error /
+  2.7 mm warning bands; THT component pads are not paired with via annuli,
+  tented annuli are skipped, and each pair is reported once. Fab-view only
+  (`--mfr jlcpcb`); counts on boards 03 / 05 / 06 / 07 are unchanged.
+
+- **`kct submit-jlcpcb --checkout`: opt-in, attended, exact-total-approved
+  checkout of the saved PCB/PCBA cart** (Issue #8935). Off by default. After
+  the website leg saves the cart, the operator, in their own terminal, can
+  continue to JLC's payment step: `--auto` (type the final total back to approve
+  it) or `--approve-total 'USD 123.45'`. The total is compared to the cent and
+  currency after the payment method is chosen and again just before the single
+  pay click; any mismatch stops without paying. Without `--pay` it is a
+  rehearsal that stops before the pay button. The saved site payment method is
+  the default; `--card-file` (mode 600, owned by you, outside every git
+  repository) is optional and its values never reach output, logs, receipts or
+  screenshots. "ordered" is recorded only from JLC's confirmation page, in an
+  order ledger under `$HOME` (`~/.kct/orders/jlc-orders.jsonl`, re-checked under
+  a file lock right before paying) that stops a second order for the same plan
+  while that file exists; an unconfirmed payment exits 3 and is never retried.
+  It refuses without an interactive foreground terminal and when CI,
+  scheduler, Loom, agent-harness or MCP environment markers are set (a
+  heuristic against accidental automation, not a security guarantee).
+  Selectors are unverified against the live site, so every step asks the
+  operator to confirm it.
+
+- **`kct check` prints kct-vs-fab counts in the Fab DFM parity stanza** (Issue #8940). New `--fab-dfm-result PATH` accepts a recorded fab DFM tool result (JSON in the shape of `tests/fixtures/fab_dfm_parity/jlcdfm_*.json`, with a `counts` object). Given one, each `Fab DFM parity` row — and the `fab_dfm_parity` section of `--format json` — prints kct's own error/warning counts beside the fab's recorded danger/warning counts, visibly marks categories where the fab reports danger but kct reports zero errors, and renders rows kct cannot measure as `n/a (not measured)` instead of a misleading 0. Counts are attributed per category by an explicit rule-id key on the parity table (a tested partition, so no finding counts toward two categories) using the same `is_error`/`is_warning` predicates as the headline totals. Without the flag the stanza and JSON are unchanged; a malformed or unreadable result is a clear error, never a silent fall back.
+
+- **`kct pcb reinforce --strategy parallel` ties a high-current SMD end with a
+  via row, not one via** (Issue #8950). With `--current-paths` declared, the
+  tie at an SMD-pad end is now a packed row of stitching vias whose summed
+  barrel capacity meets the path's declared design current (one via per
+  `ceil(I / via_barrel_current_capacity)`, stepping inward at `kct stitch`'s
+  same-net minimum centre spacing), so `path_ampacity` no longer reports that
+  end as an under-capacity layer change. Every row via is recorded in the
+  sidecar, so `--clear` / `--replace` remove them all; a row that does not
+  fit whole (blocked by an obstacle, or the leg is too short) refuses the
+  copy whole, naming the shortfall and the governing rule. Without
+  `--current-paths` there is nothing to size a row from, so an SMD end keeps
+  its single tie via exactly as before. This retires the known limit recorded
+  with #8916.
+
+- **`kct route --airwire-separation-weight` prices unrouted desire lines**
+  (Issue #8999). New opt-in negotiated-driver cost term: each cell is
+  priced by how many still-unrouted nets' straight-line desire lines cover
+  it, so paths that keep other nets' pending connections open are preferred.
+  Default `0.0` (off) is byte-identical to the previous cost model.
+  Measured A/B on boards 02/03 and the synthetic mains fixture: no
+  completion gain, via/wirelength regressions on two of three boards, so
+  the flag stays opt-in — see
+  `docs/research/kct-route-airwire-separation-experiment.md`. Native build
+  version bump 66 → 67 (`kct build-native` required after pulling).
+
+- **Report-only barrier-closure diagnostic for the negotiated router** (Issue #9000).
+  Setting `KCT_BARRIER_CLOSURE=1` makes `route_all_negotiated` track a per-layer
+  union-find over coarse board regions and log each committed route that closes a
+  loop of copper, with the still-unrouted nets the loop cuts in two. Off by
+  default; routing results are unchanged with it on or off.
+
+- **`kct route --order-method regret`** (Issue #9001). New net-order method:
+  ranks nets by regret -- cost(second-best) minus cost(best) from two
+  empty-board A* probes per net -- and commits the biggest-loss nets first,
+  descending within each net-class priority band. A net with only one
+  corridor sorts first in its band; a failed probe leaves the net at its
+  default position. Accepted on every routing path (per attempt, like
+  `crossing`), opt-in, off by default; the `Net order:` log line reports the
+  probe A*-call count so the pre-pass cost is readable next to the harness's
+  load-independent `astar_calls` column.
+
+- **`scripts/pour_skeleton_fit.py`: pour-skeleton fit experiment** (Issue #9002). Off-line, post-route
+  predictor of whether a zone refill can still join its pads (straight corridors at the zone's
+  `min_thickness`/`clearance`), with an optional `--refill-gate` mode that measures precision/recall
+  against `kicad-cli pcb drc --refill-zones` on the pinned evidence toolchain. Fleet measurement
+  recorded in `docs/research/pour-skeleton-fit-results-9002.md`: null result — no actual pour-cutting
+  on any benchmark board, so no router-reservation follow-up.
+
+- **`kct route --report-detour-ratio`** (Issue #9003). Advisory per-connection
+  detour report: drawn copper vs what the same search achieves alone on an
+  empty board, with a distribution summary (median/p90/p99/max), the worst
+  offenders above the ~1.25x threshold, and a stem-keyed
+  `<output>.detour_ratio.json` sidecar. Connections the probe cannot route
+  on the empty board are listed as probe-no-path, one row per failed edge.
+  Opt-in diagnostic; the probe restores the router state it
+  touches, so routed output is byte-identical with and without the flag
+  (its wall-clock cost is excluded from the routing budgets, #9244). It
+  never changes the exit code. Grid engine only.
+
+- **`kct route --detour-repair` runs a targeted post-settle detour repair
+  pass** (Issue #9013). After the negotiated/escape loop settles, connections
+  routed above 1.25x their alone-on-empty cost (#9003 probe) get one bounded
+  repair attempt each, worst first: the few nets blocking the offender's
+  short corridor are lifted, the offender is re-routed the short way, the
+  lifted nets re-land, and the rearrangement is kept only if the whole-board
+  score is strictly better AND the involved nets' copper shrank (the score
+  alone can trade length for overflow) — otherwise the attempt is rolled
+  back exactly. Off by default; without the flag routed output is
+  byte-identical. The #9003 `--report-detour-ratio` report stays opt-in
+  separately.
+
+- **`kct fix-silkscreen --clip-to-holes` clips footprint silk off drilled holes** (Issue #9054). This is an explicit post-routing step (the router never calls it, #5744). It clips `fp_line`, `fp_poly` and `fp_rect` silk against every via, PTH and NPTH drill, removing only the silk needed to clear the hole. A crossed line keeps its clear ends. A filled polygon loses only the area around the drill; if the drill sits inside the shape, the polygon is written with a zero-width keyhole bridge. An unfilled outline is rewritten as lines. The clearance defaults to the `silk_hole_overlap` rule's own `SILK_HOLE_CLEARANCE_MM` (0 mm), and `--hole-clearance` overrides it. Arcs and circles are reported rather than clipped, and any graphic still over a hole fails the command. Text is left for `place-silk-refs --over-holes`. Library entry point: `SilkscreenRepairer.repair_hole_clearance()`.
+
+- **`kct fix-silkscreen --clip-to-holes` reports a pin-1 / polarity marker it erases** (Issue #9077). After clipping, the `pin1_marker` check is re-run on the edited board; a footprint that had a recognised marker before the clip and none after is listed in `hole_clearance_marker_lost` (JSON) and as a text/summary warning. Exit code unchanged: clipping ink off a hole is correct, and the report tells you to re-add the marker clear of the hole.
+
+- **`MaskEscapeIntent` accepts a same-net zone pour as the declared conductor** (Issue #9085). A pad's own-pour mask exposure (zone kind) can now be declared like a segment/arc/via escape: same source-bound binding, same-net requirement, and the direct-connection proof is the pad copper overlapping the zone fill beyond uncertainty on the declared side. Unblocks board 01's five own-pour exposures for #9058.
+
+- **`TraceLengthAnalyzer` measures the physical pad-to-pad copper path**
+  (Issue #9117). New `measure_net_path` / `with_path_length` on
+  `TraceLengthAnalyzer` compute, per net, the shortest copper path between
+  pads through the shared copper-contact graph plus the off-path copper
+  length (dead-end loops, overlapping duplicates, stubs) as new
+  `TraceLengthReport` fields; summed `total_length_mm` keeps its meaning.
+  Board 07's `validate.py` now builds match-group lengths from that path
+  and the vias it runs through, and refuses matched nets carrying more
+  than 2 mm of off-path copper.
+
+- **`mask_to_copper` findings name why they missed `within_own_pad`**
+  (Issue #9305). A same-net, single-pad-owner measurement now records
+  `within_own_pad_failed_condition`: the `_within_own_pad` docstring
+  condition (1-5) that stopped the downgrade to `within_own_pad` — None
+  when the class qualified or was not attempted. Diagnostic only: another
+  classification may still set the final disposition (e.g.
+  `own_pour_thermal`); no verdict changes.
+
+- **Per-project CPL rotation corrections via `cpl_rotations.yaml`** (Issue #9322).
+  A sidecar next to the `.kicad_pcb` declares `by_reference` / `by_lcsc` degrees
+  that `kct export` and `kct readiness --generate` add to the KiCad rotation
+  (precedence: reference, then LCSC, then the shipped footprint table), so
+  pin headers and connectors the fab's library models rotate differently can be
+  fixed without a footprint glob that would hit every other header. The sidecar
+  is hashed into `readiness.json` (editing or deleting it stales the evidence and
+  fails `--verify`), applied corrections are recorded under `cpl_rotations`, and
+  polarised/asymmetric parts (`J`/`U`/`D`/`Q`/`LED`) that no correction matched
+  are listed as `cpl_rotations.unreviewed` (a review list, not a blocker). Also
+  removes the nonexistent `PnPExportConfig(rotation_offsets=...)` example from
+  the manufacturing-export guide.
+
+- **`kct pcb prune` and `kct fix-drc` report waiver keys their edit invalidates**
+  (Issue #9331). Both commands move copper that geometry-embedded waiver keys
+  name, silently turning formerly waived findings back into errors. When a
+  `.kct_waivers.json` sidecar is discoverable, the commands now diff which
+  entries waive something before vs. after the edit (running `kct check`'s
+  findings pipeline on both states) and print a report-only summary: N keys
+  invalidated, each with its rule and — when exactly one surviving finding
+  has the same rule, nets, layer and item kinds — the key to re-waive.
+  Silent when nothing was invalidated or no sidecar exists; exit codes and
+  board output are unchanged. Under `--dry-run` the preview shows what the
+  edit *would* invalidate.
+
+- **`kct fix-drc` repairs same-net `physical_copper_gap` slits** (Issue #9332,
+  split from #9326). New `--only copper-gap` pass (also part of the default set
+  when the report carries such findings): a via beside its own pad is moved
+  along the pad-centre ray until the gap clears the finding's required value —
+  or snapped to the pad centre when the profile declares a via-in-pad process —
+  and a track tangent to its own via has the via snapped onto the track's
+  centreline so the copper fully merges. Detection and the post-repair
+  re-check run `kct check`'s rule set with the stackup's fab-view gap bands
+  resolved. Different-net gaps are never touched; a move that would crowd
+  foreign copper or drill too close to another hole — including the tracks
+  the move drags with it, which are held to the same clearance gate as the
+  via's destination — is declined and listed as unrepaired with a reason.
+
+- **`kct fix-drc --only mask-copper` re-centres tracks that enter their own pad off-centre** (Issue #9334). New repairer for `mask_to_copper` errors whose conductor is a straight same-net segment with one end inside its pad: that end moves to the pad centre. Included in the default set when the detection report carries `mask_to_copper` findings (`kct check` JSON or the pure-Python engine); `--only mask-copper` detects with `kct check`'s rules. Each saved move is re-checked and reverted if its finding persists or a new one names the segment or pad; vias, pours, arcs, pass-through, straddle, both-ends-inside and different-net findings are never touched and are listed with a reason.
+
+- **`kct pcb reinforce BOARD --adopt` records wires already on the board** (Issue #9419). Reads each solder-mask strip between two same-net anchor holes of a wire gauge's drill back into `<board>.reinforcement.json` without moving copper or writing the board, so a hand-adjusted wire can be recorded for `mask_to_copper` (#9315). Wires already in the sidecar are kept; strips that cannot be resolved are reported, not guessed. `--net` restricts it, `--dry-run` previews.
+- **`mask_to_copper` excuses a recorded run's far-side openings and same-net copper under its strip** (Issue #9419). The opposite mask side's anchor flashes and end holes attribute to the run, and same-net track, via or pad exposed there or under the run's strip (tee branch, adjoining wire's anchor, layer-change via, doubled segment) measures `within_reinforce_run`. Different-net copper stays an error.
+
+- **Projects can declare a smaller reference-designator height** (Issue #9448). New optional
+  `requirements.manufacturing.silkscreen_min_reference_height_mm` in `project.kct` (>= 0.8 mm)
+  relaxes the `silkscreen_text_height` floor for reference designators only: `kct check` and the
+  generated `.kicad_dru` (a separate `Silkscreen Reference Height` rule; the label rule excludes
+  designators via `!(A.Text == A.Reference)`) agree, and `kct readiness` lists the declaration as an
+  accepted deviation. Labels and board text keep the fab floor (JLCPCB 1.0 mm, from its
+  published capabilities). With no declaration, behaviour and the emitted DRU are unchanged.
+
+- **`kct check --migrate-waivers` carries evidence-bound waivers across the `ev3` -> `ev4` bump** (Issue #9454). For each `ev3` waiver it recomputes the `ev3` digest on the current board; on a match the entry is re-bound to its `ev4` hash with reviewer, date, reason and issue unchanged (plus `rebound_at` / `rebound_from` / `rebound_by`). A mismatch stays stale and a key that names no finding is reported as an orphan. Previews by default; `--write` applies it; a normal check never migrates, and its stale advisory for an `ev3:` hash names the command.
+
+- **`kct pcb move-footprint --map` takes a `side` per reference** (Issue #9471).
+  An entry may carry `"side": "front" | "back"`; a part not already on that side
+  is flipped (the `pcb-modify flip` transform) before `x`/`y`/`rotation` are
+  applied, in one load/save. `rotation` is the stored KiCad angle written after
+  the flip; documented with a two-pad THT example in `docs/reference/cli.md`.
+
+- **Board 09's generated evidence records which footprint library produced
+  its geometry** (Issue #9526). `boards/09-usbc-pd-power/generate_design.py`
+  emits a `toolchain` record (`kicad_version` + footprint-library content
+  hash, source and file list) in `circuit.json`; `evidence_toolchain` exposes
+  it via `evidence_provenance()` / `active_evidence_toolchain()` in both
+  Docker and native mode. Recorded, not gated: the `kicad-cli` version gate
+  never constrained the footprint library (no version file exists), so
+  library-only upgrades now leave a trace in committed evidence.
+
+- **`kct voltage-map-merge` merges per-scenario voltage maps into one envelope** (Issue #9582). A board whose nets take different potentials per operating scenario needed one `--voltage-map` per scenario, but every consumer takes only one — the workaround was hand-writing an envelope of ranges plus one `_pair_bounds` entry per varying-net pair. Author one map per scenario instead and merge: per-net `{min, max}` spans plus generated `_pair_bounds` entries that restore each pair's worst per-scenario |ΔV|. `_pair_bounds` now also accepts `max_dv: 0`, declaring a pair "always at the same potential". The envelope is for the interval-aware consumers (`kct creepage`, `kct audit`, `kct repair-creepage`, `kct route-link`); `kct route`/`kct pcb` collapse each net's range to one signed endpoint (#4411) and can understate a sign-flipping pair — the command warns on stderr when its output contains such pairs (and carries them in its `--format json` document), so drive route-time spacing with a per-scenario map and gate with the envelope.
+
+- **`kct probe` and `kct apply --checked`: batch check-then-write for hand-scripted copper** (Issue #9590). `kct probe <pcb> <items.json>` checks a whole batch of proposed segments, arcs and vias (a JSON items file, absolute board mm) against the board and against each other, using the same rule set `kct check` runs; only findings the batch adds are reported, so pre-existing board problems never fail a probe. Exit 1 on any problem, naming the clashing item. `kct apply <pcb> <items.json> --checked` probes first and writes only when every item passes: atomic write (temp file + rename), backup at `<pcb>.kicad_pcb.bak` (`--backup` to move it), and refusal (exit 2, nothing written) when the board changed on disk between read and write. Both are `--format json`-capable and exposed over MCP as `probe_items` / `apply_items_checked`.
+
+- **`kct check` flags planes cut into pieces by another net's tracks** (Issue #9591). New
+  `plane_split` category (warning, advisory, non-gating; `--skip plane_split` disables it)
+  reports a zone whose outline splits into more pad-bearing pieces because of foreign
+  tracks, and lists each piece with its pads and vias ("piece 2: C20.1, U1.62"). Judged
+  geometrically on the zone outline, so unfilled zones are covered. Router-side zone-crossing
+  cost (#9597) and the net-status piece listing (#9598) are tracked separately.
+
+- **`board.json` carries layout-quality metrics** (Issue #9594). New
+  optional `layout_quality` block in `kct board-metrics` output and in the
+  fleet-router benchmark's per-case score: track-vs-ground via split,
+  per-net corner counts (right angles, acute, turn-backs), total track
+  length, outline area, differential-pair skew and match-group skew (when
+  the project declares `artifacts.net_class_map_sidecar`), bound to the
+  selected PCB's sha256. Metrics only — no new `kct check` rule.
+
+- **`kct bench external` gains the PCBJam blind-PCB study board** (Issue #9595).
+  New `pcbjam_m2_pcie_adapter` manifest entry (Antmicro M.2-to-PCIe adapter,
+  Apache-2.0, pinned to `PCBJam/blind-pcb-runs@b5a047f3`), opt-in like the
+  `srj18_*` dataset boards: run it with `--board pcbjam_m2_pcie_adapter`.
+  First like-for-like result (route-only, zero-touch, seed 9595): 68.4%
+  complete, DRC-failed, reported partial --
+  `docs/research/pcbjam-blind-pcb-results.md`.
+
+- **`kct ecosystem` adds PCBJam and its blind-PCB study** (Issue #9596). New
+  `pcbjam` entry (GPL-3.0 WASM pcbnew port, copyleft-ideas-only under the
+  clean-room policy #9589) and `pcbjam-blind-pcb-runs` entry (MIT benchmark
+  repo, `watch` while scoring widens past the one board #9595 scored), plus
+  a research note on what the study's 21 blind place-and-route runs found
+  and what the agents asked their board tool for (#9590-#9595).
+
+- **`kct route` costs and reports plane-zone crossings; `--protect-plane-zones` refuses splits** (Issue #9597). Pour zones on declared `PLANE` layers are now marked on the routing grid (both backends), so routing across another net's plane zone pays a per-cell cost (`cost_zone_foreign_plane`, default 10.0) instead of sailing through it blind, and every committed crossing is reported after routing ("net 'SIG' crosses zone +3.3V on In2.Cu"). The new `--protect-plane-zones` flag hard-refuses any route commit — including the trace-optimizer's post-route straightening — that would split a zone into more pad-bearing pieces than before, naming the zone. Piece counting is the `plane_split` check rule's implementation (`zone_pieces`), lifted to a shared helper rather than duplicated.
+
+- **`kct net-status --net` lists each piece of a split net** (Issue #9598). A net
+  in several disconnected pieces now prints `piece N: <pads>, via @ x,y` (largest
+  pad island first, pad-less track/via fragments last) and gains a `pieces` list
+  in `--format json`. Single-piece nets and the board-wide view are unchanged.
+
+- **`kct route` names the existing copper a plain run will replace** (Issue
+  #9599). Without `--preserve-existing`, a run on a partly routed board
+  replaces all top-level routing copper with its own fresh paths; it now
+  prints, before routing starts, every net carrying input copper and points
+  at `--preserve-existing` (lock existing copper in place and route around
+  it) instead of staying silent.
+
+- **`kct route` and `kct route-auto` report necked copper** (Issue #9600).
+  Nets whose emitted copper narrows below their class width (pad-adjacent
+  neck-down, escape stubs, the orchestrator's board-default-width
+  corridors) are now summarised in the Results section with the narrowest
+  width, necked length and longest contiguous run; runs longer than the
+  neck-down taper distance are marked "long, verify intent". The
+  ``--format json`` documents of both commands carry the same census as a
+  ``necked_copper`` list (absent when no net is necked). The class width
+  is each net's authored ``.kicad_pro`` netclass assignment first (a
+  ``Wide`` 0.6 mm class wins over name heuristics and the board default),
+  then the net-class map, then the global rule. Contiguous runs are
+  measured from the copper geometry -- endpoint orientation, route
+  boundaries and via-joined layer changes do not split a run, and copper
+  on another layer without a via never joins one. Previously a run
+  with several-mm necks reported plain "ok" (#9592 audit row 3).
+
+- **`kct route` retries a budget-only failed batch once on a coarser grid** (Issue #9620). When a batch ends partial, the grid was auto-selected and every open net's recorded search failure is budget-labelled (per-net timeout / iteration cap), the run now re-routes the whole batch once at 2x the resolution, capped at the clearance safety ceiling, and promotes the retry's board only when it routes more nets; the log names the retry and the grid used. A zero-routed batch (exit 1) whose saved board shows every attempted net budget-exhausted retries the same way. Any geometric (no-path) failure, an explicit `--grid`, a non-failure exit, or a non-improving retry keeps the first result unchanged. The retry runs under `--format json` as well: stdout keeps exactly one JSON document, describing the selected board.
+
+- **`kct route --group-length-window <pct>` groups similar-length nets without a shared name** (Issue #9621). Multi-pad signal nets whose MST lengths fall within `pct` percent of a cluster's shortest member become synthetic `LEN<n>` bus groups, routed through the existing `--bus-routing` machinery (`--strategy basic`) with members ordered by escape feasibility (fewest open pad directions first). The log names each group and its members. Off by default; `--strategy negotiated` and the escalation ladders now print an "ignored" warning for it and for `--bus-routing`. On the synthetic congested rows tried, grouping did not change completion versus the default order (measured refutation recorded in `tests/router/test_group_length_window.py`).
+
+- **Router steers non-local trunks out from under fine-pitch IC bodies**
+  (Issue #9622). New soft under-body surcharge: an A* step inside the body
+  bbox of a fine-pitch component (pin pitch <= 0.8mm, >= 4 pads) on an
+  outer layer costs `rules.cost_under_body` (default 2.0) extra
+  `cost_straight` units for every net with no pad on that component, on
+  both the C++ and pure-Python engines. Nets with a pad on the part are
+  exempt, and the cost is additive -- a board whose only corridor runs
+  under the body still routes.
+
+- **`kct route` takes an advisory run lock on its output** (Issue #9628). Two
+  overlapping `kct route` runs on one `--output` no longer silently delete each
+  other's copper: the run holds `.<output name>.kct-route.lock` beside the
+  output (pid, host, start time), released on exit, error, Ctrl-C/SIGTERM and
+  `--timeout` expiry. A lock whose pid is dead on this host is stolen; one from
+  another host or that cannot be parsed is refused, never stolen.
+  `KCT_ROUTE_LOCK_POLICY=error|warn|ignore` (default `error`) controls it.
+
+- **`kct check` flags small passives with both pads solid to pours** (Issue #9796). The `thermal_asymmetry` rule additionally reports a 2-pad passive of 0402 class or smaller (outer pad copper span ≤ 1.75 mm) whose both terminals are effectively solid to a same-net zone fill -- each pad acts as a heatsink, giving cold or incomplete joints and hard rework. Warning severity, same waiver keys as the existing thermal findings; threshold sources in `docs/research/thermal-relief-small-passives.md`.
+
+- **`kct fix-silkscreen --all`: one shared silk-legalisation pass** (Issue #9797, phase 1 of #9795). The new `legalize_silk(pcb, mfr_profile)` library entry point composes the existing width, height, pad-clearance and hole-clearance repairs with reference relocation planned against the repaired geometry, and reports every item it cannot make legal instead of waiving it. Vias are excluded from clipping and relocation per the #9795 operator ruling (silk over a via is left alone), text strokes thinner than the profile's minimum width are thickened even at legal height, and `DesignRules` gains an optional profile-supplied `min_silk_to_hole_clearance_mm` that falls back to the `silk_hole_overlap` threshold when omitted. Existing `fix-silkscreen` flags keep their behaviour.
+
+- **`kct check` flags silk inside a keepout that forbids it, and `SilkscreenRepairer` can clip it out** (Issue #9798). A rule area whose sibling `.kicad_dru` carries an area-specific `(constraint disallow text graphic)` on a silk layer — the only way KiCad can forbid printed ink in a keepout, none of the five built-in flags covers it — now produces one `silk_in_keepout` **error** per (silk item, area): the front line crossing the area and the front text inside it are flagged, the back line at the same coordinates is not, and an area with no such rule (a plain copper keepout, however strict) leaves the silk legal. `repair_keepout_clearance` clips `fp_`/`gr_` line/rect/poly silk out of those areas with the same stroke-width clearance the check measures, keeps both printable portions of a crossing line, is idempotent, and reports surviving text as `<item> in <area>` residuals that stay errors — the clip operation the #9797 legalisation pass consumes.
+- **`kct check` flags silk hidden under another component's body** (Issue #9798). `silk_ref_obscured` covered references against their own footprint only; the new `silk_under_body` rule extends the operator's "silk under footprints" to any silk element (graphics or text, footprint-owned or board-level) lying entirely inside *another* footprint's courtyard on the same side. A silk item merely crossing a courtyard is not reported.
+- **`kct fix-silkscreen --all` clips silk out of keepouts, and keepout rules keep their meaning** (Issue #9798). `legalize_silk` now runs `repair_keepout_clearance` against the board's sibling `.kicad_dru`, lists `silk_in_keepout` in `rules_covered`, reports clipped graphics (`keepout_clip_fixes`, with the real layer) and leaves text in a keepout as an unresolved item; graphics still in a keepout make the command exit 1. Zero-width outlines use KiCad’s 0.100 mm pen. Unclipped arcs, circles and Bézier curves report the item, the rule area and the estimated overlap in mm². Polygon arcs and rounded rectangles follow their printed boundaries during clipping. Ruled text boxes, table borders, table-cell glyphs and visible footprint fields retain their identities as text residuals. These objects use KiCad’s per-item geometry. If the KiCad runtime is unavailable, the check and fixer explicitly report the unmeasured item and area. The checker and fixer apply area-name wildcards and exact area UUIDs. They honor rule priority for each side and object kind. An unresolved exemption is reported as `silk_keepout_rule_unsupported` and protects the affected silk from lower-priority clipping.
+
+- **`kct render` binds its artifacts to the rendered PCB** (Issue #9800). A
+  complete run writes `renders/render-provenance.json` recording the PCB's
+  SHA-256 and each image's SHA-256 (deterministic, no timestamps); an
+  incomplete run removes any stale sidecar. Board 02's release publisher
+  gained the matching changed-artwork branch: when the checked board's
+  printed artwork differs from the previous package's archived PCB, the
+  fresh renders ship only with that binding, which also travels inside the
+  package. A missing, stale or tampered binding refuses the run and leaves
+  the previous ready package in place.
+
+- **`kct fix-drc --only mask-copper` pulls short pad escapes into the pad** (Issue #9891). A same-net entry whose end stops at or just outside its own pad's edge — the shape the tapered pad escapes leave — is now dragged to the pad centre, making it the single straight entry `mask_to_copper`'s `within_own_pad` class excuses; entries that would cross the pad edge at over 45 degrees are still declined. Undo no longer corrupts a segment whose other end already sits on the move target, and a joined end is never moved twice. `relocate_pad_edge_vias` gained a `ring_dam_mm` mode that judges a via by its copper ring against the pad aperture (the `mask_to_copper` view) instead of its drill. Both repairs honor KiCad copper locks and local pad and footprint clearance overrides. They preserve existing connections on the affected net, including when other pads on that net are already disconnected. Track pull-ins also check the saved copper with native DRC before writing the result.
+
+- **`kct fix-silkscreen --all` reports references the settle loop could not
+  settle** (Issue #9971). A board whose reference placement hits the settle
+  round cap now lists one `reference_unsettled` entry per still-retrying
+  reference in the text summary and JSON `unresolved` output, alongside the
+  existing `reference` entries; converging boards are unchanged.
+
+- **Declare the finished order thickness in `project.kct`** (Issue #10020).
+  Creepage, isolation audits and gated copper repairs read
+  `requirements.manufacturing.order_thickness_mm` for the selected PCB.
+  `kct creepage --order-thickness-mm` overrides the project value for one run.
+
+- **`kct route --format json` identifies a post-route DRC failure on fully connected copper** (Issue #10049). On a direct routing attempt with all escalation disabled, a DRC-only exit 3 sets `summary.failure_reason` to `"post_route_drc"` and `summary.verdict` to `"failed"`. Default layer escalation can return success for the same board (Issue #10057).
+
+- **`kct readiness` resolves a project-declared output directory** (Issue
+  #10106). A project-local kicad-tools TOML `[readiness]` section with
+  `output_root = "output"` authorizes publishing the bundle
+  (`output/manufacturing/`), outer ZIP (`output/manufacturing.zip`), generated
+  receipt (`output/readiness.json`), evidence (`output/readiness/`) and
+  verification/attempt diagnostics under that sibling root for boards that
+  live in `kicad/`. The declaration establishes the project boundary, receipts
+  key their inputs against the declaring project (so a moved project still
+  verifies), and an explicit `--output` must stay inside the declared root.
+  Unsafe declarations — a root outside the project, the board directory
+  itself, or symlinks crossing either boundary — refuse before any file is
+  read or written; without a declaration the board-local destinations and
+  `--output` refusals are unchanged, and a user-wide config never authorizes
+  a sibling.
+  A save through an already-open board or artifact file survives a refused
+  regeneration, including when the project is on FAT32.
+
+- **`kct export` reports broken footprint-to-symbol links in the editable-project handoff** (Issue #10109). The project-archive step now compares the packaged board's footprint `(path ...)` tokens against the schematic hierarchy's symbol instance paths and warns, by reference, about missing, duplicated and stale links plus missing or inconsistent footprint library identifiers — read-only, never blocking. Board-only footprints, `on_board no` symbols, DNP parts and multi-unit symbols are handled, and the package README gains an "Editing handoff" section when defects are found.
+
+- **`kct sch re-annotate --check` reports reference order disagreements** (Issue #10132). New read-only `--check` flag lists, per prefix, the parts whose current reference number order differs from the order `re-annotate` would assign (schematic position order) with their old->new mapping, honours `--prefix`/`--per-sheet`, supports `--format json`, and exits 1 when any part disagrees — gaps in numbering alone are not flagged. Files are never modified under `--check`.
+
+- **`kct route` writes the net classes it routed with into the KiCad project** (Issue #10133). The route step now declares one `net_settings.classes` entry per router class actually used (track width, clearance floored at the project's minimum clearance, and via diameter from the router's own class map) and one exact-name `netclass_assignments` entry per routed net in the sibling `.kicad_pro`, so KiCad's Board Setup and native DRC see the widths the copper actually uses instead of a flat `Default` without regex/wildcard pattern spillover. GND and power rails land in their own dedicated classes. Hand-authored classes, patterns and edited netclass assignments are preserved (stricter-wins merge on the floor keys); re-running route is idempotent. A missing `.kicad_pro` or a read-only output directory is a non-fatal warning, exactly like the sidecar writes.
+
+- **`kct detect-mistakes` counts bypass capacitors per IC power pin** (Issue #10134, part of).
+  New `DecouplingCountCheck` (category `decoupling`, advisory) assigns each
+  decoupling cap to the nearest power pad on its net within 5 mm and flags a
+  pin with more than one capacitor of the same value, or with no separately
+  assigned capacitor on a rail that is decoupled elsewhere (distinguishing a
+  nearby capacitor assigned to another pin from one outside the 5 mm radius).
+  Findings list the capacitors, values, distances and pin assignments; the full
+  per-pin inventory, including clean and empty pins, is available from
+  `DecouplingCountCheck.pin_inventory()`. The association is PCB-geometric;
+  schematic association (#10131) and the `schematic/blocks` count are not part
+  of this change.
+
+- **`kct check --prove-pour-stubs` identifies pad branches that duplicate a pour connection** (Issue #10137). The advisory `redundant_copper_pour_stub` warning names the pad and track, including its terminal via when present. It appears only after a scratch refill shows that the pour still connects the pad and the other terminal connections survive. The proof runs one kicad-cli refill per candidate branch, so it is opt-in and the default `kct check` cost is unchanged.
+
+- **`kct pcb prune` removes verified pour-redundant pad branches** (Issue #10138). A pad
+  track and its terminal via are removed together when a native `--refill-zones` proof shows
+  the pour keeps every terminal and plane connection; branches are proven one after another so
+  two that jointly bridge a plane never both go. Without native refill, with `--no-drc`, or
+  when the edit adds a DRC finding, the branch stays. A locked track or via also keeps
+  the branch in place. With `--region`, a net is skipped if any of its edits lies outside the box.
+
+- **`kct check` audits net-class agreement between sidecar, project and copper** (Issue #10139). New `netclass_agreement` category (rule ids `netclass_sidecar_mismatch`, `netclass_track_width_mismatch`), on by default; findings are advisory warnings, waivable through `.kct_waivers.json`. It reports a routed net whose class or `trace_width` in `<stem>.net_class_map.json` differs from what the project's `net_settings` resolves, and a net whose copper is narrower than its resolved class `track_width`. A sidecar neck width applies to the copper leaving a pad on the same net and layer. Interior tracks are checked at the project width. Silent when there is no sidecar, no `.kicad_pro`, or no non-`Default` class.
+
+- **Inspect which supply pin each schematic bypass capacitor serves** (Issue #10140). `kct sch decoupling` reports each drawn association and any unresolved caps. Set the capacitor symbol's `KCT_Decouples` field to a particular IC pin such as `U2.14` to override the drawing.
+
+- **`kct check` flags bypass capacitors far from their schematic-designated supply pin** (Issue #10141). New advisory `bypass_distance` category (warning; `--bypass-max-distance MM`, default 3.0) measures each cap against the pin chosen by the schematic cap-to-pin association instead of the nearest pad on the rail, so swapped caps on a shared rail are reported; caps with no defensible target get an info `bypass_distance_unassociated` finding, and a missing schematic is reported as not run. `kct detect-mistakes` "Bypass capacitor too far from power pin" now uses the same association (no second pairing) and reports itself incomplete when no schematic is found.
+
+- **`Schematic.decoupling_report()` shows which blocks contributed capacitors to each supply rail** (Issue #10143). It reports each capacitor's value, role and origin, and warns when multiple blocks supply defaults on the same electrical net.
+
+- **`kct sch re-annotate --pcb <board.kicad_pcb>`** (Issue #10145). New opt-in
+  flag that carries the schematic renumbering to the board in one step:
+  footprint `Reference` values (and their silkscreen text) are renamed with the
+  same collision-safe plan used by `pcb reannotate`. `--dry-run` previews both
+  files, `--backup` backs up the board too, and `--format json` gains a `pcb`
+  section (path, renamed count, warnings). Unannotated (`R?`) entries and old
+  refs absent from the board are skipped with warnings. With `--per-sheet`,
+  a duplicate footprint reference across sheets stops the command before it writes either file.
+  Native symbol units share one footprint number, and footprint lookup preserves
+  leading zeros in existing references such as `R01`.
+
+- **`kct optimize-placement` keeps schematic groups together and in schematic
+  order** (Issue #10146). Two new soft cost terms, on by default at weight
+  `1.0`, group footprints by the schematic sheet their symbols sit on: a
+  per-sheet cohesion spread (`--weights '{"group_cohesion": …}'`) and a
+  within-sheet order penalty that flags same-prefix parts placed against
+  their annotation order (`--weights '{"group_order": …}'`). The sheet map is
+  resolved from the schematic next to the PCB; single-sheet and
+  schematic-less boards, sheets with fewer than three members, and zeroed
+  weights all keep the previous objective unchanged.
+
+- **`kct sch re-annotate --check` detects crossed electrical partners** (Issue #10171). The text and JSON reports name the two-pin parts and their connecting net when reference order is reversed across pairs, such as D1/R2 and D2/R1.
+
+- **`kct check --mfr jlcpcb` warns below the outer-track width JLCDFM rated Good** (Issue #10173).
+  On the 4-layer 1 oz outer / 0.5 oz inner stackup, `F.Cu`/`B.Cu` tracks narrower than 0.1524 mm (6 mil) now
+  report a `dimension_trace_width` **warning**: JLCDFM rated 0.1016 mm tracks Danger and
+  0.1524 mm Good although JLCPCB's published 0.1016 mm floor allows them. The error floor is
+  unchanged, inner layers and stackups without recorded evidence are not flagged, and the
+  threshold is a new optional `trace_width` entry in the `dfm_thresholds` table (table now v4).
+  The Fab DFM parity table gains a `partial` `trace_width` row.
+
+- **`kct export` preflight checks through-hole lead fit against the finished hole** (Issue #10299). A `.kct` `bom_entries` entry can now declare verified maximum lead dimensions for its part assignment (`lead:` with a round `diameter_mm` or rectangular `width_mm`/`thickness_mm` and a mandatory `source`), plus per-pad-number overrides via `pad_leads:` for mixed-lead packages; `requirements.manufacturing.finished_hole_tolerance_mm` (with its own source) carries the fabricator's lower finished-hole tolerance. The new `assembly_lead_fit` check reports, for every plated through-hole pad, the MPN, reference, pad, hole size, lead dimensions and source, the nominal diametral margin, and the margin at minimum finished hole. A negative margin is a confirmed interference and fails preflight; missing lead data, slot holes and an unknown tolerance are reported as unassessed.
+
+- **`kct creepage --exceptions` waives one reviewed pad pair, not the whole footprint**
+  (Issue #10317). A JSON sidecar of per-(footprint, pad pair, metric) exceptions
+  complements `--waive-same-footprint`: each entry names one component, one
+  unordered pair of its pads, one metric (`creepage` or `clearance`) and a
+  non-blank reason. For affected net pairs the census reports every pad pair of
+  every package sharing the two nets as its own row (`R1.1-2` in the table;
+  `footprint`, `pads`, `exception` and the per-row `gate_pass` in JSON)
+  instead of the collapsed binding minimum, so waiving R1 leaves a second
+  package on the same nets, a different pad pair, the other metric on the same
+  pads and every board-level approach failing independently -- including when
+  gaps tie or the waived pair is the closest. Raw measurements, bounds and
+  verdicts stay in the JSON (`passed` is never relaxed), the exit code follows
+  the waiver-aware gate, and the broad waiver remains a separate explicit
+  opt-in. Invalid or ambiguous selectors are errors. A valid selector outside
+  the audited pairs produces a warning and appears in `exceptions_unused`.
+  `kct audit` uses the raw verdict.
+
+- **`kct route-link --plane-corridor` allows tracks inside a rectangle on a partially poured inner layer** (Issue #10336). Each committed link reports its minimum gap to the refilled foreign plane. The command rolls back a link that splits an island, disconnects a plane terminal, or violates its clearance floor.
+
+- **`kct route-link --current-path NAME` sizes copper for the selected branch** (Issue #10337). The router uses each layer’s copper weight for trace widths and the branch current for transfer vias. The write gate checks branch ampacity and refilled-board connectivity.
+
+- **`kct creepage --pair NET_A NET_B` measures only the named net pairs** (Issue #10342).
+  Repeatable and unordered; neither net needs to be HV, and with `--voltage-map` an
+  endpoint absent from the map is reported instead of defaulting to 0 V. Reuses the
+  census's geometry, rules and witnesses, skips board-edge rows and reports passing
+  cross-face paths. Table and JSON (`diagnostic`, `unresolved_pairs`, per-row
+  `governing_voltage_v`) are marked as a limited diagnostic; unknown nets,
+  unmeasurable pairs and violations exit non-zero. Without `--pair` the command,
+  schema and exit codes are unchanged; audit and readiness still use the full census.
+
+- **`kct fix-drc` verifies mask repairs against named operating states** (Issue #10345). Repeat `--voltage-map [NAME=]PATH` to check each state independently. Rejected moves report the net pair, layer, and change in creepage distance and margin. A failed final check preserves the input and any existing output.
+
+- Added `kct fix-vias --relocate-in-pad --even-if-supported` to move vias off assembly lands while retaining the selected fabrication profile and project clearances.
+
+- **Match exported Excellon drill hits to routed vias** (Issue #10356). The Python export API reports each verified via’s shipped center, tool diameter, and outer copper faces, with coverage reasons for ambiguous or missing matches.
+
+- **`kct export --via-land-overlap` measures plated via drills against the shipped
+  PCBA artwork** (Issue #10357). The opt-in reads the final Gerber archive after
+  assembly generation and reports every via drill that #10356 matched to a routed
+  via whose exported disk shares area with the solder-mask opening, stencil
+  opening and an SMD land on one face, including edge overlaps whose drill center
+  lies outside the opening. Each observation names its face, reference, pad,
+  drill coordinate in the shipped Excellon frame, exported diameter and declared
+  process disposition: `filled_capped` under the bundle's declared via-in-pad
+  process, `exposed_thermal` on a pad carrying KiCad's heatsink pad property, or
+  `undeclared`. A physical hole is counted once however many faces observe it.
+  Coverage is recorded per face with expected and matched via counts; a missing,
+  unsupported or unregistered input, an unmatched via or an opening shared by two
+  lands is named as a reason and the result is never presented as a complete
+  zero. The `via_land_overlap` result is appended to the preflight list in
+  `--format json` and `manifest.json`; a standard export is unchanged.
+
+- **`path_ampacity` judges simultaneous currents on shared copper** (Issue #10361). The
+  `current_paths.json` sidecar's object form accepts an optional `cases` list; each case names
+  the declared paths active together with signed `current_a` contributions (relative to each
+  path's source-to-sink direction) and an optional `pulse_overlap` (`coincident` / `disjoint`).
+  Contributions add and cancel per physical track interval or series via transfer, so a shared
+  feed is judged on its combined current and findings name the case, contributing paths, combined
+  current and location. An unknown, repeated or ambiguous path reference, or an unresolved member,
+  is an error and blocks a verdict on a partial total; two pulsed members with no declared overlap
+  leave combined RMS/peak undetermined and say so. Without `cases` (and for legacy bare-list
+  sidecars) every path is still checked independently. Combined fusing is not evaluated; fusing
+  stays a per-path check.
+
+- **`kct drc` identifies verified reinforcement wire-end holes** (Issue #10364). Board-backed text and JSON reports show the wire, net, layer, endpoint and sheet position alongside each matching native `via_dangling` warning. The warning keeps its original severity and still counts toward `--strict`.
+
+- **`kct fix-drc --only copper-gap` repairs same-net trace shelves at routed branches** (Issue #10367). A
+  `physical_copper_gap` between a trunk segment and a short same-net staircase that leaves one of its ends is
+  now fixed by replacing that branch chain with a straight or 45-degree-plus-H/V shortcut that keeps the trunk
+  node, the branch's far end and its first and last widths. Interior pads, vias, taps, layer changes and
+  reinforcement endpoints protect the chain; the rewrite is declined (`would_violate_clearance`,
+  `gap_not_cleared`) unless the new copper clears every neighbour and the slit is gone. `--dry-run` lists the
+  shelf and both end nodes; locked segments are never touched.
+
+- **`kct check` summarizes nominal mask exposure on each face** (Issue #10368). Review matched openings, foreign-net copper, same-net copper beyond the land and near-pad findings alongside the existing fabrication verdict. Per-layer Gerber hashes identify the checked artwork.
+
+- **`kct validate --channel-intent` checks repeated circuits against a project declaration** (Issue #10416). Compare each instance’s pin nets, component values and selected purchasing fields with both the schematic or exported netlist and the PCB. Findings identify the source and the expected and observed values.
+
+- **`kct export` measures each buttress-wire run against the Gerbers it ships** (Issue #10422). For a board with a `<board>.reinforcement.json` sidecar, the package's preflight report (`manifest.json`, `--format json`, `README.txt`) gains a `reinforcement_clearance` entry: for the joined mask strip on its own face and each anchor's opening on both faces, one edge-to-edge minimum to any other net's plotted copper (covered or not) and one to the part of it the same face's mask leaves exposed, each naming its nearest net, the pad when the X2 attributes identify one, and the copper and mask archive members with their SHA-256 digests. A strip that crosses foreign copper reports zero distance and positive exposure; edge contact is a zero gap with nothing exposed. The values are nominal geometry for engineering review with no verdict -- they never fail the export and leave `reinforcement_incomplete` and the creepage rule untouched. An opening the artwork cannot vouch for (a missing or mislabelled archive member, copper without an X2 net attribute, an anchor off its net's copper or off a plotted opening, two records claiming one strip) is reported incomplete with its reason, and valid results on the other face are kept.
+
+- **`kct export` ships a supplementary purchasing list for accessories and
+  off-board parts** (Issue #10431). A project declares `purchasing` rows in its
+  `.kct` — a description, a whole-number quantity per board, optional linked
+  designators and either a manufacturer and MPN or an explicit `pending` note —
+  and the export writes them to `purchasing.json` with its SHA-256 and size in
+  `manifest.json`, leaving the fabricator BOM and CPL byte-identical.
+  `kct submit-jlcpcb` scales the frozen list by the board quantity into the
+  plan and publishes it in the review page, whose "Purchasing list" section
+  names each outstanding selection by description and linked designators. An
+  invalid row fails the export and names the row; exporting again without the
+  declaration withdraws the earlier list.
+
+- **`kct parts search --package` matches the exact catalogue package** on live and offline searches (Issue #10436). Filtered output shows how many compatible rows were returned and flags incomplete live coverage when keyword hits remain unexamined or a row cannot be evaluated.
+
+- **`kct export` can attach revision-bound simulation evidence** (Issues #10468, #10517). A board may declare cases in `<board>.simulations.json`; each pairs a deck with a producer-supplied result and an inclusive bound. The bundle README and `manifest.json` report `pass`, `out_of_range`, `stale`, `missing` and `invalid` per case, separately from native DRC, and package the evidence with hashes. Nothing is executed, and boards without a declaration export unchanged. Exporting to an occupied evidence path preserves the authored file and reports the conflict.
+
+- **`kct export` preflight assesses soldered wire and ferrule landings without
+  a component MPN** (Issue #10473). A `.kct` `wire_terminations` list declares
+  each wire land by its exact KiCad reference and pad number, with the maximum
+  outside diameter of the prepared end that enters the hole (`diameter_mm`: the
+  tinned conductor at its widest, or the ferrule barrel) and the `source` of
+  that measurement. A landing may be declared before it is measured; it then
+  stays unassessed. The `assembly_lead_fit` check assesses a declared pad by its
+  wire instead of its part's lead and reports the reference, pad, prepared
+  diameter and source beside the usual nominal and minimum diametral margins,
+  so a wire pad no longer needs a `bom_entries` assignment. Worked example: a
+  2.40 mm prepared end in a 3.00 mm finished hole at -0.08 mm tolerance (2.92 mm
+  minimum) clears by +0.60 mm nominal and +0.52 mm minimum; changing one pad to
+  a 3.10 mm ferrule gives -0.10 mm and -0.18 mm, and only that pad fails. Wire
+  declarations add no rows to the procurement BOM or the placement list.
+
+- **`kct export` preflight checks a part's mounting holes against their drawing and the fab's finished-hole interval** (Issue #10476). A `.kct` `bom_entries` entry can declare the PC-board hole pattern a snap-in or similar package requires with `mounting_holes:` -- the two numbered pads (`pads: ['1', '2']`), the inclusive finished-hole `hole_diameter: {min_mm, max_mm}` and, when the drawing gives them, `pitch: {min_mm, max_mm}` -- plus a mandatory `source` citing the drawing; a range such as `C1-C2` applies it to each reference. `requirements.manufacturing.finished_hole_tolerance_upper_mm` (zero or positive, sharing `finished_hole_tolerance_source`) adds the upper side of the fabricator's tolerance beside the existing lower one, and `finished_hole_guarantees:` records an order-specific finished-hole interval the fab documented for selected `refs`. The new `assembly_mounting_hole_fit` check reports, per hole, the MPN, reference, pad, nominal drill, drawing limits, the applicable order interval with its source, and the verdict of the nominal drill and of each evidenced end of that interval; once per pair it reports the measured pitch. Limits are inclusive and judged before display rounding. A nominal mismatch is reported apart from a nominally correct hole whose order tolerance overruns a limit, naming the side and amount. A missing bound, another fab's order, a slot or a missing pad leaves that measurement unassessed and never passed. The declaration needs no `lead:` and leaves the `assembly_lead_fit` result unchanged.
+
+- Expose `kct export --project-root DIR` for manufacturing inputs shared by a nested board.
+
+- **Compare routed nets over adjacent reference copper with `kct analyze reference-coverage`** (Issue #10484). Inspect saved zone fills, void spans, routed lengths, widths and via counts by layer. Named pairs include JSON deltas and transmission-line estimates for supported spans.
+
+- **`kct route-link --join-track` ends a link on a track already connected to
+  its destination pad** (Issue #10486). A second track entering a pad near a
+  corner leaves slivers at the pad's mask opening that a fab's mask checker
+  flags even though connectivity passes. The per-link opt-in routes to the
+  nearest point of a straight track that is electrically connected to the
+  named pad, kept half a trace width from every pad, and splits that track at
+  the junction when the link is committed. A same-net track that only shares
+  the name is not eligible. The per-link JSON reports the chosen `junction`
+  (`x`, `y` in the board file's millimetres, and `layer`), and the junction
+  honours the destination's `@layer` and `--link-layers`. Without the flag the
+  exact-endpoint pad route is unchanged, for routes such as Kelvin sensing.
+  When no such branch is routable the ordinary pad route is kept and
+  `join_track_skipped` says why. A gate rejection restores the unsplit track
+  with the branch.
+
+- Schematic validation warns when native KiCad BOM export appends `?` to a reference that does not end in an ASCII digit (`Q1A`, `Q1_A`, `Q2-A`, `D3.A`, `LED_RED`, `R99Ω`), so assembly BOMs can be checked against PCB placements. (#10487)
+
+- **`kct export --verify-reviewed-copper` publishes only copper that was
+  reviewed** (Issue #10492). The opt-in plots the saved board natively before
+  any rule is written or any zone refilled, prepares the manufacturer rules,
+  refill, silk pass and artwork on a private working copy, and compares every
+  copper layer of the staged Gerber archive with that reference as geometry
+  before anything is published. Timestamps, X2 metadata and a polygon's
+  starting vertex never read as a change; copper that moved with its area
+  intact does. Changed copper withholds the package with a non-zero exit and a
+  per-layer added/removed mm² report, leaves an earlier package and the
+  checked-out board, project and rule files exactly as they were, and copies
+  the proposed board, rules and Gerbers to a `<output>-reviewed-copper/`
+  directory beside the package for the designer to inspect and adopt. A
+  missing, ambiguous or unreadable copper layer, or no native plotter, withholds
+  it the same way. Identical copper publishes the normal package, and
+  `manifest.json` and `README.txt` name the reviewed PCB by file name and
+  SHA-256 with each reference plot digest and the area tolerance. Inner layers
+  are matched by their X2 file function, so renamed copper layers verify. The
+  default export is unchanged.
+
+- **`kct export` preflight checks two-terminal SMD land patterns against MPN-specific drawings** (Issue #10505). A `.kct` `bom_entries` entry can now declare a source-attributed `land_pattern` (`pad_shape`, `pad_depth_mm`, `pad_width_mm`, `pitch_mm` and/or `outer_span_mm`, and mandatory manufacturer drawing/page `source`). The new `assembly_smd_land_pattern` check reads the placed `.kicad_pcb` without modifying it, undoes placement rotation and front-to-back mirroring, and compares both copper pads' shape, terminal-axis depth, transverse width, center pitch, and outer copper span within `+/-0.001 mm`. Matching by footprint or package name alone never counts as verification; missing MPNs, missing or source-less declarations, and unusable pad geometry are reported as unassessed with explicit reasons.
+
+- **`kct export` carries a purchased part's terminal map into the assembly
+  handoff** (Issue #10514). A selected `purchasing` row in the `.kct` may add
+  `terminals`, each pairing one of the part's own terminal numbers with a board
+  landing (`ref`, `pad`, `net`) or marking it `unused` — for a panel part wired
+  to a landing whose pad numbers differ from its terminals. The export checks
+  every mapped landing against the PCB and refuses, naming the row, the terminal
+  and the landing, when the reference or pad is missing or the pad carries
+  another net; a terminal assigned twice, or both mapped and unused, is refused
+  too. The validated map travels in `purchasing.json` and the review page shows
+  it as a "Terminal map" table that separates the project's terminal
+  declarations from the board lookups, leaving the fabricator BOM and CPL
+  byte-identical.
+
+- **`PCB.add_trace` can check that named pads have copper on the requested layer** (Issue #10521). Pass `require_pad_layer=True` to raise a `ValueError` before adding segments if either named pad lacks copper on that layer. Coordinate endpoints still support intentional via transitions.
+
+- **`kicad_tools.analysis.analog_pin_range` checks simulated pin voltages
+  against supply-state limits** (Issue #10527). Run
+  `python -m kicad_tools.analysis.analog_pin_range board.kicad_sch pin-ranges.json`
+  with a reviewed sidecar and externally generated transient samples. Each pin
+  assertion binds a reference, pin and schematic net to a trace and to the
+  limits for one `powered` or `unpowered` state; the report gives the signed
+  extrema over the named window, every violated side with its excursion in
+  volts, and a pass, fail or unassessed outcome. Results without modeled input
+  protection are labelled `unclamped demand`, and a missing pin binding,
+  state-specific limit, rail evidence, model assumption or sound samples is
+  unassessed with a reason instead of passing. Nothing is simulated and no
+  rating is looked up. See `docs/guides/analog-pin-ranges.md`.
+
+- **`KCT_JLCPARTS_CATALOG` pins the location of the offline jlcparts catalog** (Issue
+  #10655). Every reader and writer of the catalog (`kct readiness`, `kct export
+  --strict-preflight`, `kct parts alternatives`, `kct parts sync-catalog` and the
+  `LCSCClient` offline fallback) resolves it through this one variable, so a
+  session whose runtime redirects `XDG_CACHE_HOME` can keep using the catalog
+  already stored under `~/.cache/kicad-tools/jlcparts.sqlite3` instead of
+  reporting it missing. Unset or blank keeps the default beside the parts cache;
+  an explicit path argument still takes precedence. Default behaviour without the
+  variable is unchanged.
+
+- **`kct fix-drc --only redundant-copper` clears the trace-quality findings
+  `kct readiness` refuses, without trading them for new ones** (Issue #10667).
+  It removes a track hidden under a longer collinear one without splitting
+  the covering track (so no tap becomes an acute junction), and replaces a
+  staircase or detour with fewer bends. At a junction it can reuse existing
+  copper and checks the resulting legs for new sharp corners.
+  Each edit is re-checked on the saved, refilled board -- `kct check`'s rule
+  set with the mask assessment and native DRC -- and put back when it leaves
+  a new error or a new `sharp_trace_corner` / `track_dangling` /
+  `physical_copper_gap` warning (any new warning with `--no-new-warnings`);
+  the chain's next legal path is then planned in its place. On the repaired
+  Board 03 it takes the board from 84 such warnings to 0 with no new
+  `sharp_trace_corner`, where `kct pcb prune` and `kct optimize-traces` each
+  left dozens behind and added 16 and 10 sharp corners. `kct readiness` now
+  runs the repair immediately after `dedupe`, while covering tracks are still
+  whole, then keeps each `prune` and `optimize-traces` pass only when it adds no
+  `sharp_trace_corner` or `redundant_copper` finding (the board before the
+  pass is restored and the step recorded as `not-applied` otherwise, since
+  their native-DRC verification cannot see an explicit acute junction). On a
+  board with none of its findings the new step is recorded as `not-needed`.
+
+- **`scripts/boards/refresh_bundles_6404.py --check` compares every committed board bundle to a fresh run** (Issue #10692). The flag is a `--dry-run` anchored to each board's committed `checked_at` that publishes nothing and exits 1 naming every drifted board and file, so a bundle whose per-rule violation counts no longer match what the current rules emit (Board 04's `pour_slot` 5 against a fresh 4) is caught, even when its archive is current, because `--check` re-runs the checker and compares per-rule counts with each committed check report (report bytes are not compared), by the new nightly bundle drift gate instead of by hand. It is not a per-PR check. A board whose committed receipt is `blocked` (Board 04, #10662/#10664) still fails `--check`, reported as `BLOCKED` rather than drift, so the nightly job stays red on `main` until that defect is repaired; a refused or blocked board never prints the "nothing to publish" line.
+
+- **`kct fix-drc --only acute-branch` re-routes a tap that meets the side of a
+  same-net carrier at an acute angle** (Issue #10732). The tap keeps its
+  anchor, width, net and layer and meets the carrier at a right angle: one
+  straight leg when the anchor lies over the carrier, else a dogleg whose
+  landing is read from the carrier (inside its extent by half the tap's width,
+  a tap width from its other landings). The carrier and its other taps are
+  untouched and no coordinate is hand-picked. Each edit is gated by
+  `sharp_trace_corner`'s own test at every new vertex and by the
+  `redundant_copper` rule's clearance, mask and slit gates, then re-checked on
+  the saved, refilled board and put back when it leaves a new error, a new
+  `redundant_copper` warning or a new `track_dangling` / `via_dangling` /
+  `physical_copper_gap` warning (any new warning with `--no-new-warnings`). A
+  tap whose right-angle entry would turn its own feeding tracks into a
+  `redundant_copper` staircase or detour is left as found and reported with
+  that reason. On the pinned toolchain, Board 03's published copper had 22
+  sharp junctions after redundant-copper cleanup and zero after acute-branch
+  repair. On the coordinated Board 03 reissue input it repaired 19 of 19
+  junctions. For any unresolved tap or junction, the JSON report gives its
+  net, layer, KiCad sheet coordinates and refusal reason.
+
+- **Page through live component searches** (Issue #10775). Use `kct parts search --page N` with the same `--limit` to inspect later keyword hits after package and stock filtering. Live JSON reports the page, effective page size and whether further hits exist. Offline fallback reports later live pages as unavailable.
+
+- **`kct readiness` records one HV result per declared installation state** (Issue
+  #10782). A board installed more than once is reviewed under one voltage map per
+  state, so a project declares them in its kicad-tools TOML:
+  `[[readiness.hv_state]]` entries with a `name` and a `voltage_map` relative to the
+  declaring file, found the same way as `[readiness] output_root`. The
+  `hv_isolation` gate audits every state against the same checked PCB and HV
+  settings, writes one entry per state (name, map path, map SHA-256 and that
+  state's result, bound to the PCB SHA-256) to `hv-isolation.json` and passes only
+  when all of them pass; a failing or unreadable state fails the check and is named
+  in the detail and blockers. Every state's map is hash-bound in the receipt, and
+  `--verify` compares each state's map hash with the generated receipt, so a map or
+  a declaration that changed since sign-off fails. Declared states replace
+  `--voltage-map` (the two cannot be combined, and both need `--hv-standard` and
+  `--hv-pollution-degree`); a project that passes a single `--voltage-map` keeps its
+  existing receipt and evidence format.
+
+- **Select creepage diagnostics from named net groups** (Issue #10785). Pass the JSON selection file with `kct creepage --pair-groups FILE`.
+
+- Manufacturing exports accept `--use-project-rules` to plot saved copper under the existing KiCad project settings and record the rule source in the manifest.
+
+- **The mask-to-copper JSON report measures the copper border around each matched opening** (Issue #10793). It reports whether the land covers the entire opening and, when it does, the minimum distance to the land edge.
+
+- **`path_ampacity` proves a low-current tap on a verified doubled rail arm by arm**
+  (Issue #10799). A path may declare `"branch_check": "conservative"`: the
+  resolver finds the takeoff -- the junction nearest the sink that every
+  source-to-sink route crosses -- and, when exactly one spur leaves it to the sink
+  and the trunk still reduces to proved parallel groups once that spur is set
+  aside, resolves the path instead of reporting it `ambiguous`. Every rail arm from
+  the source to the takeoff and the unique spur are each judged **alone** at the
+  path's full declared current; no current is divided among the arms and no widths
+  are added, and the force path over the same copper keeps its own verdict and
+  pulse rating. An undersized arm or spur is an error naming which one, an `info`
+  finding names the takeoff, and `kct pcb current-paths-audit` reports the proof as
+  a `branch_proof` block (takeoff, each arm's and the spur's copper) and as
+  `branch check` lines. A spur that is not unique or a trunk that does not reduce
+  stays `ambiguous` and says which; existing declarations are unchanged.
+
+- **`path_ampacity` screens declared current paths at the fabricator's finished trace width** (Issue #10803).
+  IPC-2221 width is checked against the artwork, but a fab etches to a tolerance: JLCPCB publishes
+  ±20 % on track width, so a 5.50 mm bar may arrive at 4.40 mm. The `jlcpcb` and `jlcpcb-tier1`
+  profiles now record that figure with its provenance (`trace_width_tolerance`, citing the
+  capability page), and every width judgement -- parallel group (each layer on its own), segment,
+  cap joint and operating-case element -- is made at the finished-width lower bound as well as at
+  nominal. A path whose artwork passes but whose finished width does not is a
+  `finished_width_shortfall` error; one whose artwork is already too narrow is a
+  `nominal_shortfall`; both carry `margin_status` in `--format json` (never in the waiver key) and
+  state artwork width, tolerance and provenance, copper weight, derated width and required width
+  together. The sidecar's paths take an optional `trace_class`, and an optional top-level
+  `trace_width_tolerance` section holds an order-level `default` and per-`trace_classes` overrides
+  (`minus_pct`, `minus_mm` or `min_finished_width_mm`; a class entry must be `order_confirmed`);
+  `kct route` re-emits both. A named fab with no recorded tolerance (`oshpark`, `pcbway`, `seeed`,
+  `flashpcb`) checks nominal width only and warns per path instead of borrowing another fab's
+  number. Passing paths are on the record too: `kct check --format json` adds a
+  `path_ampacity_screenings` list (omitted when nothing was screened) and `--verbose` prints it.
+  `kct route-link` still sizes and gates its links at nominal width.
+
+- **`kct finished-width` screens the upper manufacturing tolerance on routed tracks** (Issue #10809). Compare nominal and upper-bound copper for native shorts and clearance and measure selected net pairs in each supplied voltage state. The JSON receipt records the fabrication source, applied widths and copper witnesses.
+
+- **`kct export` preflight distinguishes declared no-lead plated pads from unassessed leads**
+  (Issue #10812). A `.kct` `no_lead_pads` list declares plated through-hole pads that
+  receive no inserted component lead or wire (such as bare plated probe points) by exact
+  reference or explicit dash range (e.g. `TP0-TP40`), pad number, and a required non-empty
+  `source`. Matching pads report `status: "no_lead"` with their `source` in `data["pads"]`,
+  are counted under `summary["no_lead"]` instead of `summary["unassessed"]`, and print as
+  `REF pad N: no inserted lead declared: <source>` in human details. Declarations naming
+  absent or non-plated pads, malformed rows, or pads that conflict with a `wire_terminations`
+  row or `bom_entries` lead are reported in `no_lead_pads_not_applied` and warn without
+  altering wire or component lead assessments.
+
+- **`kct fix-drc --only mask-copper` straightens a two-segment pad escape by
+  relocating its plane via** (Issue #10822). A same-net escape whose elbow sits
+  at its pad's solder-mask opening and whose through via touches nothing but
+  that escape and a filled plane — the shape seven GND lands of a four-layer
+  controller board took — used to be proposed as an elbow-to-pad-centre
+  `recentre` that skewed the outer leg and was always reverted. The via now
+  takes the nearest axial position on a ray from the pad centre (a 45-degree
+  one when that site is obstructed) within `--max-displacement`, and both legs
+  become one straight trace from the pad centre to it. A destination is
+  offered only when the mask rule's own clean-entry verdict passes, the via
+  keeps its mask and same-net slit gaps to the pad, the authored project rules
+  hold on every layer the via bridges (inner layers included), no drilled hole
+  of any net, rule area or other mask opening is crowded, and the plane zone
+  still covers the site; after the refill the repair is reverted unless the
+  same plane still reaches the via. A via with a second track on another
+  layer, a branch at the elbow, or no plane contact is declined and left
+  untouched. The text and JSON repair reports name the moved via and both
+  original segments.
+
+- Mounting-hole preflight uses a sourced hole-to-hole tolerance to check both ends of the finished pitch interval for a snap-in component. The manifest records the nominal pitch, the fabrication interval and any overrun. (#10825)
+
+- `finished-width` accepts the same repeatable `--pair-groups FILE` selection as `creepage` for screening nominal and maximum track widths in every named voltage state.
+
+- **Differential-pair inference** (Issue #10897). Set `infer_diffpair` to false in a routing sidecar for independent channels with polarity suffixes. Length matching, impedance and clearance checks honor the selection. Explicitly declared partners and KiCad pair groups still take precedence.
+
+- **`kct footprint promote` promotes repeated, edited footprint instances into
+  a project-local library** (Issue #10903). When a finisher edits every
+  instance of a footprint, `kicad-cli pcb drc` reports one
+  `lib_footprint_mismatch` per instance; the new report groups the board's
+  footprints by normalized geometry (pads, graphics, models; back-side
+  instances de-flipped, every instance un-rotated, pose / net / field data
+  ignored), lists each group with its members, any instance that diverges from
+  its group, and whether the group still matches its library footprint.
+  `--apply --group <id> --name <Lib:Name>` writes one `.kicad_mod` into
+  `<project>/<Lib>.pretty`, registers the library in the project
+  `fp-lib-table`, and rebinds the PCB footprints and the schematic `Footprint`
+  properties together. It is fail-closed: the library footprint is placed back
+  at every member's pose and compared layer by layer (copper, mask, paste,
+  silk, fab) against the board instance, and nothing is written if any layer
+  differs, a group has a single member, a name collides without `--overwrite`
+  or a schematic symbol is missing. If writing a sheet or the PCB fails,
+  the command restores the project files so the same group can be retried
+  after write access is restored. Placement, reference / value text and
+  symbol links are untouched; the promoted footprint keeps the lands, the 3D
+  model and the upstream `descr` / `tags`, and records the source library id
+  in a hidden field. `--format json` and `--dry-run` are supported.
+
+- **`kct creepage-coverage OLD NEW --peers FILE` preflights a grouped creepage
+  review of a board revision** (Issue #10909). `kct creepage --pair-groups`
+  measures only the comparisons its group file lists, so a revised net the file
+  lists only as a peer was never measured against the other peers or the board
+  outline. The new read-only command lists the nets whose copper changed
+  between the two boards (paths or git `REV:path` specs) and every
+  changed-net/peer pair the selection leaves without a measurement, labelled
+  `not_requested`, `missing_voltage` (per `--state NAME=FILE`) or
+  `absent_conductor`, never mixed. `<board edge>` is an ordinary peer. Exit 0
+  by default so intentional partial screens keep working; `--fail-on-missing`
+  exits 2 for CI, and `--format json` carries `changed_nets`,
+  `required_pairs` and `missing_pairs`. Existing `kct creepage --pair` /
+  `--pair-groups` behaviour and exit codes are unchanged.
+
+- **`kct finished-width` re-resolves declared current paths across finished widths** (Issue
+  #10913). When the board has a `current_paths.json` sidecar, the screen stages a third, lower
+  geometry that narrows every track to the finished-width lower bound `path_ampacity` derates it
+  to (the profile's `trace_width_tolerance`, else the sidecar's `trace_width_tolerance` `default`
+  or `trace_class` entry), applied once to the authored widths and rounded down to 1 nm; the
+  lower geometry runs no native DRC or voltage census. The receipt's `current_paths` section
+  records each path's status, reason, witness and implicated track UUIDs on the lower, nominal
+  and upper geometries, keeping `ambiguous` (a single branch cannot be proved) apart from
+  `unresolved` (no continuous copper). A path whose status or proof differs between geometries is
+  listed in `differing_proofs` and fails the receipt as a warning-severity review finding -- a
+  proof change is not a current-sharing result. Without a sidecar the receipt is unchanged.
+
+- **`kct finished-width` censuses physical copper gaps per width stage** (Issue #10917). An `--order` file may now carry two optional flat thresholds, validated like `plus_pct`: `min_artwork_gap_mm` (the fabricator's submitted-artwork minimum) and `min_finished_gap_mm` (an independently confirmed minimum finished gap). Each case gains a `copper_gap` block built from `check_physical_copper_gap` on that staged copy, with layer, nets, same-net flag, witnesses, closest boundaries and the applied width tolerance per finding. `artwork_gap` gates the nominal case; `finished_gap_requirement` gates the upper case; `finished_gap_observed` lists upper-case same-net gaps below the artwork minimum with a count and distance histogram and never gates, so an artwork minimum is never reused as a finished-gap contract. Incomplete gap coverage fails closed. Without both fields the block is `{"status": "not_supplied"}` and the receipt is otherwise unchanged.
+
+- **JLCPCB four-layer heavy-inner orders are recognized** (Issue #10923). 2 oz outer / 1 oz or 2 oz inner copper is accepted at 1.6 mm board thickness (within 3 %), and `--stackup-id` gains `JLC041621-3313` and `JLC041622-3313`. A board at another thickness still fails `stackup_copper`, and the message names the thickness that offers the copper.
+
+- **`kct check` / `kct export` bind a recognised JLCPCB construction to its own DFM entry**
+  (Issue #10925). A four-layer 1.6 mm board whose explicit stackup is
+  `JLC041621-3313` (2 oz outer / 1 oz inner) or `JLC041622-3313` (2 / 2 oz) no longer
+  reports `incomplete`: the construction is recognised from the board (the same match
+  `--stackup-id` makes) and resolves `4layer_2oz_inner1oz` / `4layer_2oz_inner2oz`
+  (table v5), sourced from JLCPCB's capability page and copper-weight guide captured on
+  2026-11-30. The weight-keyed snap is unchanged, so a 70/61 µm board that is not the
+  construction still reports `incomplete`. Inner and outer spacing floors are separate
+  (`inner_trace_spacing`), the page's same-net track spacing is recorded apart from
+  unlike-net gaps (`same_net_spacing`), and the check receipt (`copper_weights.dfm_table`)
+  and export manifest (`ordered_copper`) name the construction, the entry and how it was
+  resolved. For split-floor profiles the exported Default netclass uses the inner
+  clearance, with the outer floor enforced on both board faces. On the 2/1 construction
+  the 0.1016 mm inner design floor and the 0.15 mm outer floor also apply in the default
+  check after export. Stricter authored Default clearances still apply.
+
+- **`kct check` estimates the hottest member of a parallel current path** (Issue #10927). The report uses the board's copper thickness and the length and width of each section to estimate branch current and IPC-2221 temperature rise between two common plated terminals. Verbose and JSON reports include nominal and supported finished-width cases, and identify contacts that prevent a current-sharing estimate.
+
+- **`kct creepage --outline-process` and `kct finished-width` screen conductor-to-edge spacing against the routed edge tolerance** (Issue #10929). The JLCPCB profiles now publish per-process outline dimension tolerances (`cnc_regular` 0.2 mm, `cnc_precision` 0.1 mm, `vcut` 0.4 mm) with provenance. When active, every conductor-to-`<board edge>` row reports the artwork measurement (`clearance_mm`, `creepage_mm`, `artwork_margin_mm`, `artwork_pass`, `witness`) and a `contracted_perimeter` block measured against the external `Edge.Cuts` profile moved inward by the resolved displacement, with its own witness; the row passes only if both clear their bounds. The output keeps three concepts apart: the ordered `process`, the supplier's published `dimensional_tolerance_mm` (an overall board-size figure, not a registration spec) and the `displacement_assumption` that turned it into `inward_displacement_mm`. Internal slots and cutouts stay at artwork geometry and never mask the contracted outer spacing; copper reaching past the contracted profile reports 0.0 mm; unclosed linework fails closed. `project.kct` can declare `requirements.manufacturing.outline_process` or a documented `copper_to_profile_registration_mm` (with a mandatory `..._source`) that supersedes the published tolerance; `kct finished-width --order` accepts `outline_process`, `outline_tolerance_mm` and order-confirmed registration fields. `kct creepage` activates the screen only on `--outline-process` or an explicit `project.kct` declaration, so existing artwork-only censuses are unchanged; `kct finished-width` applies it whenever a `<board edge>` pair is screened, defaulting to `cnc_regular`.
+
+- Assembly lead-fit preflight can assess an oriented rectangular lead in a plated slot. It reports centred wall clearance against both finished dimensions using the order's separate slot tolerance.
+
+- **`kct check` judges the barrels of a multi-via layer change one by one** (Issue #10958). `path_ampacity` rated a series layer transfer by the summed IPC-2221 capacity of its proved-parallel vias, which presumes the barrels share the current equally; the copper between them has resistance of its own, so the barrel nearest the entry or the exit carries more than its share and a row can pass the aggregate rating while one barrel exceeds its own limit. A straight via row with one entry and one exit station is now solved as a resistive ladder (`via_row_current_sharing`: barrel plating annulus over the stackup's barrel length, rail copper at each layer's foil weight, a fully wired buttress wire as a parallel conductor over its anchored stretch). A hottest barrel above its own 10 C limit is a new `path_ampacity` finding naming the barrel, its estimated current and projected rise, and the rail and port geometry assumed; its severity follows the aggregate finding (an error on a `reinforcement_eligible` path, a warning otherwise) and it is waivable like every other `path_ampacity` finding. The per-barrel estimate and its inputs are recorded per path in `path_ampacity_screenings[].via_rows` and printed under `kct check --verbose`. A row outside the model (not collinear, fed at more than one place, a fanout) gets an explicit `sharing not estimated` note, and a wire over a rail whose bonded stretch is undocumented gets a warning that the estimate is not supported rather than a guess. An operating case judges the barrels of a shared transfer at the paths' combined current the same way. On the report's comparative row (13.47 A, three 1.7 mm holes at 2.7 mm pitch, a 16 AWG wire along the 2.4 mm back trace, an 8 mm collector) the ladder gives 7.27 A and +13.5 C at 25 um plating, +18.1 C at a 1.62 mm finished hole and 20 um, and +15.6 C again with a 12 mm collector.
+
+- **Creepage edge witnesses identify the limiting contour** (Issues #10966, #10891). JSON and `--witness` classify the Edge.Cuts witness as an interior contour or external perimeter, name the ring (`edge_contour_id`: `perimeter`, `exterior@(x,y)` or `cutout@(x,y)`), and report the net's straight-line distance to the external perimeter with its closest points (`external_perimeter_point_a_mm` / `_b_mm`) when the outline closes. A point shared by several rings stays `unclassified`.
+
+- **Manufacturing exports report the copper backing under reinforcement strips** (Issue #10975). The package README and preflight report show the nominal opening area and how much extends beyond copper attributed to the wire's net. The manifest records partial or unknown backing attribution in the existing `kct.reinforcement-clearance.v1` report.
+
+- **`kct export --exposed-space-*` screens exposed copper spacing at a sourced
+  conductor-space reduction** (Issue #10995). A fabricator's percentage
+  reduction in conductor space is a different model from a track-width
+  tolerance: the finished gap is `nominal × (1 − reduction)`, applied to every
+  different-net pair on an exposed face, pad-to-trace and pad-to-pad included,
+  where native DRC measures only the nominal artwork. The opt-in takes
+  `--exposed-space-reduction PCT`, `--exposed-space-target MM`,
+  `--exposed-space-reduction-source TEXT` and `--exposed-space-target-source
+  TEXT`, all required together with no defaults; a missing option, a reduction
+  outside `0 < PCT < 100`, a non-positive or non-finite target or an empty
+  source is refused before any output is written. It measures the shipped
+  Gerber copper (traces, pad and via flashes, regions) and appends an
+  `exposed_space_screen` result to the preflight list in `--format json` and
+  `manifest.json`, one finding per different-net gap whose bound is below the
+  target, with the nominal gap, the bound, face and layer, net pair, object
+  kinds, closest points and the two sources. Same-net pairs are excluded;
+  copper plotted with no net is measured against every neighbour. Coverage is
+  `incomplete` when a face's copper member is missing, ambiguous, unreadable or
+  mislabelled, or copper without an X2 net attribute lies within reach, and a
+  zero is only a measured zero under complete coverage. The bound is a layout
+  target, never an insulation verdict: the supplier's submitted-artwork minimum
+  and track-width tolerances are separate inputs, neither read nor stacked
+  here. The result is `OK` or `WARN` and never blocks the export; a standard
+  export is unchanged.
+
+- Assembly preflight checks every terminal named in a diameter-only mounting-hole drawing, including single-hole parts and multi-pin relays (Issue #10998). Each hole has its own finished-diameter result. A centre-to-centre pitch limit requires two named pads.
+
+- Manufacturing preflight checks simultaneous insertion of two straight round leads when a BOM entry declares their pitch interval. It compares the two placed holes and maximum lead diameters at nominal and sourced finished-hole tolerances.
+
+  For a BOM assignment with verified round lead dimensions, `lead_pitch: {pads: [1, 2], pitch: {min_mm: 7.0, max_mm: 8.0}, source: "component drawing p. 2"}` declares the free lead-centre spacing. Finished pair fit also uses the fabrication order's lower finished-hole allowance and sourced hole-to-hole pitch tolerance.
+
+- **`kct export --exposed-space-edge-allowance` screens exposed copper spacing
+  against an absolute etch allowance and net-class targets** (Issue #11008). A
+  fabricator's site matrix that labels an etch tolerance is read the way the
+  user states it, never inferred: `--exposed-space-edge-allowance MM` is
+  positive and finite, `--exposed-space-edge-interpretation` is `per_edge`
+  (each opposing copper edge moves inward, `bound = nominal − 2 × MM`) or
+  `whole_gap` (`bound = nominal − MM`) with no default, and
+  `--exposed-space-edge-source TEXT` cites the matrix. The three are required
+  together and mutually exclusive with the percentage reduction of #10995: a
+  partial set, both models at once, a zero allowance or an unknown
+  interpretation is refused before any output is written. Each named net pair
+  is judged against the larger of its two nets' resolved net-class clearances
+  from the board's `.kicad_pro`, and an explicit `--exposed-space-target` stays
+  as a floor a class can raise; every finding records the allowance, the
+  bound, the target, the class and net that supplied it and the signed
+  `margin_mm`. A net that resolves to no class makes coverage `incomplete`
+  rather than silently using a default. On the issue's fixture a 2.536152 mm
+  pad-to-track gap at 0.0254 mm per edge finishes at 2.485352 mm, 0.014648 mm
+  below a 2.50 mm target that nominal DRC reports as met. The output states
+  the bound is a project routing target, not creepage, insulation
+  certification or order acceptance.
+
+- **`kct finished-width` reports when two escape traces cannot fit between fixed pads** (Issue #11010). The upper-width report groups the three native clearance witnesses and gives their rules, trace widths, shared cross section and missing clearance in millimetres.
+
+- **`kct export` preflight verifies numbered multi-pad SMD lands and separate paste apertures against a drawing** (Issue #11021). A `.kct` `bom_entries` entry's `land_pattern` can now declare `pads` keyed by KiCad pad number (string or integer), each with a footprint-local centre (`x_mm`, `y_mm`), `shape` and local extents (`width_mm`, `height_mm`), for parts such as the six-position Hanxia HX `PZ2.54-1x6P TP-YQ` header whose staggered, handed land rows a scalar pitch cannot describe; the two-terminal form from #10505 is unchanged and the two cannot be mixed. The `assembly_smd_land_pattern` check compares each placed copper land pin by pin within `+/-0.001 mm` after undoing placement rotation and front-to-back mirroring, so the same pattern measures identically on `F.Cu` and `B.Cu` at any 90-degree placement, and lists missing pins, extra pads and the signed deviation of each offending land without fitting a centroid. An optional per-pad or pattern-level `paste` aperture adds a `stencil` check: the plotted paste aperture is read from the pad's, footprint's or board's paste clearance (pad `(solder_paste_margin ...)`/`(solder_paste_margin_ratio ...)`, footprint `(solder_paste_margin ...)`/`(solder_paste_ratio ...)`, setup `(pad_to_paste_clearance ...)`) or from a separate paste-only pad, and every finding records which of `copper` and `stencil` the supplied evidence covers -- a missing board paste layer or a preset that plots no solder paste (OSH Park) leaves the stencil check `unassessed` (WARN) while the copper check still runs. Preflight lists populated multi-pad parts without an applicable drawing for their exact MPN in the coverage report and skips their dimensional comparison.
+
+- **`kct optimize-traces --pour-slots` reroutes a run that ends on a pad**
+  (Issue #11025). The cleanup declined to shift such a run -- the end would
+  leave the pad -- and left the pair alone with `endpoint on a pad`. It now
+  cuts the run and derives a replacement approach with the link router, from
+  the pad to a track of the same net, nearest junction first, under the
+  project's clearance rules, at the run's own width and on its own layer.
+  The first approach that clears the slot and passes the DRC referee is kept
+  (`N rerouted` in the summary, one line per replacement); when none does,
+  the original connection is kept and the report names the attempted net
+  and the reason. `--net` and `--net-pattern` limit which copper can move.
+  The clearance check still considers tracks on every net.
+
+- **Identify PCB tracks in current-path width reports** (#11026).
+  In the JSON output of `kct check`, a track in `path_ampacity_screenings[].elements`
+  includes its original KiCad `segment_uuid` when available. Multiple screened
+  portions of the same track carry the same ID.
+
+- **`kct export` measures declared flat links against the films it ships** (Issue #11078). A hand-soldered flat link (a copper part with two eyes on existing plated bores, laid on one face) is declared in a `<board>.flat-links.json` sidecar -- its B.Fab flat-pattern outline, both eye centres with the net each must land on, the installed face, and the owner's profile, registration, solder and board-edge allowances -- and the package's preflight report (`manifest.json`, `--format json`, `README.txt`) gains a `flat_link_clearance` entry. The installed hull is the true outline grown by the three allowances together, never a radial envelope around the eyes; against it, each named film (the shipped archive plus any maximum-width plot the record names) reports on both faces the edge-to-edge minimum to any other-net copper and to the part of it the mask leaves exposed, with the nearest net, pad, member and SHA-256 digest, and the distance to the finished Edge.Cuts cut path with the allowance's margin. Each eye is verified against a plated bore of the shipped Excellon members, its net's plotted copper and a mask opening on the installed face; a mirrored placement, a wrong hole or net, an incomplete plot, unattributed copper, a missing edge or a record without an allowance or a closed outline is reported incomplete with its reason and the valid results kept. The measurements carry no verdict: they never fail the export, apply no threshold, and the outline earns no ampacity, thermal or electrical credit.
+
+- Project BOM entries accept comma-separated designators and ranges in `ref`, including for assembly land-pattern and lead-fit checks (Issue #11084).
+
+- **`kct finished-width --upper-board PATH` saves the screened upper-width PCB** (Issue #11097). Its bytes match the upper case's `sha256` in the receipt. The file is diagnostic artwork for Gerber inspection, not a fabrication artifact.
+
+- **`kct repair-plane-split` rejoins a pour that signal tracks cut into
+  pieces** (Issue #11100). `kct check`'s `plane_split` advisory had no
+  repair: the caller had to pick the signal and place the layer change by
+  hand, and `kct route-link` between the chosen vias left its track ends
+  0.25 mm off the via centres. The new command moves the shortest eligible
+  span of a foreign net's track to the other outer layer between two vias
+  placed exactly on the span's own endpoints. Pieces are counted with the
+  check's own machinery at the clearance the fill will keep (the zone's, or
+  the project's rule for the pair when it is larger, so a neck under the
+  zone's `min_thickness` is never planned). Locked, generator-owned or grouped
+  copper, differential pairs, pads, rule areas, foreign copper, holes and the
+  board edge refuse a span, and the split pour must lose a piece while no
+  other pour gains one. Every transfer is then scored on a saved, refilled
+  copy -- native DRC violations and opens, and `kct check`'s own rule set
+  with `--mfr` -- and put back when any count rises; without kicad-cli
+  nothing is edited. A staircase exposed at a transfer endpoint can be
+  repaired and checked together with the transfer. The report shows the
+  contacts of every piece and every plotted region before and after, the
+  remaining strict findings, and
+  `--net` / `--exclude-net` limit which signals may move. Exit 0 when every
+  split is repaired, 2 when splits remain.
+
+- **`kct footprint check-fit` checks assembly dimensions against a quoted fabrication order** (Issue #11110). It accepts the fabricator named in the project spec and reports part-level fit and unassessed measurements in text or JSON.
+  The report records the resolved `spec` (null when none was found); an absent or unreadable
+  spec is an explicit `project_spec` FAIL with exit 2, while measurement failures exit 1.
+
+- **`kct export` preflight checks two-terminal SMD lands against manufacturer drawing intervals and a conditional etch allowance** (Issue #11122). A `.kct` `bom_entries` `land_pattern` may now declare `drawing_limits`, per-dimension inclusive `{min_mm, max_mm}` windows for `pad_depth`, `pad_width`, `inner_gap` and `outer_span` taken from the same cited manufacturer drawing, plus an optional sourced `fab_edge_allowance_mm`. Each declared nominal must sit inside its own limit. The `assembly_smd_land_pattern` finding keeps three results apart: the nominal drawing fit, which still runs but no longer decides a dimension that has a limit; the placed artwork of both lands against each declared limit (the inner gap is computed from the two actual lands, so unequal pairs are checked land by land); and, only with an allowance, the finished copper as a conditional sensitivity calculation in which every land extent, the outer span and the inner gap span the artwork `+/-2x` the allowance. Each failure names the limiting feature, which bound applies, the drawing limit and the signed margin. The allowance is a board-order assumption until the supplier accepts it and the result says so; a declaration that uses only the existing nominal fields produces exactly the output it did before.
+
+- Mask-to-copper findings for same-net tracks report the nominal clearance from the opening to copper outside the owning land and identify tracks fully covered by that land (#11127).
+
+- **Position-tracked S-expressions expose source offsets for every list** (Issue #11133). `source_span` returns the original character range for the document root and nested lists, including symbol definitions inside a schematic library.
+
+- BOM availability JSON now includes the manufacturer and MPN from each matched supplier catalog record, alongside the existing BOM part number.
+
+- **`kct pcb padmap --pin-info` shows each pad's stored pin function and
+  electrical type** (Issue #11150). The flag applies to the full dump, a
+  `--ref` lookup and a `--net` reverse lookup, in both text and JSON output;
+  the default text and JSON schemas are unchanged.
+
+- **Identify the assembly variant in a manufacturing package** (Issue #11157). Set `project.variant.role` to `working`, `comparison` or `archived` in the project spec and optionally give it a `label`. `kct spec status` displays the designation, and `kct export` records it with the project name and revision in `manifest.json`.
+
+- **`kct validate --firmware-target NAME` checks a firmware image's pin
+  assignments against the schematic and the board** (Issue #11159). A `.kct`
+  spec's new optional `firmware` block declares, per named target, which
+  package pins must carry a named net and which are intentionally
+  no-connected, with `shared_pins` that every target declares identically.
+  Each declared pin is compared with the native netlist and the PCB
+  independently and reports one distinct `reason`: `missing_symbol`,
+  `missing_pin`, `missing_footprint`, `missing_pad`, `no_connect_marked`
+  (a required signal on a pin the schematic marks no-connect),
+  `net_mismatch`, or `floating_unmarked` (an expected no-connect that floats
+  with no marker). An intentional no-connect is read from the native node's
+  electrical type only, never from a generated `unconnected-(...)` net name
+  or the board pad's copied `pintype`. The target is always named explicitly;
+  nothing is inferred from the project basename or revision letter.
+
+- **`kct export` checks finished copper widths and adjacent-pad gaps on numbered SMD land patterns** (Issue #11162). Numbered pads can declare a minimum, a maximum, or both for land width, land length and unobstructed gaps. The preflight report identifies each pad or pad pair, the applicable manufacturer or project limit, its source and the signed margin. A sourced fabrication edge allowance adds a conditional finished-copper range alongside the nominal artwork measurements.
+
+- **`kct cpl-compare` reports CPL rotation changes against a previous assembly package**
+  (Issue #11163). The proposed board's CPL is re-derived with its sidecar and the
+  shipped tables and compared per retained designator with a previous export, naming
+  both angles, both footprints and both corrections. Each angle change is attributed to
+  the part's orientation or to the correction: the previous `bom_<mfr>.csv` keeps a part
+  replacement apart from the same device, the `readiness.json` correction record gives
+  the previous source, and `--previous-pcb` supplies the numbered-pad frame so a renamed
+  footprint whose pads did not move is reported as drift while a deliberate rotation is
+  not. Narrower lands that keep their pad centres stay comparable, a redrawn pin frame and
+  a rigid board rotation or translation are accounted for, and an override that restores
+  the earlier angle clears the angle finding while still reporting the source change. A
+  legacy CSV alone shows the shipped values and names what stays unknown. Exit 1 when an
+  exported angle moved without an established orientation change; neither package is
+  modified. A part's physical orientation still needs the assembler's placement preview.
+
+- **`path_ampacity` reports what a shared shunt is declared to measure** (Issue #11165). The
+  `current_paths.json` sidecar accepts an optional `measurements` list: each entry names a shunt
+  force pad, the sense amplifier and its two input pads, and a `quantity` of `total` (the sum of
+  every branch through the shunt) or `branch` (one named declared path alone). A `branch` claim on
+  a force pad another declared path also reaches is a `shared_shunt_ambiguity` error naming every
+  other branch and its endpoints; a declared `exclusive_with` operating state with a
+  `justification` clears it, while an entry with no justification or aimed at a path that does not
+  reach the pad is a `missing_operating_state_evidence` error, so topological ambiguity, missing
+  evidence and trace ampacity are reported apart. A `total` lists its expected contributors as
+  `info`; an unknown `branch`, an unreached pad or an unresolved shunt or sense pad is a
+  `measurement_unevaluable` error. Findings ride on `path_ampacity` with a `measurement_kind`; no
+  width record changes. Malformed entries fail when the sidecar loads. A sidecar without
+  `measurements` is unchanged, and `kct route` re-emits the section next to the paths.
+
+- **`kct pcb transplant --circuit spec.json` moves a bounded piece of a circuit between board
+  revisions** (Issue #11166). For a routed local circuit that hangs off a net SRC shares and DST
+  splits (one gate-bias net in, two per-channel bias nets out), the spec names each selection's
+  `footprints`, a `net_map` from SRC to DST net names and a `boundary` rectangle in mm. Only SRC
+  tracks, arcs and vias inside the boundary on the mapped nets are copied; tracks crossing it are
+  clipped at the edge, nothing in DST is removed, and the pad check covers the listed footprints
+  only. The run lists clipped tracks, left-open cut ends, endpoints landing on a pad of another
+  net (`REF/PAD`, expected and found net) and clearance conflicts against DST copper on another
+  net; a conflict refuses the write unless `--force` is given. Library entry point:
+  `kicad_tools.pcb.transplant.transplant_circuit`.
+
+- **`kct creepage`** reports the number of distinct measured net pairs and the number with a raw failure in JSON. Separate measurement rows and unresolved comparisons remain available for inspection (#11168).
+
+- **`kct creepage --open-shunt-faults` checks declared four-terminal shunt fault polarities** (Issue #11172). It binds force and Kelvin pins to the schematic and routed copper, then reports spacing to the selected nets or board edge with voltage bounds and witnesses. Unresolved bindings fail the case and leave the other measurements available.
+
+- **Declare an operating load loop whose return leaves the board** (Issue #11176).
+  The `--current-paths` sidecar takes a top-level `loops` list: one waveform and
+  the forward and return chains it flows through, with named external conductors
+  (`from`/`to` pads, optional `rating_a`) joining spans on different nets, and an
+  optional `division` where the return splits into declared branches. `path_ampacity`
+  judges every PCB section of the loop at the loop's waveform -- a neutral declared
+  at 15 A that actually carries 24.24 A RMS no longer passes -- and reports a
+  missing span, a reversed section or conductor, a wrong endpoint, an understated
+  or conflicting path declaration, a division whose branches do not sum to the loop,
+  and an unrated conductor as `unqualified`, each as its own finding. A loop
+  record with an unknown key is rejected at load rather than ignored.
+
+- **`kct export` measures a formed lead lap-soldered to the reinforcement against the films it ships** (Issue #11181). A formed lead -- a round conductor whose stripped end enters a plated bore, is bent on the installed face and laid along the board's own reinforcement copper over a contact span -- is declared in a `<board>.formed-leads.json` sidecar: its 3D centreline (`z` the centreline's height above the installed face, the through-bore portion negative), the prepared bundle gauge with tolerance, the bore with finished diameter and usable depth, the assembly envelope's height, the gauge's minimum bend radius, the intended contact span, the solder bond's state, the position and height of the counter-conductor and other protrusions, the declared load and unreinforced foil screen, the owner's solder, placement and board-edge allowances, and the package's preflight report (`manifest.json`, `--format json`, `README.txt`) gains a `formed_lead_clearance` entry. The bore is registered like a flat link's eye (plated drill centre, its net's copper, a mask opening) and then measured for fit: finished bore against the prepared bundle at tolerance, against the drill that made it, the lead's length inside the bore, its greatest offset from the bore centre and the radial room left. The lap keeps the contact span's exposed length (seated on exposed common-net copper of the installed face, less the finished hole) apart from its wettable length (the part within solder reach of a declared same-net counter-conductor, by the fitted 3D positions); the lead's rise is set against the envelope height, the tightest circumscribed bend radius against the declared minimum with its vertex, and each declared protrusion's plan distance, overlap and height against the lead's footprint, the nearest named. On both faces the footprint gets the flat link's two edge-to-edge minima and the installed face the distance to the finished edge. An unregistered bore, a finished bore beyond its drill, a centreline that never enters the bore, an undeclared protrusion list or current figures, and a record missing its gauge, bore, envelope, bend radius, allowances or span are reported incomplete with their reason and the valid results kept. The measurements carry no verdict and derive no current-sharing figure: the declared current figures are carried as written, `lead_minimum_a` is the load less the unreinforced screen, bounded at zero, when the bond is declared closed and null when it is declared open, and a declared contact-resistance and termination model is reported as declared, never evaluated; the path-ampacity, `reinforcement_clearance` and `flat_link_clearance` results are not read or changed.
+
+- **`kct export` writes a harness wire list between purchased parts**
+  (Issue #11188). A project may now declare an opt-in `harness` section in its
+  `.kct`: named `chassis` points, point-to-point `wires` whose two ends each
+  name a verified board landing (`ref`/`pad`/`net`), a purchased part by the
+  stable `id` of its `purchasing` row and one of the terminals that row marks
+  `harness: true`, or a chassis point; and ordered `series` paths the wires must
+  establish. `kct export` resolves every end, checks each board end against the
+  PCB as it does a terminal map, refuses a wire that names an unknown or
+  ambiguous part, terminal or chassis point, a series path the wires break or
+  bypass, or a harness terminal no wire reaches, and writes the resolved list
+  as `harness.json` beside `purchasing.json`. The fabricator BOM and CPL stay
+  byte-identical, and removing the declaration withdraws the list on the next
+  export.
+
+- **`kct check` measures 3D bodies against declared worst-case package envelopes** (Issue #11189). A project declares, per package, the datasheet's maximum body height above the seating face, the maximum solder-tail depth past it, an explicit seating datum and the project-relative STEP it approved for worst-case fit in a `<board>.package-envelopes.json` sidecar; the new `package_envelope` category places the model's **solid geometry** -- the vertices the STEP topology actually references and closed circular edges, never an unreferenced construction point -- through the `(model ...)` offset, scale and rotation and reports, one finding per package with every affected reference and its measured dimension, a body or tails below the declared maximum on either board face, a model that is not the approved one, a missing or unreadable model, and a record that declares no datum or dimension (an unknown, never a pass). All findings are warnings; a board without the sidecar reports nothing from the category and its default report is unchanged. A model that resolves only through a host library is reported as nominal on every host and measured only in a stderr note, so committed evidence stays host-independent. See [docs/guides/package-envelopes.md](docs/guides/package-envelopes.md).
+
+- **`kct pcb reinforce BOARD --fitted-centerline` exports each wire's as-installed
+  centreline** (Issue #11192). A read-only JSON (`--format json`) / text report
+  recovers every wire from the board's own solder-mask artwork exactly as
+  `kct check`'s wire-run rule does -- through `fully_wired_legs` and a new
+  shared `fitted_span()` helper the component-bore check now also uses, so the
+  export can never disagree with the checker's gap. Per wire: `net`, `layer`,
+  `side`, `gauge`, `diameter_mm`, `units: "mm"`, `datum: "sheet-absolute"` (the
+  sidecar's frame; `board_origin_mm` shifts back to board-relative), an ordered
+  `centerline` between the two anchor holes with the bends kept and the
+  hole-to-pad stubs dropped, `length_mm`, `anchors` (the exact hole centres) and
+  a `status`: `verified` (artwork recovered and a full/adopted sidecar record
+  matches both holes), `proposed` (recovered but no record matches) or
+  `unknown` (a record with nothing recovered), where `centerline` is `null`
+  rather than a straight line guessed through the anchors. `--net` filters and
+  `--current-paths` overrides the discovered `current_paths.json`; no board or
+  sidecar is written.
+
+- **Manufacturing preflight checks stepped SMD lands and separate stencil windows** (Issue #11215). Declare a numbered pad’s copper outline and source-attributed paste windows in the project spec. The report checks their placed geometry, including gaps and holes, and gives the window count and missing or excess area.
+
+- **Model two-lead assembly fit from hole-position tolerances** (Issue #11219). Assembly preflight can use a sourced per-axis or radial position limit to report worst-case centre spacing and insertion margin when a direct pitch specification is unavailable.
+
+- **`kicad_tools.analysis.diagnostic_discrimination` checks whether a diagnostic
+  window separates healthy from fault corners** (Issue #11228). A reviewed JSON
+  policy declares, per decision, the healthy and fault corner observations
+  across component tolerances, each command step's one-dimensional acceptance
+  window and the measurement uncertainty; the evaluator reports the raw and
+  uncertainty-expanded ranges, the witness corners of any healthy/fault overlap
+  (or the separation margin), and whether any step's window rejects the fault.
+  Missing polarity or fault evidence, and steps or observations from incompatible
+  operating points, polarities, command states or units, are `unassessed` rather
+  than passed. Exit 1 on a failed decision, 2 on unassessed or malformed input,
+  0 only when every declared fault is distinguished within its declared scope.
+  `python -m kicad_tools.analysis.diagnostic_discrimination policy.json`.
+
+- **`kct check` compares each declared component body with its authored
+  courtyard** (Issue #11232). An optional `.body_envelopes.json` sidecar
+  declares a part's maximum mechanical body per ref (circle: centre in
+  footprint coordinates, diameter, courtyard allowance and a drawing
+  reference), and the new `body_envelope` check reports how far the
+  footprint's own `F.CrtYd`/`B.CrtYd` falls short of containing it -- the
+  limiting shortfall in mm, invariant under rotation and top/bottom
+  placement. An envelope that cannot be judged (unsupported shape, ref not
+  on the board, no resolvable courtyard) is an `body_envelope_unverifiable`
+  warning, never a pass. `--body-envelopes PATH` overrides the sidecar;
+  it is auto-discovered next to the board when omitted.
+
+- **Current-path loop reports identify the copper layer at each end of a routed branch** (Issue #11235). The JSON witness includes `start_layer` and `end_layer`, and the text report prints each layer beside its junction coordinate.
+
+- **`kct check` flags polarity marks, references and service legends that a
+  declared maximum body hides** (Issue #11237). `silk_under_body` and
+  `silk_ref_obscured` judge silk against the authored courtyard, so a part
+  whose legal maximum is larger than its courtyard -- a 17.00 mm sleeve over a
+  16.50 mm circle, with the `+` reaching 8.35 mm from the lead midpoint --
+  hid ink without a finding. When a `.body_envelopes.json` sidecar (#11232)
+  is present the `silkscreen` category now runs `silk_body_visibility`: for
+  each declared body it measures the reference text, the radial `+` beside
+  pad 1 and any silk text listed in a new optional per-entry `legends` key,
+  reporting the limiting ink once per body as the covered depth in mm
+  (`actual_value`), after a new optional `play_mm` of hole play. The same mm
+  results under rotation, an off-origin body centre and top or bottom
+  placement. A body with no required silk on its side is
+  `silk_body_visibility_unverifiable`, never a pass, and a
+  `silk_body_visibility_summary` info finding states `N declared / M
+  evaluated / K required inks checked`. An error under
+  `silk_under_body_is_error` (the jlcpcb profiles), a warning elsewhere; with
+  no sidecar nothing changes.
+
+- **`kct place-silk-refs` can restore reviewed reference positions after a board rebuild** (Issue #11246). Record the labels with `--record-positions` and apply them with `--restore-positions`. The report identifies blocked placements, changed footprints, missing and new references, and possible renames.
+
+- **`kct creepage-compare BEFORE AFTER` diffs two saved `kct creepage --format
+  json` reports of a board revision** (Issue #11268). The census is a per-run
+  document, so a manual route edit that resolves two failing pairs and
+  introduces two others shows the same failing count before and after. The new
+  read-only command lists, separately for creepage and clearance, the pairs a
+  revision resolved, made newly failing or pushed further under their
+  requirement, each with both sides' layer, measured and required distance and
+  witness items; `board` and same-footprint rows of one net pair are compared
+  independently, waivers count as the census exit code counts them, and nothing
+  is re-measured or written. Reports produced under a differing standard or
+  voltage map yield `unavailable` entries and `comparable: false` instead of
+  guessed verdicts. Exit 0 when no pair newly fails or worsened, 2 on a
+  regression (or on an unavailable comparison with `--fail-on-unavailable`),
+  1 on an unreadable or non-report input; `--format json` carries one document
+  with a `creepage` and a `clearance` block. Existing `kct creepage`,
+  `repair-creepage` and `creepage-coverage` behaviour and exit codes are
+  unchanged.
+
+- **`kct export --via-land-overlap` also measures the footprints' own plated
+  holes against the shipped stencil** (Issue #11271). The opt-in now appends a
+  second `footprint_hole_land_overlap` preflight result beside
+  `via_land_overlap`, which only observes drills matched to routed vias: a
+  plated thermal hole a footprint drills inside its own exposed land, such as
+  the five holes numbered like pad 19 on an ESP32-C3-WROOM-02, could sit wholly
+  inside a shipped stencil window and never be reported. Each plated
+  `thru_hole` pad is paired with its Excellon hit by drill position and reported
+  with its land's reference and pad, the hole's own pad, face, drill centre and
+  diameter in the shipped frame, the area it shares with the mask opening,
+  stencil opening and land, and the clearance from its edge to the nearest
+  stencil window -- zero included, so a hole centred in an aperture and the
+  same hole between four windows read apart. Each observation carries the
+  declared process disposition (`filled_capped`, `exposed_thermal`, or
+  `undeclared`; no pin-in-paste process is declared by the fabrication-process
+  model yet, tracked as #11275). Coverage is `partial` with a named reason when the drill origin,
+  tool classification, a plot's registration or the hole-to-footprint pairing
+  cannot be established, never a complete zero. Routed vias, non-plated holes
+  and holes outside a same-face SMD land stay out of the population, and the
+  existing `via_land_overlap` counts, observations and coverage are unchanged.
+
+- **`kct transient-pair-stress` reports time-aligned pair voltage stress with
+  witness samples** (Issue #11273). A read-only sibling of `voltage-map-merge`:
+  give it a CSV transient capture (one row per sample, a shared `time_s` column,
+  channels mapped to KiCad nets with `--channel CH=NET`), an explicit common
+  reference (`--reference NAME` or `--reference-note TEXT`) and a capture class
+  (`--class fault | switching_transient | working_voltage`, recorded only). Per
+  net pair it reports the largest *simultaneous* |V(a) − V(b)| with the actual
+  witness row (row index, time, signed node values, source capture and case id)
+  beside the independent range bound (`max(a)-min(b)`, `max(b)-min(a)`) that
+  per-net `{min, max}` voltage maps imply, so common-mode movement can be told
+  from a differential excursion. `--format json` emits the report as one
+  document; `-o` also writes it. Missing channels, a net mapped twice, mixed
+  runs, differing sample sets between captures, non-finite values, non-monotonic
+  time and fewer than two samples are refused with nothing written. No
+  insulation rule is applied and the `--voltage-map` workflow is unchanged.
+
+- **`kct export` preflight derives the finished-copper edge budget from the SMD land artwork's own margins** (Issue #11274). Every `assembly_smd_land_pattern` finding that declares `drawing_limits` or `project_limits` now carries `edge_budget`: the largest symmetric per-edge copper movement the plotted artwork permits, which is the smallest margin over every limited feature halved (a per-edge allowance moves a measured dimension by twice itself), naming every limiting feature with its bound and limit, or the features that fail, and `null` with the reason when the limits cannot be fully measured. It is computed from the artwork result alone, so it is present before any `fab_edge_allowance_mm` is declared and unchanged when one is, and it is labelled a derived design budget, kept distinct from the proposed order tolerance the conditional `finished` result verifies and from any supplier's accepted process, which nothing here establishes. The board-level `data.edge_budget` reports the smallest budget over passing sites with `limiting_references`, and `null` with `failed_references` and `unassessed_references` when any site fails or is unassessed. The `details` line carries the budget and its limiting features per component. Every published budget is rounded down to six decimals from the exact margins, so the value read from the JSON or the text passes the finished-copper check when supplied as `fab_edge_allowance_mm` (a displayed `0.000000` means no positive allowance fits, since the input stays positive-only), and `kct export --format text` prints the board and per-site budget under the check even when it is `OK`. A declaration without limits produces exactly the output it did before. A site whose land pattern was dropped for invalid input while declaring limits is reported unassessed and withholds the board budget, and when the text report abbreviates site lines the sites that govern the board budget stay visible.
+
+- **`kct export --via-land-overlap` reads a declared pin-in-paste pad as an
+  intended overlap** (Issue #11275). A plated hole the assembler fills with
+  paste and solders in reflow deliberately sits inside a stencil window, yet
+  the `footprint_hole_land_overlap` result read it `undeclared` and reported
+  `WARN`. The project's `.kct` spec can now list each such pad under
+  `requirements.manufacturing.pin_in_paste_pads`, named by its footprint's
+  exact reference and pad number with a `source` saying where the intent is
+  documented, for example
+  `pin_in_paste_pads: [{ref: J1, pad: "1", source: assembly drawing note 4}]`.
+  A listed pad's observation reports `pin_in_paste`, counted under that
+  disposition, and a complete result whose every overlap is declared reads
+  `OK`; the drill geometry, overlap area, stencil clearance and coverage are
+  unchanged. The explicit pad selection outranks `filled_capped` and
+  `exposed_thermal` for the reported disposition, which stay listed beside it.
+  The spec is the one the export already selects for the BOM overlay (`--spec`,
+  `--no-spec`, or the `.kct` beside the board). The declaration records intent
+  only -- no hole size, paste volume or manufacturer limit is checked -- and
+  the `via_land_overlap` result is unchanged.
+
+- **`kct transient-rearm-check` checks for a fresh command edge per channel
+  after a fault re-arm** (Issue #11278). A read-only check over a time-aligned
+  CSV capture and a declared JSON rule (fault, arm, `channels[]`,
+  `timing_tolerance_s`; no defaults): every channel enabled after a re-arm
+  must show a low-to-high transition on its own command signal after the arm
+  edge. A command already high at the arm is `stale_command`, an output that
+  precedes or lags its command is reported, and an ordering the capture cannot
+  resolve to the tolerance is `indeterminate` (never a pass). The report
+  carries the crossing times, the witness rows and both inputs' sha256; exit
+  0 only when every enabled channel passes.
+
+- **`kct export --pad-pair REF.PIN:REF.PIN[:MIN_MM]` measures named pad pairs
+  on the shipped Gerbers, passing pairs included** (Issue #11280). The
+  board-wide `tht_smd_spacing` rule reports only pairs below the profile's
+  warning band, so a layout that clears the band loses its confirmation of
+  the exported copper. The opt-in, repeatable flag selects each land strictly
+  by its X2 reference and pin -- never by net, so two same-net earth pins of
+  one connector are measured independently -- and appends one `pad_pair_gap`
+  preflight result with, per pair and face, the layer, archive member and
+  SHA-256, the edge-to-edge distance, the closest points, the limit with its
+  source and the signed margin. Without `MIN_MM` the limit is the active
+  profile's `tht_smd_warning_mm` (JLCPCB: 3.05 mm), or the rule's calibrated
+  default where the profile sets none. A missing or multiply-matching pad
+  attribute leaves that pair `unmeasured` with a reason naming the pair and
+  side, and coverage `incomplete`; it is never reported as a pass. A malformed
+  pair or a non-positive, non-finite limit is a usage error (exit 2). Without
+  the flag the export output and manifest are unchanged.
+
+- **`kct repair-plane-split` relocates a layer-change via with its two
+  tracks** (Issue #11283). The planner only started a span at a node with
+  two same-layer tracks, so a via carrying one track on each outer layer --
+  Board 03's ISP_MISO via, whose front track cut U1.5 and C6.2 out of the
+  front ground pour -- was never a candidate and the split was reported as
+  `no_eligible_signal`. Such a via is now relocated along its own track to
+  the span's far end, its back track re-routed from the via, pad or branch
+  it is anchored to, so no stub is left where the via stood and no second
+  via is needed. When the node it would land on is too tight, the via slides
+  on along its own track to the first point where it fits, cutting that
+  segment and keeping its far part as the stub. A locked, generator-owned or
+  grouped via, a via that is a junction on either layer, and the existing
+  clearance, keepout, piece-count and referee checks all still refuse the
+  move and leave the board as it was. The action is reported as
+  `relocate_via` with `removed_vias`.
+
+- **`reinforcement_incomplete` judges a declared finished-hole anchor
+  (Issue #11290).** A `reinforcement_eligible` path may declare
+  `reinforcement_anchors`: component pads (`ref`/`pad`) or vias (`at`) with
+  the `finished_hole_mm: [min, max]` interval the supplier holds them to,
+  so a wire terminating on native plated component holes no longer reports
+  zero anchors for lacking the one slip-fit drill `kct pcb reinforce`
+  generates. The rule resolves each declaration against the board and judges
+  its gauge fit, the maximum allowed gap (`max_hole_gap_mm`; the generated
+  anchor's 0.125 mm slip-fit gap by default), the annulus left at the maximum
+  finished hole, the web to every other drill, a stale nominal drill and a
+  coincident via, recording the hole control and the values used; a via can
+  only be declared under an explicit `supplier_agreement`. A sidecar without
+  declarations is checked exactly as before.
+
+- **`kct analyze adjacent-overlap` reviews projected copper overlaps across adjacent dielectrics**
+  (Issue #11297). New review mode intersects the finished, X2-attributed copper of a
+  selected net on a copper layer with foreign-net copper on each adjacent copper layer of
+  the Gerber plots, reporting each connected overlap's layer, net, area, an interior point
+  and the potential difference in every operating state of an `OperatingStateManifest`. The
+  dielectric between neighbours comes from the board stackup's explicit plies and is
+  reported as unknown when the board declares none; same-net crossings, copper on
+  non-adjacent layers and copper removed by a clear-polarity object contribute no overlap.
+  A design input for stackup review, not an insulation verdict.
+
+- **`kct repair-plane-split` derives Board 03's USB launch repair** (Issue
+  #11306). Two moves come from the board when no span rejoins the pieces. A
+  signal run that leaves a through-hole pad can now move whole, anchored on
+  the pad -- the pad is on both outer layers, so the new path leaves its
+  centre with a straight escape leg before its 45-degree leg and the one new
+  via goes on the first node of the run where it fits, keeping the stubs to
+  the far pad. And a differential-pair member's layer-change via may slide
+  along its own track when the slide keeps the net's copper length exactly (a
+  monotone 45-degree staircase is as long as the shortest path that replaces
+  it), so the pair's skew is untouched; pair members are still never
+  transferred. Neither edit rejoins U2.2's pocket of the front ground pour on
+  its own, so each length-neutral slide is staged, the split is planned again
+  on the staged board, and the referee scores both edits together. On the
+  staged Board 03 the command slides the USB_D+ launch via from (146.10,
+  64.70) to (145.55, 65.25) mm and re-anchors the USB_CC1 run on J1.A5 with
+  one via near R1.1; KiCad's refilled F.Cu Gerber then plots all 49 ground
+  contacts on one region, with native DRC, pad groups, copper LVS and the
+  recipe's USB lengths unchanged. The new `slide_via` action names the via's
+  old and new position and `removed_vias` the vias it took off, positions are
+  reported in sheet coordinates, and a locked via, a back track longer than
+  its staircase or one that ends in mid-air all leave the board untouched.
+
+- **`kct check` reports each bypass capacitor's routed ground return**
+  (Issue #11307). The `bypass_distance` category now names the IC ground
+  *pin* from the schematic (the new `KCT_Decouples_Return` symbol field, or
+  the designated IC's only power-typed ground pin) instead of the nearest
+  ground-net pad, and traces the shortest copper path to it. `--format json`
+  and `--output` gain a `bypass_returns` section with the cap and IC ground
+  pads, status (`routed`, `connected_plane`, `disconnected`, `ambiguous`,
+  `unassociated`, `unplaced`), traversed layers, ordered via transitions and
+  the supported path length (undetermined across a filled plane).
+  `--bypass-max-return-length MM` enforces a maximum, warning as
+  `bypass_return_length` on a long route and `bypass_return_disconnected` on
+  a missing one; unmeasurable returns are `bypass_return_unmeasured` info.
+  Without the flag nothing new is enforced, and `kct sch decoupling --format
+  json` carries the return fields.
+
+- **`kct creepage` can screen the exposed leads of the fitted package, apart
+  from the PCB copper** (Issue #11438). Opt in with `--assembly-clearance` and
+  a package-lead declaration (`--package-leads FILE`, or
+  `<board>.package-leads.json` beside the board, which activates it on its
+  own) that names the STEP solids belonging exclusively to each pin. The JSON
+  gains `board_passed` and a separate `assembly_clearance` block: one row per
+  component pin pair on an audited net pair, either assessed (through-air
+  distance between the mapped solids, 3D closest points, margin and model
+  provenance with SHA-256 and `nominal_step` / `manufacturer_min` basis) or
+  `unassessed` with a reason (no declaration, a single fused solid, a missing
+  or non-portable model, curved STEP geometry). An assessed pin pair below the
+  derived clearance, or below `--min` without a standard, exits 1 even when
+  every copper row clears and under `--waive-same-footprint`; an unassessed
+  termination is never reported as a pass. Runs without the flag or sidecar
+  are byte-identical. Molded-package surface creepage needs separate evidence.
+
+- **`kct creepage` supports independent `--rated-supply-voltage` and `--recurring-peak-voltage` clearance overrides** (Issue #11439). Explicit line-to-neutral supply RMS (Table F.1 impulse) and recurring peak (Table F.8 steady-state) inputs decouple derived clearance from pair `|ΔV|` while keeping pair `|ΔV|` as the RMS basis for creepage, and clearance provenance labels whether each axis came from `explicit` input or the conservative `pair_delta_v_fallback` / `rms_x_sqrt2_fallback` derivations.
+
+- **`kct export --plated-hole-inspection` writes a first-article inspection
+  sheet for the declared through-hole pairs** (Issue #11453). The opt-in
+  `plated_hole_inspection.csv` lists every `bom_entries` `mounting_holes`
+  pair with a `pitch` and every `lead_pitch`, hand-soldered and consigned
+  parts included and DNP footprints skipped, located on the shipped Gerber
+  copper and Excellon drill files rather than the board file: each pad is the
+  flash with exactly its X2 reference and pad number on both outer faces,
+  joined to the plated `ComponentDrill` / `MechanicalDrill` hit within the
+  files' own coordinate step. Each row carries the board revision, the
+  submitted front-view XY in mm with the plated tool diameter and nominal
+  pitch, the SHA-256 of the Gerber archive, drill file and copper layers it
+  was read from, and blank `actual_*` fields for the inspector. An unplated
+  hole never satisfies a plated pair, and a site the faces disagree on or
+  that cannot be uniquely matched (a via, a shifted or missing flash, a
+  shared or duplicated hit, an unreadable member) is `status=review` with a
+  specific reason and its unresolved fields blank; the
+  `plated_hole_inspection` result is `OK` or `WARN`, never `FAIL`. The sheet
+  is hashed into `manifest.json`, replaced by the next opt-in export and
+  withdrawn by one without the flag; a sheet the previous manifest did not
+  record is never touched, and one that was filled in by hand is refused
+  rather than overwritten. The flag cannot be combined with `--no-gerbers`;
+  without it the export output is unchanged.
+
+- **Current-path resolutions report a signed barrel-overlap margin for an
+  unmodeled round PTH terminal bond** (Issue #11457). When a centered round
+  plated through-hole pad is physically bonded to a single straight track
+  segment whose end covers only part of its drill barrel, the path stays
+  `unresolved` and now carries a `barrel_overlap` witness naming the
+  endpoint, track UUID, layer, drill, track width, centre offset and the
+  signed `barrel_overlap_margin_mm`, in `kct pcb current-paths-audit --format
+  json` and in `kct finished-width` (`witness_detail` on each geometry,
+  plus `bounds` and `witnesses` on each `differing_proofs` row). A physical
+  open, multiple bonded contacts, an unsupported pad or drill shape, and a
+  via or arc contact each keep an empty witness and their own reason. A
+  partial contact is still neither an open circuit nor a measured thermal
+  capacity.
+
+- **`kct finished-width` measures registered reinforcement strip backing at minimum finished copper width and optional mask registration** (Issue #11467). When a `<board>.reinforcement.json` sidecar is present, the JSON receipt now includes `reinforcement_backing` measuring each registered run's anchor-excluded drawn span before drilling against both the reviewed (`nominal`) and applicable minimum-width (`lower`) copper films while keeping the solder mask, terminal pads and other fixed artwork at reviewed geometry. The new optional `--mask-registration-mm` flag accepts a finite, nonnegative radial allowance in millimetres and reports a disk-buffer `registration_envelope` (the union across all offsets within that radius) alongside the drawn result on both films; zero reproduces the drawn measurement and omission makes no registration assumption. Each measurement carries the run, net, face, width case, tolerance source, copper and mask member names and SHA-256 digests, plot origin and radius, preserves unattributed-copper attribution distinctions, keeps unavailable cases explicit without fabricating zero, and remains a non-verdict observation that never alters `passed`.
+
+- **`kct check` can verify a surface-soldered mask strip between two occupied
+  lands** (Issue #11472). `<board>.reinforcement.json` accepts a top-level
+  `surface_strips` list beside `wires` (which may be empty): the mask `layer`,
+  the board-level `graphic_uuid` and exactly two `pads`. `mask_to_copper`
+  verifies the strip against the native design -- the graphic plots mask on
+  that layer and is attributed to no reinforce run, both pads share one
+  identified net, the opening joins both pads and no third opening, exposes no
+  other net's copper, and same-net copper connects the pads and backs all of
+  it -- and the pads' copper and same-net routing it exposes read
+  `within_surface_strip` (info) instead of four errors. A rejected declaration
+  clears nothing and reports why in a `mask_to_copper_surface_strip` finding
+  (error for a board defect, warning for a declaration or coverage problem).
+  The declaration grants no wire-anchor or ampacity credit, and `pcb reinforce`
+  and `pcb center-on-sheet` keep the list when they rewrite the sidecar.
+
+- **`bom_lcsc_values` preflight now surfaces manufacturer and datasheet conflicts as WARN review items** (Issue #11477). When an assigned LCSC part's catalog manufacturer disagrees with the BOM row's explicit manufacturer field — or, when that field is empty, with a manufacturer-owned design datasheet URL (e.g. a Mornsun datasheet paired with a YLPTEC catalog part sharing the same model number) — the check adds a read-only WARN listing both makers and both datasheet links side by side, while staying quiet on distributor mirrors, unknown hosts, and generic footprints.
+
+- **`kct analyze loop-inductance` exports a routed series branch for partial-inductance analysis** (Issue #11479). Ordered `RefDes.pad:RefDes.pad` sections are resolved with the current-path resolver and written as a schema-versioned JSON conductor list (3D coordinates at stackup copper-centre heights, widths, thicknesses, plated via-barrel bars with an explicit equivalent-bar model) or a FastHenry2 `.inp` deck. Component gaps stay open, omitted pours, parallel routes and return paths are inventoried, and the output is labelled board-only partial inductance (not device ESL or an assembled-loop measurement). `--replay export.json` re-evaluates the document without the PCB using a built-in partial-element solver. `Stackup` gains `copper_layer_heights()` / `layer_center_z_mm()`.
+
+- **`kct transient-device-stress` reports simultaneous MOSFET Vds × Id witnesses
+  from a transient capture** (Issue #11485). A read-only sibling of
+  `transient-pair-stress`: a `SPEC.json` declares each device's drain/source
+  voltage and signed drain-current channels, time column, units, current sign
+  convention and case id. Per device it reports the peak forward-quadrant
+  `Vds × Id` at a single capture row (never mixing channels of another device or
+  acquisition), reverse conduction and terminal energy kept apart from channel
+  dissipation, time spans above a power level, sample spacing and provenance, and
+  optionally compares samples with a single-pulse SOA polyline by log-log
+  interpolation without extrapolating. Missing temperature or pulse conditions
+  surface as structured `information_gaps`.
+
+- **`kct creepage --package-leads` assesses bent/curved STEP leads when the
+  optional `models` extra is installed** (Issue #11488). Mapped conductor
+  solids containing curved STEP geometry (such as cylindrical-bend shanks with
+  `CIRCLE` and `CYLINDRICAL_SURFACE` faces) are resolved at their assembly
+  locations with Open CASCADE (`BRepExtrema_DistShapeShape`) to report exact
+  through-air clearance, margin and board-frame witness points while keeping
+  planar pairs on the zero-extra pure-Python path. When the `models` extra is
+  absent or the solver cannot establish a minimum for the complete conductors,
+  the pair retains `status: "unassessed"` and `reason:
+  "non_planar_step_geometry"` with a `detail` distinguishing a missing `models`
+  extra from a solver failure; PCB copper verdicts and molded-surface creepage
+  remain separate.
+
+- **Formed through-hole lead reach and swept-bore slot entry screening in
+  `assembly_lead_fit`** (Issue #11491). `LeadProfile` now accepts optional
+  `min_free_length_mm`, `standoff_mm`, and `form` (`straight` or
+  `two_bend_offset`), and `ManufacturingRequirements` adds optional
+  `finished_thickness_tolerance` (`upper_mm` + `source`). Each component-lead
+  pad record now distinguishes `transverse_status`, `reach` (extra developed
+  length, nominal and max-thickness solder-side projection with no assumed
+  positive floor), and `bore_sweep` (curved metal swept through the nominal
+  and minimum finished hole/slot), while preserving straight cross-section-only
+  lead compatibility and reporting missing or partial axial/form evidence
+  independently.
+
+- **Opt-in `"pulse_overlap": "bounded"` operating-case mode for two unequal-duty pulse trains** (Issue #11493). On shared copper with two pulsed contributors and declared duties, `kct check` now evaluates both feasible overlap endpoints (`max(0, d1 + d2 - 1) <= f <= min(d1, d2)`) with signed traversal and steady offsets, records the phase-independent RMS interval and upper sizing bound in findings and `path_ampacity_screenings`, emits a definite `error` when the entire interval exceeds capacity or a `warning` ("can exceed capacity") when only the upper endpoint does, distinguishes timing uncertainty from unresolved traversal, and keeps shared pulse fusing indeterminate where relative pulse edges are unresolved.
+
+- **`kct check` compares routed copper spacing to `project.kct`** (Issue #11517). The `spec_conformance_min_space` warning identifies the layer, participating copper and measured gap when a pair falls below `requirements.manufacturing.min_space`. Stricter manufacturer and net-class rules continue to report their own findings.
+
+- **`kct export --smt-only` produces matched factory BOM and CPL files for SMT assembly** (Issue #11518). The separate `customer_fit.csv` lists the remaining fitted parts by order code, designator and quantity per board.
+
+- **`kct cpl-fit` checks delivered placement angles against plotted copper** (Issue #11521). Supply a catalog terminal frame for each part to measure pin-center discrepancies and review possible quarter-turn or half-turn corrections on either board side.
+
+- **`kct export --plated-slot-inspection` locates individual slotted pads on the shipped artwork** (Issue #11525). Each declared pad gets a first-article inspection row with its plotted center, nominal overall length, tool width, axis and source hashes. Ambiguous sites are flagged for review and actual measurements stay blank.
+
+- **Opt-in fuse interrupting-capacity screening** (Issue #11538). Added
+  `kicad_tools.analysis.fuse_rating` (`python -m kicad_tools.analysis.fuse_rating`)
+  to compare declared available fault-current cases against documented fuse
+  breaking capacity for the ordered part, preserving separate service and rating
+  conditions, source-only markings, 50/60 Hz frequency qualifications,
+  unaccounted source contributions, and missing upstream series-coordination
+  evidence without changing default DRC behavior.
+
+- **`kct converter-isolation` reports working-voltage evidence for a fitted converter** (Issue #11539). It identifies the worst mapped pin pair in each scenario and compares declared working stress with compatible ratings for the ordered MPN. Timed withstand tests appear separately.
+
+- **`kct analyze stack-fit` measures gaps between facing PCBs** (Issue #11543). Place component envelopes, portable STEP bodies and formed wires in a shared assembly frame. Text and JSON reports identify the limiting reference pair, its location and any missing models or unbounded leads.
+
+- **`kct pcb protective-bond` checks continuity between two declared pads** (Issue #11545). It reports single-layer routes, parallel plated transfers, and the location and dimensions of each indispensable barrel. Fault-current withstand remains unverified.
+
+### Changed
+
+- **Per-call route traces now show how each Python fallback relates to earlier searches** (Issue #8486). With timing enabled, `request` identifies the first search from a pad, a repeat, or a changed request. Repeats include `grid` (changed or unchanged) and `prior_outcome`. Disabling timing clears this history. A skip before classification (native timeout, tuned iteration cap, repeated clearance failure, or missing Python grid) reports `request=unclassified` and omits `grid` and `prior_outcome`. Each record names the action taken. Searches that ran also report their outcome (`found`, `drained`, `deadline`, or `stopped`), elapsed seconds, and budget.
+  Diagnostic grid scans run after the fallback completes or is skipped, keeping the per-net search budget available for routing.
+
+- **Board 01 (voltage divider) now carries fiducials and a board ID** (Issue #8598). The recipe adds both after routing; routed PCB and readiness/manufacturing evidence were regenerated on the pinned KiCad toolchain, and the 0-warning ship-ready test no longer skips `fiducials_missing` / `board_id_missing`.
+
+- **Chained `--complete` pass now refuses copper that adds native-only DRC errors** (Issue #8717). Native kicad-cli errors (e.g. `shorting_items`, `tracks_crossing`, `solder_mask_bridge`) are recorded alongside internal ones, as `native:<type>`; unchanged on KiCad-less hosts. Measured stable on kicad-cli 10.0.6: repeated runs and a run after adding a non-conflicting segment gave identical keys.
+
+- **`kct export` writes project-local footprint libraries** (Issue #8727). `kicad_project.zip` now carries `fp-lib-table` and in-project `*.pretty` libraries, and `kct readiness` reads the `.kct` spec from the original board (not the staged copy), so exemptions above the board directory apply and a missing spec is reported.
+
+- **`kct pcb reinforce` anchors each wire at its two ends by default**
+  (Issue #8742). New `--anchor-mode ends|spaced` (default `ends`): the net's
+  copper is split into single-layer legs and each leg gets exactly two
+  anchors, one near each end and none mid-run, each `--end-offset` mm
+  (default 1.0) clear, in straight-line distance, of the same-net copper it
+  lands on (a pad or via its track overlaps, or a branch's whole trunk), using
+  the pad's real shape and rotation. Both anchors are decided together: a
+  leg never gets one anchor except when a clearance rule refused the other
+  (`partial`, listed in `refused`). With
+  `--current-paths`, every leg of every eligible path is anchored on each
+  layer it uses. A Y junction is a trunk plus a branch; legs too short for two
+  anchors are `too_short`, loops and higher-degree junctions `unhandled`, and
+  unresolved declarations are listed in `unresolved_paths` with a stderr
+  warning. `--format json` adds `anchor_mode`, `end_offset_mm`, `legs` and
+  `unresolved_paths`; `ReinforceResult.legs` keeps each leg's polyline and
+  anchors. The anchors are still tented vias with no mask opening until #8743.
+
+- **`kct readiness --verify` says "re-export" for pre-#8727 bundles** (Issue #8749). When the only provenance problems are project-local library members (`fp-lib-table`, `sym-lib-table`, `*.pretty/**`, `footprints/**`, `symbols/**`) missing from `kicad_project.zip`, one extra line explains the bundle predates the exporter writing them and to re-run `kct export` (or `kct readiness --generate`). Pass/fail is unchanged.
+
+- **Boards 00 (simple LED) and 06 (LVDS diff-pair demo) now carry fiducials and
+  a board ID** (Issue #8759). Each recipe adds both after its last copper edit
+  and before the pours are filled, and each PCB gains a title block (the
+  board-ID template needs `rev`). Routed PCBs, Gerbers, renders and
+  readiness/manufacturing evidence were regenerated on the pinned KiCad
+  toolchain; `kct check` reports 0 warnings on both.
+- **Board 02 (charlieplex) now carries fiducials and a board ID** (Issue #8759).
+  The recipe adds both after copper cleanup (the board has no pours to refill);
+  the routed PCB, manufacturing bundle and readiness evidence were re-issued on
+  the pinned KiCad toolchain.
+
+- **`kct readiness --output` help states the containment rule** (Issue #8766). The
+  help now says the bundle directory "must be inside the board directory", and
+  regression tests pin symlink, relative-path and sibling-prefix handling.
+
+- **`path_ampacity` names the blocking branch pair for same-layer rings** (Issue #8804). When a net stays `ambiguous` because two branches between the same junctions do not form a qualifying parallel group, the reason gains a `[blocking branches: ...]` clause and the witness gains an additive `blocking_branches` key.
+
+- **`kct readiness --output` must name a `manufacturing` directory** (Issue #8806).
+  Any other directory name previously ran every gate and then failed with
+  `Ready requires PCB, schematic and manufacturing evidence`; it is now refused
+  up front (exit 2, nothing written).
+
+- **`kct tapeout-sign-off` now records two attestations; the cart needs the second** (Issue #8818). The default `--stage release` means "gates pass, these bytes may be previewed at the fab"; new `--stage fab-review` records that a human reviewed the fab's gerber viewer / DFM rendering. Both bind the gerber zip sha256, `submit-jlcpcb --website` refuses to save the cart (and the review page refuses `in-cart`) without the second, and the guided checklist puts the viewer review before "save to cart".
+
+- **`kct pcb reinforce` no longer plans wire runs under same-side courtyards** (Issue #8821). In `ends` mode a leg whose run would overlap a same-side component courtyard is refused (footprint named in the leg reason, also under `--dry-run`), and when picking the layer to process it prefers the side with no overlap. It reuses the geometry of the `wire_run_courtyard_overlap` check via a shared helper.
+
+- **`kct check` reports the copper weights ampacity used** (Issue #8826). The
+  header and JSON report (`copper_weights`) show outer/inner oz and their source;
+  stale ampacity waivers caused by `--copper` contradicting the stackup report
+  `stale_waiver_cause: copper_flag_overrides_stackup`; `kct readiness` Gate 1
+  failures name the `kct check` invocation used.
+
+- **`kct check --mfr jlcpcb` runs `mask_to_copper` by default** (Issue #8842, part of #8838). Uses an interim JLCDFM-derived policy: error below 0.09 mm, warning at <=0.15 mm (new `MaskCopperPolicy.warning_clearance_mm`). `--mask-copper-config` still overrides; `--skip mask_to_copper` disables.
+
+- **`fab_dfm_parity` marks `silkscreen_to_hole` as `partial`** (Issue #8844). The
+  JLCDFM parity table (now v3) credits the new `silk_hole_overlap` rule, which
+  retires the last `not_covered` danger-capable category: `kct check --mfr jlcpcb`
+  no longer returns the `incomplete` verdict (exit 2) on an otherwise clean board
+  for want of a silk-to-hole rule. Still `partial`, not `covered` — the rule
+  tests overlap at 0 mm, so a sub-clearance gap that does not touch the drill is
+  unchecked, and text is tested as its bounding box.
+- **`fab_dfm_parity` states why `silkscreen_line_width` is `partial`** (Issue #8844).
+  The row (parity table now v4) no longer says kct has "only a text-thickness
+  floor": `silkscreen_line_width` checks every silk graphic primitive and
+  `silkscreen_text_thickness` checks text, both against JLCPCB's published
+  >= 0.15 mm. The residual gap is on the fab tool's side: JLCDFM's 63
+  line-width warnings on the epic #8838 board came from gerbers with no silk
+  stroke below 0.150 mm, so JLCDFM flags silk that meets the published floor.
+  How it selects the items it flags is unknown (follow-up #8943).
+
+- **One effective-rules path for JLCPCB DFM floors** (Issue #8857). `MfrProfile.get_design_rules`
+  now applies the `dfm_thresholds` table floors itself (`apply_dfm_floors`), so `kct check`,
+  `kct mfr apply-rules`, `kct export` and the generated `.kicad_dru` enforce the same numbers.
+  Fixes the 4-layer 2 oz solder-mask dam divergence (0.1 mm vs 0.2 mm).
+
+- **`mask_to_copper` findings name their nets** (Issue #8858). Each
+  `mask_to_copper` violation record now carries the owner pad's and the
+  exposed conductor's nets in `nets` (sorted, deduplicated; empty when a
+  conductor is unnamed), so consumers can group or baseline findings per
+  net. Severities, dispositions and counts are unchanged.
+
+- **`kct check` CI gate stops skipping `mask_to_copper` on release boards** (Issue #8858). `scripts/ci/check_routed_drc.py` no longer passes `--skip mask_to_copper`; the committed release boards' residual `mask_to_copper` population (83 net-signature entries across boards 01/02/03/05/06/07) is excepted by identity in a new `identity_allowances:` block of `.github/routed-drc-tolerance.yml`, the same #7270 Q3 model the diffpair/matchgroup coverage gates use. A net that starts carrying a new mask finding fails the gate; an entry whose finding stops firing fails it as stale until deleted. No board's gate verdict changes (verified per board on the pinned kicad-cli 10.0.6 image).
+
+- **`kct pcb reinforce` skips buttress wires shorter than 15 mm by default**
+  (Issue #8915). New `--min-wire-length MM` on `kct pcb reinforce`, default
+  **15.0** in `ends` mode: a buttress wire needs a through-hole at each end,
+  and each hole needs both outer layers and the inner planes clear, so the two
+  rarely fit on a shorter link and the owner wants no wire there at all. A leg
+  below the minimum is reported `unanchored` — with a reason naming the 15 mm
+  minimum, in both the text report and `--format json` — and gets no anchors,
+  no solder-mask opening, and no entry in the `<board>.reinforcement.json`
+  wire list. `--min-wire-length 0` restores the previous behaviour.
+  `--min-run-length` is now an accepted alias for the same value (existing
+  invocations keep working); if both flags are given, the larger wins.
+  `--anchor-mode spaced` takes no default minimum, so its anchor output is
+  unchanged. The JSON report gains `min_wire_length_mm` (what was asked for)
+  and `min_wire_length_effective_mm` (what was enforced).
+
+- **`kct readiness` hashes the waivers sidecar into evidence** (Issue #9006).
+  The `<board>.kct-waivers.json` (or legacy `.kct_waivers.json`) sidecar that
+  `kct check` auto-loads is now listed in `readiness.json` `inputs` with a
+  sha256, mirroring `net_class_map.json`; editing a waiver after evidence is
+  written now stales the evidence, and evidence that omits a present sidecar
+  is refused as "omits current project or rule files".
+
+- **Ecosystem registry: kicad-mcp-pro is now AGPL, ideas only** (Issue #9035).
+  Upstream relicensed from MIT to AGPL-3.0, so `kct ecosystem show
+  kicad-mcp-pro`, the `ecosystem_*` MCP tools and the README table now report
+  `license_compat = "copyleft-ideas-only"` instead of `mit-clean`; its code
+  may not be reused here. No kicad-tools code was derived from it.
+
+- **`sharp_trace_corner` junction findings are separable from bends** (Issue
+  #9037). Every finding now carries a `corner_class` label — `"bend"` when
+  two segments meet at the vertex (the population JLCDFM was observed to
+  flag), `"junction"` when three or more do — and the message says so;
+  reporting, severity and rule id are unchanged. `corner_class` is
+  serialized in `kct check --json`, so a consumer can gate on the
+  fab-equivalent bend subset. The fab-DFM parity table
+  attributes only `sharp_trace_corner#bend` to JLCDFM's category, records
+  the consumer board's 5 unflagged two-segment bends as unexplained, and
+  documents the inner-layer decision (in scope).
+
+- **`DesignRules` rejects an inner-layer clearance floor stricter than the outer one** (Issue #9113). `min_inner_clearance_mm > min_clearance_mm` now raises `ValueError` at construction, so the project DRU generator's redundancy skip can no longer silently drop outer-layer clearance rules on an inverted profile. No shipped manufacturer profile is affected.
+
+- **Board 07 byte-0 spread measured through the shared contact model** (Issue
+  #9176). `tests/test_board07_byte0_physical_spread.py` now measures byte 0
+  with `TraceLengthAnalyzer.measure_net_path` instead of the board-local
+  `physical_path.py` duplicate, which is deleted; the stripped-copper
+  pre-repair figures are re-derived on the shared model (DQ7 57.02 mm, LDQM
+  55.21 mm, spread 8.16 mm). No tolerance changed.
+
+- **`same_net_band_edges()` requires its stackup** (Issue #9188). The shared
+  same-net slit-band resolver in `kicad_tools.router.via_clearance` now takes
+  required `profile`, `layers`, `copper_oz` and `inner_oz` parameters
+  instead of silently resolving the jlcpcb 4L/1 oz outer/0.5 oz inner entry
+  for every caller; boards 06/07 pass their stackup explicitly and the
+  resolved edges are unchanged. A missing profile entry still yields
+  `(0.0, 0.0)`.
+
+- **`same_net_band_edges()` warns when a stackup disables the band** (Issue
+  #9226). The shared same-net slit-band resolver in
+  `kicad_tools.router.via_clearance` still returns `(0.0, 0.0)` for a
+  stackup the fab profile has no entry for, but now logs a warning naming
+  the unresolved `(profile, layers, outer_oz, inner_oz)` tuple instead of
+  disabling the guard silently. Its third parameter was also renamed from
+  `copper_oz` to `outer_oz` to match the `get_dfm_entry` vocabulary; all
+  call sites are positional, so no caller changes.
+
+- **Fab DFM parity `table_version` is now derived from the table contents** (Issue #9242).
+  `TABLE_VERSION` in `validate/fab_dfm_parity.py` is a short SHA-256 of `PARITY_TABLE`
+  instead of a hand-picked counter, so concurrent PRs editing different rows no longer
+  collide on the next number; the `table v<id>` stanza header and the
+  `fab_dfm_parity.table_version` JSON field carry the same identifier.
+
+- **`mask_to_copper` findings print the deciding beside-pad excess**
+  (Issue #9269). When a finding's message reports `beyond owner pad copper`,
+  it now also prints `beside owner excess <v> mm²` whenever that value was
+  measured, so a reader can see why a `within_own_pad` info finding with a
+  non-zero "beyond" copper is excused. Messages for measurements where the
+  value was not evaluated are unchanged.
+
+- **`kicad-tools[all]` now declares `pillow>=12`** (Issue #9281). The `all` extra
+  mirrors the bound the `screenshot` extra and `dev` group gained in #9274, so
+  `[all]` no longer relies on transitive pillow pins. `uv.lock` also drops an
+  ambiguous bare `pillow` edge that this uv could not parse.
+
+- **Repository moved to the `2AMLogic` organization** (Issue #9298). The
+  package lives at `github.com/2AMLogic/kicad-tools`: `pyproject.toml` project
+  URLs, README install/clone instructions, the installer and upgrade workflow
+  templates written into consumer repositories, and all runtime source URLs
+  now point at the new location. Old GitHub URLs redirect, so nothing breaks
+  immediately — but any consumer pinning this repository by URL should move
+  to the new slug (see the upgrade note). Hash-bound board evidence archives
+  (`boards/<board>/output/`, board 05's `redesign/`, board 07's
+  `real_design/`) are excluded from the guard: their manifests pin the sha256
+  of every bundled file, so the archived copies keep the pre-transfer slug
+  rather than falsifying the shipped record. The JLCPCB DFM threshold
+  table's provenance `source_url`s moved with the repository, which bumps
+  its content digest: `dfm_thresholds.version` goes `1` → `2` (surfaced as
+  `copper_weights.dfm_table.version` in `kct check --format json` reports;
+  no threshold values changed).
+
+- **`kct check` match-group skew no longer counts defect copper** (Issue #9304).
+  Each member's figure is its summed kicad-cli length minus the track copper one
+  uniform topological classifier isolates as defect -- dead-end branches and
+  same-net loops rooted at one pad/via terminal, counted per connected structure
+  against `OFF_PATH_REPORT_EPSILON_MM` (4.0 mm). The same rule measures every
+  member of every group; there is no per-member cutoff. The router tuner's
+  rejoined cycle copper (length-matching bumps, parallel detours) and the benign
+  pad/via escape residual stay counted, so on defect-free copper the figure is
+  the summed length byte-for-byte. `measure_pcb_net` is unchanged.
+
+- **`Changelog Fragment Check` verdicts are computed from the PR's live
+  labels** (Issue #9371). The workflow now evaluates via
+  `gh pr view` (`--pr N --repo OWNER/NAME`) instead of the triggering
+  event's payload, so two rapid `changelog:skip` flips whose runs finish out
+  of order can no longer leave the required check reporting a stale verdict;
+  a run's verdict reflects the label state at its read.
+
+- **`kct fix-drc --only copper-gap` documents its trace-length side effect**
+  (Issue #9400). A copper-gap via move drags the same-net track ends anchored
+  at the via, so the length of the attached tracks changes with it and a net
+  under a length or skew constraint (a differential pair or match group
+  sitting at its limit) can flip a timing check even though the slit itself is
+  repaired. The per-move validation checks clearance and hole-to-hole spacing
+  only and cannot see a pair-level property such as skew; the CLI reference
+  now says so in the `copper-gap` paragraph.
+
+- **`tht_smd_spacing` thresholds now match the fab's observed limits** (Issue #9421). A THT pad or anchor via closer than 2.032 mm (was 2.0 mm) to an SMD pad is an `error`, and closer than 3.05 mm (was 2.7 mm) a `warning`; JLCDFM rated 2.00 / 2.025 mm pairs as danger that the old floor passed. The fab parity table also records the fab's silk-to-hole, via-to-pad, pad-to-line and mask-opening values with source and date (via-to-pad stays ungated).
+
+- **`mask_to_copper` no longer errors on a pad solid-connected to its own pour** (Issue #9436). New `own_pour_solid` disposition, at info like `own_pour_thermal`: a plain pad whose effective zone connection is solid, with the fill overlapping it, nothing exposed beyond the pad and 0 mm or more mask expansion. JLCDFM reported 0 danger / 0 warning for 13 such pads. Unconnected same-net pour, positive expansion with pour in the ring and different-net pour keep their verdict.
+
+- **`within_own_footprint` parity-row wording now cites the located fab evidence** (Issue #9450).
+  The `solder_mask_opening_exposing_trace` row and `docs/research/mask-to-copper-own-pad-8858.md`
+  record that JLCDFM rated the two 0.19 mm pad pairs Good under Pad spacing, left Soldermask bridge
+  empty board-wide, and listed none of the pads in the two soldermask warning rows. The class is
+  still presentation-only, not a fab-confirmed pass; no behavior change (`fab_dfm_parity.TABLE_VERSION` moves).
+
+- **Board 04's recipe slides a via off footprint silk instead of trimming the silk** (Issue #9455). `clip_silk_to_holes` edited J1's `F.SilkS` `fp_line`, which breaks the #5744 invariant that routing never changes footprint silkscreen, and a board-level `gr_line` gap cannot clear `silk_hole_overlap` because the rule adds up all silk. The new `slide_vias_off_silk` step moves the stitch via on the routing grid (J1's GND via, (174.85, 96.35) -> (175.05, 96.35)) and `check_silk_clear_of_holes` gates the finished board. Committed board 04 evidence is not regenerated here; it stays `EXPECTED_STALE`.
+
+- **`kct check --migrate-waivers` lists legacy-version waiver entries by key** (Issue #9482). A keyed entry whose evidence-hash version predates `ev3` (e.g. `ev2:`) used to be folded into the `untouched` count with no key shown; the report now lists each such entry with its version and a re-waive/delete hint, and no longer counts it as `untouched`.
+
+- **Board 04 evidence regenerated from the #9455 recipe** (Issue #9536).
+  The committed routed PCB now carries the J1 GND stitch via slid off the
+  footprint silk (174.85, 96.35) -> (175.05, 96.35), KiCad-9 canonical
+  unrouted/schematic form, and freshly re-pinned `ready` evidence
+  (`readiness.json`, DRC/LVS/check reports, design-source archive) on the
+  pinned kicad-cli 10.0.6 toolchain; board 04 left both `EXPECTED_STALE`
+  dicts and the #8385 `PENDING_REPIN` marker. `manufacturing_process.py`
+  now persists repair destinations on the 1e-6 grid so `repair()` is
+  idempotent for non-decimal off-pad positions.
+  `kct check`'s `meta_checks.schematic.path` now goes through
+  `portable_report_path`, so board evidence regenerated from a scratch
+  directory no longer records an absolute host path (#6532 guard).
+
+- **`kct check` evidence no longer ships raw mask/copper WKT** (Issue #9575). The
+  committed `kct-check.json` / `check-report.json` serialization of a mask-copper
+  assessment replaces every `geometry_provenance` `layers_wkt` map (export-level,
+  per `source_geometries` entry and per `source_objects` entry) with per-layer
+  `{"sha256", "bytes"}` digest records, keeping hashes, binding, measurements and
+  features intact. A poured 4-layer board's report drops from ~32.1 MB to ~0.94 MB
+  (34x); the in-memory assessment still carries the full geometry.
+
+- **`kct net-status --net X --why` lists the pieces of a split pour net**
+  (Issue #9612). A `POUR_DISCONTINUOUS` diagnosis now prints the same
+  `Pieces (N disconnected):` block as plain `--net` (Issue #9598) after its
+  `evidence` line, and its `--format json` payload carries the same `pieces`
+  list. Other classifications and `--why` without `--net` are unchanged, and
+  the CLI reference now documents both the text block and the JSON key.
+
+- **`kct check` copper-clearance verdicts now use KiCad's acceptance band** (Issue #9619). A new `KICAD_CLEARANCE_BAND_MM` (5e-4 mm / 0.5 um, applied by the new `drc_clear()` predicate) governs only the probed copper-clearance verdict sites (`clearance.py`, `diffpair_clearance_intra.py`, `netclass_clearance_copper.py`): it is the largest shortfall pinned KiCad 10.0.6 accepts on the black-box probe (10 nm steps refined to 1 nm: a 500 nm shortfall is accepted, 501 nm flagged, on parallel tracks, a 45-degree pair and a pad-to-track pair alike; pinned in `tests/test_clearance_slack_kicad_band_9619.py`). Marginal clearance gaps of 100-500 nm that `kct check` used to report as failing are now accepted on those rules, matching `kicad-cli drc`; shortfalls beyond 500 nm still fail. `DRC_TOLERANCE` stays 1e-4 mm for every other check -- dimensions (track width, via drill/diameter, annular ring), netclass floors, hole-to-copper, silk, via-in-pad, via-under-body, and the `fabrication_process` eligibility twin: the review probe showed pinned kicad-cli flags a 100 nm track-width or drill shortfall outright (no band), so widening those to 500 nm would let `kct check` pass boards `kicad-cli` rejects (regression tests pin the 400-600 nm rows). Everything that *writes* copper is likewise unchanged at 100 nm (the new `WRITER_CLEARANCE_MARGIN_MM`): the router's commit gates, `router/io.py`, the lattice and the C++ `clearance_kernel.hpp`, `kct pcb move-via` and `kct fix-vias`' via relocations, and the placement optimiser's incremental DRC all keep their own 1e-4 margin so copper kct writes stays a margin inside KiCad's tolerance -- rounding on save cannot tip it into a `kicad-cli` violation (a documented split, not a parity bug). Creepage verdicts also keep 1e-4: the probe measured kicad-cli copper clearance, not the IEC 60664-1 creepage requirement. The clearance band edge gains a 1e-9 mm float guard so an exactly-at-the-band gap is decided by KiCad's integer-nanometre semantics, not board-file float dust. The trade-off: on fabs whose own DRC is stricter than KiCad's, a 100-500 nm clearance shortfall can now pass kct's clearance checks while the fab's CAM would reject it -- KiCad parity was the explicit goal (#9619), and the opt-in `physical_copper_gap` fab-view pass still flags sub-floor gaps against the fab's own table.
+
+- **`kct route` preserves existing tracks and vias by default** (Issue #9627). On a partly routed board it keeps input copper fixed while routing open connections.
+
+- **Test cases that need the C++ router backend now fail instead of skipping** (Issue #9705). A missing `router_cpp` extension used to silently skip ~116 modules' worth of native parity tests (`skipif(not is_cpp_available())` / `importorskip("kicad_tools.router.router_cpp")`), so a worktree or CI leg whose `kct build-native` step broke reported a green run with every native case missing. Those cases now fail with `C++ router backend not built: run uv run kct build-native` via the new `requires_router_cpp` marker / `require_router_cpp()` helper, and a guard test (`tests/test_router_cpp_no_skip_guards.py`) rejects any newly introduced skip guard on this backend. Run `uv run kct build-native` before `pytest` in fresh worktrees; the DRC and placement extensions are unaffected.
+
+- **`kct route --complete --voltage-map` names its attach-zone policy** (Issue #9717). The post-route HV audit applies the #4506 rated-footprint attach zones unconditionally, while `kct creepage` grants that exemption only with `--waive-attach-zone` — so a board the route gate passed could fail a census the designer ran without the flag. The completion result now prints `Attach-zone exemption: ENABLED` (zone count, and the census replay command carrying `--waive-attach-zone`) whenever the voltage-map audit consulted attach zones, and omits it entirely without a voltage map. The census default is unchanged and still stricter: copper outside the zones keeps failing even with the flag enabled.
+
+- **Silk is legal by default across the pipeline** (Issue #9799, #9795 phase 3). `kct route`, `kct route-auto`, `kct optimize-placement`, `kct export` and `kct readiness --generate` now run the shared silk-legalisation pass (`legalize_silk`, #9797) on the board they publish — after copper is written and before any check judges silk — so a normal route, placement or export can no longer ship an authored silk defect. The command output (and the `silk_fix` key of the `--format json` documents) names every edit and each item the pass could not fix; unresolved items stay `kct check` findings (nothing is waived, and vias are never clipped, moved or reported). An already-legal board is not re-saved, so route → export changes nothing the second time. Pass `--no-silk-fix` to any of these commands to leave authored silk byte-identical.
+
+- **Board 03 uses the shared silkscreen repair in its placement and routing recipes** (Issue #9800). The routed artwork is finalized before copper fill, manufacturing checks and export, including on the routing demo path.
+
+- **Board 05 now uses the shared silkscreen repair when placing and routing the revision-B motor controller** (Issue #9800). The reissued front artwork preserves the R4 label and U1 pin-1 marker and restores D1’s full 3.30 mm cathode bar. The copper, solder mask, paste and drill programs match the 0.127 mm clearance release.
+
+- **`kct ecosystem show` states the AGPL clean-room exception** (Issue #9801).
+  AGPL-licensed entries now print "code never copied -- behaviour may be
+  reimplemented via the two-party clean-room protocol" on the `code reuse`
+  line instead of the blanket "NOT permitted -- ideas only, in both
+  directions", matching `docs/clean-room.md`. MIT, unlicensed and non-AGPL
+  copyleft entries keep the previous wording; `code_reuse_allowed` semantics
+  are unchanged.
+
+- **`kct sch` connectivity tools match `kicad-cli` on T-junctions, mid-wire pins and mid-wire power symbols** (Issue #9833). `build_wire_graph` connected three things the KiCad netlist leaves open: a wire ending on another wire's middle with no junction dot, a pin lying on a wire's middle, and a power symbol on a wire's middle. Wires now join at shared endpoints or at a junction dot only, labels still attach anywhere along a wire, and pins/power symbols attach at wire endpoints only — the rule `kicad-cli sch export netlist` implements (verified row by row against the pinned KiCad 10.0.6 image). `sch pin-map`, `sch connections` and `sch find-unconnected` share the graph, so open nets are no longer reported as connected. `sch connections` additionally warns about each undotted T / pin / power symbol on a wire's middle ("KiCad netlist treats this as open"), both in the table and as a `warnings` array in `--format json`, instead of silently treating it as connected. Net-tie bridging still works: the net-tie pins sit a fraction of a grid step off the wire ends, and the bridge now snaps to the nearest wire node.
+
+- **`kct route` backend status now names the capability gap, not just the
+  speed gap** (Issue #9853). When the C++ extension is absent, the status
+  explains that differential-pair centerline trunk rescue requires C++ and
+  that routing falls back to independent legs if the coupled search fails.
+  No missing-rescue warning is shown when the extension is present and only
+  the single-ended engine was forced to Python.
+
+- **The Python router tries to preserve a displaced differential-pair partner’s via sites during relief routing** (Issue #10032). If the first path puts a drill too close to the partner’s original drill, a bounded reverse search tries another path before the ordinary rescue continues. On the Board 06 TX2 replay, both candidate drill rows fall short of the project’s 0.50 mm minimum and the transaction restores the original copper.
+
+- **`kct readiness` concurrent-edit blockers name the changed paths** (Issue #10036). The
+  "Release changed during verification", "Concurrent edit during publication" and
+  "Source changed while creating candidate snapshot" errors now append the sorted
+  `added`/`removed`/`modified` paths, like the post-check "Release changed while checks were
+  running" blocker. Detection is unchanged; only the message text grows.
+
+- **Named-stackup export requires the silk repair it requested** (Issue #10051). When the default silk legalisation pass cannot run — for example the board lives on a filesystem without hard-link support, which the pass's checked publication path probes for — `kct export --stackup-id` now stops with `Silk legalisation pass could not run: ...` before writing anything, instead of shipping unrepaired silk with a warning. Exports without a named stackup keep the warning-and-continue behaviour; pass `--no-silk-fix` to export the original artwork on such a filesystem.
+
+- **Checked manufacturing rewrites keep a recoverable copy of the previous PCB** (Issue #10056). A successful verified rewrite (zone-fill refresh, silk legalisation) now leaves the displaced previous board in `.<board>.kicad_pcb.recovery-<timestamp>-<random>/original` beside the board, so a save landing through an editor's still-open handle after the export's re-check stays recoverable instead of being lost. A rollback after publication also retains the briefly live PCB as `provisional`, including later saves through an open editor handle. Use `kct clean` to list and explicitly remove the recovery directories.
+
+- **Manufacturing handoff follows the project’s declared output directory** (Issue #10107). A selected PCB discovers its readiness receipt, release sign-off validates the selected PCB and bundle against either receipt, and submission checks the PCB and schematic against the signed receipt. A direct `kct render` writes under the declared output root.
+
+- **`kct detect-mistakes` reports decoupling capacitors by their designated supply pin** (Issue #10134). The check reads the project schematic and uses the `KCT_Decouples` override or drawn association (#10140). When the schematic is unavailable it falls back to the 5 mm nearest-pad rule. Warnings identify distant designated capacitors and the owner of nearby capacitors on the same rail. `--format json` lists every IC power pin in `decoupling_inventory`, including clean and empty pins, with each capacitor’s value, PCB distance and association source.
+
+- **`kct:circuit-review` grades explicit datasheet contradictions at least `warning`, and `kct:tapeout` gates on the review's open decisions** (Issue #10135). A component value that contradicts an explicit datasheet statement (pin-table text, "must"/"should" wording, a stated range) is tagged `[basis: explicit]` and can no longer be graded `note`; a difference from a typical-application figure only is `[basis: typical]` and may stay `note`. Every `blocker`/`warning` finding now lands in an `### Open decisions` table at the top of `CIRCUIT_REVIEW.md` that the owner must resolve (`fixed` / `accepted: <reason>`) — the review never fills in a decision itself.
+
+- **`kct optimize-placement` pairs bypass caps by their schematic designation** (Issue #10142). When a `.kicad_sch` sits beside the board, each decoupling cap goes to the pin it serves in the schematic (including a `KCT_Decouples` override) instead of the nearest pin; unassociated caps keep the distance-greedy pairing. The snap pass now snaps the smallest cap on a pin first and never leaves a larger cap nearer the pin than a smaller one. New `--decoupling-radius MM` (default 6.0) sets how far from its pin a cap may sit. Movable designated caps can flip to the IC side. The command checks the saved pad positions and sides before publishing the result.
+
+- **`kct clean` reports recovery copies of other boards it keeps** (Issue #10170).
+  A recovery record owned by a non-main board in the project directory is now
+  listed under "Would keep" with the owning board's name instead of vanishing
+  from the preview. It is still never deleted.
+
+- **JLCPCB CPLs use previewed offsets for four catalog parts** (Issue #10198). C51118 and C19829593 on SOT-23-5 footprints use 270°. C2286 and C12624 on 0603 LED footprints use 0°. Project overrides take precedence. The manufacturing README explains how to check pad alignment and pin 1 in JLCPCB's preview.
+
+- Updated the placed Datasheet fields on the maintained charlieplex LED, USB joystick, BLDC controller and USB-C PD power schematics from the pinned KiCad 10.0.6 recipes (Issue #10385).
+
+- Refreshed 53 placed Datasheet fields in the STM32 devboard and assembled LVDS demo schematics and republished both manufacturing bundles on KiCad 10.0.6 (Issue #10385).
+
+- **Board 01’s JLCPCB package records catalog-backed verification for all four part assignments** (Issue #10386). The manufacturing README and readiness receipt identify the data sources for its two LCSC stock observations.
+
+- **Board 01’s manufacturing package now matches the voltage-divider recipe’s front silkscreen** (Issue #10445). The three fiducial labels are hidden and the board ID moves to its recipe position. Routed copper, drills, the grouped BOM and component placements are unchanged.
+
+- **`kct readiness` refuses procurement evidence produced without the offline parts catalog** (Issue #10646). When a package's `lcsc_stock_order` records `sources.offline_catalog` as `missing` or `unreadable`, its LCSC lookups never reached a usable catalog, so the stock check describes the host that ran the export rather than the board; `--generate` and `--verify` now exit 2 and write nothing (the way an unqualified kicad-cli is refused), naming the catalog path and `kct parts sync-catalog`. A catalog that was searched still publishes exactly as before: `hit` verifies, `miss` is an honest WARN about the part. Verification judges the recorded sources, never its own host's catalog, so catalog-backed evidence stays verifiable anywhere. Boards 00 and 01 are regenerated with catalog-backed evidence: `offline_catalog: "hit"`, `lcsc_stock_order` OK, and a `bom` check that verifies every assigned item again.
+
+- **`kct fleet status` no longer reports a board ship-ready when its
+  readiness receipt says `blocked`** (Issue #10662). The survey read
+  `output/readiness.json` only for its `known_issues`, so Board 04 -- whose
+  producer had re-pinned `ready` on a board `kct readiness --verify` blocked
+  -- still showed `YES*`. An explicit `blocked` receipt is now a
+  `readiness blocked: ...` blocker; a missing, unreadable or `unverified`
+  report still adds nothing. Board 04's committed receipt is published
+  `blocked`: its #6269 paid-drill exception is re-pinned to the current via
+  identities (69 exact), and the ten same-net `mask_to_copper` errors the
+  public check reports stay unaccepted (#10664).
+
+- **`redundant_copper` chains now end where same-net tracks join them** (Issue
+  #10667). The chain walk only ever saw segment endpoints, so a track landing
+  mid-span on a chain segment, or touching a chain node by overlap, was
+  invisible: the reported staircase shortcut ran straight past the landing
+  and, once applied, left the landing track dangling. A chain is now cut at
+  every such junction, for the detour measurement as well -- two conductors
+  meeting at a tap are no longer read as one long detour -- and each piece is
+  judged on its own. A staircase is also no longer reported when its only
+  shorter paths open an acute corner (`sharp_trace_corner`'s own test at the
+  chain's ends) or leave the tap it was cut at off the replacement: Board 03's
+  JOY_X trunk and one BTN4 run have no path that is clear and corner-clean,
+  and are no longer asked for. Findings on the repaired Board 03 go from 90 to
+  84 with no copper change; routes that already have a legal, corner-clean
+  shortcut are reported exactly as before.
+
+- **Board 02’s manufacturing package includes the regenerated VCC route at C1** (Issue #10671). The new copper clears the sharp junction, retains all 48 pad connections and ships with updated renders and assembly evidence.
+
+- **Board recipe scaffold and layout journal skills explain how each harness
+  selects a model** (Issue #10688). Both `## Model selection` sections now
+  describe the session model in Codex CLI and opencode and the optional
+  `suggestedModel: sonnet` frontmatter hint, instead of stating that hint as a
+  bare fact. Each keeps its one-sentence rationale for the tier.
+
+- **`kct check` words a multi-way `sharp_trace_corner` as `N-way junction`, no longer `N-segment junction`** (Issue #10704). The count is the number of track directions leaving the vertex (Issue #10675), so a branch into the middle of an unsplit track reported `3-segment junction` where the board holds two segments; `N-way` says what is counted. Rule IDs, `corner_class` values and waiver keys are unchanged; only the message text differs.
+
+- **Manufacturer profiles can give lower and upper finished track widths together** (Issue #10866). JLCPCB’s ampacity and spacing checks now read their published ±20% tolerance from the same profile entry. An explicit `plus_pct` or `plus_mm` supplies the upper bound for `kct finished-width`.
+
+- A failing `path_ampacity` layer change now identifies any verified reinforcement-wire endpoint in the via group and explains that the capacity estimate covers the plated barrels. Through-wire and solder-joint current capacity still require separate qualification ([#10955](https://github.com/2AMLogic/kicad-tools/issues/10955)).
+
+- **Manufacturer profile preset selection no longer flips at the half-oz
+  boundary** (Issue #11138). The profile lookup built its key with
+  `f"{copper_oz:.0f}"`, which rounds half to even, so a 1.5 oz outer layer was
+  judged against the 1 oz preset when its weight came from a division
+  (`0.0525 mm / 0.035` is `1.4999999999999998`) and against the 2 oz preset when
+  it arrived as an exact `1.5`; a 0.5 oz layer formatted as `0oz`, which matches
+  no entry. The key weight is now rounded half-up with a `1e-6` tolerance
+  (`preset_copper_oz`), and `kct finished-width`'s stack classification shares
+  it, so every representation of one weight selects the same preset. With
+  `strict=True`, a profile that lacks the heavier entry (`pcbway` has no
+  `4layer_2oz`) now refuses either representation instead of silently lending
+  1 oz floors to the `...4999...` side.
+
+- **`kct check` reconciles net-level `ampacity` findings with declared current paths on the same copper** (Issue #11194). Each `ampacity` entry now carries the track's `segment_uuid`, the resolved `current_paths` and `operating_cases` whose elements include it, and a `path_coverage` class: `branch_constrained` when only paths below the net-class `target_ampacity` cover the track (their `branch_verdicts` are attached, at the declared current and finished width), `coverage_ambiguous` when a covering path carries the net's full current, an operating case judges the copper, several paths share it with no case, the track is a parallel-group member, or no resolved path covers it, or `none_declared` when the net declares no path. Nothing is waived: the finding keeps its severity, and the report states both rules' assumptions once. JSON output adds a top-level `ampacity_reconciliation` object and the table a `NET-LEVEL vs BRANCH AMPACITY` stanza, grouping the findings by net, layer, width and coverage with a per-group `count`, so a trunk split at a junction no longer multiplies what a reader sees.
+
+- **`path_ampacity` screens plated barrels at the minimum finished bore and a stated hole-wall copper** (Issue #11476). A new `barrel_plating` declaration (`min_wall_um` for an order-confirmed minimum or `average_wall_um` for a published average, optional `bore_minus_mm`, mandatory provenance) lives in the fabricator profile and can be overridden in the current-paths sidecar. Every PTH, via and transfer-row capacity now uses the nominal drill less the lower bore tolerance and the resolved wall copper. Each screening record gains `barrel_transfers`, and `via_rows` carry the nominal and minimum finished bore, wall, basis and guarantee; `kct check --verbose` prints them. JLCPCB's profile records its published 18 µm *average* wall and -0.08 mm bore tolerance; other fabricators keep the explicit 20 µm model default.
+
+### Performance
+
+- **`kct route` stops re-searching stalled unsealed nets at the full per-net cap every iteration** (Issue #8486).
+  On a zero-overflow-stalled board the negotiated loop searched each still-unrouted net twice per
+  iteration — the zero-overflow recovery and the targeted-ripup fallback — and neither search fed the
+  #8486 known-failure back-off, so the reported narrow signal nets kept the full ~30 s cap each time
+  and only one ever backed off. Both searches now back off while the foreign copper seen at the
+  first failure remains in place under the same clearance rules. Extra copper can come and go.
+  Removing a blocking track or via, or transferring it to a net whose clearance opens a path,
+  restores the full budget on the next search, including its Python fallback if C++ cannot find a path.
+  This covers detours beyond the terminals’ bounding box.
+  Every three iterations the router also retries at the full budget. Failed nets stay
+  in the failed-nets report and the per-iteration known-fail seconds line now counts these searches.
+- **`kct route` skips provably hopeless escape-fence searches** (Issue #8486). When every
+  legal goal cell of a fenced connection is covered by another net's hard trace fence, the
+  fenced A* can never accept a goal, so the router now runs the unfenced search directly
+  with the full budget instead of first draining the fenced one. On the public
+  forced-recovery fixture this removes the whole duplicated first budget (measured 1.8 s of
+  1.9 s per connection with no deadline; the full 0.05-2 s cap with one) while producing the
+  identical route; connections whose goal is not fully fence-covered keep the fenced search
+  and its lane-keeping shape unchanged.
+
+- **The native router can reuse a pad-pair search when both the C++ and Python searches exhausted their reachable cells** (Issue #8486). Reuse checks the native grid revision, Python grid and request parameters. Replacing or removing stored copper runs a fresh native search, including when the number of segments or vias stays the same. The routing receipt reports replay counts and saved native search time.
+
+- **A copper change that restores a failed net's full search budget now buys
+  one full attempt, not a streak restart** (Issue #8486). When a foreign
+  change touches the cells a failed search read, the next search still runs at
+  the full per-net cap, but its no-progress failure re-anchors the back-off
+  streak on the post-change copper while keeping its count -- the same
+  contract the periodic full re-probe already had. Previously the count
+  restarted at one, so a change was followed by a second, unearned
+  full-budget search before the back-off resumed; on the reported board every
+  iteration carried such a change. Seal-keyed witnesses, copper/seal regime
+  switches and the deterministic (`cap is None`) arm still restart from one.
+
+- **`kct route` proves a repeatedly timed-out connection from its goal side instead of re-running the full-budget search** (Issue #8486). A pad-pair request
+  whose C++ search ended on the per-net wall-clock deadline used to repeat that search from its start pad at the whole budget on every later call. The next
+  call now first searches the same request from its goal for a tenth of the budget (at most 5 s). A* reports `no_path` only after expanding everything
+  reachable, so when the goal sits in a small enclosed region the start-side search floods the open board and runs out of time while the goal-side one
+  drains the small region: on a public 40 x 40 mm grid with a sealed 6 x 6 mm pocket, 602,924 expansions against 10,404. A drained probe ends the call
+  with the timeout's own outcome: no route and no Python fallback. Any other probe outcome leaves the call as it was -- the start-side search keeps its
+  whole budget and produces the same copper, and the probe's time is never taken from it. First attempts, unbounded searches, relief probes, calls with
+  alternate tree goals, calls after a passability change or net fallback reset, and calls whose budget exceeds every budget the search has already run out of
+  on that grid are not probed. The timeout receipt reports `native_reverse_probes`,
+  `native_reverse_proofs` and `native_reverse_seconds_saved`, and a per-call trace records each native search's `expansions`. To restore the old
+  behaviour, set `KICAD_ROUTER_SKIP_REPEAT_FALLBACK=0`.
+
+- **`kct route` stops re-searching partially connected nets at the full per-net cap** (Issue #8486).
+  The November 2026 follow-up to the known-failure back-off: a net that enters a rip-up iteration with
+  only some pads connected was outside the failure record entirely — its nonempty partial return
+  cleared the streak, so every iteration re-searched it at the full cap and a worse or empty re-search
+  silently discarded its partial copper (one reported net lost two pad pairs that way). Partially
+  connected nets now enter the same known-failure record as unrouted ones, and a re-search only counts
+  as progress when it connects strictly more physical pad pairs. A no-progress result keeps the streak
+  (so the existing budget back-off, its periodic full re-probe and the immediate full attempt after a
+  blocking-copper change all apply) and the kept copper is the better of the entry state and the new
+  result, so repeated retries can never strand already-connected pads. The deterministic
+  (no-wall-clock) arm is untouched.
+
+- **`kct route` stops re-searching stalled nets at the full per-net cap when only copper the net
+  cannot reach has moved** (Issue #8486). The November 2026 residual after #9904: the
+  known-failure back-off keyed its blocking-copper witness on every foreign shape on the board,
+  so any remote reroute reset the streak and the reported narrow nets kept their full ~30 s
+  budget every iteration. The witness is now scoped to the net's reachable search space: its
+  terminal window plus the free space a coarse fill can walk to from its terminals across
+  layer-agnostic free cells. Gaps between tracks or vias can keep a detour reachable even
+  when they fall between coarse cell centers. Copper sealed behind a wall no longer restarts
+  the back-off. Removing or moving copper at the boundary or near the terminals restores the
+  full budget immediately. The router also re-probes after three iterations. Back-off requires a repeatable
+  blocking-copper signature: a shape that legitimately moves inside the scope still resets it,
+  and restored partial copper is only re-landed when it stays legal on the current board.
+  Replaying 30 searches from the reporter's 97-net board still gave the six measured nets
+  the full budget on all 24 transitions between iterations.
+
+- **Negotiated re-routes of failed nets keep their reduced search budget unless
+  copper the failed search actually examined changed** (Issue #8486). The
+  native pathfinder now records the grid cells a failed per-net search read; a
+  foreign shape that was present at the first failure and has since moved away
+  restores the full per-net budget when its copper clearance or a via's
+  drill-to-drill spacing reaches those cells. Searches that fell back to the
+  Python A* record nothing and keep the
+  previous rule, as do the periodic full re-probe, the seal-keyed back-off and
+  the deterministic (`cap is None`) arm. Private 97-net board timings are not
+  yet measured; see the issue.
+
+- **Repeated searches for an unreachable branch of a routed net can reuse a prior result** (Issue #8486). After both the native router and Python fallback exhaust the request, a retry with identical tree cells, grid state and search settings skips the native search. Moving a branch onto a reachable layer triggers a fresh search.
+
+- **`kct route` no longer re-runs the Python fallback for a pad pair whose search already drained after a via-blocked verdict** (Issue #8486). When the C++ search
+  ends with `via_via_blocked` and the pure-Python A* then drains its open set for that pad-pair
+  request, a later repeat of the same request re-ran the 10-100x slower search on every
+  negotiated iteration -- on the reported board five calls on one pair spent 21.55 s of a
+  60.00 s sample re-proving the same drain. The drained repeat is now skipped like the
+  `no_path` case (issue #8370). The first attempt of every request, including a tree goal
+  instead of the direct pad, keeps its full fallback budget, a search stopped by the wall-clock
+  deadline records nothing, and ripping up the blocking copper recovers in the native search or
+  through the per-net re-probe that resets the record.
+
+- **`parse_gerber_geometry` batches same-polarity shapes into one `unary_union`** (Issue #8888). Replaces per-shape incremental shapely unions in the native mask/copper Gerber reconstruction; on the usb-joystick board's mask Gerbers parsing dropped from ~1.15 s to ~0.17 s (F.Mask) with identical geometry, cutting `mask_to_copper` cost in `kct check --mfr jlcpcb`.
+
+- **`kct check --mfr`'s mask-to-copper pass no longer scans every
+  opening against every conductor** (Issue #8901). The attributed
+  mask/copper comparison prefilters candidate pairs with a bounding-box
+  index, so a board whose check was dominated by that sweep gets the
+  same assessment far faster: on `boards/03-usb-joystick` the pass drops
+  from 170.4 s to 12.9 s and the whole check from 191.6 s to 34.9 s,
+  with identical findings, measurements and `evaluated_pairs`.
+
+- **`kct board-metrics` corner counting scales linearly with track count** (Issue #9658). The
+  same-net junction search behind the `corners` layout-quality metric compared every segment
+  pair within a (net, layer) group, so a serpentine with 4,000 same-net segments spent ~3.3 s
+  in it and the cost quadrupled per doubling; endpoints are now bucketed on a 0.01 mm lattice
+  (matching the junction tolerance), cutting that case to ~0.05 s with a ~2x-per-doubling
+  curve. Published corner counts are unchanged — verified identical on every fleet board.
+
+- **Arc-vs-arc clearance prunes chord pairs that cannot change the verdict** (Issue #9714). `kct check` on boards with large-radius copper arcs no longer pays the full chord-pair product between neighbouring arcs: a bounding-box lower bound skips exact distance evaluations that cannot lower the gap or move its witness, and an arc's chord list is memoised per element. On the issue's concentric 50 mm fixtures, 50 arcs drop from 13.5 s to ~1.1 s (12x) with 24x fewer exact kernel calls, 20 arcs from 2.0 s to 0.15 s (13x), and a 400-arc small-fillet control from 0.20 s to 0.09 s -- findings identical in gap, location, nets and items. Arc-vs-pad/via/zone pairs keep the exhaustive search.
+
+- **`EdgeClearanceRule` no longer computes the violation witness for every trace** (Issue #9715). `_check_segments` now resolves the outline-distance witness only when a finding is actually raised, restoring the pre-#9693 cost of `EdgeClearanceRule.check()` (the hoisted per-segment `_min_distance_to_outline` calls added +42–90% on clean boards, ~4.6 s on a tessellated-ring outline). Findings are unchanged.
+
+- **`EdgeClearanceRule` prunes the outline scan instead of paying one kernel call per outline segment** (Issue #9751). Certified arc tessellation (#9689) makes an Edge.Cuts outline 100–400x denser, which turned `min_gap_to_outline`'s brute-force scan into seconds per rule on arc-outlined boards; it now skips outline edges via a conservative bounding-box lower bound (bit-identical results) with the per-edge boxes cached across the whole rule invocation. Measured on a 1004-segment rounded-corner outline: 1.2–1.8 ms per copper item down to 21–33 µs (~40–85x), with the straight 4-sided outline unchanged.
+
+- **JSON output from `kct detect-mistakes` skips a duplicate decoupling association pass** (Issue #10241). The registered decoupling check computes findings and per-pin inventory together, using the same settings and saving about 110 ms on Board 04.
+
+- **`kct route-link` skips a redundant native DRC run when simplifying a track would violate a drill clearance** (Issue #10540). It checks project and custom drill rules before writing the simplified track and submits the original route when needed.
+
+- **Creepage checks run faster around slots with many vertices** (Issue #10818). The engine tests copper-to-slot visibility in batches and returns the same path lengths.
+
+- **`kct route` skips the plane-site replay while a signal net is still open** (Issue #11375). The #9883 retry reserves the exhausted mixed-pad's via site and replays the whole route from the original input, but publishes only a fully connected board: to be published, the replay would have to close both the pour link through the reserved site and every open signal net -- which, on the grid engine, its own chained `--complete` pass could in principle do. On board 03 it closed neither, yet the replay still cost a whole second route (198 s, 51% of a 389 s run) before being thrown away, so skipping it is a measured trade rather than a proof. The route probes the written board for open signal nets first (~1.5 s, the chained completion pass's own probe) and skips the replay when there are any, leaving those nets to the completion pass: 389 s -> 214 s with byte-identical published copper. On non-grid engines the replay's completion pass is a no-op, so the skip is exact there, and a first pass with every signal net routed (the board 03 arm C case) replays as before.
+
+- **`kct route` re-routes only the nets blocking a stranded pour pad's via site instead of replaying the whole board** (Issue #11375). When a mixed two-terminal pour pad (a pull-up's VCC pad) strands after the first pass, the #9883 retry reserved its site and routed the entire board a second time; on board 03's arm C lattice recipe the two tracks boxing R12.1 in moved by one 0.8 mm jog, and 861 of 866 segments came back byte-identical -- for a second full route that pushed the route past `slow-tests.yml`'s 1800 s guard. The retry now names the signal nets whose copper sits where the site planner's nearest candidates go, and re-routes just those on the board the first pass wrote (`--nets`, every other net a fixed obstacle) with the site reserved: measured on one host, 78 s for the local pass against 344 s for the replay, and the published copper differs from the first pass only on those nets and the stitch. The planner no longer reads the copper of a net the run is about to re-route as a site obstacle. The whole-board replay stays as the fallback: it still runs when no signal net is in reach, when a blocking net is governed by `--differential-pairs`/`--analog-nets` (a pair net is never re-routed without its partner), or when the local pass does not close the pad.
+
 ## [0.29.0] - 2026-11-09
 
 ### Upgrade notes / behaviour changes
@@ -15455,6 +21437,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.30.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.30.0
 [0.29.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.29.0
 [0.28.1]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.28.1
 [0.28.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.28.0
