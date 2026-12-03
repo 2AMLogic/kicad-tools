@@ -5,6 +5,7 @@ import json
 import math
 import stat
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
@@ -64,7 +65,7 @@ def run_pcb_command(args) -> int:
     if not args.pcb_command:
         print("Usage: kicad-tools pcb <command> [options] <file>")
         print(
-            "Commands: summary, footprints, nets, traces, stackup, zones, strip, reinforce, dedupe, prune, reannotate, sync-netlist, annotate-pintypes, add-3d-models, remove-footprint, add-fiducials, move-footprint, move-via, transplant, page-fit, center-on-sheet, add-board-info, lock-footprints, unlock-footprints, add-zone, snap-rotation, edit-outline, net-audit, model-audit, diff, export-dsn, import-ses, current-paths-audit"
+            "Commands: summary, footprints, nets, traces, stackup, zones, strip, reinforce, dedupe, prune, reannotate, sync-netlist, annotate-pintypes, add-3d-models, remove-footprint, add-fiducials, move-footprint, move-via, transplant, page-fit, center-on-sheet, add-board-info, lock-footprints, unlock-footprints, add-zone, snap-rotation, edit-outline, net-audit, model-audit, diff, export-dsn, import-ses, current-paths-audit, protective-bond"
         )
         return 1
 
@@ -123,6 +124,9 @@ def run_pcb_command(args) -> int:
     # Handle reinforce command (Unit A of #4218; issue #4220)
     if args.pcb_command == "reinforce":
         return _run_reinforce_command(args, pcb_path)
+
+    if args.pcb_command == "protective-bond":
+        return _run_protective_bond(args, pcb_path)
 
     # Handle current-paths-audit command (issue #4980)
     if args.pcb_command == "current-paths-audit":
@@ -2411,6 +2415,45 @@ def _reinforce(args, pcb_path: Path, verify_source: Callable[[], None]) -> int:
         print(f"  Saved to: {output_path}")
 
     return 0
+
+
+def _run_protective_bond(args, pcb_path: Path) -> int:
+    from shapely.errors import GEOSException  # type: ignore[import-untyped]
+
+    from kicad_tools.analysis.protective_bond import BondReport, check_protective_bond
+    from kicad_tools.cli.format_options import emit_json
+    from kicad_tools.exceptions import KiCadToolsError
+    from kicad_tools.schema.pcb import PCB
+
+    try:
+        pcb = PCB.load(pcb_path)
+        report = check_protective_bond(pcb, args.net, args.source, args.sink)
+    except (OSError, ValueError, KiCadToolsError, GEOSException) as exc:
+        report = BondReport(str(pcb_path), args.net, args.source, args.sink, reason=str(exc))
+    if args.format == "json":
+        emit_json(asdict(report))
+    else:
+        print(f"{report.net}  {report.source} → {report.sink}  {report.continuity}")
+        for label, layers in report.endpoint_layers.items():
+            print(f"{label} lands: {', '.join(layers)}")
+        if report.reason:
+            print(report.reason)
+        if report.topology:
+            print(f"Topology: {report.topology}")
+        if report.single_layer_routes:
+            print("Single-layer routes:", ", ".join(report.single_layer_routes))
+        for barrel in report.series_barrels:
+            x, y = barrel.at_mm
+            lands = ", ".join(
+                f"{layer} {w:g} × {h:g} mm" for layer, (w, h) in barrel.land_size_mm.items()
+            )
+            w, h = barrel.drill_size_mm
+            print(
+                f"Series {barrel.pad or barrel.kind} at sheet ({x:.6f}, {y:.6f}) mm, "
+                f"drill {w:g} × {h:g} mm, lands {lands}"
+            )
+        print(f"Fault-current withstand: {report.fault_current_withstand}")
+    return 0 if report.continuity == "connected" else 1
 
 
 def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
