@@ -236,7 +236,9 @@ def test_a_wall_clock_stop_arms_the_request() -> None:
     assert _probes(unprobed) == []
 
     # Once a search is on record as having run out of that larger budget, the
-    # next call at it is proven from the goal side.
+    # next call at it is proven from the goal side. Clear any earlier proof
+    # at this same budget before installing the synthetic timeout.
+    pathfinder.reset_fallback_for_net(start.net)
     _armed(pathfinder, start, end, budget=larger)
     assert pathfinder.route(start, end, per_net_timeout=larger) is None
     (proven,) = pathfinder.get_and_clear_per_call_timings()

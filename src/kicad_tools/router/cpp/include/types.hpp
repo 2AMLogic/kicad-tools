@@ -424,7 +424,8 @@ namespace router {
 // anchor by its rotation through the pad angle while ``cx``/``cy`` stay the
 // hole.  A v82 .so builds the core around the anchor and measures an offset
 // pad's copper where its hole is.
-constexpr int ROUTER_CPP_BUILD_VERSION = 83;
+// 84: expose the routing-state revision used by the drained-search cache (#8486).
+constexpr int ROUTER_CPP_BUILD_VERSION = 84;
 
 
 // Issue #4071: fixed-capacity owner-set size for per-cell corridor
