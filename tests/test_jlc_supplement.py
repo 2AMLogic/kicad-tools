@@ -415,19 +415,7 @@ def test_protected_card_does_not_leak_into_supplement_evidence(tmp_path, attende
         assert secret not in evidence
 
 
-@pytest.mark.parametrize(
-    "mode,expected",
-    [("report", 0), ("rehearsal", 0), ("pay", 0), ("bad-match", 2), ("unsigned", 2)],
-)
-def test_public_entry_reads_the_existing_line_without_saving_a_cart(
-    env,  # noqa: F811
-    monkeypatch,
-    tmp_path,
-    capsys,
-    mode,
-    expected,
-    attended,
-):
+def _supplement_argv(env, monkeypatch, tmp_path, page, mode):  # noqa: F811
     from kicad_tools.manufacturers import jlc_ledger
 
     write_manifest(env)
@@ -460,7 +448,6 @@ def test_public_entry_reads_the_existing_line_without_saving_a_cart(
         + ("C999" if mode == "bad-match" else "C2")
         + "\n"
     )
-    page = page_for()
     monkeypatch.setattr(jlc_ledger, "default_ledger_dir", lambda: tmp_path / "orders")
     monkeypatch.setattr(drv, "require_attended", lambda: None)
     monkeypatch.setattr(drv, "connect_attended_page", lambda port: (page, lambda: None))
@@ -484,7 +471,24 @@ def test_public_entry_reads_the_existing_line_without_saving_a_cart(
         extra += ["--approve-total", "USD 5.25", "--pay"]
     if mode == "rehearsal":
         extra += ["--auto"]
-    assert kct(["submit-jlcpcb", *_argv(env, *extra)]) == expected
+    return ["submit-jlcpcb", *_argv(env, *extra)]
+
+
+@pytest.mark.parametrize(
+    "mode,expected",
+    [("report", 0), ("rehearsal", 0), ("pay", 0), ("bad-match", 2), ("unsigned", 2)],
+)
+def test_public_entry_reads_the_existing_line_without_saving_a_cart(
+    env,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    capsys,
+    mode,
+    expected,
+    attended,
+):
+    page = page_for()
+    assert kct(_supplement_argv(env, monkeypatch, tmp_path, page, mode)) == expected
     cap = capsys.readouterr()
     if mode in ("bad-match", "unsigned"):
         assert not page.clicks and not (tmp_path / "orders").exists()
@@ -498,6 +502,144 @@ def test_public_entry_reads_the_existing_line_without_saving_a_cart(
         == {"report": "reported", "pay": "ordered", "rehearsal": "rehearsed"}[mode]
     )
     assert not list(env["out"].rglob("checkout-receipt.json"))
+
+
+def _display_field(dom, fixture, key, layout):
+    """Delegate one fixture selector to the actual browser reader."""
+    selector = S[key]
+    attribute = selector[1:-1]
+    value = fixture.state["elements"][selector].get("text", "Confirmed")
+    field = f"<strong {attribute}>{value}</strong>"
+    layouts = {
+        "visible": field,
+        "loading": f"<p>Loading</p><div hidden>{field}</div>",
+        "responsive": f"<span hidden {attribute}>Private placeholder</span>{field}",
+        "duplicate": field + field,
+        "transparent": f'<span style="opacity:0">{field}</span>',
+        "aria-hidden": f'<div aria-hidden="true">{field}</div>',
+        "zero-size": f'<span {attribute}><small style="font-size:0">{value}</small></span>',
+    }
+    dom.set_content(layouts[layout])
+    adapter = drv._PlaywrightPage(dom)
+    original = fixture.text
+    fixture.text = lambda sel: adapter.text(sel) if sel == selector else original(sel)
+    if key == "order_confirmed":
+        fixture.visible_marker = adapter.visible_marker
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["supplement_catalog", "supplement_estimate", "supplement_final", "supplement_due", "currency"],
+)
+@pytest.mark.parametrize("layout", ["visible", "loading", "responsive", "duplicate"])
+def test_public_report_uses_one_displayed_quote_field(
+    env,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    capsys,
+    attended,
+    offline_cart_page,  # noqa: F811
+    key,
+    layout,
+):
+    page = page_for()
+    _display_field(offline_cart_page, page, key, layout)
+    rc = kct(_supplement_argv(env, monkeypatch, tmp_path, page, "report"))
+    output = capsys.readouterr()
+    if layout in ("visible", "responsive"):
+        assert rc == 0 and "supplement due USD 5.00" in output.out
+    else:
+        assert rc == 2 and key in output.err and "supplement due USD 5.00" not in output.out
+    assert "Private placeholder" not in output.err
+    assert not page.clicks and not list(OrderLedger(tmp_path / "orders").events())
+
+
+@pytest.mark.parametrize("adapter_error", [False, True])
+def test_unreadable_quote_never_echoes_raw_field_data(tmp_path, attended, adapter_error):
+    page = page_for()
+    original = page.text
+    sentinel = "private fixture contents"
+
+    def read(selector):
+        if selector != S["supplement_due"]:
+            return original(selector)
+        if adapter_error:
+            raise RuntimeError(sentinel)
+        return sentinel
+
+    page.text = read
+    with pytest.raises(pay.CheckoutAbort) as error:
+        checkout(tmp_path, page, approval=None, clicks=False)
+    assert error.value.step == "supplement_due" and sentinel not in str(error.value)
+    assert error.value.__context__ is None
+    assert not page.clicks and not list(OrderLedger(tmp_path / "orders").events())
+
+
+def test_inline_currency_can_identify_a_quote_without_a_separate_indicator(tmp_path, attended):
+    page = page_for()
+    del page.state["elements"][S["currency"]]
+    result, _ = checkout(tmp_path, page, approval=None, clicks=False)
+    assert result.supplement_quote.due == pay.parse_approval("USD 5.00") and not page.clicks
+
+
+@pytest.mark.parametrize("clicks", [False, True])
+@pytest.mark.parametrize("key", ["order_total", "currency", "supplement_due"])
+@pytest.mark.parametrize(
+    "layout", ["responsive", "transparent", "aria-hidden", "zero-size", "duplicate"]
+)
+def test_final_review_reads_the_displayed_field_after_approval(
+    tmp_path,
+    attended,
+    offline_cart_page,  # noqa: F811
+    key,
+    layout,
+    clicks,
+):
+    page = page_for()
+    answers = Answers(typed_total="USD 5.25")
+
+    def ask(prompt):
+        if prompt.startswith("To approve"):
+            _display_field(offline_cart_page, page, key, layout)
+        return answers(prompt)
+
+    if layout == "responsive":
+        result, _ = checkout(tmp_path, page, approval=pay.Approval(), clicks=clicks, answers=ask)
+        assert result.state == ("ordered" if clicks else "rehearsed")
+        assert page.clicks.count(S["pay_button"]) == int(clicks)
+    else:
+        with pytest.raises(pay.CheckoutAbort) as error:
+            checkout(tmp_path, page, approval=pay.Approval(), clicks=clicks, answers=ask)
+        assert error.value.step == key
+        assert S["pay_button"] not in page.clicks and not list(
+            OrderLedger(tmp_path / "orders").events()
+        )
+
+
+@pytest.mark.parametrize(
+    "key", ["order_confirmed", "order_number", "charged_total", "confirmed_supplement"]
+)
+@pytest.mark.parametrize("layout", ["responsive", "loading", "duplicate"])
+def test_confirmation_requires_one_displayed_field(
+    tmp_path,
+    attended,
+    offline_cart_page,  # noqa: F811
+    key,
+    layout,
+):
+    page = page_for()
+    _display_field(offline_cart_page, page, key, layout)
+    if layout == "responsive":
+        assert checkout(tmp_path, page)[0].state == "ordered"
+        state = "ordered"
+    else:
+        with pytest.raises(pay.PaymentUnconfirmed) as error:
+            checkout(tmp_path, page)
+        assert error.value.step == "confirmation"
+        state = "payment-unconfirmed"
+    assert page.clicks.count(S["pay_button"]) == 1
+    events = OrderLedger(tmp_path / "orders").events()
+    assert [e["event"] for e in events] == ["payment-attempted", state]
 
 
 def test_unattended_public_entry_refuses_before_reading_bundle(capsys):

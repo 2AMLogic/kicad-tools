@@ -634,20 +634,29 @@ class _Checkout:
         self.steps.append(record)
         return detail
 
+    def read_text(self, key: str) -> str:
+        """Require one displayed field without putting its raw contents in diagnostics."""
+        try:
+            value = self.page.text(self.need(key)).strip()
+            if value:
+                return value
+        except CheckoutAbort:
+            raise
+        except Exception:
+            # DOM errors may contain page contents, including after a card was entered.
+            pass
+        raise CheckoutAbort(key, f"expected one readable, visible field for {key}")
+
     def read_total(self, key: str = "order_total", *, allow_zero: bool = False) -> Money:
-        text = self.page.text(self.need(key))
+        text = self.read_text(key)
         currency = ""
         if self.page.exists(CHECKOUT_SELECTORS["currency"]):
-            currency = self.page.text(CHECKOUT_SELECTORS["currency"])
+            currency = self.read_text("currency")
         try:
             return parse_page_money(text, currency, allow_zero=allow_zero)
-        except MoneyError as exc:
-            reason = (
-                "unable to read a single amount and currency on the payment page"
-                if self.secret_in_page
-                else str(exc)
-            )
-        raise CheckoutAbort(key, reason)
+        except MoneyError:
+            pass
+        raise CheckoutAbort(key, "unable to read a single amount and currency on the payment page")
 
     def supplement_quote(self, line: SupplementLine) -> SupplementQuote:
         """Read one visible obligation. Never choose a row by amount or by position."""
@@ -658,8 +667,8 @@ class _Checkout:
                 raise CheckoutAbort(
                     "supplement", f"expected exactly pre-order line {line.reference}"
                 )
-            catalog = self.page.text(self.need("supplement_catalog")).strip()
-            if not catalog or catalog not in line.catalog_ids:
+            catalog = self.read_text("supplement_catalog")
+            if catalog not in line.catalog_ids:
                 raise CheckoutAbort(
                     "supplement", "the pre-order part does not match the signed plan"
                 )
@@ -992,9 +1001,10 @@ def run_checkout(
     ):
         raise unconfirmed(f"the page after paying is not a confirmation page ({parsed.path})")
     try:
-        if not page.exists(CHECKOUT_SELECTORS["order_confirmed"]):
-            raise unconfirmed("the confirmation marker is missing")
-        order_id = page.text(CHECKOUT_SELECTORS["order_number"]).strip()
+        visible_marker = getattr(page, "visible_marker", page.exists)
+        if not visible_marker(CHECKOUT_SELECTORS["order_confirmed"]):
+            raise unconfirmed("the confirmation marker is missing or ambiguous")
+        order_id = run.read_text("order_number")
         charged = run.read_total("charged_total")
     except DriverAbort as exc:
         if isinstance(exc, PaymentUnconfirmed):
@@ -1008,7 +1018,7 @@ def run_checkout(
         raise unconfirmed(f"the confirmation shows {charged}, not the approved {approved}")
     if supplement:
         try:
-            confirmed_line = page.text(run.need("confirmed_supplement")).strip()
+            confirmed_line = run.read_text("confirmed_supplement")
         except Exception:
             raise unconfirmed(
                 "the factory confirmation does not identify the pre-order line"
