@@ -17,8 +17,55 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-03
+
+- **Issue #11557** (closed): Honor the generated silkscreen clearance at non-plated pads after routing
+- **PR #11558**: fix: honor non-plated pad boundaries in silkscreen clearance
+- **PR #11564**: chore(loom): resync installed Loom to v0.20.77
+- **Issue #11352** (closed): Slow Tests has not passed since 2026-10-27 and its push trigger starves the scheduled runs
+- **Issue #9800** (closed): Boards 02/03/05: drop per-board silk wiring and retire silk tolerances (#9795 phase 4)
+- **PR #11553**: fix(board05): publish the shared silkscreen repair on the reviewed copper
+- **Issue #11554** (closed): Report the measured pad clearance of protected silkscreen marks left by the shared repair
+- **PR #11555**: fix(silkscreen): report the measured gap of retained assembly marks
+- **Issue #11517** (closed): Check routed copper against project.kct manufacturing.min_space even when the local clearance rule is lower
+- **PR #11528**: feat: check routed copper against the project spacing minimum
+- **Issue #11543** (closed): Measure facing components and formed wires across a PCB stack
+- **PR #11551**: feat: measure mechanical gaps between facing PCB assemblies
+- **PR #11552**: perf(router): reuse drained searches for identical tree goals
+- **Issue #11545** (closed): Report single plated transfers on declared protective-earth bonds
+- **PR #11550**: feat: check protective-bond continuity and identify series barrels
+- **Issue #11518** (closed): Export a matched SMT BOM and CPL with a separate loose-parts list for mixed first articles
+- **PR #11531**: feat: split SMT quote exports into factory and customer-fit parts
+- **Issue #11539** (closed): Report isolated converter working-voltage evidence separately from dielectric withstand
+- **PR #11548**: feat: compare fitted converter working ratings with declared boundary stress
+- **Issue #9748** (closed): optimize-traces --drc-aware --mfr jlcpcb introduces mask_to_copper errors at pad entries that the un-optimised board does not have
+- **PR #11549**: refactor(board03): run shared silkscreen repair on the released recipe
+- **Issue #11534** (closed): Repair Board 05 released copper to the declared 0.127 mm spacing and reissue its manufacturing package
+- **PR #11544**: fix(board05): raise Rev B copper and rules to 0.127 mm floor and reissue package
+- **Issue #11521** (closed): Check delivered CPL rotations against part-specific terminal geometry on the plotted copper
+- **PR #11529**: feat: check delivered CPL angles against catalog terminals and X2 flashes
+- **Issue #9454** (closed): No migration path for evidence-bound waivers across the ev3 -> ev4 bump: every consumer waiver goes stale
+- **PR #11452**: perf(router): replay a drained native search's verdict instead of re-searching the identical request
+
 ### 2026-12-02
 
+- **Issue #9802** (closed): Re-pin committed kct-check evidence after the WKT digest (#9576) and fab DFM table-version (#9742) changes
+- **PR #11547**: fix: refresh committed fabrication reports and guard their format
+- **Issue #11538** (closed): Screen declared available fault current against the fitted fuse interrupting rating
+- **PR #11546**: feat(analysis): add opt-in fuse interrupting-capacity screening
+- **Issue #11535** (closed): Screen mandatory load-side trace widths when a terminal rail split is ambiguous
+- **PR #11537**: fix: screen mandatory load-side traces at ambiguous rail junctions
+- **Issue #10827** (closed): Board 04: drop the transitional legacy net-name fallbacks once #10752 reissues the board
+- **PR #11536**: fix(board04): require the reissued PCB fingerprint and net names
+- **Issue #11525** (closed): Locate individual plated slots from shipped Excellon geometry for first-article inspection
+- **PR #11533**: feat: locate declared plated slots in manufacturing artwork
+- **Issue #11381** (closed): Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
+- **PR #11515**: fix(board02): seat R5/C1/C2 and FID2 clear of THT pads and re-issue the warning-free package
+- **Issue #11540** (closed): Update the firmware floating-pin control for the reissued Board 04 native pad net
+- **PR #11541**: test(firmware): require the reissued Board 04 isolated pad net
+- **Issue #11523** (closed): Give the end-to-end unsatisfiable auto-pour regression headroom under the existing CI deadline
+- **PR #11526**: test: give the real unsatisfiable auto-pour route its own footprint library
+- **Issue #8900** (closed): CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors)
 - **PR #11532**: fix: retain mandatory series vias across ambiguous plated junctions
 - **PR #11524**: ci: publish verified KiCad images from bump branches
 - **PR #11527**: fix(router): keep fixed pad halos in plane-via reservation
@@ -5218,27 +5265,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 ### 2026-10-04
 
 - **Issue #5607** (closed): boards: committed board06 output/ artifact is stale relative to the recipe (needs a KiCad-capable refresh)
-
-### 2026-10-03
-
-- **Issue #5903** (closed): find_kicad_cli() should probe before trusting a found binary, with a documented container fallback (split from #5877)
-- **PR #5931**: feat: probe find_kicad_cli() before trusting binary; opt-in container fallback
-- **Issue #5704** (closed): Manufacturing profiles: project min_silk_clearance is mapped from the solder-mask clearance, not the silkscreen floor
-- **PR #5925**: refactor(manufacturers): source .kicad_pro min_silk_clearance from a named constant
-- **PR #5930**: ci: cut board-job CI cost (diffpair to main/nightly, per-board filters, benchmark cadence)
-- **Issue #5895** (closed): [Epic #5784] Flip the pose-centerline diff-pair search on by default: fix board 06 MIPI_RST corridor regression
-- **PR #5929**: feat(router): pose-trunk corridor guard; pose-centerline diff-pair search on by default (#5895)
-- **Issue #5801** (closed): Wire up or remove orphaned BayesianOptStrategy: --strategy bayesian is unreachable despite README/ROADMAP claiming it ships
-- **PR #5928**: feat: wire --strategy bayesian into CLI and MCP (#5801)
-- **Issue #5902** (closed): fix(router): keepout-intrusion guard matches pad.ref instead of the physical component key (#5890 follow-up)
-- **PR #5927**: fix(router): match keepout-intrusion pads by physical component key
-- **Issue #5901** (closed): flake: test_partial_placement_route_modes[evolutionary] exceeds its 30s deadline on a quiet machine (the #5579 class, reopened in practice)
-- **PR #5926**: test: shrink evolutionary GA in partial-placement route modes test
-- **Issue #5701** (closed): ci: stacked PRs (base = a feature branch) get no CI at all — 'CLEAN' means 'never ran', not 'passed'
-- **PR #5924**: ci: distinguish absent checks from passing for stacked PRs
-- **PR #5922**: fix(router): pose-centerline trunks yield sealed corridors; keep the search opt-in (#5895)
-- **Issue #5712** (closed): champion-epic.md: 'Epic Passes Evaluation' comments reuse the rejection-only champion:epic-verdict marker, corrupting the unrevised-eval skip/escalate ladder
-- **Issue #5673** (closed): Halo-shape switch (#5660/PR #5668) under-blocks via drill-to-drill spacing — board02/06 DRC regressions
 
 ### 2026-07-20 (evening)
 
