@@ -1,8 +1,8 @@
 /** Content-bound manufacturing evidence. Runs only at build time. */
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { KnownIssue, Readiness } from "./types.ts";
+import { isManufacturingManifest, readinessInputHashMatches } from "./readinessInputHash.ts";
 
 const KNOWN_ISSUE_KINDS = ["defect", "exception", "advisory"];
 const KNOWN_ISSUE_KEYS = new Set(["issue", "kind", "summary", "recorded", "warnings", "errors"]);
@@ -156,8 +156,9 @@ export function loadReadiness(boardPath: string): Readiness {
       const target = realpathSync(resolve(root, name));
       const rel = relative(root, target);
       if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) throw new Error("input path leaves board directory");
-      const actual = createHash("sha256").update(readFileSync(target)).digest("hex");
-      if (actual !== expected) throw new Error(`Evidence is stale: ${name} changed`);
+      if (!readinessInputHashMatches(name, readFileSync(target), expected)) {
+        throw new Error(`Evidence is stale: ${name} changed`);
+      }
     }
     for (const name of readdirSync(join(root, "output"))) {
       if (statSync(join(root, "output", name)).isFile()
@@ -200,7 +201,7 @@ export function loadReadiness(boardPath: string): Readiness {
       }
       const names = Object.keys(data.inputs);
       if (!names.some(n => n.endsWith(".kicad_pcb")) || !names.some(n => n.endsWith(".kicad_sch"))
-        || !("output/manufacturing/manifest.json" in data.inputs)) {
+        || !names.some(isManufacturingManifest)) {
         throw new Error("Ready requires PCB, schematic and manufacturing evidence");
       }
       if (data.blockers.length || checks.some((c: { status: string }) => c.status !== "passed")) {
