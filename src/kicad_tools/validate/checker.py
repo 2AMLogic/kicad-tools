@@ -860,6 +860,7 @@ class DRCChecker:
         "spec_conformance_dimensions": CATEGORY_MANUFACTURING,
         "spec_conformance_layers": CATEGORY_MANUFACTURING,
         "spec_conformance_min_trace": CATEGORY_MANUFACTURING,
+        "spec_conformance_min_space": CATEGORY_MANUFACTURING,
         "spec_conformance_min_via": CATEGORY_MANUFACTURING,
         "spec_conformance_min_drill": CATEGORY_MANUFACTURING,
         "spec_conformance_target_fab": CATEGORY_MANUFACTURING,

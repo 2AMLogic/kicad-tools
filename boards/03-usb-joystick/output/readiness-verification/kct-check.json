@@ -8,7 +8,7 @@
     "warnings": 97,
     "infos": 282,
     "waived": 0,
-    "rules_checked": 94,
+    "rules_checked": 95,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -46,6 +46,7 @@
       "spec_conformance_layers": 1,
       "spec_conformance_min_trace": 1,
       "spec_conformance_min_via": 1,
+      "spec_conformance_min_space": 1,
       "spec_conformance_target_fab": 1,
       "mask_to_copper": 1,
       "mask_negative_expansion": 1,
@@ -61541,7 +61542,7 @@
   "meta_checks": {
     "drc": {
       "status": "PASSED",
-      "detail": "94 rules checked, 0 error(s), 97 warning(s)"
+      "detail": "95 rules checked, 0 error(s), 97 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -61884,9 +61885,9 @@
       "blocking": true
     },
     "spec_conformance": {
-      "status": "unknown:unread_spec_keys:requirements.electrical.signals,requirements.manufacturing.min_space",
+      "status": "unknown:unread_spec_keys:requirements.electrical.signals",
       "state": "unknown",
-      "reason": "unread_spec_keys:requirements.electrical.signals,requirements.manufacturing.min_space",
+      "reason": "unread_spec_keys:requirements.electrical.signals",
       "blocking": false
     },
     "thermal_asymmetry": {
