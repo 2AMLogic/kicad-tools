@@ -256,6 +256,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_creepage_export_rules_parser(subparsers)
     _add_creepage_coverage_parser(subparsers)
     _add_creepage_compare_parser(subparsers)
+    _add_converter_isolation_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
     _add_transient_rearm_check_parser(subparsers)
     _add_transient_pair_stress_parser(subparsers)
@@ -1347,6 +1348,20 @@ def _add_creepage_compare_parser(subparsers) -> None:
             '(errors surface as {"error": ...}, exit codes unchanged)'
         ),
     )
+
+
+def _add_converter_isolation_parser(subparsers) -> None:
+    p = subparsers.add_parser(
+        "converter-isolation",
+        help="Check a fitted converter's working-voltage evidence across its pin groups",
+        description="Report instantaneous pin-pair peaks, declared working stress, continuous "
+        "ratings and timed withstand evidence for each declared isolation boundary.",
+    )
+    p.add_argument("pcb", help="Board with the fitted converter's MPN and pad nets")
+    p.add_argument(
+        "declaration", help="JSON with converters, named scenario map paths and parts keyed by MPN"
+    )
+    add_format_flag(p)
 
 
 def _add_voltage_map_merge_parser(subparsers) -> None:

@@ -36,6 +36,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
+| | `converter-isolation` | Check a fitted converter’s input-to-output working-voltage evidence against its declared circuit stress |
 | | `transient-pair-stress` | Time-aligned max \|dV\| per net pair from a CSV transient capture, with the witness row beside the independent range bound |
 | | `transient-device-stress` | Simultaneous per-MOSFET Vds × Id peak, quadrant-separated terminal energy, power spans and optional single-pulse SOA witnesses from a CSV transient capture |
 | | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
@@ -4477,6 +4478,69 @@ machine consumers need not scrape stderr; failure paths emit
 > each scenario) and use the merged envelope for the `kct creepage` /
 > `kct audit` gate. Teaching the route consumers to difference intervals is
 > #4411 follow-up work.
+
+### `converter-isolation`
+
+`kct converter-isolation BOARD.kicad_pcb DECLARATION.json [--format json]` reports
+the largest observed input-to-output voltage difference for each declared converter
+and compares its declared working stress with sourced continuous ratings. The
+command reads the MPN purchasing property from the placed footprint, using the
+same aliases as the board BOM. Each physical reference can have its own pin
+groups and operating conditions. Run `kct creepage` separately for copper distances.
+
+For example, a declaration for one converter could read as follows. Replace
+the illustrative part number, values and citations with the ordered part’s
+data and the circuit’s working-waveform analysis.
+
+```json
+{
+  "scenarios": {"positive crest": "positive.json", "negative crest": "negative.json"},
+  "converters": [{
+    "reference": "PS2",
+    "primary_pins": ["1", "2"],
+    "secondary_pins": ["5", "7"],
+    "working_stress": {
+      "value": 300, "basis": "dc", "unit": "VDC", "insulation_class": "functional",
+      "source": "Circuit working-voltage analysis, section 2"
+    }
+  }],
+  "parts": {
+    "EXAMPLE-12": {
+      "working_ratings": [{
+        "value": 400, "basis": "dc", "unit": "VDC", "insulation_class": "functional",
+        "source": "EXAMPLE-12 data sheet, isolation table"
+      }],
+      "withstand_tests": [{
+        "value": 6000, "unit": "VDC", "duration_s": 60, "insulation_class": "functional",
+        "source": "EXAMPLE-12 data sheet, production test"
+      }]
+    }
+  }
+}
+```
+
+Scenario paths are relative to the declaration. A voltage map such as
+`{"V12": 12, "GND": 0, "BUS": -187, "OUT": -175}` gives simultaneous signed
+terminal potentials in volts. For each scenario the report gives the primary
+and secondary pin numbers, nets and signed potentials at the largest observed
+absolute difference. Ties use declaration order. Missing potentials, ambiguous
+pads and non-degenerate voltage intervals appear under `unresolved_terminals`.
+In that case the reported peak covers only the resolved pairs. Pair caps and
+same-footprint copper exceptions have no role in this measurement.
+
+`working_stress`, `parts`, `working_ratings` and `withstand_tests` are optional.
+A comparison needs a sourced nonnegative magnitude on both sides, matching
+insulation classes (functional, basic, supplementary, double or reinforced),
+and a common basis and unit (`dc`/`VDC`, `ac_rms`/`VAC`, or
+`repetitive_peak`/`Vpk`). Put applicable waveform or operating limits in
+`conditions` on both records. Conditions match as exact text and are required
+for repetitive peaks. The circuit declaration supplies the working magnitude
+across the entire boundary independently of the scenario peaks.
+
+Exit 0 means every declared boundary is within its compatible working rating.
+Exit 1 reports an exceeded rating or unqualified evidence. An isolated mapped
+peak, a timed proof test, or incomplete terminal coverage cannot establish a
+within-rating result. Exit 2 reports unreadable or invalid input.
 
 ### `transient-pair-stress`
 
