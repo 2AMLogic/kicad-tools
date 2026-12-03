@@ -756,7 +756,11 @@ the saved cart still needs verification.
 On `main`, the optional `--checkout` leg continues from the saved cart in the
 buyer’s own interactive terminal. Rehearse with `--checkout --auto` and omit
 `--pay` to stop before payment. For a purchase the buyer approves the exact
-total and currency, including shipping, tax and fees. The driver clicks pay once and
+total and currency, including shipping, tax and fees. For PCB/PCBA checkout,
+the driver uploads the frozen Gerber bytes under `kct-<plan-sha256>.zip`.
+The saved cart, checkout and final payment review must each show that complete
+filename and the planned board count together on one line. Missing, ambiguous
+or changed fields stop the run. The driver clicks pay once and
 records the order from JLCPCB’s confirmation page. Keep the order ledger in
 `~/.kct/orders/` so later runs can detect an earlier purchase. Removing the
 ledger or switching home directories removes that protection. Checkout

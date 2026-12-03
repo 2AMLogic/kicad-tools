@@ -575,6 +575,31 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
     def exists(self, selector: str) -> bool:
         return bool(self._p.query_selector(selector))
 
+    def pcb_cart_rows(self, selector: str) -> Sequence[tuple[str, str]]:
+        """Read the Gerber name and board count on each row in one DOM snapshot.
+
+        These visible field selectors await attended verification (#9240). A
+        missing, repeated or hidden field is unreadable, including on a page
+        that happens to show the expected value elsewhere.
+        """
+        rows = self._p.locator(selector).evaluate_all(
+            """carts => {
+                const visible = element => element.checkVisibility({
+                    opacityProperty: true, visibilityProperty: true
+                });
+                if (carts.length !== 1 || !visible(carts[0])) return [];
+                const field = (row, selector) => {
+                    const nodes = row.querySelectorAll(selector);
+                    return nodes.length === 1 && visible(nodes[0]) ? nodes[0].innerText.trim() : '';
+                };
+                return Array.from(carts[0].children, row => visible(row) ? [
+                    field(row, '[data-kct=pcb-gerber-name]'),
+                    field(row, '[data-kct=pcb-board-quantity]')
+                ] : ['', '']);
+            }"""
+        )
+        return [(name, quantity) for name, quantity in rows]
+
     # JLC's options are chip/button groups, not <select>s (issue #8629). A
     # ``<select>`` is still handled; otherwise the selector names the chip group
     # container and each child is a chip. The chip structure and the "selected"
