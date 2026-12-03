@@ -113,6 +113,9 @@ class FakePartsPage:
         }[self.url]
         return sel in on
 
+    def checkout_text_rows(self, sel):
+        return self.options(sel)
+
     def options(self, sel):
         lines = [f"{code} x{qty}" for code, qty in self.added.items()]
         return lines + ["stray x1"] * self.extra_cart_lines
@@ -582,6 +585,21 @@ def test_quantity_that_does_not_read_back_aborts_before_adding(tmp_path):
     assert "'1'" in exc.value.reason and "20" in exc.value.reason
     assert P["add_to_cart"] not in page.clicks
     assert S["pay_button"] not in page.clicks
+
+
+@pytest.mark.parametrize("selector", [P["cart_lines"], S["cart_items"]])
+def test_unreadable_factory_rows_stop_before_a_parts_payment(tmp_path, selector):
+    page = FakePartsPage()
+    readable_rows = page.checkout_text_rows
+
+    def ambiguous_rows(key):
+        return [] if key == selector else readable_rows(key)
+
+    page.checkout_text_rows = ambiguous_rows
+    with pytest.raises(pay.CheckoutAbort):
+        _run(tmp_path, page, pay_=False)
+    assert S["pay_button"] not in page.clicks
+    assert not list(OrderLedger(tmp_path / "ledger").events())
 
 
 def test_search_result_that_is_another_part_aborts_before_adding(tmp_path):
