@@ -22,7 +22,7 @@ from kicad_tools.silkscreen._silk_defaults import (
 from kicad_tools.silkscreen.place_refs import _inverse_fp_transform, collect_apertures
 from kicad_tools.validate.mask_geometry import board_mask_margin
 from kicad_tools.validate.native_silk_text import text_keepout_shapes
-from kicad_tools.validate.rules.factory_clearance import silk_pad_apertures
+from kicad_tools.validate.rules.factory_clearance import silk_clearance_buffer, silk_pad_apertures
 from kicad_tools.validate.rules.pin1_marker import Pin1MarkerRule
 from kicad_tools.validate.rules.silkscreen import (
     _fp_transform,
@@ -140,6 +140,7 @@ def _move_joined_markers(
     markers,
     skipped_markers,
     obstacles_by_side,
+    stencil_keepouts,
     ink,
     areas,
     outline,
@@ -163,7 +164,9 @@ def _move_joined_markers(
             if key[0] == side and key not in own
             for geom in shapes
         ]
-        keepouts = [a.polygon for a in areas if (side, "graphic") in a.forbidden]
+        keepouts = stencil_keepouts[side] + [
+            a.polygon for a in areas if (side, "graphic") in a.forbidden
+        ]
         shifted = _shift_marker(
             fp,
             graphics,
@@ -252,6 +255,7 @@ def repair_footprint_lines(
     *,
     skipped_markers: set[tuple[str, str]],
     pad_clearance: float | None,
+    stencil_clearance: float | None = None,
     mask_clearance: float,
     hole_clearance: float | None,
     dru_path: Path,
@@ -277,6 +281,7 @@ def repair_footprint_lines(
 
     skipped_pad_refs = {ref for ref, _ in skipped_markers}
     obstacles_by_side: dict[str, list] = {"F": [], "B": []}
+    stencil_keepouts: dict[str, list] = {"F": [], "B": []}
     if skipped_markers:
         margin, declared = board_mask_margin(pcb)
         exact_pads = silk_pad_apertures(
@@ -285,7 +290,16 @@ def repair_footprint_lines(
         openings = collect_apertures(pcb, mask_clearance, include_via_obstacles=False)
         drill_floor = SILK_HOLE_CLEARANCE_MM if hole_clearance is None else hole_clearance
         for face in ("F", "B"):
-            obstacles_by_side[face].extend(geom for geom, _ in exact_pads[face])
+            for entry in exact_pads[face]:
+                if entry.stencil_only:
+                    # A recognized mark beside a stencil must keep its ink.
+                    # A moved copper-side marker must also clear this region.
+                    if stencil_clearance is not None:
+                        stencil_keepouts[face].append(
+                            silk_clearance_buffer(entry.shape, stencil_clearance)
+                        )
+                else:
+                    obstacles_by_side[face].append(entry.shape)
             # Preserve the drill floor when a profile needs more room around holes than pads.
             for geom, label in openings[face]:
                 extra = (
@@ -322,6 +336,7 @@ def repair_footprint_lines(
                     markers,
                     skipped_markers,
                     obstacles_by_side,
+                    stencil_keepouts,
                     printed_silk(),
                     areas,
                     outline,
