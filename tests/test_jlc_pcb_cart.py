@@ -3,8 +3,10 @@
 import builtins
 import hashlib
 import json
+import shutil
 import socket
 from dataclasses import asdict
+from pathlib import Path
 
 import pytest
 
@@ -80,6 +82,10 @@ class PcbOrderPage(checkout.FakeCheckoutPage):
     ],
 )
 def test_pcb_checkout_from_signed_plan(env, tmp_path, monkeypatch, capsys, scenario, stop):  # noqa: F811
+    _check_pcb_checkout(env, tmp_path, monkeypatch, capsys, scenario, stop, PcbOrderPage(scenario))
+
+
+def _check_pcb_checkout(env, tmp_path, monkeypatch, capsys, scenario, stop, page):  # noqa: F811
     def offline(*args, **kwargs):
         pytest.fail("synthetic order attempted a network connection")
 
@@ -91,7 +97,6 @@ def test_pcb_checkout_from_signed_plan(env, tmp_path, monkeypatch, capsys, scena
     monkeypatch.setattr(payment, "HUMAN_PACE_S", 0)
     monkeypatch.setattr(jlc_ledger, "default_ledger_dir", lambda: tmp_path / "orders")
     _stock(monkeypatch, {"C1": 100, "C2": 100})
-    page = PcbOrderPage(scenario)
     monkeypatch.setattr(driver, "connect_attended_page", lambda _port: (page, lambda: None))
     if scenario == "missing-upload-receipt":
         run_driver = driver.run_driver
@@ -224,3 +229,122 @@ def test_change_during_final_pay_prompt_stops_before_attempt(tmp_path, monkeypat
         )
     assert caught.value.step == "re-check-cart"
     assert checkout.S["pay_button"] not in page.clicks and not ledger.path.exists()
+
+
+@pytest.fixture(scope="module")
+def offline_cart_page():
+    playwright = pytest.importorskip("playwright.sync_api", reason="requires the submit extra")
+    with playwright.sync_playwright() as engine:
+        candidates = (
+            engine.chromium.executable_path,
+            shutil.which("google-chrome"),
+            shutil.which("chromium"),
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        )
+        chrome = next((path for path in candidates if path and Path(path).is_file()), None)
+        if not chrome:
+            pytest.skip("requires a local Chromium browser")
+        browser = engine.chromium.launch(
+            executable_path=chrome,
+            args=["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"],
+        )
+        context = browser.new_context(offline=True, service_workers="block")
+        requests = []
+        context.route("**/*", lambda route: (requests.append(route.request.url), route.abort()))
+        try:
+            yield context.new_page()
+            assert requests == []
+        finally:
+            browser.close()
+
+
+NAME = '<span data-kct="pcb-gerber-name">{name}</span>'
+COUNT = '<span data-kct="pcb-board-quantity">{count}</span>'
+TABLE = '<table data-kct="cart-items">{}</table>'
+CARDS = '<div data-kct="cart-items">{}</div>'
+ROW = f"<tr><td>{NAME}</td><td>{COUNT}</td></tr>"
+OTHER = "<tr><td>Another purchase</td><td>3</td></tr>"
+BODY = f"<tbody>{ROW}</tbody>"
+CARD = f"<div>{NAME}{COUNT}</div>"
+
+
+@pytest.mark.parametrize(
+    "markup,stop",
+    [
+        pytest.param(TABLE.format(BODY), "", id="one-table-row"),
+        pytest.param(
+            TABLE.format("<tbody></tbody>" + BODY + "<tbody></tbody>"),
+            "",
+            id="several-bodies-one-row",
+        ),
+        pytest.param(
+            TABLE.format("<thead><tr><th>Board</th><th>Count</th></tr></thead>" + BODY),
+            "",
+            id="table-with-header",
+        ),
+        pytest.param(CARDS.format(CARD), "", id="flat-cart"),
+        pytest.param(
+            TABLE.format(f"<tbody>{ROW}{OTHER}</tbody>"), "saved-cart-lines", id="extra-in-body"
+        ),
+        pytest.param(
+            TABLE.format(BODY + f"<tbody>{OTHER}</tbody>"),
+            "saved-cart-lines",
+            id="extra-in-second-body",
+        ),
+        pytest.param(
+            TABLE.format(f"<tbody><tr><td>{NAME}</td></tr><tr><td>{COUNT}</td></tr></tbody>"),
+            "saved-cart-lines",
+            id="fields-in-different-rows",
+        ),
+        pytest.param(
+            TABLE.format(BODY + f"<tbody style='display:none'>{OTHER}</tbody>"),
+            "saved-cart-lines",
+            id="hidden-extra-row",
+        ),
+        pytest.param(
+            TABLE.format(BODY + f"<tfoot>{OTHER}</tfoot>"), "saved-cart-lines", id="unknown-footer"
+        ),
+        pytest.param(
+            CARDS.format(CARD + "<div>Another purchase</div>"),
+            "saved-cart-lines",
+            id="extra-flat-row",
+        ),
+        pytest.param(
+            CARDS.format("<div>" + CARD + "<div>Another purchase</div></div>"),
+            "saved-cart-lines",
+            id="unknown-wrapper",
+        ),
+        pytest.param(
+            CARDS.format(
+                f'<div role="row"><div role="row">{NAME}</div><div role="row">{COUNT}</div></div>'
+            ),
+            "saved-cart-lines",
+            id="nested-rows",
+        ),
+        pytest.param(
+            f'<article data-kct="cart-items">{CARD}</article>',
+            "saved-cart-lines",
+            id="unknown-cart",
+        ),
+    ],
+)
+def test_public_pcb_rehearsal_checks_actual_dom_rows(
+    env,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    capsys,
+    offline_cart_page,
+    markup,
+    stop,  # noqa: F811
+):
+    adapter = driver._PlaywrightPage(offline_cart_page)
+
+    class DomPage(PcbOrderPage):
+        def pcb_cart_rows(self, selector):
+            self.snapshots += 1
+            offline_cart_page.set_content(
+                markup.format(name=self.gerber_name, count=self.value(form.S["quantity"]))
+            )
+            return adapter.pcb_cart_rows(selector)
+
+    _check_pcb_checkout(env, tmp_path, monkeypatch, capsys, "matching", stop, DomPage("matching"))

@@ -575,28 +575,77 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
     def exists(self, selector: str) -> bool:
         return bool(self._p.query_selector(selector))
 
-    def pcb_cart_rows(self, selector: str) -> Sequence[tuple[str, str]]:
-        """Read the Gerber name and board count on each row in one DOM snapshot.
+    def _cart_rows(self, selector: str, read_row: str) -> list[Any]:
+        """Read all line records in one DOM snapshot with a fixed JS row projector.
 
-        These visible field selectors await attended verification (#9240). A
-        missing, repeated or hidden field is unreadable, including on a page
-        that happens to show the expected value elsewhere.
+        A projector receives (row, flat_list, visible) and returns null for an
+        unknown layout. An invalid or ambiguous cart yields no usable evidence.
         """
         rows = self._p.locator(selector).evaluate_all(
             """carts => {
-                const visible = element => element.checkVisibility({
+                const visible = el => el.checkVisibility({
                     opacityProperty: true, visibilityProperty: true
                 });
-                if (carts.length !== 1 || !visible(carts[0])) return [];
-                const field = (row, selector) => {
+                const children = el => Array.from(el.children);
+                const looseText = el => Array.from(el.childNodes).some(
+                    node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()
+                );
+                if (carts.length !== 1 || !visible(carts[0]) || looseText(carts[0])) return [];
+                const cart = carts[0];
+                const flat = cart.matches('div, section, ul, ol');
+                let rows;
+                if (cart.matches('table')) {
+                    // Each tbody contains records. A header may only contain column labels.
+                    for (const group of children(cart)) {
+                        if (group.matches('tbody') && !looseText(group)) continue;
+                        if (!group.matches('thead') || looseText(group) ||
+                            group.querySelector('[data-kct], table, [role=rowgroup]') ||
+                            children(group).some(row => !row.matches('tr') ||
+                                !row.cells.length || children(row).some(cell => !cell.matches('th'))))
+                            return [];
+                    }
+                    rows = Array.from(cart.tBodies).flatMap(children);
+                } else if (cart.matches('tbody') || flat) {
+                    rows = children(cart);
+                } else {
+                    return [];
+                }
+                const read = ("""
+            + read_row
+            + """);
+                const result = [];
+                for (const row of rows) {
+                    const validRow = flat ? row.matches('div, p, li, [role=row]') :
+                        row.matches('tr') && !looseText(row) &&
+                        children(row).every(cell => cell.matches('td, th'));
+                    if (!validRow || !visible(row) ||
+                        row.querySelector('table, tr, [role=row], [role=rowgroup]')) return [];
+                    const item = read(row, flat, visible);
+                    if (item === null) return [];
+                    result.push(item);
+                }
+                return result;
+            }"""
+        )
+        return rows if isinstance(rows, list) else []
+
+    def pcb_cart_rows(self, selector: str) -> Sequence[tuple[str, str]]:
+        """Read the visible Gerber name and board count from the same physical cart line."""
+        rows = self._cart_rows(
+            selector,
+            """(row, flat, visible) => {
+                const name = '[data-kct=pcb-gerber-name]';
+                const count = '[data-kct=pcb-board-quantity]';
+                // Unlabelled wrappers may contain multiple line records.
+                if (flat && (!row.matches('div, [role=row]') || looseText(row) ||
+                    children(row).some(cell => !cell.matches(`${name}, ${count}, [role=cell]`))))
+                    return null;
+                const field = selector => {
                     const nodes = row.querySelectorAll(selector);
                     return nodes.length === 1 && visible(nodes[0]) ? nodes[0].innerText.trim() : '';
                 };
-                return Array.from(carts[0].children, row => visible(row) ? [
-                    field(row, '[data-kct=pcb-gerber-name]'),
-                    field(row, '[data-kct=pcb-board-quantity]')
-                ] : ['', '']);
-            }"""
+                return [field(name), field(count)];
+            }""",
         )
         return [(name, quantity) for name, quantity in rows]
 
