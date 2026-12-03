@@ -389,7 +389,7 @@ def _verify_parts_rows(run: payment.StepRun, lines: Sequence[PartLine], step: st
     run.check_url(step)
     try:
         selector = run.need("cart_lines") if step == "parts-cart" else run.need("cart_items")
-        shown = run.page.checkout_text_rows(selector)
+        shown = run.page.cart_text_rows(selector)
     except CheckoutAbort:
         raise
     except Exception:
