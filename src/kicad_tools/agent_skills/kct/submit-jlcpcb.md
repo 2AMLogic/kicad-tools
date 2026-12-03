@@ -92,7 +92,7 @@ Each run drives the website leg again, so give the second run a fresh `-o` direc
 Open the existing pre-order line in the first tab of your signed-in, dedicated Chrome profile. Replace `PO-12345/1` below with its factory pre-order and line identifiers. To report the original quote, final quote and outstanding supplement, run this in your own terminal.
 
 ```bash
-kct submit-jlcpcb <bundle> --board <pcb> --schematic <sch> -o <new-dir> \
+kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o <out> \
   --website --checkout --supplement-line PO-12345/1 --match-mapping mapping.json
 ```
 
