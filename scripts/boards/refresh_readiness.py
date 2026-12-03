@@ -688,6 +688,51 @@ def native_erc(board: Path, job: ErcJob, reuse: Path | None, save: Path | None) 
     return data
 
 
+def require_passing_native_drc(native: dict, source: str) -> None:
+    """Apply the native refill gate to both fresh and recipe-produced DRC."""
+    require_library_environment(native, source=source)
+    errors = sum(v.get("severity") == "error" for v in native["violations"])
+    opens = len(native.get("unconnected_items", []))
+    if errors or opens:
+        raise GateFailure(f"{source}: {errors} native DRC error(s), {opens} unconnected item(s)")
+
+
+def validate_recipe_drc(native: dict, source: str) -> None:
+    """Qualify a stored Board 05 native report before issuing its receipt."""
+    if native.get("kicad_version") != PINNED_KICAD_VERSION:
+        raise KiCadEnvironmentError(
+            f"{source}: recipe DRC used KiCad {native.get('kicad_version')!r}, "
+            f"expected {PINNED_KICAD_VERSION}"
+        )
+    severities = native.get("included_severities")
+    if not isinstance(severities, list) or "error" not in severities or "warning" not in severities:
+        raise KiCadEnvironmentError(f"{source}: recipe DRC must include errors and warnings")
+    ignored = native.get("ignored_checks")
+    if not isinstance(ignored, list) or any(
+        not isinstance(entry, dict) or not isinstance(entry.get("key"), str) for entry in ignored
+    ):
+        raise KiCadEnvironmentError(f"{source}: recipe DRC has no valid list of ignored checks")
+    if any(entry["key"] == "lib_footprint_issues" for entry in ignored):
+        raise KiCadEnvironmentError(f"{source}: recipe DRC disabled lib_footprint_issues")
+    valid_severities = ("error", "warning", "info", "ignore", "exclusion")
+    for key in ("violations", "unconnected_items", "schematic_parity"):
+        findings = native.get(key)
+        if not isinstance(findings, list) or any(
+            not isinstance(finding, dict)
+            or not isinstance(finding.get("type"), str)
+            or finding.get("severity") not in valid_severities
+            or not isinstance(finding.get("items"), list)
+            for finding in findings
+        ):
+            raise KiCadEnvironmentError(f"{source}: recipe DRC has invalid {key} findings")
+    require_passing_native_drc(native, source)
+    # The released editable project's separate parity check must also pass.
+    if native["schematic_parity"]:
+        raise GateFailure(
+            f"{source}: {len(native['schematic_parity'])} schematic parity finding(s)"
+        )
+
+
 def native_drc_sources(board: Path, cfg: BoardConfig) -> dict[str, str]:
     """Check each recipe-owned report before binding it to the release PCB."""
     targets = (*cfg.drc_targets, *cfg.recipe_drc_reports)
@@ -701,15 +746,7 @@ def native_drc_sources(board: Path, cfg: BoardConfig) -> dict[str, str]:
             raise GateFailure(f"{target}: cannot read the recipe DRC report") from exc
         if not isinstance(native, dict) or native.get("pcb_sha256") != pcb_sha:
             raise GateFailure(f"{target}: recipe DRC report does not match {cfg.routed_pcb}")
-        if native.get("kicad_version") != PINNED_KICAD_VERSION:
-            raise KiCadEnvironmentError(
-                f"{target}: recipe DRC used KiCad {native.get('kicad_version')!r}, "
-                f"expected {PINNED_KICAD_VERSION}"
-            )
-        violations = native.get("violations")
-        if not isinstance(violations, list) or not all(isinstance(v, dict) for v in violations):
-            raise KiCadEnvironmentError(f"{target}: recipe DRC has no valid list of findings")
-        require_library_environment(native, source=target)
+        validate_recipe_drc(native, target)
     return dict.fromkeys(targets, pcb_sha)
 
 
@@ -734,21 +771,15 @@ def gate_native_drc(board: Path, cfg: BoardConfig) -> tuple[int, bytes]:
             raise GateFailure(f"kicad-cli DRC did not run: {proc.stderr}")
         raw = report.read_bytes()
         data = json.loads(raw)
-    # Issue #6962: a library-table finding means the environment, not the
-    # board, was checked.
-    require_library_environment(data, source=f"native DRC of {cfg.routed_pcb}")
-    errors = [v for v in data["violations"] if v.get("severity") == "error"]
-    unconnected = data.get("unconnected_items", [])
+    require_passing_native_drc(data, f"native DRC of {cfg.routed_pcb}")
     log(
-        f"  gate kicad-cli DRC (refilled): {len(errors)} error(s), "
-        f"{len(data['violations']) - len(errors)} warning(s), {len(unconnected)} unconnected"
+        f"  gate kicad-cli DRC (refilled): 0 error(s), "
+        f"{len(data['violations'])} warning(s), 0 unconnected"
     )
-    if errors or unconnected:
-        raise GateFailure("native DRC has errors or unconnected items")
     # Issue #7337: the run above refilled in memory only, so it certifies the
     # refilled copper, not the saved fills the package ships.
     gate_fill_identity(board, cfg)
-    return len(errors), raw
+    return 0, raw
 
 
 def gate_fill_identity(board: Path, cfg: BoardConfig) -> dict[str, float]:

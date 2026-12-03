@@ -669,9 +669,30 @@ def test_native_drc_gate_runs_the_fill_identity_gate(mod, tmp_path, monkeypatch)
 @pytest.mark.parametrize(
     "bad_copy", ["output/readiness/native-drc.json", "output/manufacturing/native-drc.json"]
 )
-@pytest.mark.parametrize("problem", ["library", "wrong_pin", "missing_findings"])
+@pytest.mark.parametrize(
+    ("change", "value", "exit_code"),
+    [
+        ("violations", [{"type": "lib_footprint_issues", "severity": "warning", "items": []}], 2),
+        ("kicad_version", "0.0.0", 2),
+        ("included_severities", ["warning"], 2),
+        ("included_severities", ["error"], 2),
+        ("ignored_checks", [{"key": "lib_footprint_issues"}], 2),
+        ("ignored_checks", None, 2),
+        ("violations", None, 2),
+        ("violations", [{"type": "clearance", "severity": "error", "items": []}], 1),
+        (
+            "unconnected_items",
+            [{"type": "unconnected_items", "severity": "warning", "items": []}],
+            1,
+        ),
+        ("schematic_parity", [{"type": "missing_footprint", "severity": "error", "items": []}], 1),
+        ("unconnected_items", None, 2),
+        ("schematic_parity", {}, 2),
+        ("violations", [{"type": "clearance", "severity": "unknown", "items": []}], 2),
+    ],
+)
 def test_recipe_native_drc_refuses_before_any_publication(
-    mod, tmp_path, monkeypatch, bad_copy, problem
+    mod, tmp_path, monkeypatch, bad_copy, change, value, exit_code
 ):
     from contextlib import nullcontext
 
@@ -681,18 +702,24 @@ def test_recipe_native_drc_refuses_before_any_publication(
     config = mod.BOARDS[board.name]
     pcb = board / config.routed_pcb
     pcb.write_bytes(b"measured PCB")
-    clean = {"pcb_sha256": mod.sha256(pcb), "kicad_version": PINNED_KICAD_VERSION, "violations": []}
+    clean = {
+        "pcb_sha256": mod.sha256(pcb),
+        "kicad_version": PINNED_KICAD_VERSION,
+        "included_severities": ["error", "warning"],
+        "ignored_checks": [],
+        "violations": [],
+        "unconnected_items": [],
+        "schematic_parity": [],
+    }
     for name in config.recipe_drc_reports:
         target = board / name
         target.parent.mkdir(exist_ok=True)
         target.write_text(json.dumps(clean))
     invalid = clean.copy()
-    if problem == "library":
-        invalid["violations"] = [{"type": "lib_footprint_issues", "severity": "warning"}]
-    elif problem == "wrong_pin":
-        invalid["kicad_version"] = "0.0.0"
+    if value is None:
+        del invalid[change]
     else:
-        del invalid["violations"]
+        invalid[change] = value
     (board / bad_copy).write_text(json.dumps(invalid))
     before = {p: p.read_bytes() for p in board.rglob("*") if p.is_file()}
     monkeypatch.setattr(mod, "evidence_toolchain", lambda **kwargs: nullcontext())
@@ -703,7 +730,7 @@ def test_recipe_native_drc_refuses_before_any_publication(
 
     assert (
         mod.main([str(board), "--checked-at", "2026-12-02T23:39:00Z", "--save-erc", str(saved_erc)])
-        == 2
+        == exit_code
     )
     assert {p: p.read_bytes() for p in board.rglob("*") if p.is_file()} == before
     assert not saved_erc.exists()
@@ -723,7 +750,11 @@ def test_drc_report_copies_are_written_and_recorded_in_report_sources(
     recipe_data = {
         "pcb_sha256": pcb_sha if recipe_binding == "current" else "0" * 64,
         "kicad_version": PINNED_KICAD_VERSION,
-        "violations": [],
+        "included_severities": ["error", "warning"],
+        "ignored_checks": [{"key": "lib_footprint_mismatch"}],
+        "violations": [{"type": "silk_over_copper", "severity": "warning", "items": []}],
+        "unconnected_items": [],
+        "schematic_parity": [],
     }
     if recipe_binding != "missing":
         recipe_file.write_text(
