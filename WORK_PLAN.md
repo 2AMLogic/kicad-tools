@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-03T05:30:27Z (snapshot; compare against live labels)_
+_Generated: 2026-12-03T07:13:05Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -42,15 +42,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#11561**: Honor native silkscreen clearance on stencil-only non-plated pads
-- **#11562**: Isolate expensive Slow Tests on the existing three runners
+_None._
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11563**: ci: isolate slow routing and lattice tests on existing runners
-- **#11565**: fix(silkscreen): enforce the native floor on stencil-only NPTH faces
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -98,9 +96,9 @@ _None._
 | Very important | 0 |
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
-| Held, no other bucket | 16 |
-| PRs awaiting review | 2 |
+| In Progress (`loom:building`) | 0 |
+| Held, no other bucket | 15 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 17 |
 | Architect / Hermit proposals | 0 |
