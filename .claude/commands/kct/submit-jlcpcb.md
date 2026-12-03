@@ -108,11 +108,11 @@ When the stock gate reports short lines, the buyer can rehearse or place a separ
 
 ```bash
 # Rehearse the parts order and inspect its total, including fees.
-kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o <rehearsal-out> \
+kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o parts-rehearsal \
     --website --checkout --buy-parts --match-mapping mapping.json --auto
 
 # In a fresh run, type the exact final currency and charge at the approval prompt.
-kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o <payment-out> \
+kct submit-jlcpcb <dir> --board <pcb> --schematic <sch> -o parts-payment \
     --website --checkout --buy-parts --match-mapping mapping.json --auto --pay
 ```
 
