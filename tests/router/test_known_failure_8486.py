@@ -1945,9 +1945,12 @@ def _repeat_skips_on(monkeypatch):
     monkeypatch.delenv("KICAD_ROUTER_SKIP_PROVEN_FALLBACK", raising=False)
 
 
-def _drain_once(pathfinder) -> dict | None:
+def _drain_once(pathfinder, *, extra_goal_cells=None) -> dict | None:
     """One real native via-verdict drain; its trace record, or ``None`` untraced."""
-    assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+    assert (
+        pathfinder.route(*_via_pads(), per_net_timeout=30.0, extra_goal_cells=extra_goal_cells)
+        is None
+    )
     records = pathfinder.get_and_clear_per_call_timings()
     if not records:
         return None
@@ -2045,6 +2048,32 @@ def test_a_tree_goal_runs_both_searches_after_an_ordinary_drain(monkeypatch):
     assert tree["python_fallback"]["outcome"] == "found"
     assert tree["python_fallback"]["reduced_budget"] is False
     assert tree["python_fallback"]["budget_s"] == pytest.approx(30.0, abs=0.5)
+
+
+@pytest.mark.requires_router_cpp
+def test_replay_requires_the_same_tree_cells_and_reopens_a_reachable_branch(monkeypatch):
+    _repeat_skips_on(monkeypatch)
+    pathfinder = _via_pathfinder()
+    # The via carpet separates these back-layer goals from the front-layer start.
+    goals = {(60, 62, 3), (61, 62, 3)}
+    assert pathfinder.route(*_via_pads(), per_net_timeout=30.0, extra_goal_cells=goals) is None
+    (first,) = pathfinder.get_and_clear_per_call_timings()
+    assert first["python_fallback"]["outcome"] == "drained"
+
+    assert pathfinder.route(*_via_pads(), per_net_timeout=30.0, extra_goal_cells=set(goals)) is None
+    (repeat,) = pathfinder.get_and_clear_per_call_timings()
+    assert repeat["searches"] == []
+    assert repeat["python_fallback"]["action"] == "skipped_proven_unreachable"
+
+    # Mutate the caller's set without changing its size or its XY footprint.
+    goals.remove((60, 62, 3))
+    goals.add((60, 62, 0))
+    route = pathfinder.route(*_via_pads(), per_net_timeout=30.0, extra_goal_cells=goals)
+    (opened,) = pathfinder.get_and_clear_per_call_timings()
+    assert opened["searches"] and opened["python_fallback"]["outcome"] == "found"
+    assert route is not None and route.segments and not route.vias
+    fresh = _via_pathfinder().route(*_via_pads(), per_net_timeout=30.0, extra_goal_cells=goals)
+    assert fresh is not None and (route.segments, route.vias) == (fresh.segments, fresh.vias)
 
 
 @pytest.mark.requires_router_cpp
@@ -2244,9 +2273,12 @@ def test_tracing_does_not_change_the_replay(monkeypatch):
 
 @pytest.mark.requires_router_cpp
 @pytest.mark.parametrize("replace_vias", [False, True], ids=["remove", "same_count_replacement"])
-def test_native_only_via_removal_after_both_searches_drained_opens_the_connection(replace_vias):
+@pytest.mark.parametrize("goals", [None, {(60, 62, 3)}], ids=["pad", "tree"])
+def test_native_only_via_removal_after_both_searches_drained_opens_the_connection(
+    replace_vias, goals
+):
     pathfinder = _via_pathfinder()
-    _drain_once(pathfinder)
+    _drain_once(pathfinder, extra_goal_cells=goals)
     assert pathfinder._native_drained
     native = pathfinder._grid._impl
     count = native.stored_via_count
@@ -2257,7 +2289,7 @@ def test_native_only_via_removal_after_both_searches_drained_opens_the_connectio
             native.add_stored_via(30.0 + i, 30.0, 0.25, 0.5, _VIA_FOREIGN)
         assert native.stored_via_count == count
 
-    route = pathfinder.route(*_via_pads(), per_net_timeout=30.0)
+    route = pathfinder.route(*_via_pads(), per_net_timeout=30.0, extra_goal_cells=goals)
 
     assert route is not None and route.vias
     (record,) = pathfinder.get_and_clear_per_call_timings()
