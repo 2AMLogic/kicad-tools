@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-03T09:25:01Z (snapshot; compare against live labels)_
+_Generated: 2026-12-03T18:56:53Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -48,7 +48,7 @@ _None._
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11572**: chore(loom): resync installed Loom to v0.20.82
 
 ## Approved (Awaiting Merge)
 
@@ -96,8 +96,8 @@ _None._
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 0 |
-| Held, no other bucket | 15 |
-| PRs awaiting review | 0 |
+| Held, no other bucket | 14 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 16 |
 | Architect / Hermit proposals | 0 |
