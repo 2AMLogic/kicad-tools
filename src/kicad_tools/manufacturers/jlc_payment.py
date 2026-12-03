@@ -71,13 +71,13 @@ which goes as far as the approved total and stops before the pay button.
 
 Known limitations:
 
-* **Time of check to time of use.** The total is re-read right before the
+* **Time of check to time of use.** The board line and total are re-read right before the
   click, but the click is not bound to the DOM state that was read (Playwright
   cannot read and click atomically). The window is the pay-button lookup, the
   URL check and the ledger fsync: milliseconds, not zero.
 * **Rehearsal then pay.** The paying run drives the website leg again, which
   saves another cart line. If the checkout then lists two lines, the run stops
-  at ``cart-lines`` and pays nothing; remove the rehearsal's line from the cart
+  at ``saved-cart-lines`` and pays nothing; remove the rehearsal's line from the cart
   in the browser and run again.
 """
 
@@ -98,6 +98,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 
 from .jlc_ledger import LedgerError, OrderLedger, describe_block
+from .jlc_pcb_cart import PcbCartBinding
 from .jlc_site_driver import ALLOWED_HOSTS, DriverAbort, SitePage
 from .jlc_supplement import SupplementLine
 
@@ -203,6 +204,8 @@ class PaymentUnconfirmed(DriverAbort):
 
 
 class CheckoutPage(SitePage, Protocol):
+    def pcb_cart_rows(self, selector: str) -> Sequence[tuple[str, str]]: ...
+
     def fill(self, selector: str, value: str) -> None: ...
 
 
@@ -673,6 +676,25 @@ class _Checkout:
             raise CheckoutAbort("supplement", "the final quote does not show a price increase")
         return SupplementQuote(line, catalog, old, final, due)
 
+    def verify_pcb_cart(self, pcb_cart: PcbCartBinding, step: str) -> dict[str, Any]:
+        try:
+            lines = self.page.pcb_cart_rows(CHECKOUT_SELECTORS["cart_items"])
+        except Exception:
+            # At final review this page may hold card fields. Withhold raw DOM errors.
+            lines = ()
+        if not lines:
+            raise CheckoutAbort(step, "could not read a unique, visible PCB/PCBA cart")
+        if len(lines) != 1:
+            raise CheckoutAbort(
+                step,
+                f"checkout shows {len(lines)} line(s); expected exactly one visible PCB/PCBA line",
+            )
+        if lines[0] != (pcb_cart.upload_name, str(pcb_cart.quantity)):
+            raise CheckoutAbort(
+                step, "the Gerber filename or board quantity does not match the frozen plan"
+            )
+        return {"lines": 1, "gerber": pcb_cart.upload_name, "board_quantity": pcb_cart.quantity}
+
     def verify_supplement_checkout(self, quote: SupplementQuote, step: str) -> None:
         """Bind the entire payment cart and the visible quote to one pre-order line."""
         self.check_url(step)
@@ -718,6 +740,7 @@ def run_checkout(
     shots_dir: Path,
     pay: bool = False,
     card_file: Path | None = None,
+    pcb_cart: PcbCartBinding | None = None,
     expected_cart_lines: int = 1,
     supplement: SupplementLine | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -752,6 +775,16 @@ def run_checkout(
             say(reason)
         else:
             raise CheckoutAbort("ledger", reason)
+    if supplement is None and (
+        pcb_cart is None or pcb_cart.plan_sha256 != plan_sha256 or expected_cart_lines != 1
+    ):
+        raise CheckoutAbort(
+            "saved-cart-binding", "expected one PCB/PCBA line bound to this frozen plan"
+        )
+    if supplement is not None and pcb_cart is not None:
+        raise CheckoutAbort(
+            "cart-binding", "a pre-order supplement and PCB order require separate checkouts"
+        )
     start = ask("Attended checkout for this plan. Type 'checkout' to start (anything else stops): ")
     if start.strip() != "checkout":
         raise CheckoutAbort("start", "the operator did not start the checkout")
@@ -785,21 +818,15 @@ def run_checkout(
         )
         run.verify_supplement_checkout(quote, "cart-lines")
     else:
+        assert pcb_cart is not None
         run.confirm_unverified("open-checkout", "The saved cart is shown with a checkout button.")
+        run.step("saved-cart-lines", lambda: run.verify_pcb_cart(pcb_cart, "saved-cart-lines"))
         run.step("open-checkout", lambda: page.click(run.need("checkout_button")))
-
-        def check_lines() -> dict[str, Any]:
-            lines = [str(x).strip() for x in page.options(run.need("cart_items"))]
-            if len(lines) != expected_cart_lines:
-                raise CheckoutAbort(
-                    "cart-lines",
-                    f"checkout holds {len(lines)} line(s), expected {expected_cart_lines}; "
-                    "remove anything that is not this order from the cart",
-                )
-            return {"lines": len(lines)}
-
-        run.confirm_unverified("cart-lines", "Checkout lists only this board's PCB/PCBA order.")
-        run.step("cart-lines", check_lines)
+        run.confirm_unverified(
+            "cart-lines",
+            f"Checkout shows a single PCB/PCBA line for {pcb_cart.upload_name}, quantity {pcb_cart.quantity}.",
+        )
+        run.step("cart-lines", lambda: run.verify_pcb_cart(pcb_cart, "cart-lines"))
 
     method = "saved"
     if card_file is None:
@@ -883,8 +910,9 @@ def run_checkout(
         )
 
     if not pay:
-        if quote:
-            run.recheck_approval(approved, quote)
+        run.recheck_approval(approved, quote)
+        if pcb_cart is not None:
+            run.step("re-check-cart", lambda: run.verify_pcb_cart(pcb_cart, "re-check-cart"))
         run.need("pay_button")  # a rehearsal reaches the pay button, and stops there
         say(
             f"REHEARSAL: stopped before the pay button with {approved} approved. "
@@ -897,6 +925,9 @@ def run_checkout(
     run.confirm_unverified("pay", f"The pay button will charge {approved}.")
     # Re-read immediately before the click, after any operator pause.
     run.sleep(HUMAN_PACE_S)
+    if pcb_cart is not None:
+        run.check_url("re-check-cart")
+        run.verify_pcb_cart(pcb_cart, "re-check-cart")
     run.recheck_approval(approved, quote)
     pay_selector = run.need("pay_button")
     run.check_url("pay")

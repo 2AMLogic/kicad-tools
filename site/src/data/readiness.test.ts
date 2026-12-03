@@ -36,6 +36,60 @@ it("reads fresh evidence even when board.json is old and identifies fabrication 
   expect(displayStatus(board)).toBe("ready");
   expect(displayStatusLabel(board)).toBe("PCB fabrication ready");
 });
+
+const manifestName = "output/manufacturing/manifest.json";
+const ledOutput = new URL("../../../boards/00-simple-led/output/", import.meta.url);
+
+it("keeps the producer's Board 00 receipt valid through sign-off and rejects changed evidence", () => {
+  const manifest = readFileSync(new URL("manufacturing/manifest.json", ledOutput), "utf8");
+  const receipt = JSON.parse(readFileSync(new URL("readiness.json", ledOutput), "utf8"));
+  report.inputs[manifestName] = receipt.inputs[manifestName];
+  save();
+  const file = join(root, manifestName);
+  writeFileSync(file, manifest);
+  expect(loadBoard(root).readiness?.checked_at).toBe(report.checked_at);
+  const signed = manifest.replace(/}\s*$/, ',"tapeout":{"approved":true}}');
+  writeFileSync(file, signed);
+  expect(displayStatus(loadBoard(root))).toBe("ready");
+  writeFileSync(file, signed.replace(/}$/, ',"new_evidence":true}'));
+  expect(displayStatus(loadBoard(root))).toBe("unverified");
+});
+
+it("keeps legacy raw-byte receipts and invalidates them after any edit", () => {
+  const raw = '{\n "quantity": 2\n}';
+  writeFileSync(join(root, manifestName), raw);
+  report.inputs[manifestName] = createHash("sha256").update(raw).digest("hex");
+  save();
+  expect(displayStatus(loadBoard(root))).toBe("ready");
+  writeFileSync(join(root, manifestName), raw + "\n");
+  expect(displayStatus(loadBoard(root))).toBe("unverified");
+});
+
+it("uses the producer's numeric tokens, ASCII escaping and Unicode key order in both layouts", () => {
+  // Generated with board_readiness.readiness_input_hash on these manifest bytes.
+  const digest = "e02561c6ce35e48bbf0052ca2b393f1b7bd64f27ad8c9dde92625c51188ae5ca";
+  const raw = String.raw`{"2":"second","10":"first","00":"zero","\uf000":"BMP","𐀀":"astral",
+    "quote":"ü\n\u007f😀","numbers":[-0,-0.0,1.0,1e0,1e-5,1e-4,1e15,1e16,5e-324,9007199254740993,1e309,NaN,-Infinity],
+    "nested":{"tapeout":{"key":1},"order":[1,null,true,"x"]},"tapeout":{"old":true}}`;
+  const direct = "manufacturing/manifest.json";
+  delete report.inputs[manifestName];
+  mkdirSync(join(root, "manufacturing"));
+  report.inputs[direct] = digest;
+  save();
+  const file = join(root, direct);
+  writeFileSync(file, raw);
+  expect(displayStatus(loadBoard(root))).toBe("ready");
+  writeFileSync(file, Buffer.from("\ufeff" + raw, "utf16le"));
+  expect(displayStatus(loadBoard(root))).toBe("ready");
+  writeFileSync(file, raw.replace('"key":1', '"key":2'));
+  expect(displayStatus(loadBoard(root))).toBe("unverified");
+  writeFileSync(file, raw);
+  const other = "output/manifest.json";
+  writeFileSync(join(root, other), raw);
+  report.inputs[other] = digest;
+  save();
+  expect(displayStatus(loadBoard(root))).toBe("unverified");
+});
 it.each(["demo_routed.kicad_pcb", "demo.kicad_pro", "net_class_map.json", "manufacturing/bom_jlcpcb.csv"])(
   "invalidates saved success after %s changes", name => {
     writeFileSync(join(root, "output", name), "changed");

@@ -376,7 +376,14 @@ def _site_harness(env, monkeypatch, tmp_path):
     site = drv.SiteResult(
         drv.DRIVER_VERSION, [], {}, {"issues": []}, "https://cart.jlcpcb.com/c", "$1", "5d"
     )
-    monkeypatch.setattr(drv, "run_driver", lambda *a, **k: site)
+
+    def save(_page, _spec, inputs, *args, **kwargs):
+        site.uploaded_hashes[inputs.gerber.name] = hashlib.sha256(
+            inputs.gerber.read_bytes()
+        ).hexdigest()
+        return site
+
+    monkeypatch.setattr(drv, "run_driver", save)
 
     class _Page:
         directory = tmp_path / "rp"
