@@ -1602,9 +1602,20 @@ class SilkLegalizeUnresolved:
     kind: str
     item: str  # the finding / designator, in the checker's own vocabulary
     detail: str = ""  # why it could not be fixed
+    severity: str | None = None
+    actual_mm: float | None = None
+    required_mm: float | None = None
 
     def to_dict(self) -> dict:
-        return {"kind": self.kind, "item": self.item, "detail": self.detail}
+        report = {"kind": self.kind, "item": self.item, "detail": self.detail}
+        if self.severity is None:
+            return report
+        return {
+            **report,
+            "severity": self.severity,
+            "actual_mm": self.actual_mm,
+            "required_mm": self.required_mm,
+        }
 
 
 @dataclass
@@ -1736,6 +1747,7 @@ def legalize_silk(
     )
     from kicad_tools.silkscreen.footprint_lines import repair_footprint_lines
     from kicad_tools.silkscreen.place_refs import SilkRefPlacer
+    from kicad_tools.validate.rules.factory_clearance import check_silk_pad_clearance
     from kicad_tools.validate.rules.silkscreen import (
         _silk_keepout_findings,
         check_silk_hole_overlap,
@@ -1855,12 +1867,19 @@ def legalize_silk(
             )
             for i in text_over_hole
         ]
-        unresolved += [
-            SilkLegalizeUnresolved(
-                "pad_clearance", f"{s.footprint_ref} {s.element_type} on {s.layer}", s.reason
+        if pad_clearance is not None:
+            # The line clipper's skipped list does not cover filled marks or other final ink.
+            unresolved.extend(
+                SilkLegalizeUnresolved(
+                    "pad_clearance",
+                    " / ".join(v.items),
+                    f"{v.severity} ({v.message})",
+                    severity=v.severity,
+                    actual_mm=v.actual_value,
+                    required_mm=v.required_value,
+                )
+                for v in check_silk_pad_clearance(final_pcb, mfr_profile).violations
             )
-            for s in pad_result.skipped
-        ]
         unresolved += [
             SilkLegalizeUnresolved("reference", f"{p.footprint_ref} (reference)", p.reason)
             for p in ref_result.unplaceable + ref_result.under_component_fallback

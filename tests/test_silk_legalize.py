@@ -166,6 +166,54 @@ def test_public_cli_all_legalizes_fixture(tmp_path: Path, capsys):
     assert [f for f in findings if f["severity"] in ("error", "warning")] == []
 
 
+@pytest.mark.parametrize(
+    ("tip_x", "grade", "gap", "limit"),
+    [(1.250, "warning", 0.175, 0.18), (1.165, "error", 0.090, 0.12), (1.350, None, None, None)],
+)
+def test_final_pad_clearance_reports_the_preserved_orientation_mark(
+    tmp_path, capsys, tip_x, grade, gap, limit
+):
+    from kicad_tools.cli import main as kct_main
+
+    triangle = (
+        f"(fp_poly (pts (xy {tip_x} 0) (xy {tip_x + 0.5} -0.4) (xy {tip_x + 0.5} 0.4)) "
+        '(stroke (width 0.15) (type solid)) (fill yes) (layer "F.SilkS") (uuid "mark"))'
+    )
+    pad = '(pad "1" smd rect (at 0 0) (size 2 1) (layers "F.Cu" "F.Mask") (net 1) (uuid "pad-1"))'
+    board = _write(
+        tmp_path, _fp("120 120", _ref("U1", "0 -5") + _crtyd(3, "u-crtyd") + triangle + pad)
+    )
+    source = board.read_bytes()
+    separate = tmp_path / "repaired.kicad_pcb"
+    profile = ["--mfr", "jlcpcb", "--layers", "4", "--copper", "2"]
+
+    for target, mode in ((board, ["--dry-run"]), (board, ["-o", str(separate)]), (separate, [])):
+        assert (
+            kct_main(["fix-silkscreen", str(target), "--all", *profile, "--format", "json", *mode])
+            == 0
+        )
+        report = json.loads(capsys.readouterr().out)
+        if grade:
+            (item,) = report["unresolved"]
+            assert item["kind"] == "pad_clearance"
+            assert "U1 poly {mark}" in item["item"] and "U1-1" in item["item"]
+            assert item["severity"] == grade
+            assert item["actual_mm"] == pytest.approx(gap)
+            assert item["required_mm"] == pytest.approx(limit)
+        else:
+            assert report["unresolved"] == []
+        assert board.read_bytes() == source
+    assert separate.read_bytes() == source
+
+    assert kct_main(["fix-silkscreen", str(separate), "--all", *profile]) == 0
+    output = capsys.readouterr().out
+    if grade:
+        assert grade in output and f"{gap:.4f}mm" in output and f"{limit}mm" in output
+        assert "U1 poly {mark}" in output and "U1-1" in output
+    else:
+        assert "No unresolved items" in output
+
+
 @pytest.mark.parametrize("profile", ["jlcpcb-tier1", "jlcpcb_tier1"])
 def test_all_resolves_order_profile_and_alias(tmp_path, profile, capsys):
     from kicad_tools.cli import main as kct_main
@@ -330,6 +378,7 @@ def test_report_omits_pad_clearance_when_profile_skips_clipping(tmp_path: Path):
     rules = replace(_jlcpcb_rules(), min_silk_to_pad_clearance_mm=None)
     report = legalize_silk(path, rules, dry_run=True)
     assert "silk_pad_clearance" not in report.rules_covered
+    assert all(item.kind != "pad_clearance" for item in report.unresolved)
 
 
 # ---------------------------------------------------------------------------
@@ -403,9 +452,13 @@ def test_unrepairable_arc_is_named_and_still_flagged(tmp_path: Path, capsys):
     assert fix_silkscreen_main([str(path), "--all", "--mfr", "jlcpcb", "--format", "json"]) == 1
     data = json.loads(capsys.readouterr().out)
 
-    (unresolved,) = data["unresolved"]
-    assert unresolved["kind"] == "silk_over_hole"
-    assert "fp_arc" in unresolved["item"]
+    hole, clearance = data["unresolved"]
+    assert hole["kind"] == "silk_over_hole"
+    assert "fp_arc" in hole["item"]
+    assert clearance["kind"] == "pad_clearance"
+    assert clearance["item"] == "U6 arc {u6-arc} / U6-1"
+    assert clearance["severity"] == "error"
+    assert clearance["actual_mm"] == 0
     # The item stays a checker finding; no waiver was created for it.
     assert [f for f in _silk_findings(path) if f[0] == "silk_hole_overlap"] == before
     assert not list(path.parent.glob("*.kct-waivers.json"))
