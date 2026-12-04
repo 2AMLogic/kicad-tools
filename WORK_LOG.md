@@ -19,6 +19,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-04
 
+- **PR #11588**: chore(loom): resync installed Loom to v0.20.87
+- **PR #11586**: chore(loom): resync installed Loom to v0.20.86
 - **Issue #8935** (closed): submit-jlcpcb: opt-in, operator-approved checkout and parts purchase (total-approved payment, card file, ledger)
 - **Issue #9093** (closed): submit-jlcpcb: attended, exact-total-approved JLC parts purchase leg
 - **PR #11579**: feat: add attended, exact-total-approved JLC Parts Cart purchase leg
