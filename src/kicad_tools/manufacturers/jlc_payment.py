@@ -371,7 +371,8 @@ def parse_page_money(text: str, page_currency: str = "", *, allow_zero: bool = F
 # --- card file -------------------------------------------------------------
 
 CARD_KEYS = ("KCT_CARD_NAME", "KCT_CARD_NUMBER", "KCT_CARD_EXPIRY", "KCT_CARD_CVC")
-_REQUIRED_CARD_KEYS = CARD_KEYS[:3]
+_SHARED_CARD_KEYS = tuple(key.removeprefix("KCT_") for key in CARD_KEYS)
+_SHARED_CARD_LINE = re.compile(r"(?:export\s+)?(" + "|".join(_SHARED_CARD_KEYS) + r")\s*=\s*(.*)")
 
 
 class CardFileError(CheckoutAbort):
@@ -467,32 +468,50 @@ def _luhn_ok(number: str) -> bool:
     return total % 10 == 0
 
 
-def load_card(path: Path, *, getuid: Callable[[], int] | None = None) -> CardSecret:
-    """Re-check and read the card file now (at the moment of use). Errors name keys only."""
+def _parse_card_file(text: str) -> tuple[tuple[str, ...], dict[str, str]]:
     from ..parts.jlc_env import parse_env_text
 
+    # Shared files preserve literal punctuation and strip one matching pair of outer quotes.
+    shared = {}
+    for line in text.splitlines():
+        match = _SHARED_CARD_LINE.fullmatch(line.strip())
+        if match:
+            key, value = match.groups()
+            if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+                value = value[1:-1]
+            shared[key] = value.strip()
+    # Older files use the project's dotenv rules (including trailing comments).
+    legacy = {k: v.strip() for k, v in parse_env_text(text).items() if k in CARD_KEYS}
+    if shared and legacy:
+        raise CardFileError("card file mixes shared and legacy card fields")
+    return (CARD_KEYS, legacy) if legacy else (_SHARED_CARD_KEYS, shared)
+
+
+def load_card(path: Path, *, getuid: Callable[[], int] | None = None) -> CardSecret:
+    """Re-check and read the card file now (at the moment of use). Errors name keys only."""
     checked = check_card_file(path, getuid=getuid)
     try:
         text = checked.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         raise CardFileError(f"cannot read card file {checked}") from None
-    parsed = parse_env_text(text)
+    file_keys, values = _parse_card_file(text)
     del text
-    values = {key: parsed.get(key, "").strip() for key in CARD_KEYS}
-    parsed.clear()
-    missing = [key for key in _REQUIRED_CARD_KEYS if not values[key]]
+    missing = [key for key in file_keys[:3] if not values.get(key)]
     if missing:
         raise CardFileError(f"card file {checked} is missing {', '.join(missing)}")
-    number = values["KCT_CARD_NUMBER"].replace(" ", "").replace("-", "")
-    if not (number.isdigit() and 12 <= len(number) <= 19 and _luhn_ok(number)):
-        raise CardFileError(f"KCT_CARD_NUMBER in {checked} is not a valid card number")
-    values["KCT_CARD_NUMBER"] = number
-    if not re.fullmatch(r"(0[1-9]|1[0-2])\s*/\s*(\d{2}|\d{4})", values["KCT_CARD_EXPIRY"]):
-        raise CardFileError(f"KCT_CARD_EXPIRY in {checked} is not MM/YY")
-    cvc = values["KCT_CARD_CVC"]
+    _, number_key, expiry_key, cvc_key = file_keys
+    number = values[number_key].replace(" ", "").replace("-", "")
+    if not (number.isascii() and number.isdigit() and 12 <= len(number) <= 19 and _luhn_ok(number)):
+        raise CardFileError(f"{number_key} in {checked} is not a valid card number")
+    values[number_key] = number
+    if not re.fullmatch(r"(0[1-9]|1[0-2])\s*/\s*(\d{2}|\d{4})", values[expiry_key]):
+        raise CardFileError(f"{expiry_key} in {checked} is not MM/YY")
+    cvc = values.get(cvc_key, "")
     if cvc and not re.fullmatch(r"\d{3,4}", cvc):
-        raise CardFileError(f"KCT_CARD_CVC in {checked} is not 3 or 4 digits")
-    return CardSecret(values)
+        raise CardFileError(f"{cvc_key} in {checked} is not 3 or 4 digits")
+    return CardSecret(
+        {key: values.get(source, "") for key, source in zip(CARD_KEYS, file_keys, strict=True)}
+    )
 
 
 # --- checkout run ----------------------------------------------------------

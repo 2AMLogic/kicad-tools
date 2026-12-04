@@ -201,8 +201,7 @@ def _write_card(directory: Path, mode=0o600, cvc=CARD_CVC) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "card.env"
     path.write_text(
-        f"KCT_CARD_NAME={CARD_NAME}\nKCT_CARD_NUMBER={CARD_NUMBER}\n"
-        f"KCT_CARD_EXPIRY=12/30\nKCT_CARD_CVC={cvc}\n"
+        f"CARD_NAME={CARD_NAME}\nCARD_NUMBER={CARD_NUMBER}\nCARD_EXPIRY=12/30\nCARD_CVC={cvc}\n"
     )
     os.chmod(path, mode)
     return path
@@ -520,15 +519,52 @@ def test_card_file_mode_owner_symlink_and_repo_checks(tmp_path, card_dir):
         pay.check_card_file(Path("card.env"))
 
 
-def test_card_errors_name_keys_never_values(card_dir):
+@pytest.mark.parametrize("prefix", ["", "KCT_"])
+def test_card_errors_name_keys_never_values(card_dir, prefix):
     path = _write_card(card_dir)
-    path.write_text(f"KCT_CARD_NAME={CARD_NAME}\nKCT_CARD_NUMBER=4111111111111112\n")
+    path.write_text(f"{prefix}CARD_NAME={CARD_NAME}\n{prefix}CARD_NUMBER=4111111111111112\n")
     os.chmod(path, 0o600)
     with pytest.raises(pay.CardFileError) as exc:
         pay.load_card(path)
     text = "".join(traceback.format_exception(exc.value))
-    assert "KCT_CARD_EXPIRY" in text or "KCT_CARD_NUMBER" in text
+    assert f"missing {prefix}CARD_EXPIRY" in text
     assert "4111111111111112" not in text and CARD_NAME not in text
+
+
+def test_shared_file_fields_at_checkout(tmp_path, card_dir):
+    path = _write_card(card_dir)
+    name = 'Synthetic "Example" #2'
+    path.write_text(
+        f"       export CARD_NAME='{name}'\nCARD_NUMBER={CARD_NUMBER}\nCARD_EXPIRY=12/30\n"
+        "BILLING_LINE1='Test address'\nOTHER_SETTING=10\n"
+    )
+    page = FakeCheckoutPage(_state())
+    _run(tmp_path, page, card_file=path)
+    assert page.filled == {
+        S["card_name"]: name,
+        S["card_number"]: CARD_NUMBER,
+        S["card_expiry"]: "12/30",
+    }
+
+
+def test_legacy_card_file_keeps_inline_comments(card_dir):
+    path = _write_card(card_dir)
+    path.write_text(
+        f"export KCT_CARD_NAME={CARD_NAME} # operator comment\n"
+        f"KCT_CARD_NUMBER={CARD_NUMBER}\nKCT_CARD_EXPIRY=12/30\n"
+    )
+    assert pay.load_card(path).reveal("KCT_CARD_NAME") == CARD_NAME
+
+
+@pytest.mark.parametrize("legacy_key", ["KCT_CARD_NUMBER", "KCT_CARD_CVC"])
+def test_mixed_card_fields_stop_before_any_fill(tmp_path, card_dir, legacy_key):
+    path = _write_card(card_dir)
+    with path.open("a") as stream:
+        stream.write(f"{legacy_key}=\n")
+    page = FakeCheckoutPage(_state())
+    with pytest.raises(pay.CheckoutAbort, match="mixes shared and legacy"):
+        _run(tmp_path, page, card_file=path)
+    assert page.filled == {}
 
 
 def test_card_secret_redacts_itself(card_dir):
