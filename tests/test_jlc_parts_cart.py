@@ -23,6 +23,8 @@ from kicad_tools.export.submission_workflow import StockLine, StockReport
 from kicad_tools.manufacturers import jlc_parts_cart as cart
 from kicad_tools.manufacturers import jlc_payment as pay
 from kicad_tools.manufacturers.jlc_ledger import LedgerError, OrderLedger
+from kicad_tools.manufacturers.jlc_site_driver import _PlaywrightPage
+from tests.test_jlc_pcb_cart import offline_cart_page  # noqa: F401
 
 P = cart.PARTS_SELECTORS
 S = pay.CHECKOUT_SELECTORS
@@ -643,6 +645,10 @@ def test_search_result_that_is_another_part_aborts_before_adding(tmp_path):
         ("C123", "C123 10k 0402", True),
         ("C123", "LCSC(C123) 10k", True),
         ("C123", "c123", True),
+        ("C123", "C123 (LCSC C123)", True),
+        ("C123", "C123 / C456", False),
+        ("C123", "C123A", False),
+        ("C123", "ABC123", False),
         ("C123", "C1234", False),
         ("C123", "C12", False),
         ("C123", "Thank you!", False),
@@ -650,6 +656,63 @@ def test_search_result_that_is_another_part_aborts_before_adding(tmp_path):
 )
 def test_part_result_must_name_the_exact_code(code, shown, ok):
     assert cart.result_names_part(code, shown) is ok
+
+
+@pytest.mark.parametrize(
+    "results,should_add",
+    [
+        ('<span data-kct="part-result">C123</span>', True),
+        (
+            '<span data-kct="part-result" hidden>Loading</span>'
+            '<span data-kct="part-result">C123</span>',
+            True,
+        ),
+        ('<span data-kct="part-result" hidden>C123</span>', False),
+        (
+            '<span data-kct="part-result" hidden>C123</span>'
+            '<span data-kct="part-result">C456</span>',
+            False,
+        ),
+        (
+            '<span data-kct="part-result">C123</span><span data-kct="part-result">C456</span>',
+            False,
+        ),
+    ],
+)
+def test_only_the_visible_search_result_can_be_added(
+    tmp_path,
+    offline_cart_page,  # noqa: F811
+    results,
+    should_add,
+):
+    class LocalPartsPage(_PlaywrightPage):
+        @property
+        def url(self):
+            return PARTS
+
+    offline_cart_page.set_content(
+        '<input data-kct="part-search"><button data-kct="part-search-button">Search</button>'
+        + results
+        + '<input data-kct="part-quantity">'
+        '<button data-kct="add-to-cart" onclick="this.dataset.clicked=1">Add</button>'
+    )
+    page = LocalPartsPage(offline_cart_page)
+    run = pay.StepRun(
+        page,
+        tmp_path,
+        lambda _: "y",
+        lambda _: None,
+        lambda _: None,
+        selectors=P,
+        prefixes=cart.PARTS_PATH_PREFIXES,
+    )
+    if should_add:
+        cart._add_part(run, page, TWO_LINES[0])
+    else:
+        with pytest.raises(pay.CheckoutAbort):
+            cart._add_part(run, page, TWO_LINES[0])
+    clicked = offline_cart_page.locator(P["add_to_cart"]).get_attribute("data-clicked")
+    assert (clicked == "1") is should_add
 
 
 def test_stray_cart_line_aborts_before_paying(tmp_path):

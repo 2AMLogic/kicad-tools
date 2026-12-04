@@ -98,6 +98,7 @@ PARTS_PATH_PREFIXES = ("/parts", "/cart", "/shoppingCart", "/user-center/")
 MAX_ATTRITION_PCT = 100
 
 _CATALOG = re.compile(r"^C\d+$")
+_RESULT_CATALOG = re.compile(r"(?<![A-Z0-9])C[0-9]+(?![A-Z0-9])")
 _CART_ROW = re.compile(r"(C[0-9]+)\s*[x×]\s*([1-9][0-9]*)", re.IGNORECASE | re.ASCII)
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SUBJECT = "this plan's parts purchase"
@@ -257,9 +258,8 @@ def lines_to_buy(
 
 
 def result_names_part(code: str, shown: str) -> bool:
-    """Whether a search result names exactly ``code`` (``C123`` is not ``C1234``)."""
-    pattern = re.compile(rf"(?<![A-Z0-9]){re.escape(code.upper())}(?![0-9])")
-    return pattern.search(shown.upper()) is not None
+    """Whether the requested catalog ID is the only one in the displayed result."""
+    return set(_RESULT_CATALOG.findall(shown.upper())) == {code.upper()}
 
 
 # --- identity and history ----------------------------------------------------
