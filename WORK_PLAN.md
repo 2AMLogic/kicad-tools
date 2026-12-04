@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-03T22:39:27Z (snapshot; compare against live labels)_
+_Generated: 2026-12-04T01:25:06Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -43,16 +43,12 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#9093**: submit-jlcpcb: attended, exact-total-approved JLC parts purchase leg
-- **#9094**: submit-jlcpcb: attended, exact-total-approved supplement payments on pre-order lines
-- **#11580**: submit-jlcpcb: verify the saved PCB cart identity and quantity against the frozen plan
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11577**: feat: report and settle attended JLC pre-order supplements *(held)*
-- **#11579**: feat: add attended, exact-total-approved JLC Parts Cart purchase leg *(held)*
-- **#11581**: fix: match PCB checkout rows to the frozen plan and board quantity
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -71,7 +67,6 @@ Issues carrying `loom:curated`.
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#9093**: submit-jlcpcb: attended, exact-total-approved JLC parts purchase leg *(curated)*
-- **#9094**: submit-jlcpcb: attended, exact-total-approved supplement payments on pre-order lines *(curated)*
 - **#11008**: Evaluate Gerber spacing against net classes with an absolute opposing-edge etch allowance *(curated)* *(held)*
 - **#11350**: Main verification CI has been red since 2026-11-09: make it green and make a red main visible *(curated)* *(held)*
 - **#11353**: Move the slowest non-required PR tests into the existing ci_extended lane (after main is green) *(curated)* *(held)*
@@ -79,7 +74,6 @@ Issues carrying `loom:curated`.
 - **#11363**: Confirm the nightly failure-issue jobs fire once and dedupe on a real post-merge run *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11559**: Slow Tests scheduled run is failing *(curated)* *(held)*
-- **#11580**: submit-jlcpcb: verify the saved PCB cart identity and quantity against the frozen plan *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -99,11 +93,11 @@ _None._
 | Very important | 0 |
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 12 |
-| PRs awaiting review | 3 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 16 |
+| Curated | 14 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
