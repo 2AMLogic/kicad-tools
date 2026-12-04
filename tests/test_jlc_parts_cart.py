@@ -132,6 +132,9 @@ class FakePartsPage:
             return "Visa ending 0000"
         return ""
 
+    def visible_input_value(self, sel):
+        return self.value(sel)
+
     def text(self, sel):
         if sel == S["order_total"]:
             self.total_reads += 1

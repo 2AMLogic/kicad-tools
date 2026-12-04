@@ -725,16 +725,20 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
     def preview_text(self, selector: str) -> str:
         return str(self._p.inner_text(selector))
 
-    def _visible_field(self, selector: str) -> str | None:
+    def _visible_field(self, selector: str, *, input_value: bool = False) -> str | None:
         """Read one rendered field in a single DOM snapshot. A visible marker may be empty."""
         value = self._p.locator(selector).evaluate_all(
-            """fields => {
+            """(fields, inputValue) => {
                 const visible = el => !el.closest('[hidden], [aria-hidden="true" i], [inert]') &&
                     el.checkVisibility({opacityProperty: true, visibilityProperty: true}) &&
                     Array.from(el.getClientRects()).some(r => r.width && r.height);
                 const shown = fields.filter(visible);
                 if (shown.length !== 1) return null;
                 const field = shown[0];
+                if (inputValue) {
+                    return field instanceof HTMLInputElement && ['text', 'number', 'tel'].includes(field.type)
+                        ? field.value.trim() : null;
+                }
                 const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
                 let hasText = false;
                 while (walker.nextNode()) {
@@ -750,12 +754,17 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
                     hasText = true;
                 }
                 return hasText && typeof field.innerText === 'string' ? field.innerText.trim() : '';
-            }"""
+            }""",
+            input_value,
         )
         return value if isinstance(value, str) else None
 
     def text(self, selector: str) -> str:
         return self._visible_field(selector) or ""
+
+    def visible_input_value(self, selector: str) -> str:
+        """The current value of one displayed text or numeric input, empty if ambiguous."""
+        return self._visible_field(selector, input_value=True) or ""
 
     def visible_marker(self, selector: str) -> bool:
         return self._visible_field(selector) is not None

@@ -343,41 +343,49 @@ def _add_part(run: payment.StepRun, page: CheckoutPage, line: PartLine) -> None:
     run.confirm_unverified(f"search-{code}", "The JLC parts search box is shown.")
     run.step(f"search-{code}", search)
 
-    def check_part() -> dict[str, Any]:
-        shown = page.text(run.need("part_result"))
+    part_step = f"part-{code}"
+    quantity_step = f"quantity-{code}"
+    add_step = f"add-{code}"
+
+    def check_part(step: str) -> dict[str, Any]:
+        shown = page.text(run.selectors["part_result"])
         if not result_names_part(code, shown):
             observed = shown.strip().upper()
             reason = f"the search result does not identify the requested part {code}"
             if re.fullmatch(r"C[0-9]{1,12}", observed):
                 reason = f"the search result shows {observed}, expected {code}"
-            raise CheckoutAbort(f"part-{code}", reason)
+            raise CheckoutAbort(step, reason)
         return {"catalog_id": code}
 
-    run.confirm_unverified(f"part-{code}", f"Part {code} is the result shown.")
-    run.step(f"part-{code}", check_part)
+    run.confirm_unverified(part_step, f"Part {code} is the result shown.")
+    run.step(part_step, lambda: check_part(part_step))
 
-    def set_quantity() -> dict[str, Any]:
-        selector = run.need("part_quantity")
-        page.fill(selector, quantity)
-        shown = page.value(selector).strip()
+    def check_quantity(step: str) -> dict[str, Any]:
+        shown = page.visible_input_value(run.selectors["part_quantity"])
         if shown != quantity:
             reason = f"the quantity box does not show the requested quantity {quantity}"
             if re.fullmatch(r"[0-9]{1,6}", shown):
                 reason = f"the quantity box shows {shown!r}, expected {quantity}"
-            raise CheckoutAbort(f"quantity-{code}", reason)
+            raise CheckoutAbort(step, reason)
         return {"quantity": line.quantity}
 
-    run.confirm_unverified(f"quantity-{code}", f"The quantity box for {code} is shown.")
-    run.step(f"quantity-{code}", set_quantity)
+    def set_quantity() -> dict[str, Any]:
+        page.fill(run.need("part_quantity"), quantity)
+        return check_quantity(quantity_step)
+
+    run.confirm_unverified(quantity_step, f"The quantity box for {code} is shown.")
+    run.step(quantity_step, set_quantity)
 
     def add() -> dict[str, Any]:
-        page.click(run.need("add_to_cart"))
+        button = run.need("add_to_cart")
+        # The result or input can change during confirmation and the pacing delay.
+        check_part(add_step)
+        check_quantity(add_step)
+        page.click(button)
         return {}
 
-    run.confirm_unverified(
-        f"add-{code}", f"Add to cart adds {quantity} of {code} to the Parts Cart."
-    )
-    run.step(f"add-{code}", add)
+    run.confirm_unverified(add_step, f"Add to cart adds {quantity} of {code} to the Parts Cart.")
+    run.step(add_step, add)
 
 
 def _verify_parts_rows(run: payment.StepRun, lines: Sequence[PartLine], step: str) -> None:
