@@ -187,6 +187,26 @@ def test_unreadable_frozen_gerber_stops_before_the_site_driver(tmp_path):
     assert caught.value.step == "prepare-checkout-upload"
 
 
+@pytest.mark.parametrize("changed", ["USD 123.46", "EUR 123.45"])
+def test_pcb_rehearsal_rechecks_price_after_buyer_approval(tmp_path, monkeypatch, changed):
+    monkeypatch.setattr(payment, "require_attended_checkout", lambda: None)
+    page = checkout.FakeCheckoutPage(checkout._state())
+    ledger = jlc_ledger.OrderLedger(tmp_path / "ledger")
+    answers = checkout.Answers(typed_total="USD 123.45")
+
+    def buyer(prompt):
+        response = answers(prompt)
+        if prompt.startswith("To approve"):
+            page.state["elements"][checkout.S["order_total"]]["text"] = changed
+            page.state["elements"][checkout.S["currency"]]["text"] = changed[:3]
+        return response
+
+    with pytest.raises(payment.CheckoutAbort) as caught:
+        checkout._run(tmp_path, page, approval=None, pay_=False, ledger=ledger, answers=buyer)
+    assert caught.value.step == "re-check-total"
+    assert checkout.S["pay_button"] not in page.clicks and not ledger.path.exists()
+
+
 @pytest.mark.parametrize("changed_field", ["board", "quantity", "unreadable"])
 def test_change_during_final_pay_prompt_stops_before_attempt(tmp_path, monkeypatch, changed_field):
     monkeypatch.setattr(payment, "require_attended_checkout", lambda: None)

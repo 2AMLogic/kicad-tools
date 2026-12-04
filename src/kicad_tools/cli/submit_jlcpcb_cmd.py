@@ -15,6 +15,7 @@ import os
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..export.submission_plan import SubmissionError
 from ..export.submission_workflow import (
@@ -24,6 +25,9 @@ from ..export.submission_workflow import (
 )
 from ..manufacturers.jlc_pcb_cart import PcbCartBinding, pcb_gerber_upload
 from .format_options import add_format_flag
+
+if TYPE_CHECKING:
+    from ..manufacturers.jlc_supplement import SupplementLine
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -93,6 +97,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Continue from the saved cart to the payment step (needs --website and an approval)",
     )
+    pay.add_argument(
+        "--supplement-line",
+        metavar="PREORDER/LINE",
+        help="Use the existing pre-order line open in your browser. Without an approval, report its quote only.",
+    )
     approval = pay.add_mutually_exclusive_group()
     approval.add_argument(
         "--auto",
@@ -116,7 +125,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     pay.add_argument(
         "--clear-unconfirmed-payment",
-        metavar="PLAN_SHA256",
+        metavar="PLAN_OR_PAYMENT_KEY",
         help="Record that you checked your account and an unconfirmed attempt was NOT charged",
     )
     add_format_flag(parser)
@@ -125,7 +134,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
     import json as _json
 
-    from ..export.factory_selection import ExpectedPart, SelectionMapping
+    from ..export.factory_selection import ExpectedPart, SelectionMapping, compare_factory_selection
     from ..export.submission_review import render_review_page
     from ..manufacturers import jlc_site_driver as drv
 
@@ -161,7 +170,11 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
     if not args.match_mapping:
         print("REFUSED: --website needs --match-mapping", file=sys.stderr)
         return 2
-    mapping = SelectionMapping(**_json.loads(Path(args.match_mapping).read_text()))
+    try:
+        mapping = SelectionMapping(**_json.loads(Path(args.match_mapping).read_text()))
+    except (OSError, ValueError, TypeError):
+        print("REFUSED: cannot read the factory part-matching column mapping", file=sys.stderr)
+        return 2
     expected = [
         ExpectedPart(reference=m["reference"], catalog_id=m["catalog_id"])
         for m in _json.loads((plan.directory / "expected-matches.json").read_text())
@@ -171,9 +184,40 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
         path = input("Download JLC's part-matching export, then enter its path: ").strip()
         return Path(path).read_bytes()
 
+    supplement = None
+    if getattr(args, "supplement_line", None):
+        from ..manufacturers.jlc_supplement import SupplementLine
+
+        if result.fab_review_signoff is None:
+            print(
+                "REFUSED: the supplement needs the signed fab review for this bundle",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            matches = compare_factory_selection(
+                expected, get_match_csv(), mapping, source_kind="factory_selected_csv"
+            )
+        except (OSError, ValueError):
+            print(
+                "REFUSED: the factory part-matching export or its column mapping could not be read",
+                file=sys.stderr,
+            )
+            return 2
+        if not matches["comparison_matches"]:
+            print(
+                "REFUSED: the factory part selection differs from the signed plan", file=sys.stderr
+            )
+            return 2
+        supplement = SupplementLine(
+            args.supplement_line, frozenset(part.catalog_id for part in expected)
+        )
+
     checkout_rc: int | None = None
     pcb_cart = (
-        PcbCartBinding(plan.sha256, spec.quantity) if getattr(args, "checkout", False) else None
+        PcbCartBinding(plan.sha256, spec.quantity)
+        if getattr(args, "checkout", False) and supplement is None
+        else None
     )
     try:
         drv.require_attended()
@@ -181,6 +225,13 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
         with drv.browser_lock(args.cdp_port, lock_dir=lock_dir):
             page, close = drv.connect_attended_page(args.cdp_port)
             try:
+                if supplement:
+                    # This obligation already exists. The buyer has opened its quote
+                    # in the attached tab; no PCB order is uploaded or added to the cart.
+                    return _report_checkout(
+                        _checkout_leg(args, plan, page, out, supplement=supplement),
+                        existing_preorder=True,
+                    )
                 with pcb_gerber_upload(inputs.gerber, pcb_cart) as gerber:
                     site = drv.run_driver(
                         page,
@@ -200,7 +251,7 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
                     # ORDERED line (or the unconfirmed instruction) must not
                     # be hidden by a teardown error.
                     checkout_rc = _report_checkout(
-                        _checkout_leg(args, plan, page, out, verified_cart)
+                        _checkout_leg(args, plan, page, out, pcb_cart=verified_cart)
                     )
             finally:
                 close()
@@ -208,6 +259,8 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
         print(f"ABORTED at {exc.step}: {exc.reason}", file=sys.stderr)  # sanitised by DriverAbort
         if exc.screenshot:
             print(f"screenshot: {out / 'site-screenshots' / exc.screenshot}", file=sys.stderr)
+        if supplement:
+            return 2
         print("Nothing was submitted. Continue by hand (--guided):", file=sys.stderr)
         for line in drv.guided_checklist(spec, inputs):
             print(f"  {line}", file=sys.stderr)
@@ -225,7 +278,7 @@ def _website_leg(args: argparse.Namespace, result, out: Path) -> int:
     return 0 if checkout_rc is None else checkout_rc
 
 
-def _checkout_run_dir(plan_sha256: str) -> Path:
+def _checkout_run_dir(plan_sha256: str, *, unique: bool = False) -> Path:
     """Private per-run directory beside the ledger (under $HOME, never inside ``-o``).
 
     The checkout screenshots and receipt can show the order number, the charged
@@ -237,7 +290,14 @@ def _checkout_run_dir(plan_sha256: str) -> Path:
     from ..manufacturers import jlc_ledger
 
     stamp = _time.strftime("%Y%m%dT%H%M%SZ", _time.gmtime())
-    run_dir = jlc_ledger.default_ledger_dir() / "checkout" / f"{plan_sha256[:16]}-{stamp}"
+    checkout = jlc_ledger.default_ledger_dir() / "checkout"
+    name = f"{plan_sha256[:16]}-{stamp}"
+    if unique:
+        import tempfile
+
+        checkout.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return Path(tempfile.mkdtemp(prefix=name + "-", dir=checkout))
+    run_dir = checkout / name
     run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(run_dir, 0o700)
     return run_dir
@@ -252,21 +312,35 @@ def _write_private(path: Path, payload: dict) -> None:
 
 
 def _checkout_leg(
-    args: argparse.Namespace, plan, page, out: Path, pcb_cart: PcbCartBinding | None
+    args: argparse.Namespace,
+    plan,
+    page,
+    out: Path,
+    *,
+    pcb_cart: PcbCartBinding | None = None,
+    supplement: SupplementLine | None = None,
 ) -> tuple[str, object, Path | None]:
-    """Run the opt-in checkout leg on the page the driver left at the saved cart."""
+    """Use the saved PCB cart or the factory pre-order the buyer has already opened."""
     from ..manufacturers import jlc_payment as pay
     from ..manufacturers.jlc_ledger import OrderLedger
 
-    approval = pay.Approval(pay.parse_approval(args.approve_total) if args.approve_total else None)
+    approval = None
+    if args.approve_total or args.auto:
+        approval = pay.Approval(
+            pay.parse_approval(args.approve_total) if args.approve_total else None
+        )
     ledger = OrderLedger()  # always the default ledger under $HOME; no flag moves it
     try:
-        run_dir = _checkout_run_dir(plan.sha256)
+        run_dir = (
+            _checkout_run_dir(supplement.payment_key, unique=True)
+            if supplement
+            else _checkout_run_dir(plan.sha256)
+        )
     except OSError as exc:
         reason = f"cannot create the checkout run directory ({exc.strerror})"
         return ("aborted", pay.CheckoutAbort("run-dir", reason), None)
     try:
-        if pcb_cart is None:
+        if supplement is None and pcb_cart is None:
             raise pay.CheckoutAbort(
                 "saved-cart-binding",
                 "the saved-cart receipt does not identify the frozen Gerber upload",
@@ -282,6 +356,7 @@ def _checkout_leg(
             shots_dir=run_dir,
             pay=bool(args.pay),
             card_file=Path(args.card_file).expanduser() if args.card_file else None,
+            supplement=supplement,
         )
     except pay.PaymentUnconfirmed as exc:
         return ("unconfirmed", exc, run_dir)
@@ -290,7 +365,9 @@ def _checkout_leg(
     return ("done", done, run_dir)
 
 
-def _report_checkout(outcome: tuple[str, object, Path | None]) -> int:
+def _report_checkout(
+    outcome: tuple[str, object, Path | None], *, existing_preorder: bool = False
+) -> int:
     """Print the outcome FIRST (order number, or what to check), then write the receipt.
 
     A receipt-write failure after a real payment must never hide the outcome.
@@ -302,6 +379,10 @@ def _report_checkout(outcome: tuple[str, object, Path | None]) -> int:
         assert isinstance(value, pay.CheckoutResult)
         if value.state == "ordered":
             print(f"ORDERED: order {value.order_id}, charged {value.charged_total}")
+        elif value.state == "reported" and value.supplement_quote:
+            print(
+                f"Quote reported for {value.supplement_quote.line.reference}. No payment attempted."
+            )
         else:
             print(f"checkout rehearsed to the pay button; approved {value.approved_total}")
         payload: dict = value.as_dict()
@@ -313,7 +394,12 @@ def _report_checkout(outcome: tuple[str, object, Path | None]) -> int:
             rc = 3
         else:
             print(f"CHECKOUT STOPPED at {value.step}: {value.reason}", file=sys.stderr)
-            print("Nothing was paid. The cart is saved; you can pay it yourself.", file=sys.stderr)
+            if existing_preorder:
+                print("This run did not attempt a new payment.", file=sys.stderr)
+            else:
+                print(
+                    "Nothing was paid. The cart is saved; you can pay it yourself.", file=sys.stderr
+                )
             rc = 2
         payload = {
             "checkout_version": pay.CHECKOUT_VERSION,
@@ -342,14 +428,24 @@ def _checkout_preflight(args: argparse.Namespace) -> str | None:
     """Refusal text for an inconsistent or unattended checkout request, else None."""
     from ..manufacturers import jlc_payment as pay
 
-    wants = args.auto or args.approve_total or args.pay or args.card_file
+    supplement = getattr(args, "supplement_line", None)
+    wants = args.auto or args.approve_total or args.pay or args.card_file or supplement is not None
     if not args.checkout:
         if wants:
-            return "--auto, --approve-total, --pay and --card-file only apply with --checkout"
+            return "--auto, --approve-total, --pay, --card-file and --supplement-line only apply with --checkout"
         return None
     if not args.website or args.guided or args.dry_run:
         return "--checkout continues the --website leg; use it with --website only"
-    if not (args.auto or args.approve_total):
+    if supplement is not None:
+        from ..manufacturers.jlc_supplement import validate_reference
+
+        try:
+            validate_reference(supplement)
+        except ValueError as exc:
+            return str(exc)
+        if args.upload:
+            return "--supplement-line applies to an existing pre-order and cannot be combined with --upload"
+    if not (args.auto or args.approve_total) and (not supplement or args.pay or args.card_file):
         return "--checkout needs an approval: --auto (type the total) or --approve-total"
     if args.approve_total:
         try:
@@ -449,7 +545,9 @@ def run(args: argparse.Namespace) -> int:
         for failure in failures:
             print(f"  STOCK: {failure}")
         return _website_leg(args, result, Path(args.output))
-    if args.website and not result.stock.blocked:
+    if args.website and (not result.stock.blocked or getattr(args, "supplement_line", None)):
+        # A supplement settles an existing pre-order. Current stock controls
+        # the creation of a new PCB cart, not the settlement of that obligation.
         return _website_leg(args, result, Path(args.output))
     if args.website:
         print("website leg skipped: the stock gate is blocked", file=sys.stderr)

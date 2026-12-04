@@ -91,6 +91,9 @@ class FakeCheckoutPage:
     def options(self, sel):
         return self.state["elements"][sel]["options"]
 
+    def cart_text_rows(self, sel):
+        return self.state["elements"][sel]["options"]
+
     def pcb_cart_rows(self, sel):
         return self.state["elements"][sel]["options"]
 

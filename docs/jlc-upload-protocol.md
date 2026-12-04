@@ -93,6 +93,13 @@ checkout exists, and nothing pays without an approval naming that order's exact
 total. The checkout selectors and confirmation-page recognition await an
 attended rehearsal. [Checkout verification](https://github.com/2AMLogic/kicad-tools/issues/9240)
 
+For an existing parts pre-order, the buyer can report the original quote, final quote
+and balance with `--website --checkout --supplement-line PREORDER/LINE`. The attended
+checkout accepts the same protected card file and exact final-total approval as the
+PCB checkout. It journals a payment against the factory line and records an ordered
+result after confirmation identifies that line and the approved charge. The selectors
+await live verification. [Operator ruling](https://github.com/2AMLogic/kicad-tools/issues/8935#issuecomment-7391187135)
+
 ## Website automation: terms finding (#8467, part 2/3 of #8465)
 
 **Finding date:** 2026-11-05 (pages fetched live that day; they may change).
