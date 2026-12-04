@@ -51,7 +51,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from ..export.submission_workflow import StockLine, StockReport
 from . import jlc_payment as payment
@@ -102,6 +102,12 @@ _RESULT_CATALOG = re.compile(r"(?<![A-Z0-9])C[0-9]+(?![A-Z0-9])")
 _CART_ROW = re.compile(r"(C[0-9]+)\s*[x×]\s*([1-9][0-9]*)", re.IGNORECASE | re.ASCII)
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SUBJECT = "this plan's parts purchase"
+
+
+class PartsPage(CheckoutPage, Protocol):
+    """The parts search page also exposes the unique displayed quantity input."""
+
+    def visible_input_value(self, selector: str) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -331,7 +337,7 @@ def _note(line: PartLine, order: PartsOrder) -> str:
 # --- the leg -----------------------------------------------------------------
 
 
-def _add_part(run: payment.StepRun, page: CheckoutPage, line: PartLine) -> None:
+def _add_part(run: payment.StepRun, page: PartsPage, line: PartLine) -> None:
     """Search, check the exact part, set and read back the quantity, add to cart."""
     code, quantity = line.catalog_id, str(line.quantity)
 
@@ -455,7 +461,7 @@ def _approve_prompt(quoted: Money) -> str:
 
 
 def run_parts_purchase(
-    page: CheckoutPage,
+    page: PartsPage,
     *,
     lines: Sequence[PartLine],
     plan_sha256: str,

@@ -641,6 +641,17 @@ def test_search_result_that_is_another_part_aborts_before_adding(tmp_path):
     assert S["pay_button"] not in page.clicks
 
 
+def test_parts_adapter_without_a_visible_quantity_reader_stops_before_add(tmp_path, monkeypatch):
+    monkeypatch.delattr(FakePartsPage, "visible_input_value")
+    page = FakePartsPage()
+    with pytest.raises(pay.CheckoutAbort) as exc:
+        _run(tmp_path, page, pay_=False)
+    assert exc.value.step == "quantity-C123"
+    assert page.value(P["part_quantity"]) == "20"
+    assert P["add_to_cart"] not in page.clicks and S["pay_button"] not in page.clicks
+    assert not list(OrderLedger(tmp_path / "ledger").events())
+
+
 @pytest.mark.parametrize(
     "code, shown, ok",
     [
