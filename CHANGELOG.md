@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-04
+
+### Upgrade notes / behaviour changes
+
+- **Rehearse PCB/PCBA checkout with its plan-specific Gerber filename** (Issue #11580).
+  If the factory page omits the full filename or board quantity, the
+  command stops. Verify the order in the browser before continuing manually.
+
+### Fixed
+
+- **Attended checkout keeps account pages out of run artifacts** (Issue #8935). PCB, parts and supplement receipts record the step and outcome without saving screenshots of signed-in pages. Browser errors withhold unverified page text that could contain contact details.
+
+- **The board gallery recognizes verified manufacturing manifests after tapeout sign-off** (Issue #11575). Boards retain their readiness status and evidence date when only the sign-off changes. Changes to manufacturing evidence still invalidate the receipt.
+
+- **PCB/PCBA checkout matches the exact board and quantity** (Issue #11580).
+  The saved cart and final payment review must show the Gerber uploaded for the
+  frozen plan and its board count on the same line, even when another order has
+  the same price. Additional rows, including rows in separate table bodies, stop
+  checkout. Rehearsal rechecks the approved currency and total after the final
+  cart review.
+
+### Added
+
+- **`kct submit-jlcpcb --checkout --buy-parts` buys the stock gate's short parts (Issue #9093).** The opt-in, attended checkout leg of #8935 now also applies to the JLC Parts Cart: every line the stock gate reports short (or `--buy-parts-list C123,C456`) is put in the cart at `need` plus `--parts-attrition PCT` (default 0), the subtotal and JLC's non-cancellation terms are shown, and kct rechecks the displayed LCSC code and quantity after you confirm Add, immediately before clicking. It also checks each code and quantity in the saved cart, checkout and final payment review. Before opening a new Parts Cart, kct checks the signed fab review and compares the complete factory export supplied by the buyer against the frozen plan. Payment requires approval of the exact final total. It is off by default, refused without `--website --checkout` and an interactive terminal, stops at every unverified Parts Cart selector for confirmation, and records under its own ledger `kind` (`parts_cart`) so a line is never bought twice and a later run can print the `--inventory-covered` to pass. Selectors are unverified against the live site until an attended run (#8629, #8478).
+
+- **`kct submit-jlcpcb` reports and settles pre-order supplements** (Issue #9094). Use `--website --checkout --supplement-line PREORDER/LINE` to see the original quote, final quote and outstanding balance. An attended payment requires exact approval of the final charge and factory confirmation for that line. The quote and the entire checkout must each identify a single visible obligation, including at the final review. Hidden or ambiguous amounts, currencies and confirmation details cannot establish a charge. The ledger blocks duplicate and uncertain charges across runs.
+
 ## [0.30.0] - 2026-12-03
 
 ### Upgrade notes / behaviour changes
@@ -21437,6 +21464,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.31.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.31.0
 [0.30.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.30.0
 [0.29.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.29.0
 [0.28.1]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.28.1
