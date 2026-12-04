@@ -17,8 +17,33 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-04
+
+- **Issue #8935** (closed): submit-jlcpcb: opt-in, operator-approved checkout and parts purchase (total-approved payment, card file, ledger)
+- **Issue #9093** (closed): submit-jlcpcb: attended, exact-total-approved JLC parts purchase leg
+- **PR #11579**: feat: add attended, exact-total-approved JLC Parts Cart purchase leg
+- **Issue #9094** (closed): submit-jlcpcb: attended, exact-total-approved supplement payments on pre-order lines
+- **PR #11577**: feat: report and settle attended JLC pre-order supplements
+
 ### 2026-12-03
 
+- **Issue #11580** (closed): submit-jlcpcb: verify the saved PCB cart identity and quantity against the frozen plan
+- **PR #11581**: fix: match PCB checkout rows to the frozen plan and board quantity
+- **PR #11578**: docs: describe JLCPCB submission in the v0.30.0 release
+- **Issue #11575** (closed): site: verify manufacturing manifests using the readiness receipt hash contract
+- **PR #11576**: fix(site): verify manufacturing manifest readiness hashes
+- **PR #11574**: docs: use the benchmark pin for the non-Claude pilot
+- **Issue #9298** (closed): Repository moved to the 2AMLogic organization: update hard-coded owner slug and the PyPI trusted publisher
+- **Issue #11436** (closed): Main verification CI is red
+- **Issue #11367** (closed): Verify that scheduled Slow Tests pass on main after the board and routing fixes
+- **PR #11571**: chore(release): v0.30.0
+- **Issue #11041** (closed): Board 04 bundle refresh refused by the schematic-parity gate (52 findings; nightly bundle drift red)
+- **Issue #9795** (closed): Make silk legal by default: clip silk off pads, drill holes and keepouts, fix widths, and relocate obscured references wherever kct writes a board
+- **Issue #11561** (closed): Honor native silkscreen clearance on stencil-only non-plated pads
+- **PR #11565**: fix(silkscreen): enforce the native floor on stencil-only NPTH faces
+- **PR #11567**: docs: correct the daily CodeQL scan time
+- **Issue #11562** (closed): Isolate expensive Slow Tests on the existing three runners
+- **PR #11563**: ci: isolate slow routing and lattice tests on existing runners
 - **Issue #11557** (closed): Honor the generated silkscreen clearance at non-plated pads after routing
 - **PR #11558**: fix: honor non-plated pad boundaries in silkscreen clearance
 - **PR #11564**: chore(loom): resync installed Loom to v0.20.77
@@ -5261,10 +5286,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #5955**: feat: make kct skills and MCP descriptions harness-neutral (#5954)
 - **Issue #5870** (closed): test_board03_pour_fill_is_reproducible flakes under concurrent CPU load
 - **PR #5936**: fix(route): add --deterministic-rescue so board-03 pour test is load-independent
-
-### 2026-10-04
-
-- **Issue #5607** (closed): boards: committed board06 output/ artifact is stale relative to the recipe (needs a KiCad-capable refresh)
 
 ### 2026-07-20 (evening)
 
