@@ -372,7 +372,9 @@ def parse_page_money(text: str, page_currency: str = "", *, allow_zero: bool = F
 
 CARD_KEYS = ("KCT_CARD_NAME", "KCT_CARD_NUMBER", "KCT_CARD_EXPIRY", "KCT_CARD_CVC")
 _SHARED_CARD_KEYS = tuple(key.removeprefix("KCT_") for key in CARD_KEYS)
-_SHARED_CARD_LINE = re.compile(r"(?:export\s+)?(" + "|".join(_SHARED_CARD_KEYS) + r")\s*=\s*(.*)")
+_CARD_LINE = re.compile(
+    r"(?:export\s+)?((?:KCT_)?(?:" + "|".join(_SHARED_CARD_KEYS) + r"))\s*=\s*(.*)"
+)
 
 
 class CardFileError(CheckoutAbort):
@@ -471,20 +473,28 @@ def _luhn_ok(number: str) -> bool:
 def _parse_card_file(text: str) -> tuple[tuple[str, ...], dict[str, str]]:
     from ..parts.jlc_env import parse_env_text
 
-    # Shared files preserve literal punctuation and strip one matching pair of outer quotes.
     shared = {}
+    legacy_lines = []
     for line in text.splitlines():
-        match = _SHARED_CARD_LINE.fullmatch(line.strip())
+        match = _CARD_LINE.fullmatch(line.strip())
         if match:
             key, value = match.groups()
-            if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
-                value = value[1:-1]
-            shared[key] = value.strip()
-    # Older files use the project's dotenv rules (including trailing comments).
-    legacy = {k: v.strip() for k, v in parse_env_text(text).items() if k in CARD_KEYS}
-    if shared and legacy:
+            if key in CARD_KEYS:
+                legacy_lines.append(f"{key}={value}")
+            else:
+                shared[key] = value
+    if shared and legacy_lines:
         raise CardFileError("card file mixes shared and legacy card fields")
-    return (CARD_KEYS, legacy) if legacy else (_SHARED_CARD_KEYS, shared)
+    if legacy_lines:
+        legacy = parse_env_text("\n".join(legacy_lines))
+        return CARD_KEYS, {key: value.strip() for key, value in legacy.items()}
+
+    # Shared files preserve literal punctuation and strip one matching pair of outer quotes.
+    for key, value in shared.items():
+        if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+            value = value[1:-1]
+        shared[key] = value.strip()
+    return _SHARED_CARD_KEYS, shared
 
 
 def load_card(path: Path, *, getuid: Callable[[], int] | None = None) -> CardSecret:

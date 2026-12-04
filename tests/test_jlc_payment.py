@@ -556,11 +556,12 @@ def test_legacy_card_file_keeps_inline_comments(card_dir):
     assert pay.load_card(path).reveal("KCT_CARD_NAME") == CARD_NAME
 
 
-@pytest.mark.parametrize("legacy_key", ["KCT_CARD_NUMBER", "KCT_CARD_CVC"])
-def test_mixed_card_fields_stop_before_any_fill(tmp_path, card_dir, legacy_key):
+@pytest.mark.parametrize("legacy_key", pay.CARD_KEYS)
+@pytest.mark.parametrize("prefix", ["", "export ", "export\t"])
+def test_mixed_card_fields_stop_before_any_fill(tmp_path, card_dir, legacy_key, prefix):
     path = _write_card(card_dir)
     with path.open("a") as stream:
-        stream.write(f"{legacy_key}=\n")
+        stream.write(f"{prefix}{legacy_key}=\n")
     page = FakeCheckoutPage(_state())
     with pytest.raises(pay.CheckoutAbort, match="mixes shared and legacy"):
         _run(tmp_path, page, card_file=path)
@@ -610,7 +611,10 @@ def test_card_data_never_reaches_any_artifact_log_or_output(
     stdout/stderr and all log records, after a paid run AND after failures."""
     caplog.set_level(logging.DEBUG)
     path = _write_card(card_dir)
-    needles = (CARD_NUMBER, "4111 1111", CARD_NAME, f"CVC={CARD_CVC}")
+    billing_line = "72 Synthetic Billing Lane"
+    with path.open("a") as stream:
+        stream.write(f"BILLING_LINE1={billing_line}\n")
+    needles = (CARD_NUMBER, "4111 1111", CARD_NAME, f"CVC={CARD_CVC}", billing_line)
     monkeypatch.setenv("KCT_TEST_SENTINEL", "x")
     page = FakeCheckoutPage(_state())
     result, ledger, said = _run(tmp_path, page, card_file=path)
