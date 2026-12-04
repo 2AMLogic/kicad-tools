@@ -37,12 +37,12 @@ CONFIRMED = "https://jlcpcb.com/user-center/order/success"
 # --- fakes -----------------------------------------------------------------
 
 
-def _state(total="$123.45", charged="$123.45"):
+def _state(total="$123.45", charged="$123.45", *, pcb=PCB):
     return {
         "url": CART,
         "elements": {
             S["checkout_button"]: {},
-            S["cart_items"]: {"options": [(PCB.upload_name, "10")]},
+            S["cart_items"]: {"options": [(pcb.upload_name, str(pcb.quantity))]},
             S["saved_payment_method"]: {"value": "Visa ending 0000"},
             S["card_name"]: {},
             S["card_number"]: {},
@@ -285,6 +285,41 @@ def test_total_changed_between_quote_and_payment_aborts(tmp_path, pay_now):
     assert not ledger.path.exists()
 
 
+@pytest.mark.parametrize(
+    ("pay_now", "confirmation"),
+    [(False, "confirm"), (True, "confirm"), (True, "no-marker")],
+)
+def test_saved_method_keeps_account_pages_out_of_checkout_records(
+    tmp_path, monkeypatch, pay_now, confirmation
+):
+    page = FakeCheckoutPage(_state(), after_pay=confirmation)
+    captures = []
+    monkeypatch.setattr(page, "screenshot", captures.append)
+    if confirmation == "no-marker":
+        with pytest.raises(pay.PaymentUnconfirmed) as stopped:
+            _run(tmp_path, page, pay_=pay_now)
+        assert not stopped.value.screenshot
+    else:
+        result, _, _ = _run(tmp_path, page, pay_=pay_now)
+        assert result.steps and all(not step["screenshot"] for step in result.steps)
+    assert captures == []
+
+
+@pytest.mark.parametrize("source", ["wrong-page", "amount", "browser-error"])
+def test_checkout_failures_do_not_copy_account_text_into_errors_or_records(tmp_path, source):
+    marker = "SYNTHETIC-CONTACT-MARKER"
+    page = FakeCheckoutPage(
+        _state(total=marker if source == "amount" else "$123.45"),
+        click_error=marker if source == "browser-error" else "",
+    )
+    if source == "wrong-page":
+        page.url = f"https://cart.jlcpcb.com/unknown/{marker}"
+    with pytest.raises(pay.CheckoutAbort) as stopped:
+        _run(tmp_path, page, pay_=False)
+    assert marker not in "".join(traceback.format_exception(stopped.value))
+    assert _scan(tmp_path, [marker], exclude=tmp_path / "unused") == []
+
+
 def test_rehearsal_stops_before_the_pay_button(tmp_path):
     page = FakeCheckoutPage(_state())
     result, ledger, said = _run(tmp_path, page, pay_=False)
@@ -433,7 +468,9 @@ def test_operator_must_type_checkout_to_start(tmp_path):
     assert page.log == []
 
 
-def test_only_the_cli_imports_the_payment_module():
+def test_only_the_cli_and_the_parts_leg_import_the_payment_module():
+    """The payment core has exactly two importers: the CLI, and the parts purchase
+    leg that reuses it (issue #9093) instead of copying it."""
     root = Path(pay.__file__).resolve().parents[1]
     importers = set()
     for path in root.rglob("*.py"):
@@ -446,7 +483,7 @@ def test_only_the_cli_imports_the_payment_module():
                 names = [a.name for a in node.names]
             if any("jlc_payment" in n for n in names):
                 importers.add(path.relative_to(root).as_posix())
-    assert importers == {"cli/submit_jlcpcb_cmd.py"}
+    assert importers == {"cli/submit_jlcpcb_cmd.py", "manufacturers/jlc_parts_cart.py"}
 
 
 def test_no_mcp_tool_reaches_submit_jlcpcb():
@@ -454,6 +491,7 @@ def test_no_mcp_tool_reaches_submit_jlcpcb():
     for path in (root / "mcp").rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         assert "submit_jlcpcb" not in text and "jlc_payment" not in text, path
+        assert "jlc_parts_cart" not in text, path
 
 
 # --- 3. card data ----------------------------------------------------------

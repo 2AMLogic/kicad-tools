@@ -261,13 +261,16 @@ def map_order_fields(spec: SiteOrderSpec) -> dict[str, str]:
 
 
 class _Run:
-    def __init__(self, page: SitePage, shots: Path):
+    def __init__(self, page: SitePage, shots: Path | None):
         self.page = page
         self.shots = shots
         self.records: list[StepRecord] = []
-        shots.mkdir(parents=True, exist_ok=True)
+        if shots is not None:
+            shots.mkdir(parents=True, exist_ok=True)
 
     def _shot(self, name: str) -> str:
+        if self.shots is None:
+            return ""
         path = self.shots / f"{len(self.records) + 1:02d}-{name}.png"
         try:
             self.page.screenshot(path)
@@ -292,6 +295,8 @@ class _Run:
             exc.screenshot = exc.screenshot or self._shot(f"abort-{name}")
             raise
         except Exception as exc:  # missing selector, driver error: abort, never retry
+            if self.shots is None:
+                raise DriverAbort(name, "the browser could not complete this step") from None
             raise DriverAbort(
                 name, f"{type(exc).__name__}: {exc}", self._shot(f"abort-{name}")
             ) from exc
@@ -329,7 +334,7 @@ def run_driver(
     expected: Sequence[ExpectedPart],
     mapping: SelectionMapping,
     get_match_csv: Callable[[], bytes],
-    shots_dir: Path,
+    shots_dir: Path | None,
     *,
     attended: bool = True,
     fab_review_signed: bool = False,
@@ -338,12 +343,12 @@ def run_driver(
 
     ``fab_review_signed`` says the manifest carries a valid fab-review sign-off
     (issue #8818); without it the run stops after the factory match, before
-    "save to cart".
+    "save to cart". Pass no screenshot directory to keep signed-in pages out of the output.
     """
     if not attended:
         raise DriverAbort("attended", "the website driver only runs attended")
     fields = map_order_fields(spec)
-    run = _Run(page, Path(shots_dir))
+    run = _Run(page, Path(shots_dir) if shots_dir is not None else None)
     hashes: dict[str, str] = {}
 
     run.step("check-page", lambda: {"url_ok": True})
@@ -720,16 +725,20 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
     def preview_text(self, selector: str) -> str:
         return str(self._p.inner_text(selector))
 
-    def _visible_field(self, selector: str) -> str | None:
+    def _visible_field(self, selector: str, *, input_value: bool = False) -> str | None:
         """Read one rendered field in a single DOM snapshot. A visible marker may be empty."""
         value = self._p.locator(selector).evaluate_all(
-            """fields => {
+            """(fields, inputValue) => {
                 const visible = el => !el.closest('[hidden], [aria-hidden="true" i], [inert]') &&
                     el.checkVisibility({opacityProperty: true, visibilityProperty: true}) &&
                     Array.from(el.getClientRects()).some(r => r.width && r.height);
                 const shown = fields.filter(visible);
                 if (shown.length !== 1) return null;
                 const field = shown[0];
+                if (inputValue) {
+                    return field instanceof HTMLInputElement && ['text', 'number', 'tel'].includes(field.type)
+                        ? field.value.trim() : null;
+                }
                 const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
                 let hasText = false;
                 while (walker.nextNode()) {
@@ -745,12 +754,17 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
                     hasText = true;
                 }
                 return hasText && typeof field.innerText === 'string' ? field.innerText.trim() : '';
-            }"""
+            }""",
+            input_value,
         )
         return value if isinstance(value, str) else None
 
     def text(self, selector: str) -> str:
         return self._visible_field(selector) or ""
+
+    def visible_input_value(self, selector: str) -> str:
+        """The current value of one displayed text or numeric input, empty if ambiguous."""
+        return self._visible_field(selector, input_value=True) or ""
 
     def visible_marker(self, selector: str) -> bool:
         return self._visible_field(selector) is not None

@@ -430,6 +430,14 @@ def test_checkout_runs_after_the_cart_and_writes_a_receipt(env, monkeypatch, tmp
     monkeypatch.setattr(pay, "require_attended_checkout", lambda **k: None)
     seen = {}
 
+    save_cart = drv.run_driver
+
+    def check_cart_preparation(page, spec, inputs, expected, mapping, get_csv, shots_dir, **kwargs):
+        assert shots_dir is None
+        return save_cart(page, spec, inputs, expected, mapping, get_csv, shots_dir, **kwargs)
+
+    monkeypatch.setattr(drv, "run_driver", check_cart_preparation)
+
     def fake_checkout(page, **kw):
         seen.update(kw)
         return pay.CheckoutResult("rehearsed", kw["plan_sha256"], str(kw["approval"].total))
@@ -632,3 +640,441 @@ def test_clear_unconfirmed_payment_takes_the_ledger_lock(env, monkeypatch, tmp_p
     assert ledger.plan_status("a" * 64).state == "unresolved"
     assert cmd.main(_argv(env, "--clear-unconfirmed-payment", "a" * 64)) == 0
     assert ledger.plan_status("a" * 64).state == "not-ordered"
+
+
+# --- Issue #9093: opt-in, attended parts purchase leg --------------------------
+
+
+def _fresh_out(env, name):
+    """A second run in one test needs its own ``-o``: the plan refuses an existing destination."""
+    env["out"] = env["out"].parent / name
+    return env
+
+
+def _parts_harness(env, monkeypatch, tmp_path, *, stock=None):
+    """A reviewed synthetic plan with C1 short, C2 in stock, and a matching factory export."""
+    from kicad_tools.export.submission_workflow import sign_off_bundle
+    from kicad_tools.manufacturers import jlc_payment as pay
+
+    args = _site_harness(env, monkeypatch, tmp_path)
+    _stock(monkeypatch, stock or {"C1": 5, "C2": 100})
+    monkeypatch.setattr(pay, "require_attended_checkout", lambda **k: None)
+    sign_off_bundle(
+        env["bundle"],
+        env["src"] / "b.kicad_pcb",
+        "Test reviewer",
+        stage="fab-review",
+        signed_at="2026-12-01T12:00:00Z",
+    )
+    mapping = tmp_path / "mapping.json"
+    schema = json.loads(mapping.read_text())
+    mapping.write_text(json.dumps({**schema, "catalog_id": "Catalog", "identity": "catalog_id"}))
+    csv = tmp_path / "factory.csv"
+    csv.write_text("Refs,Selected,Catalog\nR1,yes,C1\nR2,yes,C1\nC1,yes,C2\n")
+
+    def choose_export(prompt):
+        assert prompt.startswith("Download JLC")
+        return str(csv)
+
+    monkeypatch.setattr("builtins.input", choose_export)
+    return args
+
+
+def _fake_parts(monkeypatch, state="ordered"):
+    """Replace the parts leg; return what it was given."""
+    from kicad_tools.manufacturers import jlc_parts_cart as cart
+    from kicad_tools.manufacturers import jlc_payment as pay
+
+    seen = {}
+
+    def fake(page, **kw):
+        seen.update(kw)
+        if state == "abort":
+            raise pay.CheckoutAbort(
+                "approval", "the page total USD 9.01 does not match the approval"
+            )
+        if state == "unconfirmed":
+            raise pay.PaymentUnconfirmed(
+                "confirmation", "the page did not change after the pay click"
+            )
+        return cart.PartsResult(
+            state,
+            "k" * 64,
+            kw["plan_sha256"],
+            "USD 9.00",
+            "Y2-7654321B" if state == "ordered" else "",
+            "USD 9.00" if state == "ordered" else "",
+            parts=[line.as_dict() for line in kw["lines"]],
+        )
+
+    monkeypatch.setattr(cart, "run_parts_purchase", fake)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        (["--buy-parts"], "only applies with --checkout"),
+        (["--buy-parts", "--checkout", "--auto"], "with --website only"),
+        (["--buy-parts", "--checkout", "--guided", "--auto"], "with --website only"),
+        (["--buy-parts-list", "C1"], "only apply with --buy-parts"),
+        (["--parts-attrition", "10"], "only apply with --buy-parts"),
+        (["--checkout", "--website", "--auto", "--buy-parts"], "interactive terminal"),
+    ],
+)
+def test_parts_flags_refused_before_anything(env, monkeypatch, capsys, extra, message):
+    write_manifest(env)
+    _no_browser(monkeypatch)
+    monkeypatch.setattr(cmd, "run_submission", lambda **k: pytest.fail("preflight ran"))
+    assert cmd.main(_argv(env, *extra)) == 2
+    assert message in capsys.readouterr().err
+    assert not env["out"].exists()
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [
+        (
+            ["--website", "--checkout", "--auto", "--buy-parts", "--buy-parts-list", "nope"],
+            "LCSC part number",
+        ),
+        (
+            ["--website", "--checkout", "--auto", "--buy-parts", "--parts-attrition", "-1"],
+            "0 to 100",
+        ),
+        (
+            ["--website", "--checkout", "--auto", "--buy-parts", "--parts-attrition", "101"],
+            "0 to 100",
+        ),
+        (
+            [
+                "--website",
+                "--checkout",
+                "--auto",
+                "--buy-parts",
+                "--buy-parts-list",
+                "c1",
+                "--inventory-covered",
+                "C1",
+            ],
+            "C1 is in --inventory-covered",
+        ),
+    ],
+)
+def test_parts_input_refused_before_anything(env, monkeypatch, capsys, extra, message):
+    from kicad_tools.manufacturers import jlc_payment as pay
+
+    write_manifest(env)
+    _no_browser(monkeypatch)
+    monkeypatch.setattr(pay, "require_attended_checkout", lambda **k: None)
+    monkeypatch.setattr(cmd, "run_submission", lambda **k: pytest.fail("preflight ran"))
+    assert cmd.main(_argv(env, *extra)) == 2
+    assert message in capsys.readouterr().err
+    assert not env["out"].exists()
+
+
+def test_parts_attrition_must_be_a_whole_number(env, capsys):
+    write_manifest(env)
+    with pytest.raises(SystemExit) as exc:
+        cmd.main(_argv(env, "--checkout", "--auto", "--buy-parts", "--parts-attrition", "5%"))
+    assert exc.value.code == 2
+
+
+def test_parts_and_supplement_cannot_share_one_approval(env, monkeypatch, capsys):
+    _no_browser(monkeypatch)
+    monkeypatch.setattr(cmd, "run_submission", lambda **k: pytest.fail("preflight ran"))
+    rc = cmd.main(
+        _argv(
+            env,
+            "--website",
+            "--checkout",
+            "--approve-total",
+            "USD 9.00",
+            "--buy-parts",
+            "--supplement-line",
+            "PO-12345/1",
+        )
+    )
+    assert rc == 2 and "choose one per run" in capsys.readouterr().err
+    assert not env["out"].exists()
+
+
+def test_website_without_buy_parts_never_reaches_the_parts_leg(env, monkeypatch, tmp_path, capsys):
+    from kicad_tools.manufacturers import jlc_parts_cart as cart
+
+    args = _site_harness(env, monkeypatch, tmp_path)  # everything in stock: the website leg runs
+    monkeypatch.setattr(
+        cart, "run_parts_purchase", lambda *a, **k: pytest.fail("parts purchase ran")
+    )
+    monkeypatch.setattr(
+        cart, "prepare_purchase", lambda *a, **k: pytest.fail("parts purchase prepared")
+    )
+    assert cmd.main(_argv(env, *args)) == 0
+    assert "state: in-cart" in capsys.readouterr().out
+    assert not (tmp_path / "home-orders" / "parts-cart").exists()
+
+
+def test_a_blocked_gate_without_buy_parts_still_only_lists_the_short_lines(
+    env, monkeypatch, capsys
+):
+    from kicad_tools.manufacturers import jlc_parts_cart as cart
+
+    write_manifest(env)
+    _no_browser(monkeypatch)
+    _stock(monkeypatch, {"C1": 5, "C2": 100})
+    monkeypatch.setattr(
+        cart, "run_parts_purchase", lambda *a, **k: pytest.fail("parts purchase ran")
+    )
+    assert cmd.main(_argv(env, "--website", "--match-mapping", "m.json")) == 1
+    out = capsys.readouterr()
+    assert "website leg skipped" in out.err and "STOCK: C1" in out.out
+    assert "already ordered" not in out.out
+
+
+def test_buy_parts_runs_the_leg_with_the_short_lines_and_nothing_else(
+    env, monkeypatch, tmp_path, capsys
+):
+    args = _parts_harness(env, monkeypatch, tmp_path)
+    monkeypatch.setattr(drv, "run_driver", lambda *a, **k: pytest.fail("the PCB website leg ran"))
+    seen = _fake_parts(monkeypatch)
+    extra = ["--checkout", "--approve-total", "USD 9.00", "--pay", "--buy-parts"]
+    assert cmd.main(_argv(env, *args, *extra)) == 0
+    assert [(line.catalog_id, line.quantity) for line in seen["lines"]] == [("C1", 20)]
+    assert seen["pay"] is True and seen["card_file"] is None
+    assert seen["ledger"].directory == tmp_path / "home-orders"  # always the default ledger
+    out = capsys.readouterr().out
+    assert "PARTS ORDERED: order Y2-7654321B, charged USD 9.00" in out
+    assert "stock gate: BLOCKED" in out and "STOCK: C1: need 20, stock 5 (short)" in out
+    assert "next run: add --inventory-covered C1" in out
+    # the receipt and screenshots live beside the ledger, never inside -o
+    assert not list(env["out"].rglob("parts-cart-receipt.json"))
+    (path,) = (tmp_path / "home-orders" / "parts-cart").glob("*/parts-cart-receipt.json")
+    assert seen["shots_dir"] == path.parent
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    receipt = json.loads(path.read_text())
+    assert receipt["state"] == "ordered" and receipt["order_id"] == "Y2-7654321B"
+    assert receipt["parts"] == [
+        {
+            "catalog_id": "C1",
+            "need": 20,
+            "attrition": 0,
+            "quantity": 20,
+            "stock": 5,
+            "status": "short",
+        }
+    ]
+    assert receipt["selectors_verified"] is False
+
+
+def test_attrition_and_an_explicit_list_reach_the_leg(env, monkeypatch, tmp_path, capsys):
+    args = _parts_harness(env, monkeypatch, tmp_path)
+    seen = _fake_parts(monkeypatch)
+    extra = ["--checkout", "--approve-total", "USD 9.00", "--buy-parts", "--parts-attrition", "50"]
+    assert cmd.main(_argv(env, *args, *extra)) == 0
+    assert [(line.catalog_id, line.need, line.attrition) for line in seen["lines"]] == [
+        ("C1", 20, 10)
+    ]
+    seen.clear()
+    extra = [
+        "--checkout",
+        "--approve-total",
+        "USD 9.00",
+        "--buy-parts",
+        "--buy-parts-list",
+        "c2, C2",
+    ]
+    assert cmd.main(_argv(_fresh_out(env, "out2"), *args, *extra)) == 0
+    assert [(line.catalog_id, line.quantity) for line in seen["lines"]] == [
+        ("C2", 10)
+    ]  # C1 is not bought
+
+
+def test_buy_parts_rehearsal_is_the_default(env, monkeypatch, tmp_path, capsys):
+    args = _parts_harness(env, monkeypatch, tmp_path)
+    seen = _fake_parts(monkeypatch, state="rehearsed")
+    assert cmd.main(_argv(env, *args, "--checkout", "--auto", "--buy-parts")) == 0
+    assert seen["pay"] is False
+    assert "rehearsed to the pay button" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "state, rc, receipt", [("abort", 2, "not-ordered"), ("unconfirmed", 3, "payment-unconfirmed")]
+)
+def test_parts_leg_failures_exit_nonzero_with_state(
+    env, monkeypatch, tmp_path, capsys, state, rc, receipt
+):
+    args = _parts_harness(env, monkeypatch, tmp_path)
+    _fake_parts(monkeypatch, state=state)
+    assert cmd.main(_argv(env, *args, "--checkout", "--auto", "--pay", "--buy-parts")) == rc
+    cap = capsys.readouterr()
+    if state == "abort":
+        assert "PARTS PURCHASE STOPPED at approval" in cap.err and "Nothing was paid" in cap.err
+    else:
+        assert "PAYMENT UNCONFIRMED at confirmation" in cap.err
+    (path,) = (tmp_path / "home-orders" / "parts-cart").glob("*/parts-cart-receipt.json")
+    assert json.loads(path.read_text())["state"] == receipt
+
+
+def test_parts_outcome_is_printed_before_a_teardown_failure(env, monkeypatch, tmp_path, capsys):
+    args = _parts_harness(env, monkeypatch, tmp_path)
+    _fake_parts(monkeypatch)
+
+    def boom():
+        raise RuntimeError("teardown failed")
+
+    monkeypatch.setattr(drv, "connect_attended_page", lambda port: (object(), boom))
+    with pytest.raises(RuntimeError, match="teardown failed"):
+        cmd.main(
+            _argv(env, *args, "--checkout", "--approve-total", "USD 9.00", "--pay", "--buy-parts")
+        )
+    out = capsys.readouterr().out
+    assert "PARTS ORDERED: order Y2-7654321B" in out and "parts purchase receipt" in out
+
+
+def test_parts_browser_abort_pays_nothing(env, monkeypatch, tmp_path, capsys):
+    from kicad_tools.manufacturers import jlc_parts_cart as cart
+
+    args = _parts_harness(env, monkeypatch, tmp_path)
+
+    def held(port):
+        raise drv.DriverAbort("lock", "another driver holds the CDP port 9222 browser")
+
+    monkeypatch.setattr(drv, "connect_attended_page", held)
+    monkeypatch.setattr(
+        cart, "run_parts_purchase", lambda *a, **k: pytest.fail("parts purchase ran")
+    )
+    assert cmd.main(_argv(env, *args, "--checkout", "--auto", "--pay", "--buy-parts")) == 2
+    err = capsys.readouterr().err
+    assert "ABORTED at lock" in err
+
+
+def _plan_sha_of(env, monkeypatch, tmp_path):
+    """Run the leg once with the fake, to learn this plan's sha256."""
+    args = _parts_harness(env, monkeypatch, tmp_path)
+    seen = _fake_parts(monkeypatch)
+    assert cmd.main(_argv(env, *args, "--checkout", "--auto", "--buy-parts")) == 0
+    return seen["plan_sha256"]
+
+
+def _record_parts_order(tmp_path, plan_sha, codes=("C1",)):
+    from kicad_tools.manufacturers import jlc_ledger
+
+    ledger = jlc_ledger.OrderLedger(tmp_path / "home-orders")
+    ledger.append(
+        "ordered",
+        "k" * 64,
+        kind="parts_cart",
+        order_id="Y2-7654321B",
+        charged_total="USD 9.00",
+        for_plan_sha256=plan_sha,
+        parts=[{"catalog_id": code, "quantity": 20} for code in codes],
+    )
+    return ledger
+
+
+def test_run_dir_never_creates_a_group_writable_ledger_directory(monkeypatch, tmp_path):
+    """A first-ever checkout creates the ledger's directory on the way to its own.
+
+    It has to be private whatever the umask says (002 is Ubuntu's default, and
+    it makes ``mkdir -p`` leave the directory group-writable), or the ledger
+    refuses its own directory on the very next read.
+    """
+    from kicad_tools.manufacturers import jlc_ledger
+
+    orders = tmp_path / "orders"
+    monkeypatch.setattr(jlc_ledger, "default_ledger_dir", lambda: orders)
+    old = os.umask(0)
+    try:
+        run_dir = cmd._checkout_run_dir("a" * 64, leg="parts-cart")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(orders.stat().st_mode) == 0o700
+    assert stat.S_IMODE((orders / "parts-cart").stat().st_mode) == 0o700
+    assert stat.S_IMODE(run_dir.stat().st_mode) == 0o700
+    list(jlc_ledger.OrderLedger().events())  # the ledger accepts the directory it lives in
+    # an existing ledger directory is left exactly as the operator has it
+    orders.chmod(0o755)
+    assert cmd._checkout_run_dir("a" * 64, leg="parts-cart").is_dir()
+    assert stat.S_IMODE(orders.stat().st_mode) == 0o755
+
+
+def test_nothing_is_bought_twice_for_a_plan(env, monkeypatch, tmp_path, capsys):
+    """The ledger says C1 was ordered for this plan: the browser is never attached."""
+    plan_sha = _plan_sha_of(env, monkeypatch, tmp_path)
+    _record_parts_order(tmp_path, plan_sha)
+    _fake_parts(monkeypatch)
+    monkeypatch.setattr(drv, "connect_attended_page", lambda port: pytest.fail("browser attached"))
+    args = _parts_harness(env, monkeypatch, tmp_path)
+    capsys.readouterr()
+    rc = cmd.main(
+        _argv(_fresh_out(env, "out2"), *args, "--checkout", "--auto", "--pay", "--buy-parts")
+    )
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "nothing to buy" in out and "already ordered for this plan" in out
+    assert "C1" in out and "Y2-7654321B" in out
+    assert "PARTS ORDERED" not in out  # nothing was bought in this run
+
+
+def test_a_later_run_names_the_inventory_covered_from_the_ledger(
+    env, monkeypatch, tmp_path, capsys
+):
+    plan_sha = _plan_sha_of(env, monkeypatch, tmp_path)
+    _record_parts_order(tmp_path, plan_sha)
+    capsys.readouterr()
+    rc = cmd.main(_argv(_fresh_out(env, "out2"), "--dry-run"))  # plain: no --buy-parts, no website
+    out = capsys.readouterr().out
+    assert rc == 1  # the gate is still blocked until the operator passes the covered ids
+    assert "STOCK: C1: need 20, stock 5 (short)" in out
+    assert "already ordered for this plan; pass --inventory-covered C1" in out
+
+
+def test_a_later_run_passes_the_gate_with_the_covered_ids(env, monkeypatch, tmp_path, capsys):
+    from kicad_tools.export.submission_workflow import format_stock_failures
+
+    plan_sha = _plan_sha_of(env, monkeypatch, tmp_path)
+    _record_parts_order(tmp_path, plan_sha)
+    result = run(
+        _fresh_out(env, "out2"),
+        Source({"C1": 5, "C2": 100}),
+        dry_run=True,
+        inventory_covered=["C1"],
+    )
+    assert not result.stock.blocked
+    assert format_stock_failures(result.stock) == []
+
+
+def test_the_ledger_hint_is_json_too_and_ignores_other_plans(env, monkeypatch, tmp_path, capsys):
+    plan_sha = _plan_sha_of(env, monkeypatch, tmp_path)
+    _record_parts_order(tmp_path, plan_sha)
+    _record_parts_order(tmp_path, "f" * 64, codes=("C2",))
+    capsys.readouterr()
+    assert cmd.main(_argv(_fresh_out(env, "out2"), "--dry-run", "--format", "json")) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["parts_ordered"] == ["C1"]
+    assert payload["stock_blocked"] is True
+
+
+@pytest.mark.parametrize(
+    "stock, rc, state",
+    [
+        ({"C1": 500, "C2": 500}, 0, "pass"),  # nothing is short
+        ({"C1": 500}, 1, "BLOCKED"),  # unknown stock alone is never a reason to buy
+    ],
+)
+def test_buy_parts_with_no_short_line_buys_nothing_and_attaches_no_browser(
+    env, monkeypatch, tmp_path, capsys, stock, rc, state
+):
+    from kicad_tools.manufacturers import jlc_parts_cart as cart
+
+    args = _parts_harness(env, monkeypatch, tmp_path, stock=stock)
+    monkeypatch.setattr(drv, "connect_attended_page", lambda port: pytest.fail("browser attached"))
+    monkeypatch.setattr(
+        cart, "run_parts_purchase", lambda *a, **k: pytest.fail("parts purchase ran")
+    )
+    assert cmd.main(_argv(env, *args, "--checkout", "--auto", "--pay", "--buy-parts")) == rc
+    out = capsys.readouterr().out
+    assert f"stock gate: {state}" in out
+    assert "nothing to buy: no short line" in out
+    assert "PARTS ORDERED" not in out and "next run" not in out

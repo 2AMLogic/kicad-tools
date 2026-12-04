@@ -1,10 +1,12 @@
 """Opt-in, attended, exact-total-approved JLCPCB checkout leg (issue #8935).
 
 This is the ONLY module in kicad-tools that can press a pay button. It is
-reached from exactly one place, ``kct submit-jlcpcb --website --checkout``,
-after the website driver (:mod:`.jlc_site_driver`) has saved the PCB cart or
-the buyer has opened an existing pre-order supplement. Both paths require a
-signed bundle, a factory match and fab-review sign-off. Nothing else imports it.
+reached from the attended ``kct submit-jlcpcb --website --checkout`` command.
+The PCB cart, the separate Parts Cart (:mod:`.jlc_parts_cart`) and an existing
+pre-order supplement all use the same exact-total and confirmation checks.
+The PCB cart is created only after its stock, sign-off and factory-match
+gates. A supplement requires a signed bundle, a factory match and fab-review
+sign-off before the buyer can inspect or settle the existing obligation.
 
 Authorization (operator rulings on #8935, 2026-11-16 and 2026-11-17): kct may
 request the fab's ``/user-center/`` and cart host **only inside an attended
@@ -39,9 +41,8 @@ Safety properties (each covered by a test in ``tests/test_jlc_payment.py``):
    (:meth:`CardSecret.wipe`); Python strings are immutable, so the values stay
    in process memory until garbage-collected, and they cross the CDP connection
    to Chrome. Values are typed only into the fab's own page, never into the
-   environment, process arguments, logs, receipts, ledger, screenshots (none
-   are taken once a card value is in the page) or exception messages
-   (exceptions from the fill are replaced, with no chained context).
+   environment, process arguments, logs, receipts, ledger, screenshots or
+   exception messages (browser failures are reported without page text).
 4. **``ordered`` only from a confirmation page.** After the single pay click,
    the order is recorded ``ordered`` only if the URL changed to a confirmation
    path, the page shows the confirmation marker, a well-formed order id and a
@@ -58,9 +59,9 @@ Safety properties (each covered by a test in ``tests/test_jlc_payment.py``):
    removes it.
 6. **Request scope.** UI clicks only, one at a time, at human pace
    (:data:`HUMAN_PACE_S` between actions), no navigation, no HTTP client, no
-   retries, no polling loops. URLs are checked after every step against
-   :data:`CHECKOUT_PATH_PREFIXES` on the allowed hosts; robots.txt-disallowed
-   API and export paths still abort.
+   retries, no polling loops. URLs are checked after every step against the
+   leg's path prefixes (:data:`CHECKOUT_PATH_PREFIXES` for this leg) on the
+   allowed hosts; robots.txt-disallowed API and export paths still abort.
 
 UNVERIFIED against the live site: every selector in :data:`CHECKOUT_SELECTORS`,
 the checkout and confirmation paths, the order-id pattern and the money
@@ -71,13 +72,13 @@ which goes as far as the approved total and stops before the pay button.
 
 Known limitations:
 
-* **Time of check to time of use.** The board line and total are re-read right before the
+* **Time of check to time of use.** The total is re-read right before the
   click, but the click is not bound to the DOM state that was read (Playwright
   cannot read and click atomically). The window is the pay-button lookup, the
   URL check and the ledger fsync: milliseconds, not zero.
 * **Rehearsal then pay.** The paying run drives the website leg again, which
   saves another cart line. If the checkout then lists two lines, the run stops
-  at ``saved-cart-lines`` and pays nothing; remove the rehearsal's line from the cart
+  at ``cart-lines`` and pays nothing; remove the rehearsal's line from the cart
   in the browser and run again.
 """
 
@@ -97,7 +98,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
-from .jlc_ledger import LedgerError, OrderLedger, describe_block
+from .jlc_ledger import LedgerError, OrderLedger, PlanStatus, describe_block
 from .jlc_pcb_cart import PcbCartBinding
 from .jlc_site_driver import ALLOWED_HOSTS, DriverAbort, SitePage
 from .jlc_supplement import SupplementLine
@@ -553,7 +554,14 @@ class CheckoutResult:
         }
 
 
-class _Checkout:
+class StepRun:
+    """One attended leg's paced steps, URL checks and structured receipt entries.
+
+    The PCB/PCBA checkout uses the module defaults. The parts purchase leg
+    (:mod:`.jlc_parts_cart`) passes its own selector table, path prefixes and
+    unverified flag, so both legs share this machinery instead of copying it.
+    """
+
     def __init__(
         self,
         page: CheckoutPage,
@@ -561,45 +569,43 @@ class _Checkout:
         ask: Callable[[str], str],
         say: Callable[[str], None],
         sleep: Callable[[float], None],
+        *,
+        selectors: Mapping[str, str] = CHECKOUT_SELECTORS,
+        prefixes: Sequence[str] = CHECKOUT_PATH_PREFIXES,
+        verified: Callable[[], bool] | None = None,
     ):
         self.page = page
-        self.shots = shots
         self.ask = ask
         self.say = say
         self.sleep = sleep
+        self.selectors = selectors
+        self.prefixes = tuple(prefixes)
+        self._verified = verified or (lambda: CHECKOUT_SELECTORS_VERIFIED)
         self.steps: list[dict[str, Any]] = []
-        self.selectors_verified = CHECKOUT_SELECTORS_VERIFIED
-        #: Once a card value is in the page, no more screenshots (they would capture it).
-        self.secret_in_page = False
         shots.mkdir(parents=True, exist_ok=True)
 
-    def shot(self, name: str) -> str:
-        if self.secret_in_page:
-            return ""
-        path = self.shots / f"checkout-{len(self.steps) + 1:02d}-{name}.png"
-        try:
-            self.page.screenshot(path)
-        except Exception:
-            return ""
-        return path.name
-
-    def check_url(self, step: str, prefixes: Sequence[str] = CHECKOUT_PATH_PREFIXES) -> None:
+    def check_url(self, step: str, prefixes: Sequence[str] | None = None) -> None:
         parsed = urlparse(self.page.url)
         if parsed.scheme != "https" or parsed.netloc.lower() not in _HTTPS_AUTHORITIES:
-            raise CheckoutAbort(step, f"page left the allowed hosts: {parsed.hostname}")
+            raise CheckoutAbort(step, "page left the allowed hosts")
         if any(parsed.path.startswith(p) for p in STILL_DISALLOWED):
-            raise CheckoutAbort(step, f"page is on a robots.txt-disallowed path: {parsed.path}")
-        if not any(parsed.path.startswith(p) for p in prefixes):
-            raise CheckoutAbort(step, f"page is not on an expected checkout path: {parsed.path}")
+            raise CheckoutAbort(step, "page is on a robots.txt-disallowed path")
+        allowed = self.prefixes if prefixes is None else prefixes
+        if not any(parsed.path.startswith(p) for p in allowed):
+            raise CheckoutAbort(step, "page is not on an expected checkout path")
 
     def need(self, key: str) -> str:
-        selector = CHECKOUT_SELECTORS[key]
+        selector = self.selectors[key]
         if not self.page.exists(selector):
             raise CheckoutAbort(key, f"selector missing: {selector}")
         return selector
 
+    def verified(self) -> bool:
+        """Whether every selector of this leg has been confirmed on the live site."""
+        return bool(self._verified())
+
     def confirm_unverified(self, step: str, expectation: str) -> None:
-        if self.selectors_verified:
+        if self.verified():
             return
         answer = self.ask(
             f"[unverified step: {step}] {expectation}\n"
@@ -608,9 +614,7 @@ class _Checkout:
         if answer.strip().lower() != "y":
             raise CheckoutAbort(step, "stopped by the operator at an unverified step")
 
-    def step(
-        self, name: str, action: Callable[[], dict[str, Any] | None], *, secret: bool = False
-    ) -> dict[str, Any]:
+    def step(self, name: str, action: Callable[[], dict[str, Any] | None]) -> dict[str, Any]:
         self.sleep(HUMAN_PACE_S)
         failure = ""
         try:
@@ -620,17 +624,14 @@ class _Checkout:
             self.check_url(name)
         except DriverAbort:
             raise
-        except Exception as exc:
-            failure = (
-                "the page did not accept the step (details withheld: card data may be involved)"
-                if secret or self.secret_in_page
-                else f"{type(exc).__name__}: {exc}"
-            )
+        except Exception:
+            failure = "the page did not accept the step (details withheld to protect account data)"
         if failure:
             # Raised outside the except block, so the original exception (which
             # may quote a typed value) is not even attached as __context__.
-            raise CheckoutAbort(name, failure, self.shot(f"abort-{name}"))
-        record = {"name": name, "screenshot": self.shot(name), "detail": detail}
+            raise CheckoutAbort(name, failure)
+        # Keep the receipt shape. A signed-in page can show contact or card details at any step.
+        record = {"name": name, "screenshot": "", "detail": detail}
         self.steps.append(record)
         return detail
 
@@ -650,11 +651,12 @@ class _Checkout:
     def read_total(self, key: str = "order_total", *, allow_zero: bool = False) -> Money:
         text = self.read_text(key)
         currency = ""
-        if self.page.exists(CHECKOUT_SELECTORS["currency"]):
+        if self.page.exists(self.selectors["currency"]):
             currency = self.read_text("currency")
         try:
             return parse_page_money(text, currency, allow_zero=allow_zero)
         except MoneyError:
+            # Selectors are unverified. A misidentified total may contain personal details.
             pass
         raise CheckoutAbort(key, "unable to read a single amount and currency on the payment page")
 
@@ -740,6 +742,390 @@ class _Checkout:
             )
 
 
+def check_not_ordered(
+    ledger: OrderLedger,
+    key: str,
+    describe: Callable[[PlanStatus, OrderLedger], str] = describe_block,
+) -> None:
+    """Stop before anything is touched when this purchase is ordered or unresolved."""
+    try:
+        status = ledger.plan_status(key)
+    except LedgerError as exc:
+        raise CheckoutAbort("ledger", str(exc)) from None
+    if status.state != "not-ordered":
+        raise CheckoutAbort("ledger", describe(status, ledger))
+
+
+def _approve_prompt(quoted: Money) -> str:
+    return (
+        f"To approve paying {quoted}, type that exact total (currency and amount); "
+        "anything else stops: "
+    )
+
+
+def _approve(
+    quoted: Money,
+    approval: Approval,
+    ask: Callable[[str], str],
+    prompt: Callable[[Money], str],
+) -> Money:
+    """The approval as a :class:`Money` equal to ``quoted``, or a stop that records nothing."""
+    if approval.total is None:
+        typed = ask(prompt(quoted))
+        try:
+            approved = parse_approval(typed)
+        except MoneyError:
+            raise CheckoutAbort("approval", f"no approval given for {quoted}") from None
+    else:
+        approved = approval.total
+    if approved != quoted:
+        raise CheckoutAbort(
+            "approval", f"the page total {quoted} does not match the approval {approved}"
+        )
+    return approved
+
+
+def _payment_method(
+    run: StepRun, page: CheckoutPage, *, card_file: Path | None, ask: Callable[[str], str]
+) -> str:
+    """``"saved"`` (the site's method, nothing typed) or ``"card-file"``."""
+    if card_file is None:
+
+        def saved() -> dict[str, Any]:
+            selector = run.need("saved_payment_method")
+            page.click(selector)
+            if not page.value(selector).strip():
+                raise CheckoutAbort("payment-method", "no saved payment method is selected")
+            return {"method": "saved"}
+
+        run.confirm_unverified("payment-method", "Your saved payment method is offered.")
+        run.step("payment-method", saved)
+        return "saved"
+
+    check_card_file(card_file)  # fail before the page is touched, without reading it
+    run.confirm_unverified("card-form", "The card form on jlcpcb.com is shown.")
+
+    def fill_card() -> dict[str, Any]:
+        card = load_card(card_file)
+        try:
+            for key, selector_key in (
+                ("KCT_CARD_NAME", "card_name"),
+                ("KCT_CARD_NUMBER", "card_number"),
+                ("KCT_CARD_EXPIRY", "card_expiry"),
+                ("KCT_CARD_CVC", "card_cvc"),
+            ):
+                if key == "KCT_CARD_CVC" and not card.has(key):
+                    continue
+                selector = run.need(selector_key)
+                page.fill(selector, card.reveal(key))
+            need_cvc = not card.has("KCT_CARD_CVC")
+        finally:
+            card.wipe()
+            del card
+        return {"method": "card-file", "cvc_typed_by_operator": need_cvc}
+
+    detail = run.step("card-form", fill_card)
+    if detail.get("cvc_typed_by_operator"):
+        answer = ask(
+            "Type the security code into the browser's card form yourself, then type "
+            "'done' here (anything else stops): "
+        )
+        if answer.strip() != "done":
+            raise CheckoutAbort("card-cvc", "stopped by the operator")
+    return "card-file"
+
+
+def _pay_once(
+    run: StepRun,
+    page: CheckoutPage,
+    *,
+    ledger: OrderLedger,
+    key: str,
+    approved: Money,
+    ask: Callable[[str], str],
+    kind: str,
+    version: str,
+    describe: Callable[[PlanStatus, OrderLedger], str],
+    supplement_quote: SupplementQuote | None,
+    verify_checkout: Callable[[], None] | None,
+    verify_ledger: Callable[[], None] | None,
+    **fields: Any,
+) -> tuple[str, str]:
+    """The one pay click, then the confirmation that may record ``ordered``.
+
+    Returns ``(order_id, charged_total)``. Raises :class:`CheckoutAbort` before
+    the click and :class:`PaymentUnconfirmed` for a click without a recognised
+    confirmation; ``fields`` are added to each ledger event (the parts purchase
+    names its lines there).
+    """
+    supplement = supplement_quote.line if supplement_quote else None
+    payment_key = supplement.payment_key if supplement else key
+    if supplement:
+        fields.update(payment_key=payment_key, preorder_line=supplement.reference)
+    run.confirm_unverified("pay", f"The pay button will charge {approved}.")
+    # Re-read immediately before the click, after any operator pause.
+    run.sleep(HUMAN_PACE_S)
+    if verify_checkout is not None:
+        verify_checkout()
+    run.recheck_approval(approved, supplement_quote)
+    pay_selector = run.need("pay_button")
+    run.check_url("pay")
+
+    try:
+        with ledger.locked():
+            # Re-check under the lock: another run may have paid since the start.
+            status = ledger.plan_status(payment_key)
+            if status.state != "not-ordered":
+                raise CheckoutAbort("ledger", describe(status, ledger))
+            if verify_ledger is not None:
+                verify_ledger()
+            ledger.append(
+                "payment-attempted",
+                key,
+                kind=kind,
+                approved_total=str(approved),
+                driver_version=version,
+                **fields,
+            )
+    except LedgerError as exc:
+        raise CheckoutAbort("ledger", f"{exc}; nothing was paid") from None
+    url_before_click = page.url
+
+    def unconfirmed(reason: str) -> PaymentUnconfirmed:
+        # "payment-attempted" is already on disk and blocks a re-run even if this fails.
+        with contextlib.suppress(LedgerError):
+            ledger.append(
+                "payment-unconfirmed",
+                key,
+                kind=kind,
+                approved_total=str(approved),
+                step="confirmation",
+                reason=reason,
+                **fields,
+            )
+        if supplement:
+            return PaymentUnconfirmed(
+                "confirmation",
+                f"Check your JLCPCB account by hand before trying again. Pre-order {supplement.reference} "
+                f"(payment key {payment_key}) is unconfirmed. {reason}. No automatic retry.",
+            )
+        return PaymentUnconfirmed(
+            "confirmation",
+            f"{reason}. The order is NOT recorded as ordered. Check your JLCPCB account "
+            "by hand before doing anything else; this tool will not retry the payment",
+        )
+
+    try:
+        page.click(pay_selector)  # the one irreversible action; never repeated
+        page.wait_settled()
+    except Exception:
+        raise unconfirmed("the pay click raised an error, so its effect is unknown") from None
+
+    if page.url == url_before_click:
+        raise unconfirmed("the page did not change after the pay click")
+    parsed = urlparse(page.url)
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc.lower() not in _HTTPS_AUTHORITIES
+        or not any(parsed.path.startswith(p) for p in CONFIRMATION_PATH_PREFIXES)
+    ):
+        raise unconfirmed(f"the page after paying is not a confirmation page ({parsed.path})")
+    try:
+        visible_marker = getattr(page, "visible_marker", page.exists)
+        if not visible_marker(run.selectors["order_confirmed"]):
+            raise unconfirmed("the confirmation marker is missing or ambiguous")
+        order_id = run.read_text("order_number")
+        charged = run.read_total("charged_total")
+    except DriverAbort as exc:
+        if isinstance(exc, PaymentUnconfirmed):
+            raise
+        raise unconfirmed(f"the confirmation page could not be read ({exc.reason})") from None
+    except Exception:
+        raise unconfirmed("the confirmation page could not be read") from None
+    if not ORDER_ID_PATTERN.fullmatch(order_id):
+        raise unconfirmed("no well-formed order number on the confirmation page")
+    if charged != approved:
+        raise unconfirmed(f"the confirmation shows {charged}, not the approved {approved}")
+    if supplement:
+        try:
+            confirmed_line = run.read_text("confirmed_supplement")
+        except Exception:
+            raise unconfirmed(
+                "the factory confirmation does not identify the pre-order line"
+            ) from None
+        if confirmed_line != supplement.reference:
+            raise unconfirmed(
+                f"the factory confirmation does not identify pre-order line {supplement.reference}"
+            )
+    if not run.verified():
+        try:
+            answer = ask(
+                f"[unverified step: confirmation] JLC shows a completed payment: order "
+                f"{order_id}, charged {charged}.\nDoes the browser show exactly that? Type 'y' "
+                "to record it as ordered, anything else records it as unconfirmed: "
+            )
+        except (EOFError, KeyboardInterrupt):
+            raise unconfirmed(
+                "operator input ended before the confirmation was acknowledged"
+            ) from None
+        if answer.strip().lower() != "y":
+            raise unconfirmed("the operator did not confirm the confirmation page")
+    try:
+        ledger.append(
+            "ordered",
+            key,
+            kind=kind,
+            approved_total=str(approved),
+            charged_total=str(charged),
+            order_id=order_id,
+            driver_version=version,
+            **fields,
+        )
+    except LedgerError as exc:
+        raise PaymentUnconfirmed(
+            "ledger",
+            f"JLC confirmed order {order_id} charged {charged}, but the ledger could not "
+            f"record it ({exc}). Write that down; the earlier attempt record still blocks a "
+            f"second payment for this purchase",
+        ) from None
+    run.steps.append({"name": "confirmation", "screenshot": "", "detail": {}})
+    return order_id, str(charged)
+
+
+_FIXED_FIELDS = frozenset(
+    {"kind", "approved_total", "charged_total", "order_id", "driver_version", "step", "reason"}
+)
+
+
+def pay_for_cart(
+    run: StepRun,
+    page: CheckoutPage,
+    *,
+    ledger: OrderLedger,
+    key: str,
+    approval: Approval,
+    ask: Callable[[str], str],
+    say: Callable[[str], None],
+    pay: bool = False,
+    card_file: Path | None = None,
+    expected_cart_lines: int = 1,
+    pcb_cart: PcbCartBinding | None = None,
+    kind: str = "pcb-pcba",
+    version: str | None = None,
+    terms: str | None = None,
+    open_expectation: str = "The saved cart is shown with a checkout button.",
+    lines_expectation: str = "Checkout lists only this board's PCB/PCBA order.",
+    approve_prompt: Callable[[Money], str] | None = None,
+    describe: Callable[[PlanStatus, OrderLedger], str] = describe_block,
+    fields: Mapping[str, Any] | None = None,
+    verify_checkout: Callable[[], None] | None = None,
+    verify_ledger: Callable[[], None] | None = None,
+    supplement_quote: SupplementQuote | None = None,
+) -> tuple[Money, str, str, str]:
+    """From a saved cart to the approved total, then (only with ``pay``) one pay click.
+
+    This is the whole of the checkout safety core after the cart exists, shared
+    by the PCB/PCBA leg (:func:`run_checkout`) and the parts purchase leg
+    (:mod:`.jlc_parts_cart`). ``key`` is the purchase's ledger identity, ``kind``
+    its ledger ``kind``, and ``fields`` any extra ledger fields. When provided,
+    ``verify_checkout`` verifies the live cart against the caller's frozen order
+    on entry and again at the pay button, including for a rehearsal.
+    ``verify_ledger`` checks related purchases under the lock before an attempt. Returns
+    ``(approved, order_id, charged_total, payment_method)`` with ``order_id``
+    empty for a rehearsal. Raises :class:`CheckoutAbort` for any stop before
+    the pay click and :class:`PaymentUnconfirmed` for a click without a
+    recognised confirmation.
+    """
+    if set(fields or ()) & _FIXED_FIELDS:
+        raise CheckoutAbort("ledger", "refusing ledger fields that name the purchase itself")
+    if set(fields or ()) - {"parts", "for_plan_sha256"}:
+        raise CheckoutAbort("ledger", "refusing ledger fields the order ledger does not take")
+    extra = dict(fields or {})
+
+    def check_cart(step: str) -> dict[str, Any]:
+        if pcb_cart is not None:
+            return run.verify_pcb_cart(pcb_cart, step)
+        if verify_checkout is None:
+            raise CheckoutAbort(step, "checkout has no frozen cart identity")
+        verify_checkout()
+        return {"lines": expected_cart_lines}
+
+    def verify_final_cart() -> None:
+        check_cart("re-check-cart")
+
+    if supplement_quote:
+        supplement = supplement_quote.line
+        run.confirm_unverified(
+            "open-checkout",
+            f"The checkout button applies only to pre-order line {supplement.reference}.",
+        )
+        run.step("open-checkout", lambda: page.click(run.need("supplement_checkout")))
+        run.confirm_unverified(
+            "cart-lines",
+            f"The payment page lists only {supplement.reference} and its original and final quotes.",
+        )
+        run.verify_supplement_checkout(supplement_quote, "cart-lines")
+    else:
+        run.confirm_unverified("open-checkout", open_expectation)
+        if pcb_cart is not None:
+            run.step("saved-cart-lines", lambda: check_cart("saved-cart-lines"))
+        if pcb_cart is None and verify_checkout is None:
+            raise CheckoutAbort("cart-lines", "checkout has no frozen cart identity")
+        run.step("open-checkout", lambda: page.click(run.need("checkout_button")))
+        run.confirm_unverified("cart-lines", lines_expectation)
+        run.step("cart-lines", lambda: check_cart("cart-lines"))
+
+    method = _payment_method(run, page, card_file=card_file, ask=ask)
+
+    run.confirm_unverified(
+        "read-total", "The final total (with shipping, tax, fees and coupons) is shown."
+    )
+    totals: list[Money] = []
+
+    def read_quote() -> dict[str, Any]:
+        totals.append(run.read_total())
+        return {"total": str(totals[0])}
+
+    run.step("read-total", read_quote)
+    quoted = totals[0]
+    if supplement_quote and quoted.currency != supplement_quote.due.currency:
+        raise CheckoutAbort(
+            "read-total",
+            f"the supplement due is {supplement_quote.due} but the payment page shows {quoted}",
+        )
+    say(f"Final total on the payment step: {quoted}")
+    say(JLC_TERMS if terms is None else terms)
+
+    approved = _approve(quoted, approval, ask, approve_prompt or _approve_prompt)
+    if not pay:
+        if not supplement_quote:
+            run.step("re-check-cart", lambda: check_cart("re-check-cart"))
+        run.recheck_approval(approved, supplement_quote)
+        run.need("pay_button")  # a rehearsal reaches the pay button, and stops there
+        say(
+            f"REHEARSAL: stopped before the pay button with {approved} approved. "
+            "Nothing was paid. Re-run with --pay to pay."
+        )
+        return approved, "", "", method
+
+    order_id, charged = _pay_once(
+        run,
+        page,
+        ledger=ledger,
+        key=key,
+        approved=approved,
+        ask=ask,
+        kind=kind,
+        version=CHECKOUT_VERSION if version is None else version,
+        describe=describe,
+        verify_checkout=None if supplement_quote else verify_final_cart,
+        verify_ledger=verify_ledger,
+        supplement_quote=supplement_quote,
+        **extra,
+    )
+    return approved, order_id, charged, method
+
+
 def run_checkout(
     page: CheckoutPage,
     *,
@@ -751,8 +1137,8 @@ def run_checkout(
     shots_dir: Path,
     pay: bool = False,
     card_file: Path | None = None,
-    pcb_cart: PcbCartBinding | None = None,
     expected_cart_lines: int = 1,
+    pcb_cart: PcbCartBinding | None = None,
     supplement: SupplementLine | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> CheckoutResult:
@@ -767,13 +1153,6 @@ def run_checkout(
     if approval is None and (supplement is None or pay or card_file is not None):
         raise CheckoutAbort("approval", "this payment needs approval of its exact final total")
     payment_key = supplement.payment_key if supplement else plan_sha256
-    event_fields = {"kind": "pcb-pcba"}
-    if supplement:
-        event_fields = {
-            "kind": "preorder-supplement",
-            "preorder_line": supplement.reference,
-            "payment_key": payment_key,
-        }
     try:
         status = ledger.plan_status(payment_key)
     except LedgerError as exc:
@@ -800,11 +1179,12 @@ def run_checkout(
     if start.strip() != "checkout":
         raise CheckoutAbort("start", "the operator did not start the checkout")
 
-    run = _Checkout(page, Path(shots_dir), ask, say, sleep)
+    # The supplement selectors have a separate outstanding live verification task.
+    run = StepRun(
+        page, Path(shots_dir), ask, say, sleep, verified=(lambda: False) if supplement else None
+    )
     quote = None
     if supplement:
-        # These selectors have their own outstanding live-verification task.
-        run.selectors_verified = False
         run.confirm_unverified(
             "supplement-quote", f"The quote for pre-order line {supplement.reference} is open."
         )
@@ -818,246 +1198,34 @@ def run_checkout(
             return CheckoutResult(
                 "reported", plan_sha256, "", payment_method="", supplement_quote=quote
             )
-        run.confirm_unverified(
-            "open-checkout",
-            f"The checkout button applies only to pre-order line {supplement.reference}.",
-        )
-        run.step("open-checkout", lambda: page.click(run.need("supplement_checkout")))
-        run.confirm_unverified(
-            "cart-lines",
-            f"The payment page lists only {supplement.reference} and its original and final quotes.",
-        )
-        run.verify_supplement_checkout(quote, "cart-lines")
-    else:
-        assert pcb_cart is not None
-        run.confirm_unverified("open-checkout", "The saved cart is shown with a checkout button.")
-        run.step("saved-cart-lines", lambda: run.verify_pcb_cart(pcb_cart, "saved-cart-lines"))
-        run.step("open-checkout", lambda: page.click(run.need("checkout_button")))
-        run.confirm_unverified(
-            "cart-lines",
-            f"Checkout shows a single PCB/PCBA line for {pcb_cart.upload_name}, quantity {pcb_cart.quantity}.",
-        )
-        run.step("cart-lines", lambda: run.verify_pcb_cart(pcb_cart, "cart-lines"))
-
-    method = "saved"
-    if card_file is None:
-
-        def saved() -> dict[str, Any]:
-            selector = run.need("saved_payment_method")
-            page.click(selector)
-            if not page.value(selector).strip():
-                raise CheckoutAbort("payment-method", "no saved payment method is selected")
-            return {"method": "saved"}
-
-        run.confirm_unverified("payment-method", "Your saved payment method is offered.")
-        run.step("payment-method", saved)
-    else:
-        method = "card-file"
-        check_card_file(card_file)  # fail before the page is touched, without reading it
-        run.confirm_unverified("card-form", "The card form on jlcpcb.com is shown.")
-
-        def fill_card() -> dict[str, Any]:
-            card = load_card(card_file)
-            try:
-                for key, selector_key in (
-                    ("KCT_CARD_NAME", "card_name"),
-                    ("KCT_CARD_NUMBER", "card_number"),
-                    ("KCT_CARD_EXPIRY", "card_expiry"),
-                    ("KCT_CARD_CVC", "card_cvc"),
-                ):
-                    if key == "KCT_CARD_CVC" and not card.has(key):
-                        continue
-                    selector = run.need(selector_key)
-                    run.secret_in_page = True
-                    page.fill(selector, card.reveal(key))
-                need_cvc = not card.has("KCT_CARD_CVC")
-            finally:
-                card.wipe()
-                del card
-            return {"method": "card-file", "cvc_typed_by_operator": need_cvc}
-
-        detail = run.step("card-form", fill_card, secret=True)
-        if detail.get("cvc_typed_by_operator"):
-            answer = ask(
-                "Type the security code into the browser's card form yourself, then type "
-                "'done' here (anything else stops): "
-            )
-            if answer.strip() != "done":
-                raise CheckoutAbort("card-cvc", "stopped by the operator")
-
-    run.confirm_unverified(
-        "read-total", "The final total (with shipping, tax, fees and coupons) is shown."
-    )
-    totals: list[Money] = []
-
-    def read_quote() -> dict[str, Any]:
-        totals.append(run.read_total())
-        return {"total": str(totals[0])}
-
-    run.step("read-total", read_quote)
-    quoted = totals[0]
-    if quote and quoted.currency != quote.due.currency:
-        raise CheckoutAbort(
-            "read-total", f"the supplement due is {quote.due} but the payment page shows {quoted}"
-        )
-    say(f"Final total on the payment step: {quoted}")
-    say(JLC_TERMS)
-
     assert approval is not None
-    if approval.total is None:
-        typed = ask(
-            f"To approve paying {quoted}, type that exact total (currency and amount); "
-            "anything else stops: "
-        )
-        try:
-            approved = parse_approval(typed)
-        except MoneyError:
-            raise CheckoutAbort("approval", f"no approval given for {quoted}") from None
-    else:
-        approved = approval.total
-    if approved != quoted:
-        raise CheckoutAbort(
-            "approval", f"the page total {quoted} does not match the approval {approved}"
-        )
-
-    if not pay:
-        if pcb_cart is not None:
-            run.step("re-check-cart", lambda: run.verify_pcb_cart(pcb_cart, "re-check-cart"))
-        run.recheck_approval(approved, quote)
-        run.need("pay_button")  # a rehearsal reaches the pay button, and stops there
-        say(
-            f"REHEARSAL: stopped before the pay button with {approved} approved. "
-            "Nothing was paid. Re-run with --pay to pay."
-        )
-        return CheckoutResult(
-            "rehearsed", plan_sha256, str(approved), "", "", method, run.steps, quote
-        )
-
-    run.confirm_unverified("pay", f"The pay button will charge {approved}.")
-    # Re-read immediately before the click, after any operator pause.
-    run.sleep(HUMAN_PACE_S)
-    if pcb_cart is not None:
-        run.check_url("re-check-cart")
-        run.verify_pcb_cart(pcb_cart, "re-check-cart")
-    run.recheck_approval(approved, quote)
-    pay_selector = run.need("pay_button")
-    run.check_url("pay")
-
-    try:
-        with ledger.locked():
-            # Re-check under the lock: another run may have paid since the start.
-            status = ledger.plan_status(payment_key)
-            if status.state != "not-ordered":
-                raise CheckoutAbort("ledger", describe_block(status, ledger))
-            ledger.append(
-                "payment-attempted",
-                plan_sha256,
-                **event_fields,
-                approved_total=str(approved),
-                driver_version=CHECKOUT_VERSION,
-            )
-    except LedgerError as exc:
-        raise CheckoutAbort("ledger", f"{exc}; nothing was paid") from None
-    url_before_click = page.url
-
-    def unconfirmed(reason: str) -> PaymentUnconfirmed:
-        # "payment-attempted" is already on disk and blocks a re-run even if this fails.
-        with contextlib.suppress(LedgerError):
-            ledger.append(
-                "payment-unconfirmed",
-                plan_sha256,
-                **event_fields,
-                approved_total=str(approved),
-                step="confirmation",
-                reason=reason,
-            )
-        if supplement:
-            return PaymentUnconfirmed(
-                "confirmation",
-                f"Check your JLCPCB account by hand before trying again. Pre-order {supplement.reference} "
-                f"(payment key {payment_key}) is unconfirmed. {reason}. No automatic retry.",
-                run.shot("unconfirmed"),
-            )
-        return PaymentUnconfirmed(
-            "confirmation",
-            f"{reason}. The order is NOT recorded as ordered. Check your JLCPCB account "
-            "by hand before doing anything else; this tool will not retry the payment",
-            run.shot("unconfirmed"),
-        )
-
-    try:
-        page.click(pay_selector)  # the one irreversible action; never repeated
-        page.wait_settled()
-    except Exception:
-        raise unconfirmed("the pay click raised an error, so its effect is unknown") from None
-
-    if page.url == url_before_click:
-        raise unconfirmed("the page did not change after the pay click")
-    parsed = urlparse(page.url)
-    if (
-        parsed.scheme != "https"
-        or parsed.netloc.lower() not in _HTTPS_AUTHORITIES
-        or not any(parsed.path.startswith(p) for p in CONFIRMATION_PATH_PREFIXES)
-    ):
-        raise unconfirmed(f"the page after paying is not a confirmation page ({parsed.path})")
-    try:
-        visible_marker = getattr(page, "visible_marker", page.exists)
-        if not visible_marker(CHECKOUT_SELECTORS["order_confirmed"]):
-            raise unconfirmed("the confirmation marker is missing or ambiguous")
-        order_id = run.read_text("order_number")
-        charged = run.read_total("charged_total")
-    except DriverAbort as exc:
-        if isinstance(exc, PaymentUnconfirmed):
-            raise
-        raise unconfirmed(f"the confirmation page could not be read ({exc.reason})") from None
-    except Exception:
-        raise unconfirmed("the confirmation page could not be read") from None
-    if not ORDER_ID_PATTERN.fullmatch(order_id):
-        raise unconfirmed("no well-formed order number on the confirmation page")
-    if charged != approved:
-        raise unconfirmed(f"the confirmation shows {charged}, not the approved {approved}")
-    if supplement:
-        try:
-            confirmed_line = run.read_text("confirmed_supplement")
-        except Exception:
-            raise unconfirmed(
-                "the factory confirmation does not identify the pre-order line"
-            ) from None
-        if confirmed_line != supplement.reference:
-            raise unconfirmed(
-                f"the factory confirmation does not identify pre-order line {supplement.reference}"
-            )
-    if not run.selectors_verified:
-        try:
-            answer = ask(
-                f"[unverified step: confirmation] JLC shows a completed payment: order "
-                f"{order_id}, charged {charged}.\nDoes the browser show exactly that? Type 'y' "
-                "to record it as ordered, anything else records it as unconfirmed: "
-            )
-        except (EOFError, KeyboardInterrupt):
-            raise unconfirmed(
-                "operator input ended before the confirmation was acknowledged"
-            ) from None
-        if answer.strip().lower() != "y":
-            raise unconfirmed("the operator did not confirm the confirmation page")
-    try:
-        ledger.append(
-            "ordered",
-            plan_sha256,
-            **event_fields,
-            approved_total=str(approved),
-            charged_total=str(charged),
-            order_id=order_id,
-            driver_version=CHECKOUT_VERSION,
-        )
-    except LedgerError as exc:
-        raise PaymentUnconfirmed(
-            "ledger",
-            f"JLC confirmed order {order_id} charged {charged}, but the ledger could not "
-            f"record it ({exc}). Write that down; the earlier attempt record still blocks a "
-            "second payment for this plan",
-        ) from None
-    run.steps.append({"name": "confirmation", "screenshot": run.shot("confirmation"), "detail": {}})
+    approved, order_id, charged, method = pay_for_cart(
+        run,
+        page,
+        ledger=ledger,
+        key=plan_sha256,
+        approval=approval,
+        ask=ask,
+        say=say,
+        pay=pay,
+        card_file=card_file,
+        expected_cart_lines=expected_cart_lines,
+        pcb_cart=pcb_cart,
+        lines_expectation=(
+            f"Checkout shows a single PCB/PCBA line for {pcb_cart.upload_name}, quantity {pcb_cart.quantity}."
+            if pcb_cart
+            else ""
+        ),
+        kind="preorder-supplement" if supplement else "pcb-pcba",
+        supplement_quote=quote,
+    )
     return CheckoutResult(
-        "ordered", plan_sha256, str(approved), order_id, str(charged), method, run.steps, quote
+        "ordered" if order_id else "rehearsed",
+        plan_sha256,
+        str(approved),
+        order_id,
+        charged,
+        method,
+        run.steps,
+        quote,
     )
