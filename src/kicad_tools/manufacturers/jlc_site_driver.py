@@ -413,8 +413,10 @@ def run_driver(
     run.step("save-to-cart", save)
 
     def read_result() -> dict[str, Any]:
-        quote["total"] = run.page.text(run.need("quote_total")).strip()
-        quote["lead"] = run.page.text(run.need("lead_time")).strip()
+        # These are informational fields on an already saved cart.
+        preview = getattr(run.page, "preview_text", run.page.text)
+        quote["total"] = preview(run.need("quote_total")).strip()
+        quote["lead"] = preview(run.need("lead_time")).strip()
         quote["cart"] = run.page.value(run.need("cart_url")).strip()
         if not quote["cart"]:
             raise DriverAbort("read-cart", "no cart URL displayed")
@@ -720,8 +722,43 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
             )
         )
 
-    def text(self, selector: str) -> str:
+    def preview_text(self, selector: str) -> str:
         return str(self._p.inner_text(selector))
+
+    def _visible_field(self, selector: str) -> str | None:
+        """Read one rendered field in a single DOM snapshot. A visible marker may be empty."""
+        value = self._p.locator(selector).evaluate_all(
+            """fields => {
+                const visible = el => !el.closest('[hidden], [aria-hidden="true" i], [inert]') &&
+                    el.checkVisibility({opacityProperty: true, visibilityProperty: true}) &&
+                    Array.from(el.getClientRects()).some(r => r.width && r.height);
+                const shown = fields.filter(visible);
+                if (shown.length !== 1) return null;
+                const field = shown[0];
+                const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+                let hasText = false;
+                while (walker.nextNode()) {
+                    const node = walker.currentNode;
+                    if (!node.textContent.trim()) continue;
+                    const range = document.createRange();
+                    range.selectNodeContents(node);
+                    const rects = Array.from(range.getClientRects());
+                    if (!rects.length) continue; // display:none contributes no innerText
+                    // Opacity, aria-hidden and zero-size type can still contribute innerText.
+                    if (!visible(node.parentElement) || !rects.some(r => r.width && r.height))
+                        return null;
+                    hasText = true;
+                }
+                return hasText && typeof field.innerText === 'string' ? field.innerText.trim() : '';
+            }"""
+        )
+        return value if isinstance(value, str) else None
+
+    def text(self, selector: str) -> str:
+        return self._visible_field(selector) or ""
+
+    def visible_marker(self, selector: str) -> bool:
+        return self._visible_field(selector) is not None
 
     def click(self, selector: str) -> None:
         self._p.click(selector)

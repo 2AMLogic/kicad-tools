@@ -118,8 +118,12 @@ def clicked(page, key):
     return ("click", S[key]) in page.log
 
 
-def test_happy_path_stops_at_saved_cart(state, inputs, tmp_path):
+@pytest.mark.parametrize("preview_reader", [False, True])
+def test_happy_path_stops_at_saved_cart(state, inputs, tmp_path, preview_reader):
     page = FakePage(state)
+    if preview_reader:
+        page.preview_text = page.text
+        page.text = lambda _: pytest.fail("the saved cart reads informational preview fields")
     result = run(page, inputs, tmp_path)
     assert result.state == "in-cart" and result.cart_url.endswith("abc123")
     assert result.quote_total == "$42.10" and result.lead_time == "5 days"
