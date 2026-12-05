@@ -4,7 +4,9 @@ Pin numbers follow Microchip 7766J, figure 1-1 and section 21.3.1.
 No footprint pin may be reassigned to improve routing. See DESIGN_REVIEW.md.
 """
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -17,6 +19,21 @@ class Component:
     position: tuple[float, float, float]
     mpn: str
     manufacturer: str
+
+
+def purchasing_fields(comp: Component) -> dict[str, str]:
+    """The purchasing fields both generators write for ``comp`` (Issue #11598).
+
+    The schematic puts them on the symbol and ``generate_pcb.py`` on its
+    footprint, so a BOM or CPL built from either file orders the same part.
+    ``LCSC`` is the reviewed supplier part for the component's MPN.
+    """
+    review = json.loads(Path(__file__).with_name("procurement-review.json").read_text())
+    return {
+        "Manufacturer": comp.manufacturer,
+        "MPN": comp.mpn,
+        "LCSC": review["parts"][comp.mpn]["lcsc"],
+    }
 
 
 MCU_PINS = {

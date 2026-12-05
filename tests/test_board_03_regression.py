@@ -80,6 +80,8 @@ from kicad_tools.router import (
     create_net_class_map,
     load_pcb_for_routing,
 )
+from kicad_tools.schema.bom import extract_bom, purchasing_fields
+from kicad_tools.schema.pcb import PCB
 from tests.conftest import require_router_cpp
 
 # Issue #3436: CI runs the suite with `-n auto --timeout=60`.  Board
@@ -957,19 +959,47 @@ def test_generated_pcb_contains_required_refs(regenerated_board: Path) -> None:
     assert {"U2", "F1", "J3", "C8", "C9", "C12", "R16", "SW5"} <= footprints.keys()
 
 
+def test_generated_pcb_carries_symbol_purchasing_fields(regenerated_board: Path) -> None:
+    """Each footprint carries its symbol's LCSC/MPN/Manufacturer, hidden (issue #11598).
+
+    ``generate_pcb.py`` renders footprints from the library files rather than
+    through ``kct create-pcb``, so nothing copied the purchasing fields the
+    schematic writes on every symbol.  A BOM or CPL built from the PCB alone
+    then had nothing to order from.
+    """
+    schematic = regenerated_board / "usb_joystick.kicad_sch"
+    board = regenerated_board / "usb_joystick.kicad_pcb"
+    symbol_fields = {
+        item.reference: purchasing_fields(
+            {"Manufacturer": item.manufacturer, "MPN": item.mpn, "LCSC": item.lcsc}
+        )
+        for item in extract_bom(schematic, hierarchical=True).items
+        if not item.is_power_symbol
+    }
+    assert len(symbol_fields) == 38 and all(symbol_fields.values()), sorted(symbol_fields)
+
+    pcb = PCB.load(board)
+    for reference, fields in symbol_fields.items():
+        footprint = pcb.get_footprint(reference)
+        placed = {
+            prop.get_string(0): prop
+            for prop in footprint._sexp_node.find_children("property")
+            if prop.get_string(0) in fields
+        }
+        assert {name: node.get_string(1) for name, node in placed.items()} == fields, reference
+        for node in placed.values():
+            assert node.find_child("hide") is not None, f"{reference} {node.get_string(0)} is shown"
+            assert node.find_child("layer").get_string(0) == "F.Fab"
+
+
 def test_pcb_sync_clean_against_schematic(regenerated_board: Path) -> None:
-    """``kct validate --sync`` reports zero errors and zero unexpected warnings.
+    """``kct validate --sync`` reports zero errors and zero warnings.
 
     This is the canonical schematic<->PCB drift check.  Issue #2744
     surfaced because the build chain reported "OK" while sync was
     actually broken; this test catches a re-introduction of that drift
     at PR time so a future regression doesn't slip into ``main`` and
     block board 03 export downstream.
-
-    ``property_mismatch`` warnings are expected until #11598:
-    ``generate_pcb.py`` does not yet carry the symbols' LCSC/MPN/
-    Manufacturer onto the footprints, which ``kct validate --sync``
-    reports since #11596.  Everything else must still be clean.
     """
     proc = subprocess.run(
         [
@@ -998,14 +1028,9 @@ def test_pcb_sync_clean_against_schematic(regenerated_board: Path) -> None:
     assert report["in_sync"] is True, (
         f"kct validate --sync did not report 'NETLIST IN SYNC'.\nstdout:\n{proc.stdout}"
     )
-    unexpected = [
-        issue
-        for issue in report["issues"]
-        if issue["severity"] == "error" or issue["category"] != "property_mismatch"
-    ]
-    assert unexpected == [], (
-        f"kct validate --sync reported drift outside the #11598 carve-out:\n"
-        f"{json.dumps(unexpected, indent=2)}"
+    assert report["issues"] == [], (
+        f"kct validate --sync reported schematic<->PCB drift:\n"
+        f"{json.dumps(report['issues'], indent=2)}"
     )
 
 
