@@ -45,13 +45,14 @@ class SyncIssue:
     Attributes:
         severity: Either "error" or "warning"
         category: Issue category (missing_on_pcb, orphaned_on_pcb, net_mismatch,
-            pin_mismatch, value_mismatch, footprint_mismatch)
+            pin_mismatch, value_mismatch, footprint_mismatch, property_mismatch)
         message: Human-readable description of the issue
         suggestion: Actionable fix suggestion
         reference: Component reference involved (e.g., "R5", "C12")
         net_schematic: Net name from schematic (if applicable)
         net_pcb: Net name from PCB (if applicable)
         pin: Pin number/name (if applicable)
+        property_name: Footprint field name for ``property_mismatch`` issues (e.g. "LCSC")
     """
 
     severity: str
@@ -62,6 +63,7 @@ class SyncIssue:
     net_schematic: str = ""
     net_pcb: str = ""
     pin: str = ""
+    property_name: str = ""
 
     def __post_init__(self) -> None:
         """Validate severity and category values."""
@@ -74,6 +76,7 @@ class SyncIssue:
             "pin_mismatch",
             "value_mismatch",
             "footprint_mismatch",
+            "property_mismatch",
         )
         if self.category not in valid_categories:
             raise ValueError(f"category must be one of {valid_categories}, got {self.category!r}")
@@ -99,6 +102,7 @@ class SyncIssue:
             "net_schematic": self.net_schematic,
             "net_pcb": self.net_pcb,
             "pin": self.pin,
+            "property": self.property_name,
         }
 
 
@@ -169,6 +173,11 @@ class SyncResult:
         """Footprint lib IDs that differ between schematic and PCB."""
         return [i for i in self.issues if i.category == "footprint_mismatch"]
 
+    @property
+    def property_mismatches(self) -> list[SyncIssue]:
+        """Purchasing fields (LCSC, MPN, Manufacturer) missing from or differing on the PCB."""
+        return [i for i in self.issues if i.category == "property_mismatch"]
+
     def __iter__(self):
         """Iterate over all issues."""
         return iter(self.issues)
@@ -211,6 +220,8 @@ class SyncResult:
             parts.append(f"  Value mismatches: {len(self.value_mismatches)}")
         if self.footprint_mismatches:
             parts.append(f"  Footprint mismatches: {len(self.footprint_mismatches)}")
+        if self.property_mismatches:
+            parts.append(f"  Property mismatches: {len(self.property_mismatches)}")
 
         return "\n".join(parts)
 
@@ -384,11 +395,18 @@ class NetlistValidator:
         """
         result = SyncResult()
 
+        # One schematic walk (every sheet) feeds the component, value and
+        # purchasing-field checks.
+        sch_refs = self._collect_schematic_refs()
+
         # Check component synchronization (missing/orphaned)
-        self._check_components(result)
+        self._check_components(result, sch_refs)
 
         # Check component values (schematic value vs PCB footprint value)
-        self._check_values(result)
+        self._check_values(result, sch_refs)
+
+        # Check purchasing fields (LCSC, MPN, Manufacturer) symbol vs footprint
+        self._check_purchasing_fields(result, sch_refs)
 
         # Check net synchronization
         self._check_nets(result)
@@ -396,7 +414,7 @@ class NetlistValidator:
         return result
 
     def _collect_schematic_refs(self) -> dict[str, dict]:
-        """Build {reference: {value, lib_id, footprint}} for the schematic.
+        """Build {reference: {value, lib_id, footprint, purchasing}} for the schematic.
 
         Uses :func:`kicad_tools.schema.bom.extract_bom` with
         ``hierarchical=True`` when a schematic path is known so that
@@ -407,6 +425,8 @@ class NetlistValidator:
         silently producing false positives (see issue #2625).
         """
         sch_refs: dict[str, dict] = {}
+
+        from kicad_tools.schema.bom import purchasing_fields
 
         if self._schematic_path:
             from kicad_tools.schema.bom import extract_bom
@@ -424,6 +444,13 @@ class NetlistValidator:
                         "value": item.value,
                         "lib_id": item.lib_id,
                         "footprint": item.footprint,
+                        "purchasing": purchasing_fields(
+                            {
+                                "Manufacturer": item.manufacturer,
+                                "MPN": item.mpn,
+                                "LCSC": item.lcsc,
+                            }
+                        ),
                     }
             return sch_refs
 
@@ -445,6 +472,7 @@ class NetlistValidator:
                     "value": sym.value,
                     "lib_id": sym.lib_id,
                     "footprint": getattr(sym, "footprint", ""),
+                    "purchasing": purchasing_fields(getattr(sym, "properties", None) or {}),
                 }
         return sch_refs
 
@@ -453,19 +481,18 @@ class NetlistValidator:
         sheets = getattr(self.schematic, "sheets", None)
         return bool(sheets)
 
-    def _check_components(self, result: SyncResult) -> None:
+    def _check_components(self, result: SyncResult, sch_refs: dict[str, dict]) -> None:
         """Check for missing and orphaned components.
 
         Args:
             result: SyncResult to add issues to
+            sch_refs: Symbol references from :meth:`_collect_schematic_refs`
         """
-        # Build reference sets from the schematic. When we have a path,
-        # walk all sub-sheets via extract_bom() so hierarchical projects
-        # don't report every footprint as orphaned (issue #2625). When
-        # constructed with a Schematic object, fall back to root-sheet
-        # enumeration and warn the caller.
-        sch_refs: dict[str, dict] = self._collect_schematic_refs()
-
+        # When constructed with a path, sch_refs walked all sub-sheets via
+        # extract_bom() so hierarchical projects don't report every
+        # footprint as orphaned (issue #2625).  When constructed with a
+        # Schematic object, it fell back to root-sheet enumeration and the
+        # caller was warned.
         pcb_refs: dict[str, dict] = {}
         for fp in self.pcb.footprints:
             if fp.reference and not fp.reference.startswith("#"):
@@ -556,7 +583,7 @@ class NetlistValidator:
                 )
             )
 
-    def _check_values(self, result: SyncResult) -> None:
+    def _check_values(self, result: SyncResult, sch_refs: dict[str, dict]) -> None:
         """Flag components whose value differs between schematic and PCB.
 
         Only references present on both sides are compared, and a pair is
@@ -569,10 +596,10 @@ class NetlistValidator:
 
         Args:
             result: SyncResult to add issues to
+            sch_refs: Symbol references from :meth:`_collect_schematic_refs`
         """
         from kicad_tools.sync.reconciler import _values_equivalent
 
-        sch_refs = self._collect_schematic_refs()
         for fp in self.pcb.footprints:
             ref = fp.reference
             if not ref or ref.startswith("#") or ref not in sch_refs:
@@ -600,6 +627,83 @@ class NetlistValidator:
                         reference=ref,
                     )
                 )
+
+    def _check_purchasing_fields(self, result: SyncResult, sch_refs: dict[str, dict]) -> None:
+        """Flag footprints that lack or contradict their symbol's purchasing fields.
+
+        ``LCSC``, ``MPN`` and ``Manufacturer`` travel with the part: a BOM or
+        CPL built from the PCB alone orders from the footprint's copy, so a
+        footprint that lacks or contradicts its symbol's value sources the
+        wrong part (Issue #11596).
+
+        Only refs present on both sides are compared, and only where the
+        symbol carries the field -- a footprint is never asked to drop a
+        field its symbol lacks.  Every alias the footprint spells the field
+        as must agree, matching the keys ``kct sync --apply`` rewrites.  A
+        differing value is an error; a missing one is a warning that
+        ``kct sync --apply`` fills, since boards written before the field
+        was carried are otherwise sound.  Board-only footprints are skipped
+        the way ``kct sync`` skips them: no symbol is linked to copy from
+        (Issue #8551).
+
+        Args:
+            result: SyncResult to add issues to
+            sch_refs: Symbol references from :meth:`_collect_schematic_refs`
+        """
+        from kicad_tools.schema.bom import PURCHASING_FIELDS
+
+        for fp in self.pcb.footprints:
+            ref = fp.reference
+            if not ref or ref.startswith("#") or ref not in sch_refs:
+                continue
+            if "board_only" in fp.attr_flags:
+                continue
+            purchasing = sch_refs[ref].get("purchasing") or {}
+            for name, aliases in PURCHASING_FIELDS.items():
+                expected = purchasing.get(name)
+                if not expected:
+                    continue
+                keys = [key for key in fp.properties if key.lower() in aliases] or [name]
+                for key in keys:
+                    # "~" is KiCad's placeholder for an empty field.
+                    actual = (fp.properties.get(key) or "").strip()
+                    if actual == "~":
+                        actual = ""
+                    if actual == expected:
+                        continue
+                    pcb_field = "" if key == name else f" {key}"
+                    if actual:
+                        result.add(
+                            SyncIssue(
+                                severity="error",
+                                category="property_mismatch",
+                                message=(
+                                    f'{ref} {name} mismatch: schematic has "{expected}", '
+                                    f'PCB{pcb_field} has "{actual}"'
+                                ),
+                                suggestion=(
+                                    f"Update the {ref} {name} so both agree, or run "
+                                    "`kct sync --apply` to copy the schematic value to the PCB"
+                                ),
+                                reference=ref,
+                                property_name=key,
+                            )
+                        )
+                    else:
+                        result.add(
+                            SyncIssue(
+                                severity="warning",
+                                category="property_mismatch",
+                                message=(
+                                    f'{ref} missing {name} on PCB: schematic has "{expected}"'
+                                ),
+                                suggestion=(
+                                    f"Run `kct sync --apply` to copy the schematic {name} to {ref}"
+                                ),
+                                reference=ref,
+                                property_name=key,
+                            )
+                        )
 
     def _check_nets(self, result: SyncResult) -> None:
         """Check net names and per-pad net connectivity.

@@ -68,6 +68,7 @@ def _build_two_resistor_project(
     with_project_table: bool = True,
     fp_lib_table_text: str | None = None,
     project_pretty_footprint: bool = True,
+    properties: dict[str, dict[str, str]] | None = None,
 ) -> Path:
     """Build a self-contained 2-resistor schematic + optional fp-lib-table.
 
@@ -80,13 +81,22 @@ def _build_two_resistor_project(
         project_pretty_footprint: Write ``local.pretty/OnlyHere.kicad_mod``.
             Set False to test a project table whose library directory/file
             does not actually exist.
+        properties: Optional mapping of reference -> custom symbol fields.
 
     Returns:
         Path to the written ``.kicad_sch``.
     """
     sch = Schematic(title="create-pcb project-lib test", project_name="repro")
     for ref, x in [("R1", 50), ("R2", 80)]:
-        r = sch.add_symbol("Device:R", x=x, y=50, ref=ref, value="10k", footprint=footprints[ref])
+        r = sch.add_symbol(
+            "Device:R",
+            x=x,
+            y=50,
+            ref=ref,
+            value="10k",
+            footprint=footprints[ref],
+            properties=(properties or {}).get(ref),
+        )
         for pin, name in [("1", "SENSE"), ("2", "RETURN")]:
             px, py = r.pin_position(pin)
             sch.add_wire((px, py), (px + 5, py))
@@ -234,6 +244,136 @@ def test_create_pcb_board_only_footprint_keeps_library_datasheet(
         assert datasheet.get_string(1) == "library-default"
         assert datasheet.find_child("hide").get_string(0) == "yes"
         assert datasheet.find_child("at").get_int(1) == 3
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["native", "python"])
+@pytest.mark.parametrize("board_only", [False, True], ids=["linked", "board-only"])
+@pytest.mark.parametrize("spelled", ["LCSC", "LCSC_PN"], ids=["canonical", "alias"])
+def test_create_pcb_carries_purchasing_fields(tmp_path, monkeypatch, fallback, board_only, spelled):
+    """A footprint carries its symbol's part-identifying fields, hidden (Issue #11596).
+
+    A BOM or CPL built from the PCB alone orders from the footprint's copy, so
+    ``LCSC``/``MPN``/``Manufacturer`` travel with the part the way KiCad's own
+    "Update PCB from Schematic" carries them.  Blank and ``~`` fields add no
+    property, and a board-only footprint takes nothing from the schematic
+    (the Datasheet rule of Issue #10960).
+    """
+    from kicad_tools.schema.bom import extract_bom_from_pcb
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.sexp import parse_file
+
+    monkeypatch.setattr("kicad_tools.schema.pcb.detect_kicad_library_path", _no_global_libs)
+    carried = {"LCSC": "C1234", "MPN": "RC0402FR-0710KL", "Manufacturer": "Yageo"}
+    source = _build_two_resistor_project(
+        tmp_path,
+        footprints={"R1": "local:OnlyHere", "R2": "local:OnlyHere"},
+        properties={
+            "R1": {**carried, "LCSC": "", spelled: carried["LCSC"]},
+            "R2": {"LCSC": "", "MPN": " ", "Manufacturer": "~"},
+        },
+    )
+    if board_only:
+        (tmp_path / "local.pretty" / "OnlyHere.kicad_mod").write_text(
+            _TWO_PAD_FOOTPRINT.replace("(attr smd)", "(attr smd board_only)")
+        )
+    if fallback:
+        monkeypatch.setattr("kicad_tools.operations.netlist.find_kicad_cli", lambda: None)
+    output = tmp_path / "repro.kicad_pcb"
+    assert create_pcb_cmd.main([str(source), "--output", str(output)]) == 0
+
+    linked = {"R1"} if not board_only else set()
+    saved = {fp.reference: fp for fp in PCB.load(output).footprints}
+    assert sorted(saved) == ["R1", "R2"]
+    for ref, fp in saved.items():
+        assert {name: fp.properties[name] for name in carried if name in fp.properties} == (
+            carried if ref in linked else {}
+        )
+    for footprint in parse_file(output).find_children("footprint"):
+        fields = {p.get_string(0): p for p in footprint.find_children("property")}
+        on_this = fields["Reference"].get_string(1) in linked
+        for name, value in carried.items():
+            assert (name in fields) == on_this
+            if on_this:
+                assert fields[name].get_string(1) == value
+                assert fields[name].find_child("hide").get_string(0) == "yes"
+    blank = ("", "", "")
+    parts = {item.reference: item for item in extract_bom_from_pcb(str(output)).items}
+    assert tuple(getattr(parts["R2"], f) for f in ("lcsc", "mpn", "manufacturer")) == blank
+    assert tuple(getattr(parts["R1"], f) for f in ("lcsc", "mpn", "manufacturer")) == (
+        ("C1234", "RC0402FR-0710KL", "Yageo") if linked else blank
+    )
+
+
+def _board_with_lcsc(tmp_path, monkeypatch, *, fallback: bool) -> tuple[Path, Path]:
+    """Run ``create-pcb`` on a schematic whose every symbol carries an LCSC."""
+    monkeypatch.setattr("kicad_tools.schema.pcb.detect_kicad_library_path", _no_global_libs)
+    parts = {"R1": "C1234", "R2": "C5678"}
+    source = _build_two_resistor_project(
+        tmp_path,
+        footprints={"R1": "local:OnlyHere", "R2": "local:OnlyHere"},
+        properties={ref: {"LCSC": part} for ref, part in parts.items()},
+    )
+    if fallback:
+        monkeypatch.setattr("kicad_tools.operations.netlist.find_kicad_cli", lambda: None)
+    output = tmp_path / "repro.kicad_pcb"
+    assert create_pcb_cmd.main([str(source), "--output", str(output)]) == 0
+    return source, output
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["native", "python"])
+def test_created_pcb_passes_sync_validation_for_purchasing_fields(tmp_path, monkeypatch, fallback):
+    """``validate --sync`` asks for exactly the fields ``create-pcb`` writes (Issue #11596)."""
+    from kicad_tools.validate.netlist import NetlistValidator
+
+    source, output = _board_with_lcsc(tmp_path, monkeypatch, fallback=fallback)
+
+    assert NetlistValidator(source, output).validate().property_mismatches == []
+
+    # The same check does catch a board whose footprint lacks the symbol's part.
+    text = output.read_text()
+    assert '(property "LCSC" "C1234"' in text
+    stale = tmp_path / "stale.kicad_pcb"
+    stale.write_text(text.replace('(property "LCSC" "C1234"', '(property "LCSC" "C0000"', 1))
+    [issue] = NetlistValidator(source, stale).validate().property_mismatches
+    assert (issue.severity, issue.reference, issue.property_name) == ("error", "R1", "LCSC")
+
+
+def test_created_pcb_bom_and_cpl_list_parts_without_the_schematic(tmp_path, monkeypatch):
+    """The BOM and CPL built from the PCB alone order from the footprint's fields."""
+    import csv
+    import shutil
+
+    from kicad_tools.export.assembly import AssemblyConfig, AssemblyPackage
+
+    _, output = _board_with_lcsc(tmp_path, monkeypatch, fallback=False)
+    # Hand over the board on its own, in a directory that holds no schematic.
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    board = alone / "board.kicad_pcb"
+    shutil.copyfile(output, board)
+
+    result = AssemblyPackage(
+        board,
+        manufacturer="jlcpcb",
+        config=AssemblyConfig(bom_source="pcb", auto_lcsc=False, include_gerbers=False),
+    ).export(tmp_path / "package")
+
+    assert not result.errors
+    assert result.bom_missing_lcsc == []
+
+    def rows(path: Path) -> list[dict[str, str]]:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            return list(csv.DictReader(stream))
+
+    parts = {"R1": "C1234", "R2": "C5678"}
+    assert {
+        ref.strip(): row["LCSC Part #"]
+        for row in rows(result.bom_path)
+        for ref in row["Designator"].split(",")
+    } == parts
+    assert {
+        ref.strip() for row in rows(result.pnp_path) for ref in row["Designator"].split(",")
+    } == set(parts)
 
 
 def _native_netlist(schematic: Path):

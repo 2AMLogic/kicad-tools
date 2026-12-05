@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools.cost.suggest import parse_component_value
-from kicad_tools.schema.bom import PURCHASING_FIELDS, extract_bom
+from kicad_tools.schema.bom import PURCHASING_FIELDS, extract_bom, set_purchasing_fields
 
 if TYPE_CHECKING:
     from kicad_tools.schema.pcb import Segment, Via
@@ -1402,18 +1402,6 @@ class Reconciler:
         # Fallback: offset far enough that overlap is impossible
         return cx + 20 * min_spacing, cy
 
-    @staticmethod
-    def _set_new_purchasing_fields(pcb, ref: str, fields: dict[str, str]) -> None:
-        """Carry purchasing data onto a new instance, including library field aliases."""
-        if not fields:
-            return
-        footprint = pcb.get_footprint(ref)
-        for key, value in fields.items():
-            aliases = next(names for names in PURCHASING_FIELDS.values() if key.lower() in names)
-            library_keys = [k for k in footprint.properties if k.lower() in aliases]
-            for field_name in dict.fromkeys([key, *library_keys]):
-                pcb.set_footprint_property(ref, field_name, value)
-
     def _apply_add_footprint(
         self,
         pcb,
@@ -1459,7 +1447,7 @@ class Reconciler:
                 schematic_path=self._schematic_path,
                 board_path=self._pcb_path,
             )
-            self._set_new_purchasing_fields(pcb, ref, action.get("properties", {}))
+            set_purchasing_fields(pcb, ref, action.get("properties", {}))
             return SyncChange(
                 reference=ref,
                 change_type="add_footprint",
@@ -1591,7 +1579,7 @@ class Reconciler:
 
         # Rename the new footprint from the temporary reference to the real one
         pcb.update_footprint_reference(temp_ref, ref)
-        self._set_new_purchasing_fields(pcb, ref, action.get("properties", {}))
+        set_purchasing_fields(pcb, ref, action.get("properties", {}))
 
         # Step 5: Re-assign nets from old pads to new pads by pad number
         new_pad_count = len(new_fp.pads)

@@ -958,13 +958,18 @@ def test_generated_pcb_contains_required_refs(regenerated_board: Path) -> None:
 
 
 def test_pcb_sync_clean_against_schematic(regenerated_board: Path) -> None:
-    """``kct validate --sync`` reports zero errors and zero warnings.
+    """``kct validate --sync`` reports zero errors and zero unexpected warnings.
 
     This is the canonical schematic<->PCB drift check.  Issue #2744
     surfaced because the build chain reported "OK" while sync was
     actually broken; this test catches a re-introduction of that drift
     at PR time so a future regression doesn't slip into ``main`` and
     block board 03 export downstream.
+
+    ``property_mismatch`` warnings are expected until #11598:
+    ``generate_pcb.py`` does not yet carry the symbols' LCSC/MPN/
+    Manufacturer onto the footprints, which ``kct validate --sync``
+    reports since #11596.  Everything else must still be clean.
     """
     proc = subprocess.run(
         [
@@ -973,6 +978,8 @@ def test_pcb_sync_clean_against_schematic(regenerated_board: Path) -> None:
             "kicad_tools.cli",
             "validate",
             "--sync",
+            "--format",
+            "json",
             str(regenerated_board / "usb_joystick.kicad_sch"),
             str(regenerated_board / "usb_joystick.kicad_pcb"),
         ],
@@ -987,8 +994,18 @@ def test_pcb_sync_clean_against_schematic(regenerated_board: Path) -> None:
         f"stdout:\n{proc.stdout}\n"
         f"stderr:\n{proc.stderr}"
     )
-    assert "NETLIST IN SYNC" in proc.stdout, (
+    report = json.loads(proc.stdout)
+    assert report["in_sync"] is True, (
         f"kct validate --sync did not report 'NETLIST IN SYNC'.\nstdout:\n{proc.stdout}"
+    )
+    unexpected = [
+        issue
+        for issue in report["issues"]
+        if issue["severity"] == "error" or issue["category"] != "property_mismatch"
+    ]
+    assert unexpected == [], (
+        f"kct validate --sync reported drift outside the #11598 carve-out:\n"
+        f"{json.dumps(unexpected, indent=2)}"
     )
 
 
