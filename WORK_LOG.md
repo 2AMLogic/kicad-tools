@@ -19,6 +19,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-05
 
+- **PR #11606**: fix: keep a wall-clock-cut route out of the routing cache
+- **Issue #11604** (closed): Main verification CI is red
 - **PR #11603**: chore(loom): resync installed Loom to v0.20.92
 - **PR #11602**: fix(boards): carry the symbols' purchasing fields onto boards 03, 07 and 09
 - **Issue #11598** (closed): Reference boards 03/07/09: PCB footprints lack the symbols' LCSC/MPN/Manufacturer
