@@ -155,6 +155,10 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = create_parser()
 
+    # ``argv`` taken from ``sys.argv`` marks a process-level invocation (the
+    # ``kct`` console script or ``python -m kicad_tools.cli``), not an
+    # in-process caller that embeds a command by passing ``argv`` (#11595).
+    process_entry = argv is None
     # Handle footprint generate specially - it has its own subcommand parser
     if argv is None:
         argv = sys.argv[1:]
@@ -193,7 +197,16 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if passthrough is not None:
-            return passthrough_main(command)(sub_argv)
+            entry = passthrough_main(command)
+            if process_entry:
+                # Issue #11595: a process-level ``kct route`` runs under the
+                # command's default wall-clock budget when ``--timeout`` is
+                # absent; an embedded call opts in with ``--timeout`` itself.
+                from .route_deadline import cli_entry
+
+                with cli_entry():
+                    return entry(sub_argv)
+            return entry(sub_argv)
         return _dispatch_command(args)
     except KeyboardInterrupt:
         print("\nInterrupted", file=sys.stderr)

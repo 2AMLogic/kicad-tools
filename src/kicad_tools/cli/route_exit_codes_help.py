@@ -37,6 +37,11 @@ exit codes:
      kicad-cli crashed/was killed/timed out, issues #6273, #6724);
      the board is saved, run 'kct check' on it.
      JSON summary.verdict is "unverified"
+  124 the wall-clock budget ran out (the default 90 s, or --timeout):
+     the run was stopped before it could save normally. The output names
+     the copper written so far and the --resume command that continues
+     from it; the <output>.timeout.json report has the details. Pass
+     --timeout 0 for no budget.
 """
 
 ROUTE_PERFORMANCE_EPILOG = """\

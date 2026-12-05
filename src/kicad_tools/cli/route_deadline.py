@@ -20,7 +20,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from pathlib import Path
 
 from kicad_tools.core.route_run_lock import (
@@ -38,6 +39,129 @@ DEADLINE_ENV = "KCT_ROUTE_INVOCATION_DEADLINE"
 CONTROL_ENV = "KCT_ROUTE_DEADLINE_CONTROL"
 SAVE_SECONDS = 5.0
 TIMEOUT_EXIT = 124
+
+DEFAULT_ROUTE_TIMEOUT_S = 90.0
+"""Wall-clock budget ``kct route`` gives itself when ``--timeout`` is absent.
+
+Issue #11595: the budget used to be unlimited unless asked for, and agents
+never asked -- 0 of 46 ``kct route`` calls in the pcba-bench matrix passed
+``--timeout``, so single passes ran for 206-486 s on one 63-net board and
+outlived the harness's 120 s shell timeout.  A process-level ``kct route``
+now stops at this budget and returns the best partial result.  ``--timeout 0``
+keeps the unlimited run.
+"""
+
+#: True while a passthrough subcommand runs as a process-level ``kct``
+#: invocation (``argv`` taken from ``sys.argv``), set by :func:`cli_entry`.
+_cli_entry: ContextVar[bool] = ContextVar("kct_cli_entry", default=False)
+
+
+@contextlib.contextmanager
+def cli_entry() -> Iterator[None]:
+    """Mark the enclosed subcommand call as a process-level ``kct`` invocation.
+
+    ``kicad_tools.cli.main`` enters this around the passthrough subcommand
+    only when its own ``argv`` came from ``sys.argv``: the ``kct`` console
+    script or ``python -m kicad_tools.cli``.  Only such an invocation gets
+    :data:`DEFAULT_ROUTE_TIMEOUT_S` when ``--timeout`` is absent.  A shell or
+    agent caller cannot interrupt a runaway router from inside the process,
+    while an in-process caller that passes ``argv`` embeds the command in a
+    process it controls and opts into a budget with ``--timeout``.
+    """
+    token = _cli_entry.set(True)
+    try:
+        yield
+    finally:
+        _cli_entry.reset(token)
+
+
+def _default_budget(requested: float | None, argv: list[str]) -> tuple[float | None, bool]:
+    """Resolve the budget for ``argv`` into ``(budget, came_from_default)``.
+
+    ``None`` / ``0`` / negative ``--timeout`` stays unlimited, and ``--help``
+    never starts a supervisor.  An absent ``--timeout`` resolves to
+    :data:`DEFAULT_ROUTE_TIMEOUT_S` inside :func:`cli_entry` only.
+    """
+    if requested is not None:
+        return requested, False
+    if "--help" in argv or "-h" in argv or not _cli_entry.get():
+        return None, False
+    return DEFAULT_ROUTE_TIMEOUT_S, True
+
+
+def open_nets(board: Path) -> tuple[list[str], int] | None:
+    """``(nets still open, nets complete)`` on the copper-bearing *board*.
+
+    Same verdict as ``kct net-status``: partially connected signal nets and
+    nets without any routing, less pour nets the router leaves to zone fill.
+    ``None`` when the board cannot be read -- a hint must never turn a
+    timeout into a crash.
+    """
+    try:
+        from kicad_tools.analysis.net_status import NetStatusAnalyzer
+
+        result = NetStatusAnalyzer(board).analyze()
+        open_by_id = {
+            n.net_number: n.net_name for n in (*result.blocking_incomplete, *result.unrouted)
+        }
+        if open_by_id:
+            from kicad_tools.router.net_class import classify_and_apply_rules
+
+            rules = classify_and_apply_rules(open_by_id)
+            open_by_id = {
+                number: name
+                for number, name in open_by_id.items()
+                if not (rules.get(name) and rules[name].is_pour_net)
+            }
+        return sorted(open_by_id.values()), len(result.complete)
+    except Exception:  # noqa: BLE001 - reporting only
+        return None
+
+
+def budget_next_step_lines(
+    *,
+    budget: float,
+    copper: str | None,
+    source: str | None,
+    output: str | None,
+    still_open: list[str] | None,
+    completed: int | None = None,
+    is_default: bool = False,
+    unverified: bool = False,
+) -> list[str]:
+    """Lines saying what a fired wall-clock budget left and how to continue.
+
+    Issue #11595: the run stops at the budget, so the caller needs to learn
+    two things from the output alone -- which nets are still open, and that
+    ``--resume`` seeds the next run with the copper already written instead
+    of starting over.  Shared by the supervisor (hard stop, exit 124) and the
+    in-process tail (routing stopped at the deadline and saved normally).
+    """
+    shown = int(budget) if float(budget).is_integer() else float(budget)
+    lines = [f"  Budget: {shown}s{' (the default)' if is_default else ''}."]
+    if copper is not None:
+        note = " (unverified)" if unverified else ""
+        lines.append(f"  Copper written so far{note}: {copper}")
+    if completed == 0:
+        lines.append("  No net completed before the budget ran out.")
+    if still_open is None:
+        if copper is not None:
+            lines.append(f"  List what is left: kct net-status {copper}")
+    elif still_open:
+        total = len(still_open)
+        shown_names = ", ".join(still_open[:15])
+        if total > 15:
+            shown_names += f", (+{total - 15} more)"
+        lines.append(f"  Nets still open ({total}): {shown_names}")
+    else:
+        lines.append("  Every net is routed; only later steps were cut by the budget.")
+    if copper is not None and completed != 0 and source is not None:
+        resume = f"  Continue from that copper: kct route {source} --resume {copper}"
+        if output is not None:
+            resume += f" -o {output}"
+        lines.append(resume)
+    lines.append("  Or change the budget: --timeout 300 for more time, --timeout 0 for no limit")
+    return lines
 
 
 class RouteDeadlineExpired(BaseException):
@@ -221,6 +345,43 @@ def _fresh_partial(partial: Path, launched_at: float) -> bool:
         return False
 
 
+def _copper_written(state: dict) -> str | None:
+    """The board a timed-out run left its copper in, or ``None``.
+
+    The worker's partial save is authoritative; the quarantined canonical
+    output is the fallback (a best-so-far checkpoint, which may hold no
+    copper at all -- ``open_nets`` reports that as zero completed nets).
+    A partial saved under the canonical name is quarantined above, so a
+    snapshot path that no longer exists falls back the same way.
+    """
+    snapshot = state.get("snapshot") if state.get("snapshot_saved") else None
+    if isinstance(snapshot, str) and Path(snapshot).exists():
+        return snapshot
+    quarantined = state.get("unverified_output")
+    return quarantined if isinstance(quarantined, str) else None
+
+
+def _timeout_next_step(state: dict, budget: float) -> list[str]:
+    """The ``PARTIAL:`` follow-up for a timed-out supervised run (issue #11595)."""
+    copper = _copper_written(state)
+    still_open: list[str] | None = None
+    completed: int | None = None
+    if copper is not None:
+        verdict = open_nets(Path(copper))
+        if verdict is not None:
+            still_open, completed = verdict
+    return budget_next_step_lines(
+        budget=budget,
+        copper=copper,
+        source=state.get("input"),
+        output=state.get("output"),
+        still_open=still_open,
+        completed=completed,
+        is_default=state.get("default_budget_s") is not None,
+        unverified=True,
+    )
+
+
 def _supervise(
     command: list[str], budget: float, control: Path, *, save_seconds=SAVE_SECONDS
 ) -> int:
@@ -367,6 +528,11 @@ def _supervise(
                 f"PARTIAL: routing deadline exceeded during {state.get('stage')}; report: {report}",
                 file=sys.stderr,
             )
+            # Issue #11595: a caller that did not ask for a budget still has
+            # to learn what it left behind and how to pick the run up again.
+            if state.get("writes_output", True):
+                for line in _timeout_next_step(state, budget):
+                    print(line, file=sys.stderr)
         else:
             print(
                 "PARTIAL: routing deadline exceeded during startup; no snapshot available",
@@ -484,7 +650,7 @@ def run_attempt(argv: list[str] | None = None) -> RouteAttemptResult:
     probe = argparse.ArgumentParser(add_help=False)
     probe.add_argument("--timeout", type=float)
     timeout_args, _ = probe.parse_known_args(argv)
-    budget = timeout_args.timeout
+    budget, budget_is_default = _default_budget(timeout_args.timeout, argv)
     if budget is None or budget <= 0 or "--help" in argv or "-h" in argv:
 
         def in_process() -> RouteAttemptResult:
@@ -500,7 +666,15 @@ def run_attempt(argv: list[str] | None = None) -> RouteAttemptResult:
     try:
         state = _output_identity(parsed)
     except ValueError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        # Issue #11595: the budget that refused an in-place ``-o`` may be one
+        # the caller never asked for, so say how to route without it.
+        hint = (
+            " (No --timeout was given, so the default budget applies; "
+            "pass --timeout 0 to route in place without one.)"
+            if budget_is_default
+            else ""
+        )
+        print(f"Error: {exc}{hint}", file=sys.stderr)
         return RouteAttemptResult(1)
 
     def supervised() -> RouteAttemptResult:
@@ -508,7 +682,12 @@ def run_attempt(argv: list[str] | None = None) -> RouteAttemptResult:
             control = Path(directory) / "control.json"
             # Bind output before launching: even startup timeout cannot leave a
             # previous canonical result masquerading as this invocation's output.
-            control.write_text(json.dumps(dict(state, stage="startup")))
+            # Issue #11595: the worker's argv carries no flag for the default
+            # budget, so the supervisor states it here and the worker reads it.
+            initial = dict(state, stage="startup")
+            if budget_is_default:
+                initial["default_budget_s"] = budget
+            control.write_text(json.dumps(initial))
             # Capture report identities before the worker can replace stale files.
             for option, attribute in (
                 ("complete_report", "_placement_report_before"),

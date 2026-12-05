@@ -471,7 +471,20 @@ def _kill_group(p: subprocess.Popen, term_grace: float = 10.0, kill_grace: float
 
 def run_kct(board: Board, inp: Path, out_dir: Path, timeout: float) -> RunResult:
     out = out_dir / f"{inp.stem}_routed.kicad_pcb"
-    cmd = ["uv", "run", "kct", "route", str(inp), "-o", str(out), *board.kct_args]
+    # ``--timeout 0``: ``timeout`` below is the per-board cap for BOTH tools,
+    # so kct must not stop at ``kct route``'s default budget (issue #11595).
+    cmd = [
+        "uv",
+        "run",
+        "kct",
+        "route",
+        str(inp),
+        "-o",
+        str(out),
+        "--timeout",
+        "0",
+        *board.kct_args,
+    ]
     log = out_dir / "run.log"
     t0 = time.monotonic()
     rc, to = _run(cmd, REPO, log, timeout)
