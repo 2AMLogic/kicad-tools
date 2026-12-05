@@ -18,6 +18,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from kicad_tools.operations.purchasing import annotate_pcb_file_purchasing_fields
 from kicad_tools.schema.pcb import PCB
 
 ROOT = Path(__file__).resolve().parent
@@ -185,6 +186,11 @@ def build(output: Path) -> dict:
         annotate_pads(output / "sdram_demo.kicad_pcb", output / "sdram_demo.kicad_sch")
         apply_library_ids(
             output / "sdram_demo.kicad_pcb", output / "sdram_demo.kicad_sch", fiducials
+        )
+        # Issue #11598: the symbols' purchasing fields are carried the same
+        # way, so a BOM or CPL built from this copy alone can still be ordered.
+        annotate_pcb_file_purchasing_fields(
+            output / "sdram_demo.kicad_pcb", output / "sdram_demo.kicad_sch"
         )
         constraints = json.loads((output / "sdram_constraints.json").read_text())
         constraints.update(stackup=manifest["stackup"], trace_width_mm=0.18)

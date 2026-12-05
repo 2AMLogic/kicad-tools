@@ -34,6 +34,17 @@ def test_reviewed_physical_source_matches_fresh_circuit(tmp_path):
         json.loads((tmp_path / "sdram_constraints.json").read_text())["stackup"]
         == "JLC06161H-2116A"
     )
+    # Issue #11598: the hash-bound fixture's copy carries the fresh schematic's
+    # purchasing fields, as it carries the pads' pin types and library IDs.
+    from kicad_tools.operations.purchasing import annotate_pcb_file_purchasing_fields
+    from kicad_tools.schema.bom import extract_bom
+    from kicad_tools.validate.netlist import NetlistValidator
+
+    schematic = tmp_path / "sdram_demo.kicad_sch"
+    assert all(item.lcsc for item in extract_bom(schematic).items)
+    assert NetlistValidator(schematic, candidate).validate().property_mismatches == []
+    settled = annotate_pcb_file_purchasing_fields(candidate, schematic, dry_run=True)
+    assert (settled.written, settled.replaced) == ([], [])
 
 
 def _routing_fixture(end):
