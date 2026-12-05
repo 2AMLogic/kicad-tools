@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-04T21:44:28Z (snapshot; compare against live labels)_
+_Generated: 2026-12-05T13:32:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -42,13 +42,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#11604**: Main verification CI is red
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11591**: feat: accept shared card fields in JLCPCB checkout
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -73,7 +73,7 @@ Issues carrying `loom:curated`.
 - **#11363**: Confirm the nightly failure-issue jobs fire once and dedupe on a real post-merge run *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11559**: Slow Tests scheduled run is failing *(curated)* *(held)*
-- **#11590**: Support shared card field names in JLCPCB checkout files *(curated)*
+- **#11604**: Main verification CI is red *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -93,9 +93,9 @@ _None._
 | Very important | 0 |
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 0 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 11 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 14 |
 | Architect / Hermit proposals | 0 |
