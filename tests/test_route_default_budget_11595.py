@@ -245,8 +245,8 @@ def test_banner_states_the_effective_budget(capsys):
 def test_agent_guide_states_the_default(harness):
     guide = render_guide(harness)
     assert f"`kct route <pcb>` stops after {DEFAULT:g} s" in guide
-    assert "`--resume` command that continues from its copper" in guide
-    assert "`--timeout 0` for no limit" in guide
+    assert "a `--resume` command" in guide
+    assert "`--timeout 0` = no limit" in guide
 
 
 # ---------------------------------------------------------------------------
