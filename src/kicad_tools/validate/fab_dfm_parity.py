@@ -305,11 +305,25 @@ PARITY_TABLE: tuple[ParityRow, ...] = (
     ),
     ParityRow(
         "annular_ring",
-        (),
-        "not_covered",
+        ("annular_ring",),
+        "partial",
         False,
-        (),
-        "no rule: no copper-weight-aware annular-ring floor exists yet. Observed 100 warnings.",
+        ("annular_ring",),
+        "`annular_ring` (#11608) grades every via ring `(diameter - drill) / 2` "
+        "and every plated component pad ring against the resolved stackup's "
+        "`annular_ring_via` / `annular_ring_pth` danger floors (error), and vias "
+        "additionally against the stackup's `annular_ring_via` warning band "
+        "(0.15 mm on 4-layer 2 oz, basis observed_jlcdfm; warning). Laser "
+        "microvias carry their own floor and are excluded. Fab-view gated -- runs "
+        "only when the effective --mfr is exactly `jlcpcb`. Observed 0 danger, "
+        "100 warnings on the #8838 board; the fab's count does not split vias "
+        "from component pads and no PTH warning edge was observed, so plated pads "
+        "get no warning. Partial for that unrecorded PTH warning edge, and "
+        "because a custom / trapezoid pad, an offset drill, a padstack pad or via "
+        "and an unknown drill kind are reported `annular_ring_incomplete` at info "
+        "instead of measured. The error floor is the one `dimension_annular_ring` "
+        "/ `pth_annular_ring` already enforce for every manufacturer, so a "
+        "below-floor ring is listed under both ids.",
     ),
     ParityRow(
         "negative_soldermask_expansion",
