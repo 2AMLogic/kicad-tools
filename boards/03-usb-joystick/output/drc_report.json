@@ -1,14 +1,14 @@
 {
   "file": "boards/03-usb-joystick/output/usb_joystick_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "pcb_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+  "pcb_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
   "layers": 4,
   "summary": {
     "errors": 0,
     "warnings": 97,
     "infos": 275,
     "waived": 0,
-    "rules_checked": 90,
+    "rules_checked": 91,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -43,6 +43,7 @@
       "spec_conformance_layers": 1,
       "spec_conformance_min_trace": 1,
       "spec_conformance_min_via": 1,
+      "spec_conformance_min_space": 1,
       "spec_conformance_target_fab": 1,
       "mask_to_copper": 1,
       "mask_negative_expansion": 1,
@@ -10844,10 +10845,10 @@
         "warning_clearance_mm": 0.15
       },
       "binding": {
-        "source_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+        "source_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
         "project_sha256": "91fd991d8e1a824e596a6994a9942e7ac63c10efc24fe4d4ebf0a38c0a125fb1",
         "rules_sha256": "4bbf522de4d9e26673e8e826beff24a6307be31f34a3c38e8a2cc1ccb598c830",
-        "export_profile_sha256": "d20f67c5c423cf87d1100ee9f50512813ebdbae5c6add3c607f5d6a65a1dc44f"
+        "export_profile_sha256": "b0cb6f9fb85556371fcd1aa7e860bf3d0a5679f1684922591bccb9f75935e9ff"
       },
       "measurements": [
         {
@@ -13424,7 +13425,7 @@
             66.8625
           ],
           "clearance_mm": 0.0,
-          "exposed_area_mm2": 0.7756852116710891,
+          "exposed_area_mm2": 0.7756852116710894,
           "relation": "overlap",
           "disposition": "own_pour_solid",
           "uncertainty_mm": 0.010004,
@@ -13439,8 +13440,8 @@
           "same_net": true,
           "own_pad_entry": null,
           "owner_ref": "U2/2",
-          "exposed_beyond_owner_mm2": 1.762735520813245e-07,
-          "beside_owner_excess_mm2": 0.23283555087252106,
+          "exposed_beyond_owner_mm2": 1.7627355208132453e-07,
+          "beside_owner_excess_mm2": 0.23283555087252017,
           "owner_run": null,
           "owner_land": null,
           "owner_strip": null,
@@ -14974,7 +14975,7 @@
             84.53535556860206
           ],
           "clearance_mm": 0.0,
-          "exposed_area_mm2": 0.12744763111372082,
+          "exposed_area_mm2": 0.1274476311137209,
           "relation": "overlap",
           "disposition": "within_own_pad",
           "uncertainty_mm": 0.010004,
@@ -14989,7 +14990,7 @@
           "same_net": true,
           "own_pad_entry": true,
           "owner_ref": "Y1/3",
-          "exposed_beyond_owner_mm2": 1.568731691504125e-08,
+          "exposed_beyond_owner_mm2": 1.5687316915041247e-08,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
           "owner_land": null,
@@ -16652,7 +16653,7 @@
             78.04
           ],
           "clearance_mm": 0.0,
-          "exposed_area_mm2": 0.7466250000010018,
+          "exposed_area_mm2": 0.7466250000010017,
           "relation": "overlap",
           "disposition": "own_pour_thermal",
           "uncertainty_mm": 0.010004,
@@ -21180,7 +21181,7 @@
             79.49797229958793
           ],
           "clearance_mm": 0.0,
-          "exposed_area_mm2": 0.4629972105229672,
+          "exposed_area_mm2": 0.46299721052296705,
           "relation": "overlap",
           "disposition": "within_own_pad",
           "uncertainty_mm": 0.010004,
@@ -21195,7 +21196,7 @@
           "same_net": true,
           "own_pad_entry": true,
           "owner_ref": "U1/7",
-          "exposed_beyond_owner_mm2": 2.6156960401252187e-08,
+          "exposed_beyond_owner_mm2": 2.615696040125222e-08,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
           "owner_land": null,
@@ -22776,7 +22777,7 @@
             91.1625
           ],
           "clearance_mm": 0.0,
-          "exposed_area_mm2": 0.727274170872522,
+          "exposed_area_mm2": 0.7272741708725208,
           "relation": "overlap",
           "disposition": "own_pour_solid",
           "uncertainty_mm": 0.010004,
@@ -22791,7 +22792,7 @@
           "same_net": true,
           "own_pad_entry": null,
           "owner_ref": "U1/23",
-          "exposed_beyond_owner_mm2": 6.683036848187703e-08,
+          "exposed_beyond_owner_mm2": 6.683036848187689e-08,
           "beside_owner_excess_mm2": 0.23412044579872202,
           "owner_run": null,
           "owner_land": null,
@@ -23910,7 +23911,7 @@
             103.33785559265424
           ],
           "clearance_mm": 0.0,
-          "exposed_area_mm2": 0.11852846032616404,
+          "exposed_area_mm2": 0.1185284603261641,
           "relation": "overlap",
           "disposition": "within_own_pad",
           "uncertainty_mm": 0.010004,
@@ -25742,7 +25743,7 @@
       "intent_audit": [],
       "geometry_provenance": {
         "export": {
-          "source_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+          "source_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
           "project_sha256": "91fd991d8e1a824e596a6994a9942e7ac63c10efc24fe4d4ebf0a38c0a125fb1",
           "rules_sha256": "4bbf522de4d9e26673e8e826beff24a6307be31f34a3c38e8a2cc1ccb598c830",
           "native_version": "10.0.6",
@@ -25767,7 +25768,7 @@
             "profile": "macro-free-native-gerber",
             "board_plot_params": false,
             "variables": [],
-            "plot_profile_source_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+            "plot_profile_source_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
             "stdout": "Plotted to '<scratch>/gerbers/usb_joystick_routed-F_Cu.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-B_Cu.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-F_Mask.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-B_Mask.gbr'.\n",
             "stderr": ""
           },
@@ -38334,27 +38335,27 @@
           "curve_error_mm_per_construction": 1e-06,
           "layers_wkt": {
             "B.Cu": {
-              "sha256": "8921d75d9d327d5db2e0d206214e952869cc20c567cfdaf9e144891584c205f7",
-              "bytes": 5079339
+              "sha256": "405bbec960aedac8a47dcfc1c58d9b251a844fd33a4c50fe78ca1c9ccf65fc12",
+              "bytes": 5079349
             },
             "B.Mask": {
               "sha256": "9d6c9a2fdc5e99a09eecadd5580762662ab45fd7c48b78a3c8eac3e2d8d32aa7",
               "bytes": 1024657
             },
             "F.Cu": {
-              "sha256": "57b462c8193420b0ea5e2c991fc35db345d519b288aab53c306d20ed7b7e1003",
-              "bytes": 9260986
+              "sha256": "34ff795947a7fc94303c2b895560302d2115c585fd5ca97eba8fd7187608ee80",
+              "bytes": 9260988
             },
             "F.Mask": {
-              "sha256": "c25786e2b4f4d79a797327cc2577bfe1a995132fa30e0166024fafd338d65512",
-              "bytes": 5367627
+              "sha256": "168b89dda5822d321c58b278a16fa5d6f3241eda14e0e17ee887578b48237b7b",
+              "bytes": 5367651
             }
           },
           "gerber_sha256": {
-            "F.Mask": "3e88e64e15704ec1da2358977683e3f090f3f7f4c05020d4e3cf5b33d5a4aed6",
-            "B.Mask": "1b66bfec79ec8272ca42e8523d98ec642439a8bd74e384799f61f786b2b1733e",
-            "F.Cu": "7f501a852c417b86866c0cb9ff4a7ebd4cd5891edb2c6ff0312cad871c35f1aa",
-            "B.Cu": "bfb8ac6fd0f4241f68c3494c2106da9c677815e7ba364970663cab4665ccd143"
+            "F.Mask": "ee1c90ecdafe4a8804874934b9fbd3d411f4780f6d3b07cbff4cc82a62beaf56",
+            "B.Mask": "897b34eab76a0e1e822861e846b37e33a7ffa2e72dd7034a370a03ec9aa188b5",
+            "F.Cu": "eb278beb2f3e57be552a326b460c1dfaa1fdccb7aad7244c913ea181cd29465a",
+            "B.Cu": "164f4e938fd25b93b3476bd583eb3fa292a0b292b08b758fdeb05df0253e9870"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -38368,7 +38369,7 @@
             "python3"
           ],
           "native_version": "10.0.6",
-          "objects_sha256": "5018dcfc7c9cad7aa9a5f533699e339b7662e3cddd9b5674e800b8d0f896dde3",
+          "objects_sha256": "aba29fc7685d124130ce3d2bc70113454511c8860355cc9fa6978b7cb3d68751",
           "max_error_mm_per_construction": 0.005,
           "attribution": "native full-board object UUID; no neighbor removal"
         },
@@ -50009,8 +50010,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "3e88e64e15704ec1da2358977683e3f090f3f7f4c05020d4e3cf5b33d5a4aed6",
-              "F.Cu": "7f501a852c417b86866c0cb9ff4a7ebd4cd5891edb2c6ff0312cad871c35f1aa"
+              "F.Mask": "ee1c90ecdafe4a8804874934b9fbd3d411f4780f6d3b07cbff4cc82a62beaf56",
+              "F.Cu": "eb278beb2f3e57be552a326b460c1dfaa1fdccb7aad7244c913ea181cd29465a"
             },
             "openings": [
               {
@@ -50206,6 +50207,28 @@
               },
               {
                 "opening_uuids": [
+                  "75f9ec41-3ae8-582a-8743-a2194398637b"
+                ],
+                "bounds_mm": [
+                  132.275,
+                  92.025,
+                  133.075,
+                  92.975
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "R11/1",
+                "owner_net": "JOY_Y_RAW",
+                "footprint_ref": "R11",
+                "measurement_indices": [
+                  218,
+                  219
+                ]
+              },
+              {
+                "opening_uuids": [
                   "01dc55a5-fe26-5564-bac7-7d56905cec2d"
                 ],
                 "bounds_mm": [
@@ -50253,24 +50276,42 @@
               },
               {
                 "opening_uuids": [
-                  "75f9ec41-3ae8-582a-8743-a2194398637b"
+                  "0a23fb97-f599-5a25-9f5b-a129d6ac7c64"
                 ],
                 "bounds_mm": [
-                  132.275,
-                  92.025,
-                  133.075,
-                  92.975
+                  140.1,
+                  89.225,
+                  141.575,
+                  89.775
+                ],
+                "land_covers_opening": null,
+                "minimum_land_border_mm": null,
+                "status": "excluded",
+                "reason": "unnetted_pad",
+                "owner_ref": "U1/22",
+                "owner_net": null,
+                "footprint_ref": "U1",
+                "measurement_indices": []
+              },
+              {
+                "opening_uuids": [
+                  "a7023151-7505-5735-bce5-db1f808d28cd"
+                ],
+                "bounds_mm": [
+                  130.825,
+                  89.025,
+                  131.725,
+                  89.975
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "R11/1",
-                "owner_net": "JOY_Y_RAW",
-                "footprint_ref": "R11",
+                "owner_ref": "C10/2",
+                "owner_net": "GND",
+                "footprint_ref": "C10",
                 "measurement_indices": [
-                  218,
-                  219
+                  110
                 ]
               },
               {
@@ -50341,23 +50382,48 @@
               },
               {
                 "opening_uuids": [
-                  "a7023151-7505-5735-bce5-db1f808d28cd"
+                  "72f500b1-5157-562f-8c6d-8fa78b34668d"
                 ],
                 "bounds_mm": [
-                  130.825,
-                  89.025,
-                  131.725,
-                  89.975
+                  140.1,
+                  88.425,
+                  141.575,
+                  88.975
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "C10/2",
-                "owner_net": "GND",
-                "footprint_ref": "C10",
+                "owner_ref": "U1/21",
+                "owner_net": "BTN4",
+                "footprint_ref": "U1",
                 "measurement_indices": [
-                  110
+                  282
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "a2a988ca-dd2d-5e87-8bcf-96a3b55c532f"
+                ],
+                "bounds_mm": [
+                  140.1,
+                  87.625,
+                  141.575,
+                  88.175
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "U1/20",
+                "owner_net": "BTN3",
+                "footprint_ref": "U1",
+                "measurement_indices": [
+                  277,
+                  278,
+                  279,
+                  280,
+                  281
                 ]
               },
               {
@@ -50495,27 +50561,6 @@
               },
               {
                 "opening_uuids": [
-                  "35e4170e-553f-59b9-a8c5-ac0c5eaf7677"
-                ],
-                "bounds_mm": [
-                  140.1,
-                  83.625,
-                  141.575,
-                  84.175
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "U1/15",
-                "owner_net": "GND",
-                "footprint_ref": "U1",
-                "measurement_indices": [
-                  266
-                ]
-              },
-              {
-                "opening_uuids": [
                   "b0d2d126-5c44-5c2e-a627-16ea7d2aa27c"
                 ],
                 "bounds_mm": [
@@ -50580,33 +50625,6 @@
               },
               {
                 "opening_uuids": [
-                  "efdc97e2-aeef-5563-95a7-c2548a108535"
-                ],
-                "bounds_mm": [
-                  140.1,
-                  82.025,
-                  141.575,
-                  82.575
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "U1/13",
-                "owner_net": "RESET",
-                "footprint_ref": "U1",
-                "measurement_indices": [
-                  258,
-                  259,
-                  260,
-                  261,
-                  262,
-                  263,
-                  264
-                ]
-              },
-              {
-                "opening_uuids": [
                   "ae2a5da7-57f5-56e9-a699-d735da76e749"
                 ],
                 "bounds_mm": [
@@ -50646,25 +50664,6 @@
                 "measurement_indices": [
                   51
                 ]
-              },
-              {
-                "opening_uuids": [
-                  "f3ec557b-f14d-5e31-a8a0-5ea54b38f955"
-                ],
-                "bounds_mm": [
-                  140.1,
-                  81.225,
-                  141.575,
-                  81.775
-                ],
-                "land_covers_opening": null,
-                "minimum_land_border_mm": null,
-                "status": "excluded",
-                "reason": "unnetted_pad",
-                "owner_ref": "U1/12",
-                "owner_net": null,
-                "footprint_ref": "U1",
-                "measurement_indices": []
               },
               {
                 "opening_uuids": [
@@ -50755,6 +50754,28 @@
               },
               {
                 "opening_uuids": [
+                  "e99e84cf-83ac-5b11-ae32-bc541b99f89c"
+                ],
+                "bounds_mm": [
+                  142.825,
+                  94.025,
+                  143.725,
+                  94.975
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "C5/2",
+                "owner_net": "GND",
+                "footprint_ref": "C5",
+                "measurement_indices": [
+                  234,
+                  235
+                ]
+              },
+              {
+                "opening_uuids": [
                   "1bd9728b-2c49-5d89-888d-7e49b05308a5"
                 ],
                 "bounds_mm": [
@@ -50778,28 +50799,6 @@
               },
               {
                 "opening_uuids": [
-                  "e99e84cf-83ac-5b11-ae32-bc541b99f89c"
-                ],
-                "bounds_mm": [
-                  142.825,
-                  94.025,
-                  143.725,
-                  94.975
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "C5/2",
-                "owner_net": "GND",
-                "footprint_ref": "C5",
-                "measurement_indices": [
-                  234,
-                  235
-                ]
-              },
-              {
-                "opening_uuids": [
                   "87e31886-b428-5471-89df-8284897b0322"
                 ],
                 "bounds_mm": [
@@ -50816,68 +50815,6 @@
                 "owner_net": null,
                 "footprint_ref": "U1",
                 "measurement_indices": []
-              },
-              {
-                "opening_uuids": [
-                  "b5bfd9e9-cef6-5353-8c37-260325f97610"
-                ],
-                "bounds_mm": [
-                  145.425,
-                  90.425,
-                  145.975,
-                  91.9
-                ],
-                "land_covers_opening": null,
-                "minimum_land_border_mm": null,
-                "status": "excluded",
-                "reason": "unnetted_pad",
-                "owner_ref": "U1/27",
-                "owner_net": null,
-                "footprint_ref": "U1",
-                "measurement_indices": []
-              },
-              {
-                "opening_uuids": [
-                  "85b4af4c-8676-573f-9fb1-a5786c8c420e"
-                ],
-                "bounds_mm": [
-                  142.225,
-                  90.425,
-                  142.775,
-                  91.9
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "U1/23",
-                "owner_net": "GND",
-                "footprint_ref": "U1",
-                "measurement_indices": [
-                  283,
-                  284
-                ]
-              },
-              {
-                "opening_uuids": [
-                  "e85b1e6c-394f-59fb-b873-4792b9ae483f"
-                ],
-                "bounds_mm": [
-                  143.025,
-                  90.425,
-                  143.575,
-                  91.9
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "U1/24",
-                "owner_net": "VCC",
-                "footprint_ref": "U1",
-                "measurement_indices": [
-                  285
-                ]
               },
               {
                 "opening_uuids": [
@@ -50903,67 +50840,64 @@
               },
               {
                 "opening_uuids": [
-                  "0a23fb97-f599-5a25-9f5b-a129d6ac7c64"
+                  "b5bfd9e9-cef6-5353-8c37-260325f97610"
                 ],
                 "bounds_mm": [
-                  140.1,
-                  89.225,
-                  141.575,
-                  89.775
+                  145.425,
+                  90.425,
+                  145.975,
+                  91.9
                 ],
                 "land_covers_opening": null,
                 "minimum_land_border_mm": null,
                 "status": "excluded",
                 "reason": "unnetted_pad",
-                "owner_ref": "U1/22",
+                "owner_ref": "U1/27",
                 "owner_net": null,
                 "footprint_ref": "U1",
                 "measurement_indices": []
               },
               {
                 "opening_uuids": [
-                  "72f500b1-5157-562f-8c6d-8fa78b34668d"
+                  "e85b1e6c-394f-59fb-b873-4792b9ae483f"
                 ],
                 "bounds_mm": [
-                  140.1,
-                  88.425,
-                  141.575,
-                  88.975
+                  143.025,
+                  90.425,
+                  143.575,
+                  91.9
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "U1/21",
-                "owner_net": "BTN4",
+                "owner_ref": "U1/24",
+                "owner_net": "VCC",
                 "footprint_ref": "U1",
                 "measurement_indices": [
-                  282
+                  285
                 ]
               },
               {
                 "opening_uuids": [
-                  "a2a988ca-dd2d-5e87-8bcf-96a3b55c532f"
+                  "85b4af4c-8676-573f-9fb1-a5786c8c420e"
                 ],
                 "bounds_mm": [
-                  140.1,
-                  87.625,
-                  141.575,
-                  88.175
+                  142.225,
+                  90.425,
+                  142.775,
+                  91.9
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "U1/20",
-                "owner_net": "BTN3",
+                "owner_ref": "U1/23",
+                "owner_net": "GND",
                 "footprint_ref": "U1",
                 "measurement_indices": [
-                  277,
-                  278,
-                  279,
-                  280,
-                  281
+                  283,
+                  284
                 ]
               },
               {
@@ -51058,25 +50992,70 @@
               },
               {
                 "opening_uuids": [
-                  "a8d4c620-67a5-5703-a07a-9e60e98d8bf7"
+                  "35e4170e-553f-59b9-a8c5-ac0c5eaf7677"
                 ],
                 "bounds_mm": [
-                  145.425,
-                  79.1,
-                  145.975,
-                  80.575
+                  140.1,
+                  83.625,
+                  141.575,
+                  84.175
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "U1/7",
-                "owner_net": "VBUS",
+                "owner_ref": "U1/15",
+                "owner_net": "GND",
                 "footprint_ref": "U1",
                 "measurement_indices": [
-                  245,
-                  246
+                  266
                 ]
+              },
+              {
+                "opening_uuids": [
+                  "efdc97e2-aeef-5563-95a7-c2548a108535"
+                ],
+                "bounds_mm": [
+                  140.1,
+                  82.025,
+                  141.575,
+                  82.575
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "U1/13",
+                "owner_net": "RESET",
+                "footprint_ref": "U1",
+                "measurement_indices": [
+                  258,
+                  259,
+                  260,
+                  261,
+                  262,
+                  263,
+                  264
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "f3ec557b-f14d-5e31-a8a0-5ea54b38f955"
+                ],
+                "bounds_mm": [
+                  140.1,
+                  81.225,
+                  141.575,
+                  81.775
+                ],
+                "land_covers_opening": null,
+                "minimum_land_border_mm": null,
+                "status": "excluded",
+                "reason": "unnetted_pad",
+                "owner_ref": "U1/12",
+                "owner_net": null,
+                "footprint_ref": "U1",
+                "measurement_indices": []
               },
               {
                 "opening_uuids": [
@@ -51097,6 +51076,28 @@
                 "footprint_ref": "U1",
                 "measurement_indices": [
                   257
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "a8d4c620-67a5-5703-a07a-9e60e98d8bf7"
+                ],
+                "bounds_mm": [
+                  145.425,
+                  79.1,
+                  145.975,
+                  80.575
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "U1/7",
+                "owner_net": "VBUS",
+                "footprint_ref": "U1",
+                "measurement_indices": [
+                  245,
+                  246
                 ]
               },
               {
@@ -51237,24 +51238,24 @@
               },
               {
                 "opening_uuids": [
-                  "fe3ad6a6-1b9c-5e07-bc60-26ffb3000cc1"
+                  "e27d1675-cdf5-5de0-a528-c530765221a1"
                 ],
                 "bounds_mm": [
-                  143.175,
+                  145.725,
                   62.949999999999996,
-                  143.875,
+                  146.42499999999998,
                   63.65
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "J1/A12",
-                "owner_net": "GND",
+                "owner_ref": "J1/A7",
+                "owner_net": "USB_D-",
                 "footprint_ref": "J1",
                 "measurement_indices": [
-                  174,
-                  175
+                  168,
+                  169
                 ]
               },
               {
@@ -51303,24 +51304,24 @@
               },
               {
                 "opening_uuids": [
-                  "e27d1675-cdf5-5de0-a528-c530765221a1"
+                  "fe3ad6a6-1b9c-5e07-bc60-26ffb3000cc1"
                 ],
                 "bounds_mm": [
-                  145.725,
+                  143.175,
                   62.949999999999996,
-                  146.42499999999998,
+                  143.875,
                   63.65
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "J1/A7",
-                "owner_net": "USB_D-",
+                "owner_ref": "J1/A12",
+                "owner_net": "GND",
                 "footprint_ref": "J1",
                 "measurement_indices": [
-                  168,
-                  169
+                  174,
+                  175
                 ]
               },
               {
@@ -51583,25 +51584,6 @@
               },
               {
                 "opening_uuids": [
-                  "f238b171-8a7d-52b1-a57c-279636341266"
-                ],
-                "bounds_mm": [
-                  147.025,
-                  90.425,
-                  147.575,
-                  91.9
-                ],
-                "land_covers_opening": null,
-                "minimum_land_border_mm": null,
-                "status": "excluded",
-                "reason": "unnetted_pad",
-                "owner_ref": "U1/29",
-                "owner_net": null,
-                "footprint_ref": "U1",
-                "measurement_indices": []
-              },
-              {
-                "opening_uuids": [
                   "fd00123e-3a6c-50ea-aea4-9c53fca532d1"
                 ],
                 "bounds_mm": [
@@ -51640,6 +51622,47 @@
               },
               {
                 "opening_uuids": [
+                  "f238b171-8a7d-52b1-a57c-279636341266"
+                ],
+                "bounds_mm": [
+                  147.025,
+                  90.425,
+                  147.575,
+                  91.9
+                ],
+                "land_covers_opening": null,
+                "minimum_land_border_mm": null,
+                "status": "excluded",
+                "reason": "unnetted_pad",
+                "owner_ref": "U1/29",
+                "owner_net": null,
+                "footprint_ref": "U1",
+                "measurement_indices": []
+              },
+              {
+                "opening_uuids": [
+                  "3a7307b8-da65-5369-8eaa-7b5005ade318"
+                ],
+                "bounds_mm": [
+                  147.025,
+                  79.1,
+                  147.575,
+                  80.575
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "U1/5",
+                "owner_net": "GND",
+                "footprint_ref": "U1",
+                "measurement_indices": [
+                  242,
+                  243
+                ]
+              },
+              {
+                "opening_uuids": [
                   "50c4715b-beb9-51b4-bff3-2f6d21aa7668"
                 ],
                 "bounds_mm": [
@@ -51656,27 +51679,6 @@
                 "owner_net": null,
                 "footprint_ref": "U1",
                 "measurement_indices": []
-              },
-              {
-                "opening_uuids": [
-                  "f51bee75-2b62-52be-becb-fd8cdeb7a5f1"
-                ],
-                "bounds_mm": [
-                  146.225,
-                  79.1,
-                  146.775,
-                  80.575
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "U1/6",
-                "owner_net": "UCAP",
-                "footprint_ref": "U1",
-                "measurement_indices": [
-                  244
-                ]
               },
               {
                 "opening_uuids": [
@@ -51702,24 +51704,23 @@
               },
               {
                 "opening_uuids": [
-                  "3a7307b8-da65-5369-8eaa-7b5005ade318"
+                  "f51bee75-2b62-52be-becb-fd8cdeb7a5f1"
                 ],
                 "bounds_mm": [
-                  147.025,
+                  146.225,
                   79.1,
-                  147.575,
+                  146.775,
                   80.575
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "U1/5",
-                "owner_net": "GND",
+                "owner_ref": "U1/6",
+                "owner_net": "UCAP",
                 "footprint_ref": "U1",
                 "measurement_indices": [
-                  242,
-                  243
+                  244
                 ]
               },
               {
@@ -51766,28 +51767,6 @@
               },
               {
                 "opening_uuids": [
-                  "564e2ba9-94e6-5836-a606-38e819bdfb66"
-                ],
-                "bounds_mm": [
-                  147.68,
-                  75.74,
-                  148.32,
-                  76.28
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "R4/2",
-                "owner_net": "USB_MCU_D+",
-                "footprint_ref": "R4",
-                "measurement_indices": [
-                  29,
-                  30
-                ]
-              },
-              {
-                "opening_uuids": [
                   "6f78b362-2b4a-55aa-8229-4bac8a468250"
                 ],
                 "bounds_mm": [
@@ -51807,6 +51786,28 @@
                   148,
                   149,
                   150
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "564e2ba9-94e6-5836-a606-38e819bdfb66"
+                ],
+                "bounds_mm": [
+                  147.68,
+                  75.74,
+                  148.32,
+                  76.28
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "R4/2",
+                "owner_net": "USB_MCU_D+",
+                "footprint_ref": "R4",
+                "measurement_indices": [
+                  29,
+                  30
                 ]
               },
               {
@@ -51877,6 +51878,27 @@
               },
               {
                 "opening_uuids": [
+                  "70508237-5960-5be0-bb2c-81b0d0411d80"
+                ],
+                "bounds_mm": [
+                  146.2,
+                  68.475,
+                  146.8,
+                  69.8
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "U2/5",
+                "owner_net": "VBUS",
+                "footprint_ref": "U2",
+                "measurement_indices": [
+                  67
+                ]
+              },
+              {
+                "opening_uuids": [
                   "454ba43f-782e-5721-a77a-6ca2d547f8f1"
                 ],
                 "bounds_mm": [
@@ -51903,27 +51925,6 @@
               },
               {
                 "opening_uuids": [
-                  "70508237-5960-5be0-bb2c-81b0d0411d80"
-                ],
-                "bounds_mm": [
-                  146.2,
-                  68.475,
-                  146.8,
-                  69.8
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "U2/5",
-                "owner_net": "VBUS",
-                "footprint_ref": "U2",
-                "measurement_indices": [
-                  67
-                ]
-              },
-              {
-                "opening_uuids": [
                   "c00d5810-f061-5756-856d-f7ac3f7feafa"
                 ],
                 "bounds_mm": [
@@ -51941,29 +51942,6 @@
                 "footprint_ref": "C13",
                 "measurement_indices": [
                   236
-                ]
-              },
-              {
-                "opening_uuids": [
-                  "4733738c-328f-58db-a7dd-5c2b2eccf2ce"
-                ],
-                "bounds_mm": [
-                  147.15,
-                  66.2,
-                  147.75,
-                  67.525
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "U2/1",
-                "owner_net": "USB_D-",
-                "footprint_ref": "U2",
-                "measurement_indices": [
-                  55,
-                  56,
-                  57
                 ]
               },
               {
@@ -51992,24 +51970,25 @@
               },
               {
                 "opening_uuids": [
-                  "74b6c50a-6070-5aff-859a-721744f27dae"
+                  "4733738c-328f-58db-a7dd-5c2b2eccf2ce"
                 ],
                 "bounds_mm": [
-                  147.425,
-                  62.949999999999996,
-                  148.125,
-                  63.65
+                  147.15,
+                  66.2,
+                  147.75,
+                  67.525
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "J1/A5",
-                "owner_net": "USB_CC1",
-                "footprint_ref": "J1",
+                "owner_ref": "U2/1",
+                "owner_net": "USB_D-",
+                "footprint_ref": "U2",
                 "measurement_indices": [
-                  162,
-                  163
+                  55,
+                  56,
+                  57
                 ]
               },
               {
@@ -52043,26 +52022,24 @@
               },
               {
                 "opening_uuids": [
-                  "91399c47-3a7a-5208-8dc2-4499428d0bc2"
+                  "74b6c50a-6070-5aff-859a-721744f27dae"
                 ],
                 "bounds_mm": [
-                  146.57500000000002,
+                  147.425,
                   62.949999999999996,
-                  147.275,
+                  148.125,
                   63.65
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "J1/A6",
-                "owner_net": "USB_D+",
+                "owner_ref": "J1/A5",
+                "owner_net": "USB_CC1",
                 "footprint_ref": "J1",
                 "measurement_indices": [
-                  164,
-                  165,
-                  166,
-                  167
+                  162,
+                  163
                 ]
               },
               {
@@ -52089,24 +52066,48 @@
               },
               {
                 "opening_uuids": [
-                  "43d5e583-d2f5-5110-8f42-c2719ff3399d"
+                  "91399c47-3a7a-5208-8dc2-4499428d0bc2"
                 ],
                 "bounds_mm": [
-                  147.425,
-                  61.6,
-                  148.125,
-                  62.300000000000004
+                  146.57500000000002,
+                  62.949999999999996,
+                  147.275,
+                  63.65
                 ],
-                "land_covers_opening": null,
+                "land_covers_opening": false,
                 "minimum_land_border_mm": null,
-                "status": "excluded",
-                "reason": "unnetted_pad",
-                "owner_ref": "J1/B8",
-                "owner_net": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "J1/A6",
+                "owner_net": "USB_D+",
                 "footprint_ref": "J1",
                 "measurement_indices": [
-                  191,
-                  192
+                  164,
+                  165,
+                  166,
+                  167
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "8514f2cc-4d92-5b26-88da-55bf32991107"
+                ],
+                "bounds_mm": [
+                  146.57500000000002,
+                  61.6,
+                  147.275,
+                  62.300000000000004
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "J1/B7",
+                "owner_net": "USB_D-",
+                "footprint_ref": "J1",
+                "measurement_indices": [
+                  189,
+                  190
                 ]
               },
               {
@@ -52134,6 +52135,28 @@
               },
               {
                 "opening_uuids": [
+                  "43d5e583-d2f5-5110-8f42-c2719ff3399d"
+                ],
+                "bounds_mm": [
+                  147.425,
+                  61.6,
+                  148.125,
+                  62.300000000000004
+                ],
+                "land_covers_opening": null,
+                "minimum_land_border_mm": null,
+                "status": "excluded",
+                "reason": "unnetted_pad",
+                "owner_ref": "J1/B8",
+                "owner_net": null,
+                "footprint_ref": "J1",
+                "measurement_indices": [
+                  191,
+                  192
+                ]
+              },
+              {
+                "opening_uuids": [
                   "2bb723f7-b758-5905-af08-cd4c3abcec82"
                 ],
                 "bounds_mm": [
@@ -52152,28 +52175,6 @@
                 "measurement_indices": [
                   196,
                   197
-                ]
-              },
-              {
-                "opening_uuids": [
-                  "8514f2cc-4d92-5b26-88da-55bf32991107"
-                ],
-                "bounds_mm": [
-                  146.57500000000002,
-                  61.6,
-                  147.275,
-                  62.300000000000004
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "J1/B7",
-                "owner_net": "USB_D-",
-                "footprint_ref": "J1",
-                "measurement_indices": [
-                  189,
-                  190
                 ]
               },
               {
@@ -52225,24 +52226,23 @@
               },
               {
                 "opening_uuids": [
-                  "9ff3d33e-e83a-5534-98c4-034165ddb88f"
+                  "9852d3e6-0f69-5940-b70f-3a09c5031274"
                 ],
                 "bounds_mm": [
-                  155.275,
+                  156.925,
                   103.025,
-                  156.075,
+                  157.725,
                   103.975
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "R14/1",
-                "owner_net": "VCC",
+                "owner_ref": "R14/2",
+                "owner_net": "BTN3",
                 "footprint_ref": "R14",
                 "measurement_indices": [
-                  310,
-                  311
+                  312
                 ]
               },
               {
@@ -52268,6 +52268,28 @@
               },
               {
                 "opening_uuids": [
+                  "9ff3d33e-e83a-5534-98c4-034165ddb88f"
+                ],
+                "bounds_mm": [
+                  155.275,
+                  103.025,
+                  156.075,
+                  103.975
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "R14/1",
+                "owner_net": "VCC",
+                "footprint_ref": "R14",
+                "measurement_indices": [
+                  310,
+                  311
+                ]
+              },
+              {
+                "opening_uuids": [
                   "99034b9b-de3f-5443-ab8b-1192fd3c6936"
                 ],
                 "bounds_mm": [
@@ -52287,27 +52309,6 @@
                   117,
                   118,
                   119
-                ]
-              },
-              {
-                "opening_uuids": [
-                  "9852d3e6-0f69-5940-b70f-3a09c5031274"
-                ],
-                "bounds_mm": [
-                  156.925,
-                  103.025,
-                  157.725,
-                  103.975
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "R14/2",
-                "owner_net": "BTN3",
-                "footprint_ref": "R14",
-                "measurement_indices": [
-                  312
                 ]
               },
               {
@@ -52355,27 +52356,6 @@
               },
               {
                 "opening_uuids": [
-                  "102d9339-b08a-5a90-b3da-d296efe0f1f7"
-                ],
-                "bounds_mm": [
-                  155.825,
-                  91.025,
-                  156.725,
-                  91.975
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "C4/2",
-                "owner_net": "GND",
-                "footprint_ref": "C4",
-                "measurement_indices": [
-                  299
-                ]
-              },
-              {
-                "opening_uuids": [
                   "9a2a73e4-091a-5d5d-9c6c-d1d92d14205a"
                 ],
                 "bounds_mm": [
@@ -52393,6 +52373,27 @@
                 "footprint_ref": "C4",
                 "measurement_indices": [
                   298
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "102d9339-b08a-5a90-b3da-d296efe0f1f7"
+                ],
+                "bounds_mm": [
+                  155.825,
+                  91.025,
+                  156.725,
+                  91.975
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "C4/2",
+                "owner_net": "GND",
+                "footprint_ref": "C4",
+                "measurement_indices": [
+                  299
                 ]
               },
               {
@@ -52439,27 +52440,6 @@
               },
               {
                 "opening_uuids": [
-                  "73deaa3b-d3e1-56ec-94e3-f657a2bc7614"
-                ],
-                "bounds_mm": [
-                  155.825,
-                  88.025,
-                  156.725,
-                  88.975
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "C7/2",
-                "owner_net": "GND",
-                "footprint_ref": "C7",
-                "measurement_indices": [
-                  140
-                ]
-              },
-              {
-                "opening_uuids": [
                   "1518b034-0159-567d-8ec9-8836623be0a9"
                 ],
                 "bounds_mm": [
@@ -52477,6 +52457,27 @@
                 "footprint_ref": "C7",
                 "measurement_indices": [
                   139
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "73deaa3b-d3e1-56ec-94e3-f657a2bc7614"
+                ],
+                "bounds_mm": [
+                  155.825,
+                  88.025,
+                  156.725,
+                  88.975
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "C7/2",
+                "owner_net": "GND",
+                "footprint_ref": "C7",
+                "measurement_indices": [
+                  140
                 ]
               },
               {
@@ -52897,27 +52898,6 @@
               },
               {
                 "opening_uuids": [
-                  "fe9fad1a-b70e-58c8-8044-1660c4084d6f"
-                ],
-                "bounds_mm": [
-                  172.8,
-                  110.9,
-                  174.5,
-                  111.9
-                ],
-                "land_covers_opening": true,
-                "minimum_land_border_mm": 0.0,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "SW4/2",
-                "owner_net": "GND",
-                "footprint_ref": "SW4",
-                "measurement_indices": [
-                  93
-                ]
-              },
-              {
-                "opening_uuids": [
                   "cb05dad6-01d9-5887-a5c9-5c9e45ac0230"
                 ],
                 "bounds_mm": [
@@ -52935,6 +52915,27 @@
                 "footprint_ref": "SW4",
                 "measurement_indices": [
                   92
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "fe9fad1a-b70e-58c8-8044-1660c4084d6f"
+                ],
+                "bounds_mm": [
+                  172.8,
+                  110.9,
+                  174.5,
+                  111.9
+                ],
+                "land_covers_opening": true,
+                "minimum_land_border_mm": 0.0,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "SW4/2",
+                "owner_net": "GND",
+                "footprint_ref": "SW4",
+                "measurement_indices": [
+                  93
                 ]
               },
               {
@@ -52984,6 +52985,27 @@
               },
               {
                 "opening_uuids": [
+                  "cb02ce76-ae15-5356-8fc2-c0631dba3e07"
+                ],
+                "bounds_mm": [
+                  166.5,
+                  107.1,
+                  168.2,
+                  108.1
+                ],
+                "land_covers_opening": true,
+                "minimum_land_border_mm": 0.0,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "SW4/1",
+                "owner_net": "BTN4",
+                "footprint_ref": "SW4",
+                "measurement_indices": [
+                  87
+                ]
+              },
+              {
+                "opening_uuids": [
                   "660dc5c5-1343-5e65-a380-fa1428fc1e48"
                 ],
                 "bounds_mm": [
@@ -53005,27 +53027,6 @@
                   45,
                   46,
                   47
-                ]
-              },
-              {
-                "opening_uuids": [
-                  "cb02ce76-ae15-5356-8fc2-c0631dba3e07"
-                ],
-                "bounds_mm": [
-                  166.5,
-                  107.1,
-                  168.2,
-                  108.1
-                ],
-                "land_covers_opening": true,
-                "minimum_land_border_mm": 0.0,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "SW4/1",
-                "owner_net": "BTN4",
-                "footprint_ref": "SW4",
-                "measurement_indices": [
-                  87
                 ]
               },
               {
@@ -53076,12 +53077,12 @@
               },
               {
                 "opening_uuids": [
-                  "ac4dd4f5-5633-542a-8351-bf43bec24a87"
+                  "f50ae336-2569-54db-9b00-fb087e7825b6"
                 ],
                 "bounds_mm": [
-                  172.8,
+                  166.5,
                   100.9,
-                  174.5,
+                  168.2,
                   101.9
                 ],
                 "land_covers_opening": true,
@@ -53092,7 +53093,7 @@
                 "owner_net": "GND",
                 "footprint_ref": "SW2",
                 "measurement_indices": [
-                  20
+                  19
                 ]
               },
               {
@@ -53118,12 +53119,12 @@
               },
               {
                 "opening_uuids": [
-                  "f50ae336-2569-54db-9b00-fb087e7825b6"
+                  "ac4dd4f5-5633-542a-8351-bf43bec24a87"
                 ],
                 "bounds_mm": [
-                  166.5,
+                  172.8,
                   100.9,
-                  168.2,
+                  174.5,
                   101.9
                 ],
                 "land_covers_opening": true,
@@ -53134,34 +53135,7 @@
                 "owner_net": "GND",
                 "footprint_ref": "SW2",
                 "measurement_indices": [
-                  19
-                ]
-              },
-              {
-                "opening_uuids": [
-                  "1f2c73e4-5826-5a6d-b437-dc8e1dcd20b1"
-                ],
-                "bounds_mm": [
-                  166.5,
-                  97.1,
-                  168.2,
-                  98.1
-                ],
-                "land_covers_opening": true,
-                "minimum_land_border_mm": 0.0,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "SW2/1",
-                "owner_net": "BTN2",
-                "footprint_ref": "SW2",
-                "measurement_indices": [
-                  9,
-                  10,
-                  11,
-                  12,
-                  13,
-                  14,
-                  15
+                  20
                 ]
               },
               {
@@ -53215,23 +53189,29 @@
               },
               {
                 "opening_uuids": [
-                  "59a110c6-74d9-5079-8b3f-22f404967614"
+                  "1f2c73e4-5826-5a6d-b437-dc8e1dcd20b1"
                 ],
                 "bounds_mm": [
-                  163.275,
-                  94.025,
-                  164.075,
-                  94.975
+                  166.5,
+                  97.1,
+                  168.2,
+                  98.1
                 ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
+                "land_covers_opening": true,
+                "minimum_land_border_mm": 0.0,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "R16/1",
-                "owner_net": "VCC",
-                "footprint_ref": "R16",
+                "owner_ref": "SW2/1",
+                "owner_net": "BTN2",
+                "footprint_ref": "SW2",
                 "measurement_indices": [
-                  52
+                  9,
+                  10,
+                  11,
+                  12,
+                  13,
+                  14,
+                  15
                 ]
               },
               {
@@ -53254,6 +53234,27 @@
                 "measurement_indices": [
                   53,
                   54
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "59a110c6-74d9-5079-8b3f-22f404967614"
+                ],
+                "bounds_mm": [
+                  163.275,
+                  94.025,
+                  164.075,
+                  94.975
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "R16/1",
+                "owner_net": "VCC",
+                "footprint_ref": "R16",
+                "measurement_indices": [
+                  52
                 ]
               },
               {
@@ -53301,27 +53302,6 @@
               },
               {
                 "opening_uuids": [
-                  "4c15415b-694a-5066-ba44-7a82701c4eb1"
-                ],
-                "bounds_mm": [
-                  167.5,
-                  87.9,
-                  169.2,
-                  88.9
-                ],
-                "land_covers_opening": true,
-                "minimum_land_border_mm": 0.0,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "SW5/2",
-                "owner_net": "GND",
-                "footprint_ref": "SW5",
-                "measurement_indices": [
-                  308
-                ]
-              },
-              {
-                "opening_uuids": [
                   "252f5035-9bdd-5a88-8ca6-17a469382bdc"
                 ],
                 "bounds_mm": [
@@ -53343,25 +53323,23 @@
               },
               {
                 "opening_uuids": [
-                  "6f327527-1aad-52be-9cfb-3dcd10abc55a"
+                  "4c15415b-694a-5066-ba44-7a82701c4eb1"
                 ],
                 "bounds_mm": [
                   167.5,
-                  84.1,
+                  87.9,
                   169.2,
-                  85.1
+                  88.9
                 ],
                 "land_covers_opening": true,
                 "minimum_land_border_mm": 0.0,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "SW5/1",
-                "owner_net": "RESET",
+                "owner_ref": "SW5/2",
+                "owner_net": "GND",
                 "footprint_ref": "SW5",
                 "measurement_indices": [
-                  302,
-                  303,
-                  304
+                  308
                 ]
               },
               {
@@ -53389,25 +53367,25 @@
               },
               {
                 "opening_uuids": [
-                  "ba4cdbd9-6e05-5134-8da5-9fe7653457a0"
+                  "6f327527-1aad-52be-9cfb-3dcd10abc55a"
                 ],
                 "bounds_mm": [
-                  159.18200000000002,
-                  77.405,
-                  162.865,
-                  78.67500000000001
+                  167.5,
+                  84.1,
+                  169.2,
+                  85.1
                 ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
+                "land_covers_opening": true,
+                "minimum_land_border_mm": 0.0,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "J3/5",
+                "owner_ref": "SW5/1",
                 "owner_net": "RESET",
-                "footprint_ref": "J3",
+                "footprint_ref": "SW5",
                 "measurement_indices": [
-                  135,
-                  136,
-                  137
+                  302,
+                  303,
+                  304
                 ]
               },
               {
@@ -53429,6 +53407,29 @@
                 "footprint_ref": "J3",
                 "measurement_indices": [
                   138
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "ba4cdbd9-6e05-5134-8da5-9fe7653457a0"
+                ],
+                "bounds_mm": [
+                  159.18200000000002,
+                  77.405,
+                  162.865,
+                  78.67500000000001
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "J3/5",
+                "owner_net": "RESET",
+                "footprint_ref": "J3",
+                "measurement_indices": [
+                  135,
+                  136,
+                  137
                 ]
               },
               {
@@ -53943,8 +53944,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "1b66bfec79ec8272ca42e8523d98ec642439a8bd74e384799f61f786b2b1733e",
-              "B.Cu": "bfb8ac6fd0f4241f68c3494c2106da9c677815e7ba364970663cab4665ccd143"
+              "B.Mask": "897b34eab76a0e1e822861e846b37e33a7ffa2e72dd7034a370a03ec9aa188b5",
+              "B.Cu": "164f4e938fd25b93b3476bd583eb3fa292a0b292b08b758fdeb05df0253e9870"
             },
             "openings": [
               {
@@ -61495,9 +61496,9 @@
       "blocking": true
     },
     "spec_conformance": {
-      "status": "unknown:unread_spec_keys:requirements.electrical.signals,requirements.manufacturing.min_space",
+      "status": "unknown:unread_spec_keys:requirements.electrical.signals",
       "state": "unknown",
-      "reason": "unread_spec_keys:requirements.electrical.signals,requirements.manufacturing.min_space",
+      "reason": "unread_spec_keys:requirements.electrical.signals",
       "blocking": false
     },
     "thermal_asymmetry": {

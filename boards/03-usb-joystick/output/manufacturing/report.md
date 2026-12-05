@@ -1,8 +1,8 @@
 ---
 title: "usb_joystick_routed"
 subtitle: "Design Report"
-author: "kicad-tools 0.29.0"
-date: "Rev B | 2026-12-02 | jlcpcb-tier1"
+author: "kicad-tools 0.31.0"
+date: "Rev B | 2026-12-05 | jlcpcb-tier1"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true

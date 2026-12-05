@@ -5,13 +5,13 @@ import os
 import sys
 from pathlib import Path
 
-from joystick_hardware import COMPONENTS, NETS
+from joystick_hardware import COMPONENTS, NETS, purchasing_fields
 from silk_repair import finalize_silk
 
-from kicad_tools.core.schematic_uuids import UuidSequence
+from kicad_tools.core.schematic_uuids import UuidSequence, stable_uuid
 from kicad_tools.pcb.center_sheet import centered_origin
 from kicad_tools.pcb.footprints import FootprintLibrary
-from kicad_tools.sexp import parse_file, parse_string, serialize_sexp
+from kicad_tools.sexp import SExp, parse_file, parse_string, serialize_sexp
 
 BOARD_WIDTH, BOARD_HEIGHT = 80.0, 60.0
 BOARD_ORIGIN_X, BOARD_ORIGIN_Y = centered_origin(BOARD_WIDTH, BOARD_HEIGHT)
@@ -55,6 +55,37 @@ def footprint_path(lib_id):
     raise FileNotFoundError(f"Required real KiCad footprint unavailable: {lib_id}")
 
 
+def add_purchasing_fields(node, comp):
+    """Write ``comp``'s purchasing fields onto its footprint as hidden properties.
+
+    The schematic writes the same fields on the symbol (Issue #11598): a BOM
+    or CPL built from the PCB alone orders from this copy.  Each property's
+    UUID is keyed on the footprint, not drawn from the build sequence, so
+    adding the fields renumbers no pad or graphic.
+    """
+    footprint_uuid = node.find_child("uuid").get_string(0)
+    layer = node.find_child("layer").get_string(0).replace(".Cu", ".Fab")
+    value = next(
+        i
+        for i, n in enumerate(node.children)
+        if n.name == "property" and n.get_string(0) == "Value"
+    )
+    for offset, (name, field) in enumerate(purchasing_fields(comp).items()):
+        node.children.insert(
+            value + 1 + offset,
+            SExp.list(
+                "property",
+                SExp.quoted_atom(name),
+                SExp.quoted_atom(field),
+                SExp.list("at", 0, 0, 0),
+                SExp.list("layer", layer),
+                SExp.list("hide", "yes"),
+                SExp.list("uuid", stable_uuid(_PCB_UUIDS.scope, "property", footprint_uuid, name)),
+                SExp.list("effects", SExp.list("font", SExp.list("size", 1, 1))),
+            ),
+        )
+
+
 def component_footprint(comp):
     node = parse_file(footprint_path(comp.footprint))
     node.set_atom(0, comp.footprint)
@@ -83,6 +114,7 @@ def component_footprint(comp):
     for item in node.iter_all():
         if item.name == "uuid":
             item.set_atom(0, generate_uuid())
+    add_purchasing_fields(node, comp)
     return serialize_sexp(node)
 
 

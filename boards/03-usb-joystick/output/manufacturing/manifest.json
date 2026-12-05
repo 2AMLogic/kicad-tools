@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "kicad_tools_version": "0.29.0",
-  "generated_at": "2026-12-02T22:36:57.324059+00:00",
+  "kicad_tools_version": "0.31.0",
+  "generated_at": "2026-12-05T03:29:18.826192+00:00",
   "manufacturer": "jlcpcb-tier1",
   "files": {
     "DESIGN_REVIEW.md": {
@@ -29,8 +29,8 @@
       "size": 1033
     },
     "check-report.json": {
-      "sha256": "d023384d7b4a5ec4af422b7c5b6ed773aea54bcb08bf2048ee7f4a1c7969683d",
-      "size": 33284
+      "sha256": "e8174df5339e6f27aecdd69aeb42af961c435da030961abfa6906647030f4236",
+      "size": 33323
     },
     "cpl_jlcpcb.csv": {
       "sha256": "3da4dffb7d01a9dde44dea0a46fa3fe8ae69e38a73ae477482e2a7703d2496a4",
@@ -53,16 +53,16 @@
       "size": 62587
     },
     "design-source/generate_pcb.py": {
-      "sha256": "e6d5d91b9c7e61d1c3252ffcb56c5b75837d0dc42885b183395c22d55ed96310",
-      "size": 6577
+      "sha256": "a22c1620b2a2fcfb8cbca89ae7a1b3e4a30f3649f5884153b52907d61597dcd1",
+      "size": 7944
     },
     "design-source/generate_schematic.py": {
-      "sha256": "f509834c144b688688971cfc0ea7614977457f4f56e402dcc569551fa909c464",
-      "size": 4291
+      "sha256": "d0cfec9aa50531a2bd19090678115fa5664ec0bf372fb8ce908df4ee161e4aeb",
+      "size": 4104
     },
     "design-source/joystick_hardware.py": {
-      "sha256": "1074b3fdff74bb682547e4af400ad86d19f709d8c49f9fbc4b888d51bc5801d7",
-      "size": 6176
+      "sha256": "49cf26ba88a30cb71e84e5b94f522d243c1ca5e0347fd1aa73fdba8ba9039ee0",
+      "size": 6806
     },
     "design-source/procurement-review.json": {
       "sha256": "e2b8bdf4b890697142c8be68d9235e4fbb77a476151b18e62d9c15aa0ccf47e2",
@@ -177,8 +177,8 @@
       "size": 2192
     },
     "gerbers/gerbers.zip": {
-      "sha256": "62d4ca0e8534449a15358c204b68669beaec47252c36f2dd114e5c422b111456",
-      "size": 130247
+      "sha256": "1335162efc696f235ddac956aee3f5a5d1bb7d16d57082ea4f88e70cdad75706",
+      "size": 130244
     },
     "images/assembly.png": {
       "sha256": "7bd9a4e4c77421918632860e4a39ebcc07818904c827179ef160215797ab4058",
@@ -213,12 +213,12 @@
       "size": 500231
     },
     "images/schematic_usb_joystick.png": {
-      "sha256": "435c684096c4c22d4f460823a2584c6e3f09f6663b89176976bbbaec2728eea2",
-      "size": 486460
+      "sha256": "c0a3950fda2f26c18ad6359ba1ccd02e953d67c0be8d2b40d3d8553de7445c79",
+      "size": 486466
     },
     "kicad_project.zip": {
-      "sha256": "e004c7daad7a8c485f941be758bb0616d9d74c47ff6f2c9cc40513f78d0e7e59",
-      "size": 184385
+      "sha256": "a4c5eeedf00697d34fd207f9f2323155b5dbbcbf6f4a3fd0bda44c2740c1c914",
+      "size": 188590
     },
     "manufacturing-requirements.json": {
       "sha256": "48470a554e39b289ba0c079833a439c65dbc3611b505f7dd978552d25d13d37b",
@@ -317,12 +317,12 @@
       "size": 3153
     },
     "report.md": {
-      "sha256": "48371c77f553f8db8940654974cafc0d575f800852a3ef7d8e8e8a1ab43f25bb",
+      "sha256": "bf10b8fb3e9014f3031dd34cd9e779a8092ab0b13541f0332b537d7bc5e17b35",
       "size": 4632
     },
     "report.pdf": {
-      "sha256": "830afa6da122f479a6ef7cb344332713e844667b74614ccd2c6a4290c6945b9f",
-      "size": 3164794
+      "sha256": "3055d1029d5c1b269ba4de6a0b2655c33c21e4283c7dd5f49aa195b6f7dcc4c7",
+      "size": 3199135
     },
     "schematic.pdf": {
       "sha256": "6fe021a9ea56eb056b2fc6dc24e3fee47c4f6555c6141a4ad1ec755b51aa0d98",
@@ -2001,14 +2001,14 @@
     {
       "name": "bom_lcsc_values",
       "status": "WARN",
-      "message": "32 of 38 assigned item(s) verified (offline catalog and parts cache); 6 unverifiable (not in parts cache or offline catalog); 1 manufacturer/datasheet review item(s)",
-      "details": "unverified: Y1 -> C2442665, SW1 -> C2886898, SW2 -> C2886898, SW3 -> C2886898, SW4 -> C2886898, SW5 -> C2886898 | manufacturer/datasheet review: J1 (USB4085-GF-A) -> C7095263: design: GCT [datasheet: https://www.usb.org/sites/default/files/documents/usb_type-c.zip] vs catalog: Global Connector Technology [datasheet: https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8581082492746448896] [offline catalog]"
+      "message": "38 of 38 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches; 1 manufacturer/datasheet review item(s)",
+      "details": "manufacturer/datasheet review: J1 (USB4085-GF-A) -> C7095263: design: GCT [datasheet: https://www.usb.org/sites/default/files/documents/usb_type-c.zip] vs catalog: Global Connector Technology [datasheet: https://jlcpcb.com/api/file/downloadByFileSystemAccessId/8581082492746448896] [offline catalog]"
     },
     {
       "name": "bom_lcsc_stock",
       "status": "WARN",
-      "message": "Stock not verified: 2 assigned LCSC number(s) found in neither the parts cache nor the offline catalog; 15 other part(s) have recorded stock; parts cache searched, match found; offline catalog searched, match found",
-      "details": "C2442665, C2886898",
+      "message": "1 LCSC part(s) show insufficient stock for 5 board(s) on unverified data (stale cache/offline catalog)",
+      "details": "SW1,SW2,SW3... -> C2886898: needs 25, stock 0 (unverified offline_catalog)",
       "data": {
         "order_boards": 5,
         "inventory_covered": [],
@@ -2072,10 +2072,22 @@
             ],
             "per_board": 2,
             "min_order": 1,
-            "stock": 12650391,
+            "stock": 11638736,
             "verified": false,
-            "source": "live",
-            "age_days": 11
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C2442665",
+            "refs": [
+              "Y1"
+            ],
+            "per_board": 1,
+            "min_order": 1,
+            "stock": 1896,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C265104",
@@ -2085,6 +2097,22 @@
             "per_board": 1,
             "min_order": 1,
             "stock": 10758,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C2886898",
+            "refs": [
+              "SW1",
+              "SW2",
+              "SW3",
+              "SW4",
+              "SW5"
+            ],
+            "per_board": 5,
+            "min_order": 1,
+            "stock": 0,
             "verified": false,
             "source": "offline_catalog",
             "age_days": null
@@ -2114,10 +2142,10 @@
             ],
             "per_board": 7,
             "min_order": 1,
-            "stock": 49585,
+            "stock": 37943,
             "verified": false,
-            "source": "live",
-            "age_days": 5
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C7095263",
@@ -2206,16 +2234,13 @@
             ],
             "per_board": 7,
             "min_order": 1,
-            "stock": 8222053,
-            "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "stock": 5090062,
+            "verified": true,
+            "source": "live",
+            "age_days": 0
           }
         ],
-        "unresolved": [
-          "C2442665",
-          "C2886898"
-        ],
+        "unresolved": [],
         "sources": {
           "parts_cache": "hit",
           "offline_catalog": "hit"
