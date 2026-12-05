@@ -52,6 +52,42 @@ def footprint_mpn(props: Mapping[str, str]) -> str:
     return purchasing_field(props, "MPN")
 
 
+def purchasing_fields(props: Mapping[str, str]) -> dict[str, str]:
+    """Resolve every populated ``PURCHASING_FIELDS`` key from ``props``.
+
+    Returns a mapping keyed by the canonical field name (``LCSC``,
+    ``MPN``, ``Manufacturer``); blank values and KiCad's ``~`` placeholder
+    are omitted, so a caller never copies an empty field.
+    """
+    resolved = {}
+    for name in PURCHASING_FIELDS:
+        value = purchasing_field(props, name).strip()
+        if value and value != "~":
+            resolved[name] = value
+    return resolved
+
+
+def set_purchasing_fields(pcb, reference: str, fields: Mapping[str, str]) -> None:
+    """Write purchasing ``fields`` onto the ``reference`` footprint (Issue #11596).
+
+    Each value is stored under its canonical key and under every alias the
+    footprint already carries from its library definition, so a library
+    default such as ``JLCPCB`` cannot survive as a stale second opinion.
+    New properties are hidden; an existing property keeps its display
+    settings.  Shared by ``kct create-pcb`` and the ``kct sync`` apply path.
+    """
+    if not fields:
+        return
+    footprint = pcb.get_footprint(reference)
+    if footprint is None:
+        return
+    for key, value in fields.items():
+        aliases = next(names for names in PURCHASING_FIELDS.values() if key.lower() in names)
+        library_keys = [k for k in footprint.properties if k.lower() in aliases]
+        for field_name in dict.fromkeys([key, *library_keys]):
+            pcb.set_footprint_property(reference, field_name, value)
+
+
 @dataclass
 class BOMItem:
     """A single component in the BOM."""

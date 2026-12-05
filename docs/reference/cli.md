@@ -1396,6 +1396,12 @@ the tool could not run), `2` warnings with `--strict`. `--format json` carries
 top-level `verdict` (`pass`|`fail`) and `exit_code` (#7230). See
 [Sign-off exit codes](#sign-off-exit-codes).
 
+Each footprint's `LCSC`, `MPN` and `Manufacturer` is compared with its
+symbol's: a different value is an error and a missing one is a warning, both
+reported as `property_mismatch`. `kct create-pcb` copies the fields onto new
+footprints, and `kct sync --apply` fills or corrects them on an existing board
+(#11596).
+
 **Examples:**
 ```bash
 kct validate --sync project.kicad_sch board.kicad_pcb

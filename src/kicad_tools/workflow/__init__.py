@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..operations.netlist import Netlist, NetlistComponent, export_netlist
+from ..schema.bom import purchasing_fields, set_purchasing_fields
 from ..schema.pcb import PCB
 
 if TYPE_CHECKING:
@@ -319,6 +320,9 @@ class PCBFromSchematic:
                 "Datasheet", ""
             ):
                 self._pcb.set_footprint_property(reference, "Datasheet", datasheet)
+            # Part-identifying fields travel with the footprint so a BOM or CPL
+            # built from the PCB alone can still be ordered (Issue #11596).
+            set_purchasing_fields(self._pcb, reference, purchasing_fields(comp.properties))
         return footprint
 
     def place_component(
