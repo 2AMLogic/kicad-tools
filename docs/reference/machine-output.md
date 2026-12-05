@@ -191,6 +191,17 @@ whose cell count would pass the backend's ceiling (20,000,000 cells on Python,
 100,000,000 on C++, counted at the largest layer count the run would try) stops
 with an error before routing; `--force` routes at the requested pitch anyway.
 
+The detailed document also carries a `backend` object -- which router backend
+actually ran and why (Issue #11609):
+
+| Key | Meaning |
+|-----|---------|
+| `active` | Backend that ran: `"cpp"` or `"python"` |
+| `available` | Whether the native C++ extension was loadable in this process |
+| `version` | Backend version string from `router.backend_info` (e.g. `"1.0.0"` or `"pure-python"`) |
+| `unavailable_reason` | Present when `active == "python"` and `available` is `false`; explains why the C++ extension could not be loaded |
+| `forced` | `true` when `active == "python"` because `--backend python` was explicitly requested (omitted otherwise) |
+
 `summary.verdict` is `"success"` (exit 0), `"unverified"` (exit 10) or
 `"failed"` (any other non-zero exit). `"unverified"` means the post-route DRC
 and/or the stranded-pour check did not complete: `--timeout` ran out;
