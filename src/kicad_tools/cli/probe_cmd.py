@@ -29,16 +29,10 @@ is the batch form for items the agent computed itself:
   appends them again.
 
 The items file is JSON with absolute board millimetres (the file's literal
-``(at ...)`` / ``(start ...)`` sheet coordinates, as KiCad shows them)::
-
-    {"items": [
-      {"type": "segment", "net": "GND", "layer": "F.Cu", "width": 0.2,
-       "start": [x, y], "end": [x, y]},
-      {"type": "arc", "net": "GND", "layer": "F.Cu", "width": 0.2,
-       "start": [x, y], "mid": [x, y], "end": [x, y]},
-      {"type": "via", "net": "GND", "at": [x, y], "size": 0.6, "drill": 0.3,
-       "layers": ["F.Cu", "B.Cu"]}
-    ]}
+``(at ...)`` / ``(start ...)`` sheet coordinates, as KiCad shows them).
+:data:`ITEMS_FILE_EXAMPLE` is the one worked example, printed by
+``kct probe --help`` and ``kct apply --help`` (:data:`ITEMS_FILE_HELP`) and
+pointed at from ``kct route --help`` and the agent guide (Issue #11594).
 
 Rules come from ``kct check`` itself (:func:`.check_cmd.build_check_rule_set`
 + :func:`.check_cmd.run_selected_checks`), so a probe/check disagreement is a
@@ -101,6 +95,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ItemsFileError",
+    "ITEMS_FILE_EXAMPLE",
+    "ITEMS_FILE_HELP",
     "ProbeItem",
     "PROBE_CHECK_CATEGORIES",
     "parse_items",
@@ -112,6 +108,32 @@ __all__ = [
     "run_probe_command",
     "run_apply_command",
 ]
+
+#: The one worked example of an items file, printed by ``kct probe --help`` and
+#: ``kct apply --help`` and pointed at from ``kct route --help`` and the agent
+#: guide (Issue #11594).  Valid as written, so the help never shows a file the
+#: loader would reject.
+ITEMS_FILE_EXAMPLE = """\
+{"items": [
+  {"type": "segment", "net": "GND", "layer": "F.Cu", "width": 0.25,
+   "start": [110.0, 110.0], "end": [120.0, 110.0]},
+  {"type": "arc", "net": "GND", "layer": "F.Cu", "width": 0.25,
+   "start": [110.0, 110.0], "mid": [115.0, 115.0], "end": [120.0, 110.0]},
+  {"type": "via", "net": "GND", "at": [120.0, 110.0], "size": 0.6, "drill": 0.3,
+   "layers": ["F.Cu", "B.Cu"]}
+]}
+"""
+
+#: The ``--help`` epilog of ``kct probe`` and ``kct apply``.
+ITEMS_FILE_HELP = f"""\
+items file:
+  JSON in absolute board millimetres -- the file's literal (at ...)/(start ...)
+  sheet coordinates, as KiCad shows them.  "net" is a board net name and
+  "layer" a copper layer name; "width", "size" and "drill" are millimetres.  A
+  via spans two "layers"; "size", "drill" and "layers" default to 0.6, 0.3 and
+  ["F.Cu", "B.Cu"].
+
+{ITEMS_FILE_EXAMPLE}"""
 
 #: ``kct check`` categories a probe runs (see module docstring).  Kept as a
 #: tuple so the JSON report can carry it verbatim; every name must exist in
@@ -803,20 +825,27 @@ def apply_items_checked(
 # ---------------------------------------------------------------------------
 
 
+def _show_items_file_help(parser: argparse.ArgumentParser) -> None:
+    """Print :data:`ITEMS_FILE_HELP` as the epilog, its line breaks kept."""
+    parser.epilog = ITEMS_FILE_HELP
+    parser.formatter_class = argparse.RawDescriptionHelpFormatter
+
+
 def add_probe_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("pcb", help="Path to .kicad_pcb file")
-    parser.add_argument("items", help="Items JSON file (see kct probe --help)")
+    parser.add_argument("items", help="Items JSON file (format under 'items file' below)")
     parser.add_argument(
         "--mfr",
         default=None,
         help="Manufacturer rules (default: resolved like kct check -- fab_profile.json > project.kct > jlcpcb)",
     )
     add_format_flag(parser)
+    _show_items_file_help(parser)
 
 
 def add_apply_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("pcb", help="Path to .kicad_pcb file")
-    parser.add_argument("items", help="Items JSON file (see kct apply --help)")
+    parser.add_argument("items", help="Items JSON file (format under 'items file' below)")
     parser.add_argument(
         "--checked",
         action="store_true",
@@ -835,6 +864,7 @@ def add_apply_arguments(parser: argparse.ArgumentParser) -> None:
         help="Manufacturer rules (default: resolved like kct check -- fab_profile.json > project.kct > jlcpcb)",
     )
     add_format_flag(parser)
+    _show_items_file_help(parser)
 
 
 def _print_report_lines(report: dict[str, Any], out=sys.stderr) -> None:

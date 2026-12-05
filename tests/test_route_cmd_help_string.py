@@ -161,6 +161,31 @@ def test_route_cmd_help_exposes_new_routing_flags(flag: str) -> None:
     )
 
 
+def test_route_cmd_help_points_at_the_items_file_example() -> None:
+    """``kct route --help`` says where the items-file example lives (Issue #11594).
+
+    ``kct apply <pcb> <items> --checked`` writes agent-computed copper before
+    routing and this command keeps it fixed, but the route help never said
+    where the items-file format was documented.
+    """
+    import subprocess
+    import sys
+
+    from kicad_tools.cli.route_exit_codes_help import ROUTE_ITEMS_FILE_EPILOG
+
+    result = subprocess.run(
+        [sys.executable, "-m", "kicad_tools.cli", "route", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, (
+        f"kct route --help exited {result.returncode}; stderr: {result.stderr[-500:]}"
+    )
+    assert ROUTE_ITEMS_FILE_EPILOG in result.stdout
+    assert "kct probe --help" in result.stdout
+
+
 def _placeholder_to_keep_argparse_imported() -> argparse.ArgumentParser:
     """Keep the argparse import alive for tooling; not a real test."""
     return argparse.ArgumentParser()

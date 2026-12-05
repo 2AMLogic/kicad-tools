@@ -16,9 +16,11 @@ Work board by board, and keep each step's output as a file you can re-check:
 3. **Place**: `kct placement check <pcb>`, then `kct optimize-placement <pcb>`.
 4. **Route**: `kct route <pcb>`. Check what is left with `kct net-status <pcb>`.
    For copper you compute yourself (fingers, fan-outs, buses), write an items
-   file and check the whole batch read-only with `kct probe <pcb> <items>`;
-   then `kct apply <pcb> <items> --checked` writes it only if every item
-   passes, keeps a backup, and refuses if the board changed underneath.
+   file (`kct probe --help` has the format and a worked example), check the
+   whole batch read-only with `kct probe <pcb> <items>`, then
+   `kct apply <pcb> <items> --checked` writes it only if every item passes,
+   keeps a backup, and refuses if the board changed underneath; a later
+   `kct route <pcb>` keeps that copper fixed and routes the open connections.
    `route-link --probe` remains the single-link form.
 5. **Fill zones**: `kct zones fill <pcb>`.
 6. **Check, engine 1**: `kct check <pcb> --mfr <fab>`.

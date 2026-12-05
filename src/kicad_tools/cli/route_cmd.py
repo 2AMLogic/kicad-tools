@@ -83,7 +83,11 @@ from kicad_tools.router.neck_report import (
 from kicad_tools.sexp.scan import has_unquoted, iter_parentheses
 
 from .route_deadline import record_stage, restore_stage
-from .route_exit_codes_help import ROUTE_EXIT_CODES_EPILOG, ROUTE_PERFORMANCE_EPILOG
+from .route_exit_codes_help import (
+    ROUTE_EXIT_CODES_EPILOG,
+    ROUTE_ITEMS_FILE_EPILOG,
+    ROUTE_PERFORMANCE_EPILOG,
+)
 from .route_placement import for_attempt, select_result
 
 if TYPE_CHECKING:
@@ -22141,7 +22145,13 @@ def _route_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kicad-tools route",
         description="Autoroute a KiCad PCB file",
-        epilog=ROUTE_EXIT_CODES_EPILOG + "\n" + ROUTE_PERFORMANCE_EPILOG,
+        epilog=(
+            ROUTE_EXIT_CODES_EPILOG
+            + "\n"
+            + ROUTE_PERFORMANCE_EPILOG
+            + "\n"
+            + ROUTE_ITEMS_FILE_EPILOG
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("pcb", help="Path to .kicad_pcb file")
