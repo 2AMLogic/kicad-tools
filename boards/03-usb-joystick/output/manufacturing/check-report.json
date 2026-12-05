@@ -1,14 +1,14 @@
 {
   "file": "boards/03-usb-joystick/output/usb_joystick_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "pcb_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+  "pcb_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
   "layers": 4,
   "summary": {
     "errors": 0,
     "warnings": 0,
     "infos": 23,
     "waived": 0,
-    "rules_checked": 93,
+    "rules_checked": 94,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -46,6 +46,7 @@
       "spec_conformance_layers": 1,
       "spec_conformance_min_trace": 1,
       "spec_conformance_min_via": 1,
+      "spec_conformance_min_space": 1,
       "spec_conformance_target_fab": 1,
       "mask_negative_expansion": 1,
       "mask_multi_segment": 1

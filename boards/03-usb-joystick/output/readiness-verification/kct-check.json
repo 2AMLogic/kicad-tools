@@ -1,7 +1,7 @@
 {
   "file": "output/usb_joystick_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "pcb_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+  "pcb_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
   "layers": 4,
   "summary": {
     "errors": 0,
@@ -11044,10 +11044,10 @@
         "warning_clearance_mm": 0.15
       },
       "binding": {
-        "source_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+        "source_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
         "project_sha256": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf",
         "rules_sha256": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
-        "export_profile_sha256": "a95f5412852490314532d96c60b085cb59cc9849b8af3604213aaa3b44dd4f39"
+        "export_profile_sha256": "10c11f545a13e9b6c556d2ce38589a9ee831b037fee85b712b01482f056c210d"
       },
       "measurements": [
         {
@@ -25942,7 +25942,7 @@
       "intent_audit": [],
       "geometry_provenance": {
         "export": {
-          "source_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+          "source_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
           "project_sha256": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf",
           "rules_sha256": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
           "native_version": "10.0.6",
@@ -25964,7 +25964,7 @@
             "profile": "macro-free-native-gerber",
             "board_plot_params": false,
             "variables": [],
-            "plot_profile_source_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+            "plot_profile_source_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
             "stdout": "Plotted to '<scratch>/gerbers/usb_joystick_routed-F_Cu.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-B_Cu.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-F_Mask.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-B_Mask.gbr'.\n",
             "stderr": "",
             "command_file_sha256": "170493658ffb66d554137711b4e1a8c760de23a5056267424f0148d3e3323f68",
@@ -38565,7 +38565,7 @@
             "python3"
           ],
           "native_version": "10.0.6",
-          "objects_sha256": "5018dcfc7c9cad7aa9a5f533699e339b7662e3cddd9b5674e800b8d0f896dde3",
+          "objects_sha256": "aba29fc7685d124130ce3d2bc70113454511c8860355cc9fa6978b7cb3d68751",
           "max_error_mm_per_construction": 0.005,
           "attribution": "native full-board object UUID; no neighbor removal",
           "python_sha256": "889c603f0d17cb54060951bcf4c4f9b8c9ebd9e52b392c70209bbb9755d797d9",

@@ -2,7 +2,6 @@
 """Generate the real ATmega32U4-AU circuit from the shared revision-B netlist."""
 
 import argparse
-import json
 import math
 import runpy
 from pathlib import Path
@@ -10,13 +9,12 @@ from pathlib import Path
 from kicad_tools.schematic.models.schematic import Schematic, SnapMode
 
 # Resolve the sibling by file path, including when imported through importlib.
-COMPONENTS = runpy.run_path(str(Path(__file__).with_name("joystick_hardware.py")))["COMPONENTS"]
+_HARDWARE = runpy.run_path(str(Path(__file__).with_name("joystick_hardware.py")))
+COMPONENTS = _HARDWARE["COMPONENTS"]
+purchasing_fields = _HARDWARE["purchasing_fields"]
 
 
 def create_usb_joystick_schematic(output_path: Path, verbose=False):
-    procurement = json.loads(Path(__file__).with_name("procurement-review.json").read_text())[
-        "parts"
-    ]
     sch = Schematic(
         title="USB joystick controller — ATmega32U4",
         date="2026-09",
@@ -53,11 +51,7 @@ def create_usb_joystick_schematic(output_path: Path, verbose=False):
             ref=comp.ref,
             value=comp.value,
             footprint=comp.footprint,
-            properties={
-                "Manufacturer": comp.manufacturer,
-                "MPN": comp.mpn,
-                "LCSC": procurement[comp.mpn]["lcsc"],
-            },
+            properties=purchasing_fields(comp),
         )
         wired = set()
         for pin in inst.symbol_def.pins:

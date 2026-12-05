@@ -16,6 +16,7 @@ from pathlib import Path
 from kicad_tools.core.project_file import create_minimal_project, save_project
 from kicad_tools.physics import Stackup, TransmissionLine
 from kicad_tools.router.rules import NetClassRouting, net_class_map_to_dict
+from kicad_tools.schema.bom import purchasing_fields, set_purchasing_fields
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.schematic.models.schematic import Schematic
 from kicad_tools.sexp import SExp
@@ -386,6 +387,8 @@ def generate(output: Path, sdram_rotation: int = 0, routing_clearance: float = 0
             sch.add_wire((x, y), end)
             sch.add_label(part.pins[pin.number], *end)
         fp = pcb.add_footprint(part.footprint, part.ref, *part.xy, value=part.value)
+        # The symbol's purchasing fields travel with the footprint (Issues #11596, #11598).
+        set_purchasing_fields(pcb, part.ref, purchasing_fields(symbol.properties))
         footprint_pins = {pad.number for pad in fp.pads}
         if known_pins != footprint_pins:
             raise ValueError(

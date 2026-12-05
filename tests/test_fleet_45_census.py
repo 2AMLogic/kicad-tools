@@ -260,11 +260,14 @@ HISTORICAL_WITNESS_SHA256 = "fdbb69fd1cae5ee76a6a66788feebfed3490f090652df75fdbf
 # test_blocked_development_checkpoint_is_tracked below instead of being
 # silently masked -- once the off-angle count reaches 0, delete this
 # exemption and let board09 into the strict ARTIFACTS census.
+# Issue #11598: the footprints gained their symbols' LCSC fields and the
+# refill rewrote zone-fill vertex text; the hash is re-pinned and the census
+# is unchanged at (320, 59).
 BLOCKED_DEVELOPMENT_CHECKPOINT = (
     REPO_ROOT / "boards/09-usbc-pd-power/output/usbc_pd_power.kicad_pcb"
 )
 BLOCKED_DEVELOPMENT_CHECKPOINT_SHA256 = (
-    "2d82bb1bb9df65cf373bb9c62aa41ea64acba686f44abc4aede7e16d74842f45"
+    "4ebf839d41714a0aeef7487371a5951d3603e683f03959fd368c2820bc019690"
 )
 
 ARTIFACTS = [

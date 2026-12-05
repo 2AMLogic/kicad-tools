@@ -34,6 +34,17 @@ def test_reviewed_physical_source_matches_fresh_circuit(tmp_path):
         json.loads((tmp_path / "sdram_constraints.json").read_text())["stackup"]
         == "JLC06161H-2116A"
     )
+    # Issue #11598: the hash-bound fixture's copy carries the fresh schematic's
+    # purchasing fields, as it carries the pads' pin types and library IDs.
+    from kicad_tools.operations.purchasing import annotate_pcb_file_purchasing_fields
+    from kicad_tools.schema.bom import extract_bom
+    from kicad_tools.validate.netlist import NetlistValidator
+
+    schematic = tmp_path / "sdram_demo.kicad_sch"
+    assert all(item.lcsc for item in extract_bom(schematic).items)
+    assert NetlistValidator(schematic, candidate).validate().property_mismatches == []
+    settled = annotate_pcb_file_purchasing_fields(candidate, schematic, dry_run=True)
+    assert (settled.written, settled.replaced) == ([], [])
 
 
 def _routing_fixture(end):
@@ -165,6 +176,18 @@ def test_collinear_fragments_count_as_a_single_coupled_run():
     ]
 
 
+def _carried_purchasing_uuids(pcb: Path) -> set[str]:
+    """UUIDs of the LCSC properties ``real_design/build.py`` carries onto the copy."""
+    from kicad_tools.sexp import parse_file
+
+    return {
+        prop.find_child("uuid").get_string(0).lower()
+        for footprint in parse_file(pcb).find_children("footprint")
+        for prop in footprint.find_children("property")
+        if prop.get_string(0) == "LCSC"
+    }
+
+
 def test_native_refill_keeps_reviewed_ids_and_stabilizes_added_fiducial_fields(tmp_path):
     from uuid import UUID, uuid4
 
@@ -173,8 +196,13 @@ def test_native_refill_keeps_reviewed_ids_and_stabilizes_added_fiducial_fields(t
     reviewed = uuids_in_file(ROOT07 / "reviewed-routing/sdram_demo.kicad_pcb")
     released = ROOT07.parent / "output/matchgroup_test_routed.kicad_pcb"
     published = uuids_in_file(released)
-    assert reviewed <= published
-    added = published - reviewed
+    # Issue #11598: the symbols' purchasing fields are carried onto the copy
+    # before validation, so their UUIDs are authored input to the refill too.
+    carried = _carried_purchasing_uuids(released)
+    assert len(carried) == 43 and carried <= published
+    authored = reviewed | carried
+    assert authored <= published
+    added = published - authored
     assert len(added) == 12
     assert all(UUID(value).version == 5 for value in added)
 
@@ -185,7 +213,7 @@ def test_native_refill_keeps_reviewed_ids_and_stabilizes_added_fiducial_fields(t
         text = text.replace(value, str(uuid4()))
     native_save = tmp_path / "refilled.kicad_pcb"
     native_save.write_text(text)
-    canonicalize_pcb_file_uuids(native_save, keep=reviewed)
+    canonicalize_pcb_file_uuids(native_save, keep=authored)
     assert uuids_in_file(native_save) == published
 
 

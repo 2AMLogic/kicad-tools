@@ -16,6 +16,7 @@ import shutil
 from pathlib import Path
 
 from kicad_tools.operations.pintype import annotate_pcb_file_pintypes
+from kicad_tools.operations.purchasing import annotate_pcb_file_purchasing_fields
 from kicad_tools.router.quantize import segment_angle_census
 
 ROOT = Path(__file__).resolve().parent
@@ -62,6 +63,9 @@ def build(output: Path) -> dict:
     source_builder.apply_library_ids(
         candidate, output / "sdram_demo.kicad_sch", authored.get("fiducials", {})
     )
+    # Issue #11598: the copy carries the symbols' purchasing fields, so a BOM
+    # or CPL built from the routed board alone can still be ordered.
+    annotate_pcb_file_purchasing_fields(candidate, output / "sdram_demo.kicad_sch")
     evidence = output / "validation"
     if not validator.check(candidate, output, evidence):
         raise RuntimeError(f"Reviewed routing failed fresh validation; inspect {evidence}")

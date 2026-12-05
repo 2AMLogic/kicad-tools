@@ -4,7 +4,7 @@
     "footprints/Joystick.pretty/Samtec_TSM-103-01-T-DV.kicad_mod": "492671cda5112d330aaf0cf514ce2188b589834eb10d493769ad0dd6bc5f9b86",
     "fp-lib-table": "d5eea395214efa8406e88c8e54435a0cbf9cf83b69ee3ed4d2519e109ce76c02",
     "usb_joystick_routed.kicad_dru": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
-    "usb_joystick_routed.kicad_pcb": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+    "usb_joystick_routed.kicad_pcb": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
     "usb_joystick_routed.kicad_pro": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf"
   },
   "deltas_mm2": {
@@ -22,7 +22,7 @@
     "In2.Cu": 4545.552592
   },
   "refilled_pcb": "output/readiness-verification/fill-refilled/usb_joystick_routed.kicad_pcb",
-  "refilled_sha256": "400826f4346e2873767a69b24fe34e56f80a2549dd15c77e6f6b885870e84f64",
+  "refilled_sha256": "282b050cef2eeff10ec611b2403a56776394bd16830a7099aa98850cbd490909",
   "rule_sources": {
     "usb_joystick_routed.kicad_dru": "output/usb_joystick_routed.kicad_dru",
     "usb_joystick_routed.kicad_pro": "output/usb_joystick_routed.kicad_pro"
@@ -34,6 +34,6 @@
     "In2.Cu": 4545.552592
   },
   "saved_pcb": "output/readiness-verification/fill-saved/usb_joystick_routed.kicad_pcb",
-  "saved_sha256": "dafcdd4dc0a66bca37d1ac599aecfb596a64351a3e21666acaa4043868656e5a",
+  "saved_sha256": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
   "tolerance_mm2": 0.01
 }
