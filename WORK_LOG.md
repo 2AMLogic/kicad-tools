@@ -17,8 +17,23 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-05
+
+- **PR #11603**: chore(loom): resync installed Loom to v0.20.92
+- **PR #11602**: fix(boards): carry the symbols' purchasing fields onto boards 03, 07 and 09
+- **Issue #11598** (closed): Reference boards 03/07/09: PCB footprints lack the symbols' LCSC/MPN/Manufacturer
+- **PR #11601**: feat: give kct route a 90 s default wall-clock budget
+- **Issue #11595** (closed): route: finite default wall-clock budget with best-partial return
+- **PR #11600**: fix: carry LCSC/MPN/Manufacturer from symbols onto PCB footprints
+- **Issue #11596** (closed): create-pcb/sync: carry the LCSC field from symbols to PCB footprints
+- **PR #11599**: fix: show the items-file example in kct probe, apply and route help
+- **Issue #11594** (closed): agent-guide: make an agent-provided seed the default starting point for routing
+
 ### 2026-12-04
 
+- **PR #11591**: feat: accept shared card fields in JLCPCB checkout
+- **Issue #11590** (closed): Support shared card field names in JLCPCB checkout files
+- **PR #11593**: chore(release): v0.31.0
 - **PR #11588**: chore(loom): resync installed Loom to v0.20.87
 - **PR #11586**: chore(loom): resync installed Loom to v0.20.86
 - **Issue #8935** (closed): submit-jlcpcb: opt-in, operator-approved checkout and parts purchase (total-approved payment, card file, ledger)
