@@ -81,7 +81,7 @@ appendix.
 |---|---|---|---|---|
 | A, no seed | 3 | 0, 0, 0 | 28.3, 26.8, 25.9 | `SUCCESS`: 9/9 signal nets on 2 layers, all nets verified connected in the written output; the pour completion closed 18 open links on +3.3V and GND |
 | B, full seed | 2 | 2, 2 | 36.3, 33.3 | `PARTIAL`: 5/6 signal nets on 2 layers (83 %); `/NRST` unrouted, "Path blocked by component or trace" |
-| C, power and local seed | 1 | 6 | 136.0 | 7/8 signal nets on 2 layers, then 8/8 on 4 layers, but `ROUTING FAILED`: `/BOOT0` open in the written output (R2 pad 1) and 46 DRC errors |
+| C, power and local seed | 1 | 6 | 136.0 | 7/8 signal nets on 2 layers, then 8/8 on 4 layers, but `ROUTING FAILED`: `/BOOT0` open in the written output (R2 pad 1) and 46 DRC errors. Exit 6 is the post-save connectivity failure of Issue #6371 |
 
 The seeded runs list four (B) or two (C) nets as "already fully connected --
 left untouched", so the seed was preserved as designed; what it saved the
@@ -124,14 +124,16 @@ works around it.
 board routes in under half a minute, not 206–486 s, and it converges. Four
 differences are candidates and none is established here: kicad-tools 0.30.0
 against 0.31.0; the benchmark host; whether the C++ router extension was
-built in the benchmark environment; and the board itself, since the issue's
-"16 of 63 nets" does not match the 43 nets (12 with two or more pads) this
-board declares. The Python-backend run supports the third: with
-`--backend python`, the path a missing extension falls back to, the same
-command was still running at 900 s with 4 of 9 signal nets per attempt, the
-shape the issue reports. It is one run, on a loaded shared host with a test
-suite competing for part of it, stopped at a 900 s cap of my own, so it is a
-lower bound on the time, not a measurement of how long the run would take.
+usable in the benchmark environment, since with the default `--backend auto` a
+missing extension triggers a first-use build and the route only runs on Python
+when that build is off (`--no-auto-build-native`) or fails; and the board
+itself, since the issue's "16 of 63 nets" does not match the 43 nets (12 with
+two or more pads) this board declares. The Python-backend run speaks to the
+third: with `--backend python` the same command was still running at 900 s
+with 4 of 9 signal nets per attempt, the shape the issue reports. It is one
+run, on a loaded shared host with a test suite competing for part of it,
+stopped at a 900 s cap of my own, so it is a lower bound on the time, not a
+measurement of how long the run would take.
 
 **It does not show that an expert seed cannot help.** One board, two seeds,
 one author. A dense board, a differential pair or a switching loop laid by
