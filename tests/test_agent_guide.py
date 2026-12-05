@@ -97,6 +97,26 @@ def test_guide_sections_split_on_headings() -> None:
     ]
 
 
+def test_guide_route_step_keeps_route_first_and_names_the_items_file_example() -> None:
+    """The Route step leads with ``kct route`` and says where the items-file format is.
+
+    Issue #11594 measured a hand seed on ``boards/04-stm32-devboard``: it made
+    ``kct route`` slower and left a net unrouted, so the guide does not lead
+    with seed-then-complete.  The format stays one ``kct probe --help`` away.
+    """
+    sections = {s["title"]: s["body"] for s in guide_sections(render_guide("codex"))}
+    step4 = sections["1. Core workflow"].split("4. **Route**")[1].split("5. **Fill zones**")[0]
+    assert step4.startswith(": `kct route <pcb>`")
+    ordered = [
+        "`kct route <pcb>`",
+        "`kct probe --help`",
+        "`kct probe <pcb> <items>`",
+        "`kct apply <pcb> <items> --checked`",
+    ]
+    positions = [step4.index(phrase) for phrase in ordered]
+    assert positions == sorted(positions)
+
+
 # --- CLI -----------------------------------------------------------------------
 
 

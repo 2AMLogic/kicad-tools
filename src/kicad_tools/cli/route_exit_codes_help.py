@@ -50,3 +50,7 @@ Check status with 'kct build-native --check' and build with
 'kct build-native'. The --backend flag defaults to 'auto' which
 uses C++ when available and falls back to Python otherwise.
 """
+
+ROUTE_ITEMS_FILE_EPILOG = """\
+ITEMS FILES: format and worked example in 'kct probe --help'; 'kct apply <pcb> <items> --checked' writes a clean batch before routing.
+"""
