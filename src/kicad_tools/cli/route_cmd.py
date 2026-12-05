@@ -883,7 +883,44 @@ def _open_nets_after_run(args) -> list[str] | None:
     )
 
 
-def _print_budget_next_step(args) -> None:
+_NESTED_MAIN_IMPL_DEPTH = 0
+
+
+@contextlib.contextmanager
+def _nested_main_impl() -> "Iterator[None]":
+    """Mark in-process recursive ``_main_impl`` passes (staged chain/retry).
+
+    Their ``-o`` is an ephemeral staging path that is deleted afterwards, so
+    only the outermost invocation may print the spent-budget next step.
+    """
+    global _NESTED_MAIN_IMPL_DEPTH
+    _NESTED_MAIN_IMPL_DEPTH += 1
+    try:
+        yield
+    finally:
+        _NESTED_MAIN_IMPL_DEPTH -= 1
+
+
+def _budget_hint_output(args) -> str | None:
+    """The board this invocation published, or ``None`` when it wrote none.
+
+    An explicit ``-o`` is used as given.  Without one the router derives
+    ``<stem>_routed`` from the caller's input (never the ``--resume`` copper),
+    and only counts when this invocation actually published it.
+    """
+    if args.output:
+        return str(args.output)
+    original = Path(getattr(args, "_original_pcb", None) or args.pcb)
+    derived = original.with_stem(original.stem + "_routed")
+    from . import route_receipt
+
+    invocation = route_receipt._current.get()
+    if invocation is None or derived.absolute() not in invocation.published:
+        return None
+    return str(derived)
+
+
+def _print_budget_next_step(args, result: int | None = None) -> None:
     """Say what a spent routing budget left and how to continue (issue #11595).
 
     Printed when a budgeted run reaches its tail with the routing deadline
@@ -894,20 +931,29 @@ def _print_budget_next_step(args) -> None:
     timeout = getattr(args, "timeout", None)
     if not timeout or getattr(args, "dry_run", False) or getattr(args, "quiet", False):
         return
-    if not args.output:
+    if result == 0 or _NESTED_MAIN_IMPL_DEPTH:
+        return
+    output = _budget_hint_output(args)
+    if not output:
         return
     remaining = _remaining_budget(args)
     if remaining is None or remaining > 0:
         return
-    still_open = _open_nets_after_run(args)
+    # Chained passes may have promoted more copper after the main pass, so the
+    # published board is the authority; the pass's own connectivity is the
+    # fallback when the board cannot be analyzed.
+    from .route_deadline import open_nets as _board_open_nets
+
+    analyzed = _board_open_nets(Path(output))
+    still_open = analyzed[0] if analyzed is not None else _open_nets_after_run(args)
     if still_open is not None and not still_open:
         return
     print("\n--- Routing budget spent: no routing time left in this run ---")
     for line in budget_next_step_lines(
         budget=float(timeout),
-        copper=args.output,
-        source=getattr(args, "_resumed_from", None) or args.pcb,
-        output=args.output,
+        copper=output,
+        source=getattr(args, "_original_pcb", None) or args.pcb,
+        output=output,
         still_open=still_open,
         is_default=bool(getattr(args, "_timeout_is_default", False)),
     ):
@@ -21823,6 +21869,9 @@ def _apply_checkpoint_and_resume(args, pcb_path: Path) -> tuple[int, Path]:
                 file=sys.stderr,
             )
         args._resumed_from = str(resume_path)
+        # Issue #11595: the next-step hint must name the caller's own input,
+        # not the checkpoint that --resume swaps into ``args.pcb``.
+        args._original_pcb = str(args.pcb)
         args.pcb = str(resume_path)
         pcb_path = resume_path
         args.preserve_existing = True
@@ -25256,7 +25305,8 @@ def _chain_complete_pass(args, argv: list[str] | None, result: int) -> int:
     after: list[str] | None = before
     try:
         try:
-            chain_rc = _main_impl(chain_argv)
+            with _nested_main_impl():
+                chain_rc = _main_impl(chain_argv)
             if staged.is_file():
                 after = _open_signal_nets(args, staged)
         except Exception as exc:
@@ -25988,11 +26038,12 @@ def _stage_route_retry(
         try:
             if json_capture is not None:
                 _route_json_capture = json_capture
-            retry_rc = (
-                _main_impl(retry_argv, plane_pads=plane_pads)
-                if plane_pads
-                else _main_impl(retry_argv)
-            )
+            with _nested_main_impl():
+                retry_rc = (
+                    _main_impl(retry_argv, plane_pads=plane_pads)
+                    if plane_pads
+                    else _main_impl(retry_argv)
+                )
             if staged.is_file():
                 try:
                     after = remaining_nets(staged)
@@ -26181,7 +26232,7 @@ def _main_impl(argv: list[str] | None = None, *, plane_pads: frozenset[str] = fr
                     # A rolled-back lint gate leaves pre-run contents at
                     # --output, so its copper is not what the hint names.
                     if gate is None or gate.promoted:
-                        _print_budget_next_step(args)
+                        _print_budget_next_step(args, result)
                     exit_code = finish(args, result, json_fields=placement_fields)
                     if json_stream is not None and not json_stream.written:
                         # The layer/rule-escalation paths (the default) never reached

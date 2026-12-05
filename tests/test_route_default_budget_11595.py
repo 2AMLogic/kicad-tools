@@ -397,7 +397,12 @@ def test_spent_budget_tail_falls_back_to_the_router(tmp_path, capsys, monkeypatc
 
 def test_spent_budget_tail_reads_a_resumed_run_like_the_first(tmp_path, capsys):
     """``--resume`` swapped ``args.pcb``; the hint still names the original board."""
-    args = _spent_run(tmp_path, pcb="out.kicad_pcb", _resumed_from="in.kicad_pcb")
+    args = _spent_run(
+        tmp_path,
+        pcb="out.kicad_pcb",
+        _resumed_from="out.kicad_pcb",
+        _original_pcb="in.kicad_pcb",
+    )
     route_cmd._print_budget_next_step(args)
     out_path = tmp_path / "out.kicad_pcb"
     assert f"  Continue from that copper: kct route in.kicad_pcb --resume {out_path}" in (
@@ -501,3 +506,59 @@ def test_default_budget_returns_partial_and_resume_continues(tmp_path, monkeypat
     assert f"--resume: seeding from {copper}" in resumed
     assert "already fully connected -- left untouched, not re-routed" in resumed
     assert _copper_written(second) is not None
+
+
+def test_spent_budget_tail_is_silent_for_nested_staged_passes(tmp_path, capsys, monkeypatch):
+    """A staged inner pass's ``-o`` is deleted afterwards; only the outermost speaks."""
+    with route_cmd._nested_main_impl():
+        route_cmd._print_budget_next_step(_spent_run(tmp_path))
+    assert capsys.readouterr().out == ""
+    route_cmd._print_budget_next_step(_spent_run(tmp_path))
+    assert "Routing budget spent" in capsys.readouterr().out
+
+
+def test_spent_budget_tail_is_silent_when_the_run_completed(tmp_path, capsys):
+    route_cmd._print_budget_next_step(_spent_run(tmp_path), 0)
+    assert capsys.readouterr().out == ""
+
+
+def test_spent_budget_tail_trusts_the_published_board_over_stale_connectivity(
+    tmp_path, capsys, monkeypatch
+):
+    """A promoted chained pass closed B; the pre-chain connectivity still says open."""
+    monkeypatch.setattr(route_deadline, "open_nets", lambda board: (["C"], 5))
+    route_cmd._print_budget_next_step(_spent_run(tmp_path), 2)
+    out = capsys.readouterr().out
+    assert "  Nets still open (1): C" in out
+    assert "B, C" not in out
+
+
+def _published(monkeypatch, *boards: Path) -> None:
+    from kicad_tools.cli import route_receipt
+
+    receipt = route_receipt._Invocation(
+        source=Path("in.kicad_pcb"),
+        outputs={},
+        authored={},
+        published={b.absolute() for b in boards},
+    )
+    monkeypatch.setattr(route_receipt, "_current", SimpleNamespace(get=lambda: receipt))
+
+
+def test_spent_budget_tail_covers_the_derived_output_without_dash_o(tmp_path, capsys, monkeypatch):
+    """``kct route <pcb>`` with no ``-o`` saves ``<stem>_routed``; the hint names it."""
+    src = tmp_path / "in.kicad_pcb"
+    derived = tmp_path / "in_routed.kicad_pcb"
+    _published(monkeypatch, derived)
+    route_cmd._print_budget_next_step(_spent_run(tmp_path, output=None, pcb=str(src)))
+    out = capsys.readouterr().out
+    assert f"  Copper written so far: {derived}" in out
+    assert f"kct route {src} --resume {derived} -o {derived}" in out
+
+
+def test_spent_budget_tail_ignores_an_unpublished_derived_output(tmp_path, capsys, monkeypatch):
+    _published(monkeypatch)
+    route_cmd._print_budget_next_step(
+        _spent_run(tmp_path, output=None, pcb=str(tmp_path / "in.kicad_pcb"))
+    )
+    assert capsys.readouterr().out == ""
