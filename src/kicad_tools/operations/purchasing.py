@@ -150,7 +150,7 @@ def annotate_pcb_file_purchasing_fields(
         item.reference: purchasing_fields(
             {"Manufacturer": item.manufacturer, "MPN": item.mpn, "LCSC": item.lcsc}
         )
-        for item in extract_bom(sch_path, hierarchical=True).items
+        for item in extract_bom(str(sch_path), hierarchical=True).items
         if item.on_board and not item.is_power_symbol and not item.reference.startswith("#")
     }
 

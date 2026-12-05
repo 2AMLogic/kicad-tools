@@ -303,6 +303,31 @@ themselves ([#5985]):
 [#5998]: https://github.com/2AMLogic/kicad-tools/issues/5998
 [#6025]: https://github.com/2AMLogic/kicad-tools/issues/6025
 
+## Purchasing fields (`LCSC`, `MPN`, `Manufacturer`)
+
+A BOM or CPL built from the PCB alone (`kct export --bom-source pcb`) orders
+from the footprint's copy of these fields, so a generator that places
+footprints itself carries them from the symbol, as `kct create-pcb` does
+([#11596], [#11598]):
+
+- call `set_purchasing_fields(pcb, ref, purchasing_fields(symbol_properties))`
+  right after `PCB.add_footprint` (board 09, and board 07's
+  `real_design/generate.py`); board 03, which renders each footprint from the
+  library file, writes the same hidden properties from the shared
+  `joystick_hardware.purchasing_fields`;
+- for a board published as a copy of a hash-bound fixture,
+  `kicad_tools.operations.purchasing.annotate_pcb_file_purchasing_fields(pcb, schematic)`
+  writes the fields onto the copy and keeps every other byte (board 07's
+  `real_design/build.py` and `build_source.py`), the way the pin types and
+  the library IDs are carried.
+
+`tests/test_lcsc_footprint_fields_11598.py` runs the `kct validate --sync`
+field check over every committed board, so a generator that drops the fields
+fails there.
+
+[#11596]: https://github.com/2AMLogic/kicad-tools/issues/11596
+[#11598]: https://github.com/2AMLogic/kicad-tools/issues/11598
+
 ## Project Files (.kct)
 
 Each board includes a `project.kct` file with:

@@ -343,3 +343,80 @@ def test_validate_sync_json_of_a_carried_board_has_no_property_mismatch(tmp_path
 
     assert validate_sync_main([str(schematic), str(pcb), "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["summary"]["property_mismatches"] == 0
+
+
+# --------------------------------------------------------------------------- committed fleet
+def committed_boards() -> list[tuple[Path, Path]]:
+    """``(schematic, PCB)`` for every committed board PCB, evidence copies included."""
+    pairs = []
+    for pcb in sorted(BOARDS.glob("[0-9][0-9]-*/**/*.kicad_pcb")):
+        if "manufacturing" in pcb.relative_to(BOARDS).parts:
+            continue
+        directory = pcb.parent
+        while directory != BOARDS:
+            schematics = sorted(directory.glob("*.kicad_sch"))
+            if len(schematics) == 1:
+                pairs.append((schematics[0], pcb))
+                break
+            directory = directory.parent
+    return pairs
+
+
+COMMITTED = [
+    pytest.param(schematic, pcb, id=pcb.relative_to(BOARDS).as_posix())
+    for schematic, pcb in committed_boards()
+]
+
+
+def test_the_fleet_survey_covers_every_reference_board() -> None:
+    assert {schematic.relative_to(BOARDS).parts[0] for schematic, _ in committed_boards()} >= {
+        "00-simple-led",
+        "03-usb-joystick",
+        "07-matchgroup-test",
+        "09-usbc-pd-power",
+    }
+
+
+@pytest.mark.parametrize(("schematic", "pcb"), COMMITTED)
+def test_committed_board_carries_its_symbols_purchasing_fields(schematic: Path, pcb: Path) -> None:
+    """``kct validate --sync`` finds no footprint missing or contradicting a symbol field."""
+    assert_footprints_carry_symbol_fields(schematic, pcb, pcb.relative_to(BOARDS).as_posix())
+
+
+@pytest.mark.parametrize(
+    "pcb",
+    [
+        "matchgroup_test.kicad_pcb",
+        "matchgroup_test_routed.kicad_pcb",
+        "readiness/checked.kicad_pcb",
+    ],
+)
+def test_committed_board07_copy_is_the_text_carry_fixed_point(pcb: str) -> None:
+    """Board 07 is published from hash-bound fixtures, so its copies are edited in place."""
+    output = BOARDS / "07-matchgroup-test" / "output"
+    before = (output / pcb).read_bytes()
+
+    result = annotate_pcb_file_purchasing_fields(output / pcb, output / "matchgroup_test.kicad_sch")
+
+    assert (result.written, result.replaced, result.unchanged) == ([], [], 43)
+    assert (output / pcb).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("board", "schematic", "pcb", "rows"),
+    [
+        ("03-usb-joystick", "usb_joystick", "usb_joystick_routed", 38),
+        ("07-matchgroup-test", "matchgroup_test", "matchgroup_test_routed", 43),
+        ("09-usbc-pd-power", "usbc_pd_power", "usbc_pd_power", 21),
+    ],
+)
+def test_pcb_sourced_bom_lists_every_symbol_lcsc_part(
+    board: str, schematic: str, pcb: str, rows: int
+) -> None:
+    """``kct export <board>.kicad_pcb --bom-source pcb`` has an LCSC part for each such row."""
+    output = BOARDS / board / "output"
+    symbol_fields = symbol_purchasing(output / f"{schematic}.kicad_sch")
+    assert sum(bool(fields.get("LCSC")) for fields in symbol_fields.values()) == rows
+    assert_pcb_bom_lists_symbol_lcsc(
+        output / f"{schematic}.kicad_sch", output / f"{pcb}.kicad_pcb", board
+    )
