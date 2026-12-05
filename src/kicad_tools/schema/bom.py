@@ -79,6 +79,8 @@ def set_purchasing_fields(pcb, reference: str, fields: Mapping[str, str]) -> Non
     if not fields:
         return
     footprint = pcb.get_footprint(reference)
+    if footprint is None:
+        return
     for key, value in fields.items():
         aliases = next(names for names in PURCHASING_FIELDS.values() if key.lower() in names)
         library_keys = [k for k in footprint.properties if k.lower() in aliases]

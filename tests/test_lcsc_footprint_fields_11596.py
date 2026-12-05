@@ -227,3 +227,18 @@ def test_sync_apply_never_erases_a_field_the_symbol_lacks(tmp_path):
     assert sync_cmd_main(argv) == 0
 
     assert _pcb_lcsc(pcb) == ("C9999", "yes")
+
+
+def test_validate_sync_accepts_a_loaded_schematic_object(tmp_path):
+    """A ``Schematic`` object (``Project.check_sync``) unwraps SymbolProperty values."""
+    from kicad_tools.schema.schematic import Schematic
+
+    schematic, pcb = _project(
+        tmp_path,
+        symbol_fields=[_hidden("LCSC", "C1234")],
+        board_fields=[_hidden("LCSC", "C9999")],
+    )
+
+    result = NetlistValidator(Schematic.load(schematic), PCB.load(str(pcb))).validate()
+
+    assert [m for m in result.property_mismatches if "LCSC" in str(m)]

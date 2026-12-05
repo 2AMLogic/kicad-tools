@@ -468,11 +468,15 @@ class NetlistValidator:
 
         for sym in self.schematic.symbols:
             if sym.reference and not sym.reference.startswith("#"):
+                # SymbolInstance.properties maps name -> SymbolProperty; unwrap
+                # ``.value`` (plain strings pass through) before purchasing lookup.
+                raw_props = getattr(sym, "properties", None) or {}
+                props = {k: getattr(v, "value", v) for k, v in raw_props.items()}
                 sch_refs[sym.reference] = {
                     "value": sym.value,
                     "lib_id": sym.lib_id,
                     "footprint": getattr(sym, "footprint", ""),
-                    "purchasing": purchasing_fields(getattr(sym, "properties", None) or {}),
+                    "purchasing": purchasing_fields(props),
                 }
         return sch_refs
 
