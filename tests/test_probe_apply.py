@@ -19,6 +19,7 @@ pytest.importorskip("shapely")
 
 from kicad_tools.cli import main  # noqa: E402
 from kicad_tools.cli.probe_cmd import (  # noqa: E402
+    ITEMS_FILE_EXAMPLE,
     PROBE_CHECK_CATEGORIES,
     ItemsFileError,
     _append_for_write,
@@ -786,6 +787,28 @@ class TestMcpTools:
             {"pcb_path": str(board), "items": [_seg("SIG", 115, 105, 115, 112)]}
         )
         assert bad["success"] is False and bad["written"] is None
+
+
+class TestHelpShowsItemsFile:
+    """``kct probe --help`` / ``kct apply --help`` carry the items-file example (Issue #11594).
+
+    The ``items`` argument said "see kct probe --help" while that help never
+    showed the format: the only copy was a module docstring.
+    """
+
+    @pytest.mark.parametrize("command", ["probe", "apply"])
+    def test_help_prints_the_worked_example(self, command, capsys):
+        with pytest.raises(SystemExit) as exc:
+            main([command, "--help"])
+        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        assert ITEMS_FILE_EXAMPLE in out
+        assert "sheet coordinates" in out
+
+    def test_worked_example_is_a_valid_items_file(self, tmp_path):
+        path = tmp_path / "items.json"
+        path.write_text(ITEMS_FILE_EXAMPLE)
+        assert [item.kind for item in load_items_file(path)] == ["segment", "arc", "via"]
 
 
 @pytest.fixture(scope="class")
