@@ -1208,6 +1208,11 @@ def _run_step_route(ctx: PipelineContext, console: Console) -> PipelineResult:
         "--layers",
         route_layers,
         "--auto-fix",
+        # Issue #11595: a pipeline step routes to completion under its own
+        # step budget; ``kct route``'s default wall-clock budget must not cut
+        # it (and in-place ``-o`` is refused under a budget).
+        "--timeout",
+        "0",
     ]
 
     # HV pairwise-clearance passthrough (issue #4607): only forwarded when a

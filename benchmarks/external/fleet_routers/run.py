@@ -1275,9 +1275,12 @@ def preflight(spec: ToolSpec, rec: RunRecord, run_dir: Path) -> bool:
 
 def kct_command(prep: Prepared, out: Path, budgets: dict[str, Any]) -> list[str]:
     kct = Path(sys.executable).with_name("kct")
+    # ``--timeout 0``: the protocol's wall cap is the only budget, the same as
+    # for the other routers (``kct route``'s default budget, issue #11595,
+    # would otherwise cut kct early).
     return [
         str(kct), "route", str(prep.pcb), "-o", str(out),
-        "--backend", "cpp", "--seed", str(budgets["seed"]),
+        "--backend", "cpp", "--seed", str(budgets["seed"]), "--timeout", "0",
     ]  # fmt: skip
 
 

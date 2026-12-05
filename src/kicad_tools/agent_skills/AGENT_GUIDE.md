@@ -14,10 +14,10 @@ Work board by board, and keep each step's output as a file you can re-check:
    `kct sync <pro> --analyze`, preview with `kct sync <pro> --apply --dry-run`,
    then apply with `kct sync <pro> --apply --confirm`.
 3. **Place**: `kct placement check <pcb>`, then `kct optimize-placement <pcb>`.
-4. **Route**: `kct route <pcb>`. Check what is left with `kct net-status <pcb>`.
-   For copper you compute yourself (fingers, fan-outs, buses), write an items
-   file (`kct probe --help` has the format and a worked example), check the
-   whole batch read-only with `kct probe <pcb> <items>`, then
+4. **Route**: `kct route <pcb>` stops after 90 s and prints the open nets and
+   a `--resume` command (`--timeout 0` = no limit); `kct net-status <pcb>`
+   lists what is left. For your own copper (fingers, fan-outs, buses) write an
+   items file (`kct probe --help`), check it with `kct probe <pcb> <items>`, then
    `kct apply <pcb> <items> --checked` writes it only if every item passes,
    keeps a backup, and refuses if the board changed underneath; a later
    `kct route <pcb>` keeps that copper fixed and routes the open connections.

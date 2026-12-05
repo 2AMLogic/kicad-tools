@@ -1057,6 +1057,22 @@ before benchmarking routing performance.
 
 ### Long-Running Routes (Checkpointing)
 
+`kct route` run as a command stops after **90 seconds** unless you pass
+`--timeout` (Issue #11595). The budget is printed in the start banner, so
+size your own process timeout above it. When it fires the command returns
+the best partial board, lists the nets still open, and prints the
+`--resume` command that continues from the copper already written:
+
+```bash
+kct route board.kicad_pcb -o routed.kicad_pcb            # stops after 90 s
+kct route board.kicad_pcb --resume routed.kicad_pcb -o routed.kicad_pcb
+```
+
+Pass `--timeout 300` for a longer run or `--timeout 0` for no limit. A
+timed run needs an `--output` distinct from the input, so routing in place
+requires `--timeout 0`. `kct build` and `kct pipeline` pass `--timeout 0`
+and the board recipes pass their own `--timeout`, so none of them changes.
+
 Multi-layer boards with hundreds of nets can run for minutes. `kct route`
 writes the current best-so-far to `--output` on a timer so that a SIGINT
 (Ctrl+C) or a wall-clock `--timeout` leaves a valid PCB on disk you can
