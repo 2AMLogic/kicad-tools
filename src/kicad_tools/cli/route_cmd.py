@@ -28909,6 +28909,20 @@ def _run_main_impl(args, parser, argv) -> int:
                     "component and the cache stores routes without placement "
                     "(issues #4468, #5890)"
                 )
+        # Issue #11604: never store an entry for a run whose wall-clock budget
+        # stopped the routing.  The loops cut where this host happens to be
+        # and the spent budget skips the finishing stages, but a hit spends
+        # no time routing: it replays those routes and runs every stage the
+        # original skipped, publishing copper the miss never wrote (board 06b
+        # on a CI-speed host: 232 items on the miss, 195 on the hit).  Same
+        # deadline ``_budgeted_timeout`` handed the routing dispatch above.
+        if use_cache and _deadline_expired(args):
+            use_cache = False
+            if not quiet:
+                flush_print(
+                    "  Not caching this result: the --timeout budget stopped routing, "
+                    "so these routes depend on host speed (issue #11604)"
+                )
         if use_cache and cache_key is not None and router.routes and not args.dry_run:
             import time
 

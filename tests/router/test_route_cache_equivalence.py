@@ -4,11 +4,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 from kicad_tools.export import find_kicad_cli
+from kicad_tools.placement.route_check import deadline_fired
 from kicad_tools.sexp import SExp, parse_string
 
 
@@ -116,6 +119,12 @@ def test_board06b_cache_replays_coupled_pair_copper(tmp_path):
     is filled by the routing dispatch a cache hit bypasses, so the hit used to
     rewrite pair rails (board 06b: 242 items on a hit vs 279 on the miss).
     Board 02 has no coupled pairs, so it cannot catch this.
+
+    Issue #11604: the budget is pinned because the comparison only holds for a
+    route the wall clock never cut.  Without ``--timeout`` a process-level
+    ``kct route`` takes the 90 s default (Issue #11595), which stops board 06b
+    mid-rip-up on a CI-speed host; such a run is not cached, so the second
+    pass would never hit.
     """
     if find_kicad_cli() is None:
         pytest.skip("Native KiCad is required for the final copper comparison")
@@ -147,6 +156,8 @@ def test_board06b_cache_replays_coupled_pair_copper(tmp_path):
             "--deterministic-budget",
             "--seed",
             "42",
+            "--timeout",
+            "900",
         ]
         with log.open("w") as stream:
             subprocess.run(
@@ -160,10 +171,86 @@ def test_board06b_cache_replays_coupled_pair_copper(tmp_path):
             )
         evidence = log.read_text()
         assert ("Cache MISS" if run == 1 else "Cache HIT") in evidence, evidence[-2000:]
+        # A route the wall clock cut depends on host speed and is not cached;
+        # name that here rather than as a MISS on the second pass.
+        assert not deadline_fired(evidence), evidence[-2000:]
         assert output.exists(), evidence[-2000:]
         copper.append(_copper(output.read_text()))
     assert copper[0]
     assert copper[0] == copper[1], (
         f"Cache hit changed copper ({len(copper[0])} vs {len(copper[1])} items); "
         f"artifacts at {tmp_path}"
+    )
+
+
+FIXTURE_PCB = (
+    Path(__file__).resolve().parents[1] / "fixtures" / "route_entry_paths" / "routable.kicad_pcb"
+)
+
+
+def _route_in_process(tmp_path, monkeypatch, *, cut: bool):
+    """Route ``FIXTURE_PCB`` in-process and return the ``RoutingCache.put`` spy.
+
+    With ``cut`` the routing deadline is moved into the past the moment the
+    routing dispatch returns -- the state a loop stopped on wall clock leaves
+    at the cache write.
+    """
+    from kicad_tools.cli import route_cmd
+    from kicad_tools.router.cache import RoutingCache
+    from kicad_tools.router.core import Autorouter
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    stamped: dict = {}
+    stamp_deadline = route_cmd._set_wall_clock_deadline
+    dispatch = Autorouter.route_all_negotiated
+
+    def stamp_and_keep(args):
+        stamp_deadline(args)
+        stamped["args"] = args
+
+    def dispatch_then_cut(self, *args, **kwargs):
+        routes = dispatch(self, *args, **kwargs)
+        if cut:
+            stamped["args"]._routing_deadline = time.monotonic() - 1.0
+        return routes
+
+    put = mock.Mock(return_value=None)
+    with (
+        mock.patch.object(route_cmd, "_set_wall_clock_deadline", stamp_and_keep),
+        mock.patch.object(Autorouter, "route_all_negotiated", dispatch_then_cut),
+        mock.patch.object(RoutingCache, "put", put),
+    ):
+        route_cmd._in_process_main(
+            [
+                str(FIXTURE_PCB),
+                "--output",
+                str(tmp_path / "out.kicad_pcb"),
+                "--backend",
+                "python",
+                "--grid",
+                "0.1",
+                "--no-auto-layers",
+                "--strategy",
+                "negotiated",
+                "--timeout",
+                "600",
+            ]
+        )
+    return put
+
+
+def test_budget_cut_run_writes_no_cache_entry(tmp_path, monkeypatch, capsys):
+    """Issue #11604: a run the wall-clock budget stopped must not populate the cache.
+
+    A hit spends no time routing, so it runs the finishing stages a cut run
+    skipped and publishes copper the miss never wrote (board 06b on a CI-speed
+    host: 232 items on the miss, 195 on the hit).  The control first shows the
+    same route reaching the cache write with budget to spare.
+    """
+    _route_in_process(tmp_path, monkeypatch, cut=False).assert_called_once()
+    assert "Not caching this result" not in capsys.readouterr().out
+
+    _route_in_process(tmp_path, monkeypatch, cut=True).assert_not_called()
+    assert (
+        "Not caching this result: the --timeout budget stopped routing" in capsys.readouterr().out
     )
