@@ -294,6 +294,26 @@ def test_annotate_file_rewrites_a_stale_alias_in_place(tmp_path) -> None:
     assert_footprints_carry_symbol_fields(schematic, pcb, "stale alias")
 
 
+@pytest.mark.parametrize("empty", ["", "~"])
+@pytest.mark.parametrize("name", ["LCSC", "JLCPCB"])
+def test_annotate_file_fills_an_empty_or_placeholder_property_in_place(
+    tmp_path, name, empty
+) -> None:
+    """An existing ``""`` / ``"~"`` property is replaced, never skipped as "carried"."""
+    seeded = KICAD_BOARD.replace(
+        "\t\t(attr smd)",
+        f'\t\t(property "{name}" "{empty}" (at 0 0 0) (layer "F.Fab") (hide yes) (uuid "77777777-7777-4777-8777-777777777777") (effects (font (size 1 1))))\n\t\t(attr smd)',
+    )
+    schematic, pcb = write_project(tmp_path, seeded, {"LCSC": "C25804"})
+
+    result = annotate_pcb_file_purchasing_fields(pcb, schematic)
+
+    assert f"R1.{name}" in result.replaced
+    assert f'(property "{name}" "C25804" (at 0 0 0)' in pcb.read_text()
+    assert_footprints_carry_symbol_fields(schematic, pcb, f"empty {name}")
+    assert_pcb_bom_lists_symbol_lcsc(schematic, pcb, f"empty {name}")
+
+
 @pytest.mark.parametrize("symbol_fields", [{}, {"MPN": "   ", "LCSC": "~"}])
 def test_annotate_file_leaves_a_footprint_without_fields_alone(tmp_path, symbol_fields) -> None:
     """A footprint is never asked for a field its symbol does not carry."""

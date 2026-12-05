@@ -177,7 +177,7 @@ def annotate_pcb_file_purchasing_fields(
             for key in dict.fromkeys([name, *(k for k in carried if k.lower() in aliases)]):
                 if key in carried:
                     m = carried[key]
-                    if _unquote(m.group(4)).strip() in ("", "~", value):
+                    if _unquote(m.group(4)).strip() == value:
                         continue
                     edits.append((m.start(4), m.end(4), _quote(value)))
                     result.replaced.append(f"{reference}.{key}")
