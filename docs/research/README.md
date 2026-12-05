@@ -79,6 +79,7 @@ Measured experiments on `kct route`; several record negative results.
 | [PCBJam blind-PCB results](pcbjam-blind-pcb-results.md) | Zero-touch `kct route` on PCBJam's stripped Antmicro M.2-to-PCIe adapter with their brief and scoring: 68.4% in 29.2 min, 146 DRC errors, reported partial; router classifies the board infeasible under as-shipped rules (Issue #9595) |
 | [Pour-skeleton fit fleet measurement](pour-skeleton-fit-results-9002.md) | Straight pad-joining skeleton corridors vs the kicad-cli refill gate on all routed fleet boards: 0 actual `isolated_copper`/`unconnected_items` anywhere, 6/6 predictions false -- pour-cutting is not real on the fleet, no router-reservation follow-up (Issue #9002) |
 | [Joint candidate selection](kct-route-joint-candidate-selection-experiment.md) | Decide corridor assignment jointly on the empty grid before Iteration 0 (Issue #8998): overflow entering rip-up regressed on board 02 (25→49), tied on the mains fixture with a fatal HV-clearance failure; kill criterion fired, feature not merged |
+| [Hand seed before routing](kct-route-hand-seed-measurement.md) | Agent-written power, crystal and local copper seeded onto board 04 then completed by `kct route`: zero-seed route 25.9–28.3 s and fully connected on the C++ backend; each of two seeds slower (33.3–136.0 s) with one signal net left open, so the agent guide keeps `kct route` first and prints no seed-first note (Issue #11594) |
 
 ## Calibration notes
 
