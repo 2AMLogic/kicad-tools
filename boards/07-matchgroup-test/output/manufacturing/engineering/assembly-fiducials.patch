@@ -1,8 +1,16 @@
 diff --git a/build.py b/build.py
-index 0ea14af51..7a1d1e7ab 100644
+index 0ea14af51..6c181a2ba 100644
 --- a/build.py
 +++ b/build.py
-@@ -59,7 +59,9 @@ def build(output: Path) -> dict:
+@@ -16,6 +16,7 @@ import shutil
+ from pathlib import Path
+ 
+ from kicad_tools.operations.pintype import annotate_pcb_file_pintypes
++from kicad_tools.operations.purchasing import annotate_pcb_file_purchasing_fields
+ from kicad_tools.router.quantize import segment_angle_census
+ 
+ ROOT = Path(__file__).resolve().parent
+@@ -59,7 +60,12 @@ def build(output: Path) -> dict:
      if annotation.missing_pads:
          raise ValueError(f"Pads without a schematic pin: {annotation.missing_pads}")
      # Issue #7213: the fixture's bare footprint names get their library IDs.
@@ -10,16 +18,23 @@ index 0ea14af51..7a1d1e7ab 100644
 +    source_builder.apply_library_ids(
 +        candidate, output / "sdram_demo.kicad_sch", authored.get("fiducials", {})
 +    )
++    # Issue #11598: the copy carries the symbols' purchasing fields, so a BOM
++    # or CPL built from the routed board alone can still be ordered.
++    annotate_pcb_file_purchasing_fields(candidate, output / "sdram_demo.kicad_sch")
      evidence = output / "validation"
      if not validator.check(candidate, output, evidence):
          raise RuntimeError(f"Reviewed routing failed fresh validation; inspect {evidence}")
 diff --git a/build_source.py b/build_source.py
-index 536214a4a..980fecd25 100644
+index 536214a4a..dce389789 100644
 --- a/build_source.py
 +++ b/build_source.py
-@@ -21,6 +21,36 @@ from pathlib import Path
+@@ -18,9 +18,40 @@ import sys
+ import tempfile
+ from pathlib import Path
+ 
++from kicad_tools.operations.purchasing import annotate_pcb_file_purchasing_fields
  from kicad_tools.schema.pcb import PCB
-
+ 
  ROOT = Path(__file__).resolve().parent
 +FIDUCIAL_FOOTPRINT = "Fiducial:Fiducial_1mm_Mask2mm"
 +
@@ -51,17 +66,17 @@ index 536214a4a..980fecd25 100644
 +        present.add(fp.reference)
 +    if present != declared.keys():
 +        raise ValueError(f"Missing declared fiducials: {sorted(declared.keys() - present)}")
-
-
+ 
+ 
  def circuit_identity(pcb: PCB) -> dict:
-@@ -53,24 +83,30 @@ def annotate_pads(pcb: Path, schematic: Path) -> int:
+@@ -53,24 +84,30 @@ def annotate_pads(pcb: Path, schematic: Path) -> int:
      return annotation.annotated
-
-
+ 
+ 
 -def apply_library_ids(pcb: Path, schematic: Path) -> int:
 +def apply_library_ids(pcb: Path, schematic: Path, fiducials: dict[str, str] | None = None) -> int:
      """Write each schematic symbol's ``Library:Footprint`` ID onto ``pcb`` (issue #7213).
-
+ 
      The hash-bound fixtures carry bare footprint names, which kicad-cli reports
      as ``footprint_symbol_mismatch`` against the schematic's Footprint field.
 -    Only the footprint name atom changes; every other byte is kept. A footprint
@@ -71,7 +86,7 @@ index 536214a4a..980fecd25 100644
 +    their verified stock library ID. Every electrical package needs its symbol.
      """
      from kicad_tools.schema.schematic import Schematic
-
+ 
 +    fiducials = fiducials or {}
 +    if fiducials:
 +        verify_fiducials(PCB.load(pcb), fiducials)
@@ -90,7 +105,7 @@ index 536214a4a..980fecd25 100644
          lib_id = lib_ids.get(ref.group(1)) if ref else None
          if not lib_id or ":" not in lib_id:
              raise ValueError(f"No schematic library footprint for {ref and ref.group(1)}")
-@@ -121,12 +157,17 @@ def build(output: Path) -> dict:
+@@ -121,12 +158,17 @@ def build(output: Path) -> dict:
          generator.generate(fresh, 0, 0.175)
          physical = PCB.load(fixture / "sdram_demo.kicad_pcb")
          electrical = PCB.load(fresh / "sdram_demo.kicad_pcb")
@@ -110,7 +125,7 @@ index 536214a4a..980fecd25 100644
              raise ValueError("Unexpected part or connected-pad count")
          circuit = json.loads((fresh / "circuit.json").read_text())
          if any(not part.get("mpn") or not part.get("lcsc") for part in circuit["parts"]):
-@@ -142,7 +183,9 @@ def build(output: Path) -> dict:
+@@ -142,7 +184,14 @@ def build(output: Path) -> dict:
          # schematic pin names/types are carried onto the pads of the copy,
          # the first unrouted PCB this recipe writes.
          annotate_pads(output / "sdram_demo.kicad_pcb", output / "sdram_demo.kicad_sch")
@@ -118,10 +133,15 @@ index 536214a4a..980fecd25 100644
 +        apply_library_ids(
 +            output / "sdram_demo.kicad_pcb", output / "sdram_demo.kicad_sch", fiducials
 +        )
++        # Issue #11598: the symbols' purchasing fields are carried the same
++        # way, so a BOM or CPL built from this copy alone can still be ordered.
++        annotate_pcb_file_purchasing_fields(
++            output / "sdram_demo.kicad_pcb", output / "sdram_demo.kicad_sch"
++        )
          constraints = json.loads((output / "sdram_constraints.json").read_text())
          constraints.update(stackup=manifest["stackup"], trace_width_mm=0.18)
          (output / "sdram_constraints.json").write_text(json.dumps(constraints, indent=2) + "\n")
-@@ -151,6 +194,7 @@ def build(output: Path) -> dict:
+@@ -151,6 +200,7 @@ def build(output: Path) -> dict:
              "stackup": manifest["stackup"],
              "fixture_sha256": manifest["sha256"],
          }
