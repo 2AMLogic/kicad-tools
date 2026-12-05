@@ -1883,6 +1883,10 @@ def _run_step_route(ctx: BuildContext, console: Console) -> BuildResult:
             str(via_drill),
             "--via-diameter",
             str(via_diameter),
+            # Issue #11595: the build routes to completion under its own step
+            # budget; ``kct route``'s default wall-clock budget must not cut it.
+            "--timeout",
+            "0",
         ]
 
         # HV pairwise-clearance passthrough (issue #4607): only forwarded

@@ -82,7 +82,7 @@ from kicad_tools.router.neck_report import (
 )
 from kicad_tools.sexp.scan import has_unquoted, iter_parentheses
 
-from .route_deadline import record_stage, restore_stage
+from .route_deadline import budget_next_step_lines, record_stage, restore_stage
 from .route_exit_codes_help import (
     ROUTE_EXIT_CODES_EPILOG,
     ROUTE_ITEMS_FILE_EPILOG,
@@ -812,6 +812,152 @@ def _fmt_secs_exact(value: float) -> str:
     """
     text = repr(float(value))
     return text[:-2] if text.endswith(".0") else text
+
+
+def _resolve_default_budget(args) -> None:
+    """Give a supervised worker the CLI's default budget (issue #11595).
+
+    ``route_deadline.run_attempt`` supervises the default budget exactly as
+    it supervises an explicit ``--timeout``, but launches the worker with the
+    caller's own argv, which carries no flag.  The supervisor therefore
+    records the budget it is enforcing in the control file, and the worker
+    takes it from there.  An in-process run has no such record and keeps
+    ``--timeout`` opt-in, so embedding callers and their in-process tests
+    are unchanged.
+    """
+    from .route_deadline import CONTROL_ENV, _read_control
+
+    control = os.environ.get(CONTROL_ENV)
+    budget = _read_control(Path(control)).get("default_budget_s") if control else None
+    if getattr(args, "timeout", None) is None and budget is not None:
+        args.timeout = float(budget)
+        args._timeout_is_default = True
+
+
+def _timeout_banner(args) -> str | None:
+    """The ``Timeout:`` banner value, or ``None`` without a budget (issue #11595).
+
+    Every routing banner states the budget so a caller can size its own
+    process timeout above it.  The default budget names itself, since the
+    caller never typed it and needs to know which flag changes it.
+    """
+    timeout = getattr(args, "timeout", None)
+    if not timeout or timeout <= 0:
+        return None
+    if getattr(args, "_timeout_is_default", False):
+        return (
+            f"{_fmt_secs_exact(float(timeout))}s (the default; "
+            "--timeout N changes it, --timeout 0 removes it)"
+        )
+    return f"{timeout}s"
+
+
+def _print_timeout_banner(args, label_width: int = 17) -> None:
+    """Print ``Timeout:`` in a two-column banner, when a budget is in force."""
+    from kicad_tools.cli.progress import flush_print
+
+    budget = _timeout_banner(args)
+    if budget:
+        flush_print(f"{'Timeout:':<{label_width}}{budget}")
+
+
+def _open_nets_after_run(args) -> list[str] | None:
+    """Nets the saved board still leaves open, or ``None`` when unknown."""
+    saved = getattr(getattr(args, "_last_layer_result", None), "saved_connectivity", None)
+    if isinstance(saved, dict) and saved:
+        return sorted(
+            info["net_name"]
+            for info in saved.values()
+            if isinstance(info, dict)
+            and info.get("total_pads", 0) >= 2
+            and not info.get("connected", True)
+        )
+    router = _interrupt_state.get("router")
+    if router is None or not getattr(router, "pads", None) or not getattr(router, "nets", None):
+        return None
+    names = getattr(router, "net_names", None) or {}
+    return sorted(
+        names.get(net_id, info.get("net_name") or f"Net_{net_id}")
+        for net_id, info in _collect_partial_connectivity(router, None).items()
+        if info.get("total_pads", 0) >= 2 and not info.get("connected", True)
+    )
+
+
+_NESTED_MAIN_IMPL_DEPTH = 0
+
+
+@contextlib.contextmanager
+def _nested_main_impl() -> "Iterator[None]":
+    """Mark in-process recursive ``_main_impl`` passes (staged chain/retry).
+
+    Their ``-o`` is an ephemeral staging path that is deleted afterwards, so
+    only the outermost invocation may print the spent-budget next step.
+    """
+    global _NESTED_MAIN_IMPL_DEPTH
+    _NESTED_MAIN_IMPL_DEPTH += 1
+    try:
+        yield
+    finally:
+        _NESTED_MAIN_IMPL_DEPTH -= 1
+
+
+def _budget_hint_output(args) -> str | None:
+    """The board this invocation published, or ``None`` when it wrote none.
+
+    An explicit ``-o`` is used as given.  Without one the router derives
+    ``<stem>_routed`` from the caller's input (never the ``--resume`` copper),
+    and only counts when this invocation actually published it.
+    """
+    if args.output:
+        return str(args.output)
+    original = Path(getattr(args, "_original_pcb", None) or args.pcb)
+    derived = original.with_stem(original.stem + "_routed")
+    from . import route_receipt
+
+    invocation = route_receipt._current.get()
+    if invocation is None or derived.absolute() not in invocation.published:
+        return None
+    return str(derived)
+
+
+def _print_budget_next_step(args, result: int | None = None) -> None:
+    """Say what a spent routing budget left and how to continue (issue #11595).
+
+    Printed when a budgeted run reaches its tail with the routing deadline
+    already passed and nets still open: this invocation cannot route another
+    net, so the caller needs the ``--resume`` command that continues from the
+    saved copper, not just the bare partial summary.
+    """
+    timeout = getattr(args, "timeout", None)
+    if not timeout or getattr(args, "dry_run", False) or getattr(args, "quiet", False):
+        return
+    if result == 0 or _NESTED_MAIN_IMPL_DEPTH:
+        return
+    output = _budget_hint_output(args)
+    if not output:
+        return
+    remaining = _remaining_budget(args)
+    if remaining is None or remaining > 0:
+        return
+    # Chained passes may have promoted more copper after the main pass, so the
+    # published board is the authority; the pass's own connectivity is the
+    # fallback when the board cannot be analyzed.
+    from .route_deadline import open_nets as _board_open_nets
+
+    analyzed = _board_open_nets(Path(output))
+    still_open = analyzed[0] if analyzed is not None else _open_nets_after_run(args)
+    if still_open is not None and not still_open:
+        return
+    print("\n--- Routing budget spent: no routing time left in this run ---")
+    for line in budget_next_step_lines(
+        budget=float(timeout),
+        copper=output,
+        source=getattr(args, "_original_pcb", None) or args.pcb,
+        output=output,
+        still_open=still_open,
+        is_default=bool(getattr(args, "_timeout_is_default", False)),
+    ):
+        print(line)
 
 
 def _set_wall_clock_deadline(args) -> None:
@@ -14655,6 +14801,7 @@ def route_with_layer_escalation(
         flush_print(f"Strategy:       {args.strategy}")
         flush_print(f"Max layers:     {args.max_layers}")
         flush_print(f"Min completion: {args.min_completion * 100:.0f}%")
+        _print_timeout_banner(args)
         if skip_nets:
             flush_print(f"Skip:           {', '.join(skip_nets)}")
         flush_print()
@@ -16037,6 +16184,7 @@ def route_with_rule_relaxation(
         flush_print(f"Strategy:       {args.strategy}")
         flush_print(f"Manufacturer:   {args.manufacturer}")
         flush_print(f"Min completion: {args.min_completion * 100:.0f}%")
+        _print_timeout_banner(args)
         flush_print(f"Relaxation tiers: {len(tiers)}")
         if skip_nets:
             flush_print(f"Skip:           {', '.join(skip_nets)}")
@@ -17148,6 +17296,7 @@ def route_with_mfr_tier_escalation(
         flush_print(f"Output:          {output_path}")
         flush_print(f"Starting tier:   {args.manufacturer}")
         flush_print(f"Tier ladder:     {' -> '.join(tiers_to_try)}")
+        _print_timeout_banner(args, label_width=18)
         flush_print()
 
     last_exit_code: int = 1
@@ -17650,6 +17799,7 @@ def route_with_size_escalation(
         )
         flush_print(f"Policy ladder:      {policy.ladder}")
         flush_print(f"Envelope hard:      {envelope_hard}")
+        _print_timeout_banner(args, label_width=20)
         flush_print()
 
     # Track the last exit code to return when no escalation is needed
@@ -18574,6 +18724,7 @@ def route_with_combined_escalation(
         flush_print(f"Manufacturer:   {args.manufacturer}")
         flush_print(f"Max layers:     {args.max_layers}")
         flush_print(f"Min completion: {args.min_completion * 100:.0f}%")
+        _print_timeout_banner(args)
         flush_print(f"Rule tiers:     {len(tiers)}")
         flush_print(f"Layer configs:  {[n for n, _ in layer_configs]}")
         if skip_nets:
@@ -21718,6 +21869,9 @@ def _apply_checkpoint_and_resume(args, pcb_path: Path) -> tuple[int, Path]:
                 file=sys.stderr,
             )
         args._resumed_from = str(resume_path)
+        # Issue #11595: the next-step hint must name the caller's own input,
+        # not the checkpoint that --resume swaps into ``args.pcb``.
+        args._original_pcb = str(args.pcb)
         args.pcb = str(resume_path)
         pcb_path = resume_path
         args.preserve_existing = True
@@ -22671,14 +22825,17 @@ def _route_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "HARD TOTAL wall-clock timeout in seconds for the whole routing "
-            "invocation (default: no timeout).  Nothing escapes it: auto-layer "
-            "escalation, placement-routing feedback, placement-delta probes, "
-            "auto-fix passes, and inner negotiated/two-phase/escape calls all "
-            "share this one deadline.  The command returns the best partial "
-            "result available when the deadline fires. Cleanup and native calls are "
-            "supervised too; up to 5 additional seconds are allowed for raw partial "
-            "serialization, then the process group is terminated. Timeout exits 124; "
-            "a snapshot may be unavailable if serialization cannot finish. "
+            "invocation. Default: 90; pass --timeout 0 for no limit. Nothing "
+            "escapes it: auto-layer escalation, placement-routing feedback, "
+            "placement-delta probes, auto-fix passes, and inner "
+            "negotiated/two-phase/escape calls all share this one deadline. "
+            "The command returns the best partial result available when the "
+            "deadline fires, and the output names the nets still open and the "
+            "--resume command that continues from the copper already written. "
+            "Cleanup and native calls are supervised too; up to 5 additional "
+            "seconds are allowed for raw partial serialization, then the "
+            "process group is terminated. Timeout exits 124; a snapshot may "
+            "be unavailable if serialization cannot finish. "
             "Use --search-timeout to bound an INDIVIDUAL search stage inside "
             "this total, so a long initial pass cannot swallow the whole "
             "budget (issue #5266)."
@@ -25148,7 +25305,8 @@ def _chain_complete_pass(args, argv: list[str] | None, result: int) -> int:
     after: list[str] | None = before
     try:
         try:
-            chain_rc = _main_impl(chain_argv)
+            with _nested_main_impl():
+                chain_rc = _main_impl(chain_argv)
             if staged.is_file():
                 after = _open_signal_nets(args, staged)
         except Exception as exc:
@@ -25880,11 +26038,12 @@ def _stage_route_retry(
         try:
             if json_capture is not None:
                 _route_json_capture = json_capture
-            retry_rc = (
-                _main_impl(retry_argv, plane_pads=plane_pads)
-                if plane_pads
-                else _main_impl(retry_argv)
-            )
+            with _nested_main_impl():
+                retry_rc = (
+                    _main_impl(retry_argv, plane_pads=plane_pads)
+                    if plane_pads
+                    else _main_impl(retry_argv)
+                )
             if staged.is_file():
                 try:
                     after = remaining_nets(staged)
@@ -25974,6 +26133,9 @@ def _main_impl(argv: list[str] | None = None, *, plane_pads: frozenset[str] = fr
     parser = _route_parser()
     args = parser.parse_args(argv)
     args._retry_plane_pads = plane_pads
+    # Issue #11595: a worker supervised on the default budget has no
+    # ``--timeout`` on its argv; resolve it before anything reads the flag.
+    _resolve_default_budget(args)
     started = time.monotonic()
     if getattr(args, "nogood_cache", False):
         # Issue #6353: experiment-only plumbing; read by Autorouter lazily.
@@ -26067,6 +26229,10 @@ def _main_impl(argv: list[str] | None = None, *, plane_pads: frozenset[str] = fr
                         finally:
                             _lint_gate_unstage_args(args, gate, requested_output)
                         result = outcome.exit_code(result)
+                    # A rolled-back lint gate leaves pre-run contents at
+                    # --output, so its copper is not what the hint names.
+                    if gate is None or gate.promoted:
+                        _print_budget_next_step(args, result)
                     exit_code = finish(args, result, json_fields=placement_fields)
                     if json_stream is not None and not json_stream.written:
                         # The layer/rule-escalation paths (the default) never reached
@@ -28133,7 +28299,8 @@ def _run_main_impl(args, parser, argv) -> int:
             # ``--timeout`` is a hard ceiling on that single negotiation.  Say
             # so, and say so loudly when neither bound is in force.
             _banner_engine = _resolve_route_engine(args)
-            if args.timeout:
+            _banner_budget = _timeout_banner(args)
+            if _banner_budget:
                 # Issue #8012: ``--timeout`` only LOWERS the per-link-derived
                 # deadline, so it is a hard cap only when no per-link budget
                 # is active.
@@ -28146,7 +28313,7 @@ def _run_main_impl(args, parser, argv) -> int:
                     )
                 else:
                     _cap_note = " (hard cap on the lattice negotiation)"
-                flush_print(f"  Timeout: {args.timeout}s{_cap_note}")
+                flush_print(f"  Timeout: {_banner_budget}{_cap_note}")
             per_net_timeout_val = getattr(args, "per_net_timeout", None)
             if per_net_timeout_val:
                 if _banner_engine == "lattice":

@@ -1772,6 +1772,9 @@ class TestRouteStepArgForwarding:
 
         cmd_args = mock_run.call_args[0][0]
         assert "--auto-fix" in cmd_args
+        # Issue #11595: the step routes in place under its own budget, so it
+        # opts out of ``kct route``'s default wall-clock budget.
+        assert cmd_args[cmd_args.index("--timeout") + 1] == "0"
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
     def test_route_all_new_flags_present(self, mock_run, unrouted_pcb: Path):

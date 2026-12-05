@@ -425,6 +425,11 @@ def rip_up_and_route(
         strategy,
         "--format",
         "json",
+        # Routes in place under this gate's own ``timeout``: ``kct route``'s
+        # default wall-clock budget refuses an ``-o`` that aliases the input
+        # (issue #11595), and the gate measures an unbounded route.
+        "--timeout",
+        "0",
     ]
     try:
         result = subprocess.run(

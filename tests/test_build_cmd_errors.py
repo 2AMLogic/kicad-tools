@@ -359,6 +359,9 @@ class TestBuildRouteExitCode2:
 
         assert result.success is True
         assert "--no-preserve-existing" in mock_run.call_args.args[0]
+        # Issue #11595: the build routes to completion under its own budget.
+        route_cmdline = mock_run.call_args.args[0]
+        assert route_cmdline[route_cmdline.index("--timeout") + 1] == "0"
 
     def test_route_exit_code_1_is_failure(self, tmp_path: Path) -> None:
         """Route exit code 1 (fatal failure) remains failure."""
