@@ -7,6 +7,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-05
+
+### Upgrade notes / behaviour changes
+
+- **`kct route` no longer runs unbounded by default** (Issue #11595). A
+  command-line `kct route` without `--timeout` stops after 90 seconds. Pass
+  `--timeout N` for a longer run or `--timeout 0` to restore the unlimited
+  behaviour. A budgeted run needs an `--output` distinct from its input, so
+  `-o` naming the input file now requires `--timeout 0`. Scripts and agents
+  that relied on an untimed route must add the flag or re-run with
+  `--resume`.
+
+- **`kct validate --sync` warns when a footprint lacks its symbol's `LCSC`, `MPN` or `Manufacturer`**
+  (Issue #11596). Boards written by `kct create-pcb` before this release still
+  pass (exit 0) but report one warning per missing field; run
+  `kct sync --apply --confirm` to copy the fields onto the footprints. A
+  footprint that carries a different value than its symbol is an error, and
+  under `--strict` the missing-field warnings now exit 2.
+
+### Fixed
+
+- **`kct create-pcb` carries `LCSC`, `MPN` and `Manufacturer` onto each footprint**
+  (Issue #11596). The fields are copied from the symbol as hidden properties,
+  the way KiCad's "Update PCB from Schematic" does, so a BOM or CPL exported
+  from the PCB alone (`kct export --bom-source pcb`) lists the part numbers.
+  A blank or `~` field adds no property. `kct validate --sync` reports a
+  footprint whose field is missing from its symbol as a warning and one whose
+  field differs as an error; `kct sync --apply` fills or corrects both.
+
+- **Reference boards 03, 07 and 09 carry their symbols' `LCSC`, `MPN` and
+  `Manufacturer` on the PCB footprints** (Issue #11598). Their generators place
+  footprints outside `kct create-pcb`, so the fields stayed on the schematic
+  and a BOM or CPL exported from the PCB alone (`kct export --bom-source pcb`)
+  listed no part numbers; `kct validate --sync` reported 114, 43 and 21
+  `property_mismatch` warnings on the three boards. Each generator now writes
+  the fields as hidden properties as it places a footprint, the committed
+  boards and their evidence are regenerated on the pinned KiCad 10.0.6
+  toolchain, and `kct validate --sync` reports none. A board published as a
+  copy of a hash-bound fixture carries the fields onto the copy with the new
+  `kicad_tools.operations.purchasing.annotate_pcb_file_purchasing_fields`,
+  which edits the file's text only.
+
+- **`kct route` no longer caches a run the wall-clock budget stopped
+  mid-routing** (Issue #11604). Since the default 90 s budget arrived (Issue
+  #11595), such a run stored its cut routes as if they were finished, and the
+  next identical command replayed them with the whole budget left for the
+  finishing passes -- publishing different copper than the first run had
+  (board 06b on a CI-speed host: 232 items on the miss, 195 on the hit). The
+  run now prints `Not caching this result`, and the next identical command
+  routes again.
+
+### Added
+
+- **JLCPCB checkout accepts shared card files** (Issue #11590). Pass a private file with `CARD_NAME`, `CARD_NUMBER`, `CARD_EXPIRY` and optional `CARD_CVC` to `--card-file`. Existing `KCT_CARD_*` files also work.
+
+### Changed
+
+- **`kct probe --help` and `kct apply --help` now document the items-file format**
+  (Issue #11594). Both `items` arguments pointed at a help that never showed
+  the format, so the only copy was a module docstring. Each help now prints a
+  worked example, `kct route --help` points at it, and the agent guide names it
+  in its Route step. Seeding copper before `kct route` stays an option for
+  copper an agent computes itself, not the default path: measured on board 04,
+  each hand seed routed slower and less completely than no seed.
+
+- **`kct route` runs under a 90-second wall-clock budget by default**
+  (Issue #11595). A run that cannot finish in time stops, returns the best
+  partial board, and prints the nets still open with the `--resume` command
+  that continues from the copper already written. The start banner states
+  the budget. `kct build`, `kct pipeline` and the board recipes keep their
+  own budgets and route exactly as before.
+
 ## [0.31.0] - 2026-12-04
 
 ### Upgrade notes / behaviour changes
@@ -21464,6 +21536,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.32.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.32.0
 [0.31.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.31.0
 [0.30.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.30.0
 [0.29.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.29.0
