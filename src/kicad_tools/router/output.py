@@ -715,6 +715,42 @@ def _grid_report_block(router: Autorouter, selection: str | None) -> dict | None
     return block if isinstance(block, dict) else None
 
 
+def _backend_report_block(router: Autorouter) -> dict | None:
+    """Compact router-backend summary from ``router.backend_info`` (Issue #11609).
+
+    Copies ``active``, ``available``, and ``version`` directly from
+    ``router.backend_info`` without re-probing the C++ extension.  When the
+    Python backend ran, adds ``unavailable_reason`` if the extension was
+    unavailable and ``forced: True`` if Python was explicitly requested
+    (``--backend python`` / ``force_python=True``).  Test doubles without a
+    dict-valued ``backend_info`` omit the key rather than emitting a
+    non-serializable value.
+    """
+    try:
+        info = getattr(router, "backend_info", None)
+    except Exception:  # pragma: no cover - defensive: never break the JSON
+        return None
+    if not isinstance(info, dict):
+        return None
+    active = info.get("active") or info.get("backend")
+    if not isinstance(active, str) or not active:
+        return None
+    available = bool(info.get("available", False))
+    block: dict = {
+        "active": active,
+        "available": available,
+        "version": info.get("version"),
+    }
+    if active == "python":
+        if not available:
+            reason = info.get("unavailable_reason")
+            if reason is not None:
+                block["unavailable_reason"] = reason
+        if available or getattr(router, "_force_python", False) is True:
+            block["forced"] = True
+    return block
+
+
 def get_routing_diagnostics_json(
     router: Autorouter,
     net_map: dict[str, int],
@@ -1094,6 +1130,10 @@ def get_routing_diagnostics_json(
     grid_block = _grid_report_block(router, grid_selection)
     if grid_block is not None:
         result_dict["grid"] = grid_block
+    # Issue #11609: the router backend that actually ran (cpp or python, and why).
+    backend_block = _backend_report_block(router)
+    if backend_block is not None:
+        result_dict["backend"] = backend_block
     if disposition is not None:
         placement = RoutingPlacementReport(
             disposition, frozenset(reverse_net[nid] for nid in routed_net_ids if nid in reverse_net)
