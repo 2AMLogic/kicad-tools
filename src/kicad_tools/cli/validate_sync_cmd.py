@@ -238,6 +238,7 @@ def output_table(
         "pin_mismatch": ("PIN MISMATCHES", result.pin_mismatches),
         "value_mismatch": ("VALUE MISMATCHES", result.value_mismatches),
         "footprint_mismatch": ("FOOTPRINT MISMATCHES", result.footprint_mismatches),
+        "property_mismatch": ("PROPERTY MISMATCHES", result.property_mismatches),
     }
 
     for category_id, (label, issues) in categories.items():
@@ -273,6 +274,8 @@ def _print_issue(issue: SyncIssue, verbose: bool, indent: str = "  ") -> None:
             print(f"{indent}    PCB net: {issue.net_pcb or 'N/A'}")
         if issue.pin:
             print(f"{indent}    Pin: {issue.pin}")
+        if issue.property_name:
+            print(f"{indent}    Field: {issue.property_name}")
 
 
 def _hidden_text(hidden: dict[str, int]) -> str:
@@ -305,6 +308,7 @@ def output_json(
             "pin_mismatches": len(result.pin_mismatches),
             "value_mismatches": len(result.value_mismatches),
             "footprint_mismatches": len(result.footprint_mismatches),
+            "property_mismatches": len(result.property_mismatches),
         },
         "issues": [i.to_dict() for i in result.issues],
     }
@@ -342,6 +346,8 @@ def output_summary(
         print(f"Value mismatches:  {len(result.value_mismatches)}")
     if result.footprint_mismatches:
         print(f"Footprint mismatches: {len(result.footprint_mismatches)}")
+    if result.property_mismatches:
+        print(f"Property mismatches: {len(result.property_mismatches)}")
 
     print("-" * 40)
     print(f"Total errors:      {result.error_count}")
