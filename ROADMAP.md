@@ -3,17 +3,20 @@
 **Mission**: enable AI agents to design PCBs programmatically, as the layer
 between agent reasoning and KiCad files. We complement KiCad; we do not replace it.
 
-Status as of 2026-11-13, `main` @ `3d78694e1` (v0.29.0 released 2026-11-09).
+Status as of 2026-12-05, `main` @ `f330a5571` (v0.31.0 released 2026-12-04).
 The generated queue is [WORK_PLAN.md](WORK_PLAN.md), merged work is in
 [WORK_LOG.md](WORK_LOG.md), shipped behaviour in [CHANGELOG.md](CHANGELOG.md).
-Issue states below were read from the tracker on 2026-11-13.
+Issue states below were read from the tracker on 2026-12-05.
 
-**What changed in this revision.** The previous text described v0.14.0
-(2026-06-16) and an empty backlog. Its per-release checklists for v0.9 to v0.11
-are dropped because CHANGELOG.md carries them; its unstarted "v0.12.0 typed
-interfaces" plan moved to Later, since v0.12.0 shipped the manufacturing export
-pipeline instead; "3D rendering" left the non-goals because `kct render`
-shipped in v0.14.0.
+**What changed in this revision.** The previous text described v0.29.0
+(2026-11-13). Every issue it listed under Now has closed, and so has the
+clearance kernel epic (#5509); of its Next table only the fab DFM parity epic
+(#8838) is still open, and the annular-ring row now has an issue (#11608).
+Both tables are rebuilt from the tracker: nothing unclaimed is startable
+today, and most of what remains waits on a maintainer-run check, a routing
+measurement or a CI observation. The attended JLCPCB checkout legs, which did
+not exist then, are recorded under Manufacturing sign-off, and Health points
+at the open CI issues instead of quoting a run.
 
 ## Design philosophy
 
@@ -24,64 +27,80 @@ findings; round-trip fidelity on every edit; kicad-cli as the referee that
 ## Where it stands
 
 The v0.14.0 workflow (parse, schematic, place, route, validate, export, MCP)
-is unchanged in outline. Since then the releases from v0.15.0 to v0.29.0
+is unchanged in outline. Since then the releases from v0.15.0 to v0.31.0
 moved the work from "can produce a board" to "can prove a board is buildable":
 
 - **Routing.** Feasibility certificates, lattice and mesh engines (default
   off), region-bounded routing and `kct route --complete` shipped in v0.15 to
   v0.20 (release table in WORK_PLAN.md). The diff-pair redesign epic #6441 is
-  closed except for one measurement (#7856).
+  closed; its last measurement (#7856) is parked. Board 07's evidence refresh
+  chain landed in v0.30.0 (#8603, #8604, #8399, #8385). `kct route` now has a
+  90 s default wall-clock budget and returns its best partial board when it
+  fires (PR #11601 for #11595; merged 2026-12-05, after v0.31.0).
 - **HV isolation.** `kct creepage`, HV-aware placement and keepouts (v0.18,
   v0.19); pairwise clearance in the router (PR #4454; #4506, #4507, #4508
-  closed). Epic #4431 stays open: the acceptance re-run recorded on it
-  (2026-10-23) reached 80% of signal nets, not the 100% it requires.
-- **One clearance kernel (#5509).** 13 of 19 consumer groups are gated against
-  kicad-cli (`MIGRATED_GROUPS` in `tests/conformance/report.py`); groups 3, 11,
-  12, 13, 14 and 19 are report-only. The audit is
-  `docs/research/clearance-kernel-acceptance-audit.md`.
+  closed). Epic #4431 stays open under `loom:operator`: it waits on the
+  current-main rev-D whole-board evidence (#8033), and its one unchecked box
+  is to be reworded (maintainer note, 2026-12-02).
+- **One clearance kernel (#5509).** Closed 2026-11-24. On a 200-board corpus
+  the shared kernel matched pinned KiCad 10.0.6 with no disagreement in 1,336
+  comparisons, and the six checks outside the merge gate are classified with
+  their measured differences (#9922). 13 of 19 consumer groups are gated
+  against kicad-cli (`MIGRATED_GROUPS` in `tests/conformance/report.py`);
+  groups 3, 11, 12, 13, 14 and 19 are advisory, with the table in
+  `docs/clearance-conformance.md`.
 - **Harness neutrality (#5952).** Phases 1 and 2 and the AGENTS.md parity item
   are checked off: `kct mcp setup --client codex|opencode`,
-  `kct skills install --harness ...`, `kct agent-guide`. Only the validation
-  run (#7776) remains.
+  `kct skills install --harness ...`, `kct agent-guide`. Three boxes remain:
+  the skills-install parity check and the two validation runs (#7776). The
+  pilot was authorized on 2026-12-02 for the fleet's existing Codex and Z.ai
+  seats, ten starts per harness; no start is recorded on the issue.
 - **Manufacturing sign-off.** `kct readiness`, tapeout sign-off, waivers,
   `pcb reinforce`, and `kct submit-jlcpcb` exist under `src/kicad_tools/cli/`.
-- **Fab DFM parity (#8838).** Opened 2026-11-12; five of seven children are
-  closed (#8839, #8841, #8842, #8843, #8845): a versioned threshold table,
-  default-on `mask_to_copper` under `--mfr jlcpcb`, the net-agnostic fab-view
-  pass, mask-expansion rules, and the parity section in `kct check`.
+  The opt-in, attended JLCPCB checkout (#8935) landed across two releases:
+  the `--checkout` leg in v0.30.0 (PR #9101), then `--buy-parts` (#9093),
+  pre-order supplement settlement (#9094) and exact board-and-quantity matching
+  (#11580) in v0.31.0. No checkout selector has been verified against the live
+  site (#9240).
+- **Fab DFM parity (#8838).** Opened 2026-11-12; all seven children are
+  closed (#8839, #8841, #8842, #8843, #8845, #8840, #8844): a versioned
+  threshold table, default-on `mask_to_copper` under `--mfr jlcpcb`, the
+  net-agnostic fab-view pass, mask-expansion rules, the parity section in
+  `kct check`, the sharp-corner and missing-plated-hole rules, and the
+  silk-to-pad, silk-to-hole and line-width rules. Three of the epic's four
+  acceptance boxes are checked; `annular_ring` is the one row still
+  `not_covered`.
 - **Parts and boards.** `kct parts stock` for DigiKey and Mouser merged
-  2026-11-13 (#8892). Demo boards are `boards/00` to `boards/09`; board 08's
-  README says schematic, procurement and PCB are pending.
+  2026-11-13 (#8892), with `kct bom --check-distributor-stock` (#8893) the
+  same day; the stock query has not been run against the live APIs (#8896).
+  Demo boards are `boards/00` to `boards/09`; board 08's README says
+  schematic, procurement and PCB are pending.
 
-**Health.** The last completed CI run on `main` (2026-11-13, `cebe5919a`) is
-red in three jobs: Test (extended), Board 03 End-to-End, and Board 05 Routing
-Regression. The automated release has skipped v0.30.0 on a red gate since
-2026-11-10 (#7560). `main` has moved on since that run; re-check before
-acting. The tracker has no `loom:issue` (ready) items.
+**Health.** Main's scheduled CI is green at the base commit, after being red
+from 2026-11-09 to 2026-12-03; #11350 stays open to observe an hourly CI run
+that skips the suites on a SHA already verified on main. The scheduled Slow
+Tests run is not reliably green (#11559, kept open as the failure tracker).
+The automated release has shipped v0.30.0 and v0.31.0. The tracker's three
+`loom:issue` items (#11350, #11450, #11559) are all `loom:blocked`.
 
 ## Now (startable today, one PR each)
 
+No unclaimed, approved item is startable today: the tracker's three
+`loom:issue` items (#11350, #11450, #11559) are all `loom:blocked`, #11597 is
+still in triage, and the open epics are under Next or Blocked and waiting.
+One curated issue is claimed and being built:
+
 | What | Done when | Issue | Blocked by |
 |---|---|---|---|
-| Board 03 gates fail on default-on `mask_to_copper` (334 errors in the CI run above); boards 05, 06, 07 gates already skip the rule in `scripts/ci/` | Board 03 End-to-End job and `tests/test_board_03_regression.py` pass on `main`, with the interim skip tied to #8858 | none (seed 1) | nothing |
-| Test (extended): 60 s timeouts in `tests/test_check_emit_dru.py`, `test_mfr_profile_consistency.py`, `test_fabrication_overrides.py`; board 02 length baseline reads 315.15 against a pinned 315.21 | Test (extended) passes on `main`; the baseline change is attributed to a commit before it is re-pinned | none (seed 2) | nothing |
-| Fab DFM parity table is stale: `PARITY_TABLE` in `src/kicad_tools/validate/fab_dfm_parity.py` still says "no rule" for THT-to-SMD and both mask-expansion categories, and "opt-in" for `mask_to_copper`, after #8849, #8852 and #8853 merged | Each row names the shipped rule; a test fails when a registered rule's category still reads `not_covered` | none (seed 3) | nothing |
-| Sharp trace corner, missing plated hole, fiducial parity | PR #8848 merged; rows updated in the parity table | #8840 | in review, `loom:operator` hold on the PR |
-| Silk-to-pad bands, silk-to-hole, silk line width | PR #8854 merged | #8844 | `loom:operator` hold on the PR |
-| BOM lines with no DigiKey/Mouser stock at build quantity | PR #8898 merged; `kct bom --check-distributor-stock` documented | #8893 | in review |
+| `kct check`: an `annular_ring` rule that grades via and plated-through rings against the resolved DFM floors | `--only annular_ring` reports an error below the `annular_ring_via` danger floor and a warning inside the band; a plated THT pad below `annular_ring_pth` is reported; the parity row names the rule and is no longer `not_covered` | #11608 | nothing; claimed (`loom:building`), no PR yet |
 
 ## Next
 
 | What | Done when | Issue | Unblocked by |
 |---|---|---|---|
-| Close the fab DFM parity epic | Its four acceptance boxes are checked; no danger-capable row reads `not_covered` | #8838 | #8840, #8844, seed 3 |
-| Annular-ring floor that reads copper weight (the one parity row with no child issue) | Row `annular_ring` is `covered` or `partial` with a rule named | none | threshold source in the #8839 table |
-| `pcb reinforce`: restate what is left after the ends mode, courtyard and mask-strip fixes (#8780, #8797, #8821, #8886 closed) | #8741 body lists only open items, each checkable | #8741 | curation |
-| Baseline or fix `mask_to_copper` on boards 05, 06, 07 and remove the CI skips | Skips gone from `scripts/ci/`; per-board counts recorded | #8858 | a host with a qualified kicad-cli plot profile |
-| Board 07 evidence refresh chain | `redundant_copper` reads 0; routing hash re-pinned | #8603, then #8604, #8399, #8385 | maintainer ruling requested on #8603 |
-| Clearance kernel: survivor list and a decision per report-only group | `docs/clearance-conformance.md` carries the list (audit rows C3, E1) | none; proposed in #5509's body | ruling on whether groups 12/13 must be kernel-driven |
-| `optimize-traces`: collision-check each rewrite | Per-rewrite acceptance replaces whole-net rollback | #8214 | `loom:operator` |
-| Changelog check re-runs on every label change | Workflow filters label events to `changelog:skip` | #8434 | `loom:operator` (workflow file) |
+| `kct route` fails late with "cannot preserve source DRC constraints" against a `.kicad_dru` that kct itself wrote | Reproduced with a second route at different `--clearance` / `--trace-width`; the behaviour for a kct-written rules file is decided; the check runs before the expensive work and names the loosened rules and the resolving option | #11597 | triage (it carries `loom:triage`, not `loom:issue`) |
+| Close the fab DFM parity epic | The fourth acceptance box is checked: the recorded 2 oz multilayer case produces a kct finding in every category where JLCDFM reported danger | #8838 | #8943 (JLCDFM's per-item silkscreen rows, maintainer run) |
+| Close the harness-neutrality epic | Three boxes: the skills-install parity check, and a Codex CLI run and an OpenCode judge session that use the CLI, the MCP server and the skills with no harness-specific workaround | #5952 | #7776 (maintainer-run pilot); a check of the skills-install box |
 
 ## Later
 
@@ -89,11 +108,8 @@ acting. The tracker has no `loom:issue` (ready) items.
   low-voltage use case was recorded on 2026-11-10. Question: does the router
   read class-pair rules from `.kicad_dru`, or keep the voltage map as the only
   source?
-- **Dense mains-board routing (#8610, #8486).** Question: is the remaining gap
+- **Dense mains-board routing (#8486).** Question: is the remaining gap
   search budget or placement? #8486's re-benchmark found no time saving.
-- **Finish the clearance kernel (#5509).** Rows P2b, P2c, P4a and P3b each
-  need a fixture or a ruling; start with a non-vacuous `kct check` versus
-  kicad-cli clearance count (P4a).
 - **Board 08 to a manufacturing release.** Question: which step is next,
   schematic or procurement? No issue exists.
 - **Typed interfaces and constraint-based part selection** (the old v0.12.0
@@ -106,20 +122,32 @@ acting. The tracker has no `loom:issue` (ready) items.
 
 ## Blocked and waiting
 
+- **In review**: #11609 (`kct route --format json` reports the backend that
+  ran): PR #11611.
 - **Maintainer-run checks (`loom:operator`)**: live verifications that need a
-  real distributor, fab site, pinned kicad-cli host or a Mac: #8896, #8640,
-  #8629, #8620, #8585, #8573, #8563, #8478, #8425, #7727, #7440.
-- **#8530** (fiducials and board info): children #8531 to #8533 are closed;
-  waits on a close decision.
-- **#7688** (embedded 3D models): waits on a decision to file a KiCad upstream
-  request.
-- **#7776** (non-Claude harness pilot): parked; no seats or spend authorized.
-- **#8033, #7856**: long routing measurements, parked until a suitable
-  full-route host is available.
-- **#8609** tracks #8620. **#7487**: board 03 via-in-pad exception, extended
-  to 2027-10-19 by PR #8025; re-rule or remove before then.
-- **PRs #8623, #7453** (site dependency bumps): held; #8623 is approved and
-  waits on the critical-file check for `site/package.json`.
+  real distributor, fab site or pinned kicad-cli host: #8896, #8629, #8478,
+  #9240, #7440, #7727. Operator-only follow-ups: #8943 (JLCDFM's per-item
+  silkscreen rows), #9687 (checklist from the 2AMLogic move) and #11201
+  (rotated-pad roundoff in the per-layer thermal check).
+- **CI**: #11350 (six boxes unchecked; the remaining observation is an
+  hourly CI run that skips the suites on an already-verified SHA), #11559
+  (kept open as the Slow Tests failure tracker), #11450 (waits on the next
+  real KiCad pin), #11353 (not before #11350), #11369 (a second naturally
+  failing Slow Tests run), #11357 (switch CodeQL to advanced setup, then
+  confirm on a scheduled run), #11363 (observe the nightly failure-issue jobs
+  on a real post-merge run).
+- **Routing measurements**: #7856 (waits on the shared fleet KiCad image
+  repair, 2AMLogic/2am#8377), #8033 (a current-main rev-D fleet run), #8486
+  (the owner's matched measurement on the retained rev-D inputs).
+- **Decisions and evidence a maintainer asked to keep open**: #7688 (embedded
+  3D models: whether to file the KiCad upstream request), #4431 (stays open
+  for the rev-D whole-board evidence under #8033), #11008 (a 76-net
+  before-and-after verification).
+- **#7776** (non-Claude harness pilot): authorized 2026-12-02 on the fleet's
+  existing seats; no run is recorded on the issue.
+- **#7487**: board 03 via-in-pad exception, extended to 2027-10-19 by PR
+  #8025; re-rule or remove before then.
+- **PR #7453** (site dependency bump): held.
 
 ## Not planned
 
