@@ -2467,7 +2467,7 @@ Common flags (the full surface lives in `kct route --help`):
 | `--manufacturer NAME` (`--mfr`) | Manufacturer profile for DRC and adaptive rules |
 | `--layers {auto,2,4,4-sig,4-all,6}` | Layer stack configuration (default: `auto`) |
 | `--min-completion FLOAT` | Minimum completion ratio for success (default: 0.95) |
-| `--timeout SEC` / `--per-net-timeout SEC` | Hard total invocation / per-net wall-clock caps. `--timeout` defaults to 90 s when `kct route` runs as a command; the run stops there, returns the best partial board, and prints the nets still open plus the `--resume` command that continues from it. Pass `--timeout 0` for no limit (Issue #11595) |
+| `--timeout SEC` / `--per-net-timeout SEC` | Hard total invocation / per-net wall-clock caps. `--timeout` defaults to 90 s when `kct route` runs as a command; the run stops there, returns the best partial board, and prints the nets still open plus the `--resume` command that continues from it. Pass `--timeout 0` for no limit (Issue #11595). A run the budget stops mid-routing is not added to the routing cache: a later hit would publish different copper than the cut run did (Issue #11604) |
 | `--search-timeout SEC` | Per-search-stage allocation inside `--timeout` (default: `--timeout`) |
 | `--seed N` | Seed Python `random` for reproducible routing (#2589). No effect on `--route-engine lattice` copper, which is deterministic; only UUIDs change (#7580) |
 | `--auto-fix` / `--auto-fix-passes N` | Run `kct fix-drc` after routing on DRC failure |
