@@ -36,6 +36,8 @@ from kicad_tools.validate.rules.silkscreen import check_all_silkscreen
 
 pytest.importorskip("shapely")
 
+pytestmark = pytest.mark.usefixtures("unmeasured_silk_text_off")
+
 
 def _footprint_block(
     ref: str,

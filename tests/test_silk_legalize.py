@@ -29,6 +29,8 @@ from kicad_tools.schema.pcb import PCB  # noqa: E402
 from kicad_tools.silkscreen.place_refs import SilkRefPlacer  # noqa: E402
 from kicad_tools.validate.rules.silkscreen import check_all_silkscreen  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("unmeasured_silk_text_off")
+
 _HEAD = """(kicad_pcb (version 20240108) (generator "test") (generator_version "9.0")
   (general (thickness 1.6))
   (paper "A4")
@@ -117,7 +119,7 @@ MAIN_BODY = (
         + _crtyd(2.5, "u1-crtyd")
         + _line(-3, 1.5, 3, 1.5, uid="u1-overpad")  # crosses the SMD pad below
         + ' (pad "1" smd rect (at 0 1.5) (size 1 0.5) (layers "F.Cu" "F.Mask")'
-        ' (net 1) (uuid "u1-pad1"))',
+        ' (net 1 "N1") (uuid "u1-pad1"))',
     )
     + _fp(
         "130 115 90",  # rotated footprint: NPTH hole clip + thin line
@@ -179,7 +181,7 @@ def test_final_pad_clearance_reports_the_preserved_orientation_mark(
         f"(fp_poly (pts (xy {tip_x} 0) (xy {tip_x + 0.5} -0.4) (xy {tip_x + 0.5} 0.4)) "
         '(stroke (width 0.15) (type solid)) (fill yes) (layer "F.SilkS") (uuid "mark"))'
     )
-    pad = '(pad "1" smd rect (at 0 0) (size 2 1) (layers "F.Cu" "F.Mask") (net 1) (uuid "pad-1"))'
+    pad = '(pad "1" smd rect (at 0 0) (size 2 1) (layers "F.Cu" "F.Mask") (net 1 "N1") (uuid "pad-1"))'
     board = _write(
         tmp_path, _fp("120 120", _ref("U1", "0 -5") + _crtyd(3, "u-crtyd") + triangle + pad)
     )
@@ -864,7 +866,7 @@ def test_unrepairable_arc_is_named_and_still_flagged(tmp_path: Path, capsys):
         + _crtyd(2, "u6-crtyd")
         + arc  # passes over the PTH drill at (0, -1): arcs are not clipped
         + ' (pad "1" thru_hole circle (at 0 -1) (size 1.2 1.2) (drill 0.8)'
-        ' (layers "*.Cu") (net 1) (uuid "u6-pth"))',
+        ' (layers "*.Cu") (net 1 "N1") (uuid "u6-pth"))',
     )
     path = _write(tmp_path, body)
     before = [f for f in _silk_findings(path) if f[0] == "silk_hole_overlap"]
