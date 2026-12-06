@@ -432,6 +432,28 @@ def _clear_find_kicad_cli_cache():
     _kicad_drc_supports_refill.cache_clear()
 
 
+@pytest.fixture(scope="module")
+def unmeasured_silk_text_off(tmp_path_factory):
+    """Measure no printed silk text on a host without KiCad Python (Issue #11617).
+
+    ``silk_pad_clearance`` measures every visible silk text item with KiCad
+    Python and reports each item it cannot measure. A host without KiCad
+    Python would add that finding for every text on every board, so a module
+    that opts in keeps the findings it had before the measurement existed;
+    ``tests/test_silk_text_pad_clearance_11617.py`` covers the unmeasured
+    report itself. A host with KiCad Python (CI) runs the module unmodified.
+    """
+    from kicad_tools.validate import native_silk_text
+    from kicad_tools.validate.mask_copper_geometry import _resolve_native_python_command
+
+    if _resolve_native_python_command(None, tmp_path_factory.mktemp("kicad-probe"))[0] is not None:
+        yield
+        return
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(native_silk_text, "printed_text_shapes", lambda *_args: iter(()))
+        yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def committed_board_artifacts_guard():
     """Fail loudly if the test session modifies committed board artifacts.

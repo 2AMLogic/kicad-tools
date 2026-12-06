@@ -18,6 +18,8 @@ from kicad_tools.validate.rules.clearance import ClearanceRule
 from kicad_tools.validate.rules.factory_clearance import check_silk_pad_clearance
 from tests._native_drc_findings import findings_for_rules
 
+pytestmark = pytest.mark.usefixtures("unmeasured_silk_text_off")
+
 
 def board_fixture(path, kind, gap, *, layer="F.Cu", same_net=False, pad_type="smd", masked=True):
     net = 1 if same_net else 2

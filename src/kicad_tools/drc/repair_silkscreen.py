@@ -1871,7 +1871,8 @@ def legalize_silk(
 
         # Re-measure the finished geometry (fresh parse: text positions are
         # snapshotted at parse time), vias excluded like the clip's hole set.
-        final_pcb = PCB(parse_string(serialize_sexp(placer.doc)))
+        # The source path lets KiCad read the sibling project for printed text.
+        final_pcb = PCB(parse_string(serialize_sexp(placer.doc)), pcb_path)
         graphic = re.compile(r"(\((fp|gr)_[a-z]+\)$)|(^gr_(line|rect|circle|arc|poly|curve)$)")
         hole_residual: list[str] = []
         text_over_hole: list[str] = []
