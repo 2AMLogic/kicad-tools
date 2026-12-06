@@ -69,6 +69,13 @@ COPPERLESS_PCB = "\n".join(
     line for line in PARTIAL_PCB.splitlines() if not line.lstrip().startswith("(segment")
 )
 
+#: ``COPPERLESS_PCB`` with the board outline the router requires, so both nets
+#: route in-process in a couple of seconds (Issue #11623).
+ROUTABLE_PCB = COPPERLESS_PCB.replace(
+    '  (net 0 "")',
+    '  (gr_rect (start 0 0) (end 100 100) (layer "Edge.Cuts") (width 0.05))\n  (net 0 "")',
+)
+
 
 def _squash(text: str) -> str:
     return " ".join(text.split())
@@ -135,6 +142,66 @@ def test_zero_timeout_stays_unlimited(typed_route, monkeypatch, tmp_path, value)
         lambda *a, **k: pytest.fail("--timeout 0 must not start a supervisor"),
     )
     assert kct_main() == 17
+
+
+def test_zero_timeout_leaves_every_engine_unbounded(monkeypatch, tmp_path):
+    """``--timeout 0`` is one unbounded run, from the parser to the engines.
+
+    Issue #11623: the engines take ``None`` as "no wall clock" and a literal
+    ``0.0`` as an already-expired deadline, and the per-stage cap handed them
+    ``args.timeout`` verbatim.  An explicit opt-out therefore has to reach
+    them as ``None``, exactly like the ``--timeout`` an in-process caller
+    never passed.
+    """
+    (tmp_path / "b.kicad_pcb").write_text("(kicad_pcb)")
+    seen: list = []
+    stamp_deadline = route_cmd._set_wall_clock_deadline
+
+    def capture(args):
+        stamp_deadline(args)
+        seen.append(args)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(route_cmd, "_set_wall_clock_deadline", capture)
+    argv = [str(tmp_path / "b.kicad_pcb"), "-o", str(tmp_path / "o.kicad_pcb"), "--timeout", "0"]
+    with pytest.raises(SystemExit):
+        route_cmd._in_process_main(argv)
+    [args] = seen
+    assert args.timeout == 0.0, "the sentinel itself must stay distinguishable from 'absent'"
+    assert args._wall_clock_deadline is None
+    assert route_cmd._search_stage_cap(args) is None
+    assert route_cmd._budgeted_timeout(args) is None
+    assert route_cmd._per_attempt_budgeted_timeout(args, attempt_index=0, max_attempts=2) is None
+
+
+def test_zero_timeout_does_not_cut_the_initial_pass(tmp_path, monkeypatch, capsys):
+    """A two-phase route under ``--timeout 0`` is not stopped by a wall clock.
+
+    Before Issue #11623 the literal ``0.0`` expired the detailed router's
+    budget check at its first net: the run printed ``Stopped due to timeout``
+    and every net fell to the starved-net grace pass.  The same route with no
+    ``--timeout`` at all routes both nets in its initial pass.
+    """
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    monkeypatch.delenv(route_deadline.CONTROL_ENV, raising=False)
+    pcb = tmp_path / "pair.kicad_pcb"
+    pcb.write_text(ROUTABLE_PCB)
+    out = tmp_path / "out.kicad_pcb"
+
+    def route(extra: list[str]) -> str:
+        rc = route_cmd._in_process_main(
+            [str(pcb), "-o", str(out), "--skip-drc", "--no-auto-layers", "--no-cache", *extra]
+        )
+        assert rc == 0
+        assert out.read_text().count("(segment") == 2, "both nets must be routed"
+        return capsys.readouterr().out
+
+    uncapped = route([])
+    assert "Stopped due to timeout" not in uncapped
+    assert "starved net(s)" not in uncapped
+    unlimited = route(["--timeout", "0"])
+    assert "Stopped due to timeout" not in unlimited
+    assert "starved net(s)" not in unlimited
 
 
 def test_help_never_starts_a_supervisor(typed_route, monkeypatch):

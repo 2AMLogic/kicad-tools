@@ -191,10 +191,11 @@ BOARD_07_FIXTURE_M2C_IDENTITIES: tuple[str, ...] = (
 )
 
 # Issue #9798: jlcpcb now grades silk on exposed copper, below-minimum silk
-# and silk under a body as errors.  The committed board 07 fixture carries 14
-# such findings (designators 0.80 mm tall, sitting on pads); they belong to
-# the #9795 silk-legalisation epic, so the pin excludes them by IDENTITY the
-# same way it excludes the m2c population, tracked against that open epic.
+# and silk under a body as errors.  The committed board 07 fixture carries 20
+# such findings (designators 0.80 mm tall, sitting on pads; Issue #11617
+# measures their rendered ink against the pads too); they belong to the #9795
+# silk-legalisation epic, so the pin excludes them by IDENTITY the same way
+# it excludes the m2c population, tracked against that open epic.
 BOARD_07_FIXTURE_SILK_IDENTITIES: tuple[tuple[str, str], ...] = (
     ("silk_over_copper", "U3 (reference)/U3 pad 10"),
     ("silk_over_copper", "U3 (reference)/U3 pad 9"),
@@ -206,6 +207,15 @@ BOARD_07_FIXTURE_SILK_IDENTITIES: tuple[tuple[str, str], ...] = (
         (rule, f"{ref} (reference)")
         for rule in ("silkscreen_text_height", "silkscreen_text_thickness")
         for ref in ("J1", "J2", "J3", "U3")
+    ),
+    *(
+        ("silk_pad_clearance", f"{ref} (reference) {{{uid}}}/{pad}")
+        for ref, uid, *pads in (
+            ("U3", "8cf8c93d-f09a-4903-8f9c-780094ec246b", "U3-10", "U3-9"),
+            ("U4", "a9437058-5eeb-421d-ad49-c94f52a8e037", "U4-A4", "U4-A5"),
+            ("U5", "34f12a84-af7b-4658-958a-d84f70424689", "U5-18", "U5-19"),
+        )
+        for pad in pads
     ),
 )
 

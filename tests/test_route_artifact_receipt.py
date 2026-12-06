@@ -235,7 +235,9 @@ def test_actual_route_rejects_stale_destination_constraints(tmp_path, mode, suff
         ]
     )
     assert rc == 1
-    assert PCB.load(output).segments
+    # Issue #11597: the sidecar preflight aborts before routing or the
+    # --complete byte-copy, so no board is written next to the stale sidecar.
+    assert not output.exists()
     assert not output.with_suffix(".route.json").exists()
     assert stale.read_bytes() == before
     assert all(p.read_bytes() == data for p, data in originals.items())

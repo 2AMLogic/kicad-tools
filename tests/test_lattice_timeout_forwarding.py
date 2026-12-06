@@ -226,11 +226,12 @@ class TestLatticeAttemptDeadline:
     #
     # ``_set_wall_clock_deadline``: "If ``args.timeout`` is falsy (None, 0, or
     # negative) the deadline is set to ``None`` so the rest of the
-    # orchestration treats the run as unbounded."  On that path
-    # ``_per_attempt_budgeted_timeout`` returns the timeout verbatim (0.0 /
-    # -5.0) and no absolute deadline is stamped, so a naive ``now +
-    # attempt_timeout`` would hand the lattice an already-expired ceiling and
-    # abort an explicitly unbounded run instantly.
+    # orchestration treats the run as unbounded."  Before Issue #11623
+    # ``_per_attempt_budgeted_timeout`` returned the timeout verbatim (0.0 /
+    # -5.0) on that path and no absolute deadline was stamped, so a naive
+    # ``now + attempt_timeout`` would hand the lattice an already-expired
+    # ceiling and abort an explicitly unbounded run instantly.  The helper
+    # now maps the sentinel to ``None``; these cases stay as its guard.
     def test_zero_slice_without_an_absolute_deadline_stays_unbounded(self):
         """``--timeout 0`` is the unbounded sentinel, not a zero-length slice."""
         args = argparse.Namespace(_routing_deadline=None, _wall_clock_deadline=None)

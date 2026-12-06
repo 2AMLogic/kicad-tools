@@ -41,6 +41,8 @@ from kicad_tools.cli.silk_default_pass import run_default_silk_pass
 from kicad_tools.schema.pcb import PCB, Footprint
 from kicad_tools.sexp import SExp, parse_file, serialize_sexp
 
+pytestmark = pytest.mark.usefixtures("unmeasured_silk_text_off")
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BOARD_02 = REPO_ROOT / "boards/02-charlieplex-led"
 BOARD_03 = REPO_ROOT / "boards/03-usb-joystick"

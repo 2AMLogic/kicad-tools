@@ -1396,6 +1396,14 @@ class TestRudyNegativeControl:
 # ``--no-routing-plan``.  Without the flags this test would be a flake
 # generator that tells you nothing about the plan stage.
 #
+# ``--timeout 0`` (Issue #11623) is part of the protocol.  Since #11595 an
+# omitted ``--timeout`` is a 90 s default wall-clock budget, and board 03
+# needs several hundred seconds on a CI runner: the budget cut its route
+# before ``on.kicad_pcb`` was written.  ``--timeout 0`` is the documented
+# opt-out (no wall-clock cutoff); each subprocess stays bounded by the
+# ``--deterministic-budget`` iteration caps and the test's own
+# ``pytest.mark.timeout`` hang guard.
+#
 # THE INSTRUMENT IS THE COPPER SET, NOT THE FILE (Issue #5578).  Comparing
 # whole ``.kicad_pcb`` text with UUIDs substituted is NOT a valid measurement
 # of "did the plan stage change copper", and getting this wrong is what
@@ -1445,7 +1453,7 @@ _TSTAMP_RE = re.compile(r"\(tstamp [^)]*\)")
 _COPPER_OPEN_RE = re.compile(r"^\s*\((segment|via|arc)\b")
 
 #: Flags that make ``kct route`` reproducible (see the note above).
-_DETERMINISTIC_FLAGS = ("--seed", "42", "--deterministic-budget")
+_DETERMINISTIC_FLAGS = ("--seed", "42", "--deterministic-budget", "--timeout", "0")
 
 
 def _copper_elements(path: Path) -> list[str]:

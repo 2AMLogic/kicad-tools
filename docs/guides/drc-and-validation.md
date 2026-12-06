@@ -658,6 +658,22 @@ Findings:
 
 With no sidecar the rule is a no-op.
 
+### Silk text against pads (Issue #11617)
+
+`silk_pad_clearance` measures the ink a fabricator reads in the gerbers, so
+it covers rendered silk text as well as lines and polygons: `gr_text`,
+footprint fields and `fp_text`, and the text of text boxes and tables. Hidden
+text and text on the other silk side are not measured. The glyphs come from
+KiCad itself (its Python `pcbnew` module, or `KCT_KICAD_DOCKER=1`), never from
+a text bounding box, and the same two-tier bands apply. Findings:
+
+- `silk_pad_clearance`: `items` names the text (`U1 (reference) {uuid}`,
+  `REV A {uuid}`) and the pad (`U1-1`); an `error` at <=
+  `silk_to_pad_danger_mm`, a `warning` at <= `silk_to_pad_warning_mm`.
+- `silk_pad_clearance_geometry_unverified` (error): KiCad could not measure
+  that item, for example because no interpreter provides `pcbnew`. Never
+  reported as a pass.
+
 ### Coverage: unknown is not pass
 
 The JSON report has a `coverage` map with one entry per check category. Each

@@ -1,7 +1,8 @@
 """Object-specific factory spacing, separate from generic electrical clearance.
 
-Native DRC remains authoritative for rendered text and graphics unsupported by
-our geometry model. These checks never substitute a blanket same-net clearance.
+Native DRC remains authoritative for graphics our geometry model does not
+support and for anything KiCad could not measure. These checks never
+substitute a blanket same-net clearance.
 
 Epic #5509 Phase 4d scope note
 -------------------------------
@@ -232,6 +233,18 @@ class _StencilInk(NamedTuple):
         return max(0.0, distance - self.pen_radius - aperture.rounding_radius)
 
 
+class _PrintedInk(NamedTuple):
+    """One printed silk shape with the frame and identity the findings report."""
+
+    shape: Any
+    pen_radius: float
+    stencil: _StencilInk | None
+    side: str
+    layer: str
+    location: tuple[float, float]
+    item: str
+
+
 def _stencil_ink(graphic, transform, geom, stroke_radius) -> _StencilInk:
     """Retain the true pen and circular centerline at the strict native boundary."""
     from shapely import LineString, MultiPoint, Point, box
@@ -355,10 +368,16 @@ def silk_pad_apertures(
 
 
 def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
-    """Exact modeled silk strokes versus pad copper/apertures on the same side.
+    """Exact modeled silk strokes and rendered text versus pad apertures on the same side.
 
-    Text bounding boxes cannot establish a manufacturing error: native DRC
-    checks the rendered glyphs. Existing text advisory checks remain available.
+    Graphics come from the geometry model. Visible silk text -- ``gr_text``,
+    footprint fields and ``fp_text``, text boxes and table cells -- is
+    measured as the glyph ink KiCad renders, never as a bounding box: a
+    fabricator reads gerbers, where text is printed like any other stroke
+    (Issue #11617). Hidden text and text on the other silk side are not
+    measured. Text KiCad could not measure is reported as
+    ``silk_pad_clearance_geometry_unverified`` instead of reading as clear.
+    The existing text advisory checks stay available.
     """
     results = DRCResults()
     native_minimum = rules.min_silk_to_pad_clearance_mm
@@ -382,6 +401,7 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
     from shapely.geometry import LineString
 
     from ..mask_geometry import board_mask_margin
+    from ..native_silk_text import printed_text_shapes
     from .silkscreen import (
         _board_frame_shift,
         _fp_transform,
@@ -419,6 +439,7 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
         s for s, entries in apertures_by_side.items() if any(a.stencil_only for a in entries)
     }
 
+    inks: list[_PrintedInk] = []
     for graphic, transform, reference, location in strokes:
         silk_side = _silk_side(graphic.layer)
         if silk_side is None or silk_side not in trees:
@@ -434,21 +455,6 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
             geom = _stroke_geometry(graphic, transform)
         if geom is None:
             continue
-        side_entries = apertures_by_side[silk_side]
-        minx, miny, maxx, maxy = geom.bounds
-        stencil_ink = (
-            _stencil_ink(graphic, transform, geom, stroke_radius)
-            if silk_side in stencil_sides
-            else None
-        )
-        if stencil_ink is not None and stencil_ink.arc is not None:
-            # The ordinary arc is tessellated and can miss its true extrema.
-            x0, y0, x1, y1 = stencil_ink.shape.bounds
-            pen = stencil_ink.pen_radius
-            minx, miny = min(minx, x0 - pen), min(miny, y0 - pen)
-            maxx, maxy = max(maxx, x1 + pen), max(maxy, y1 + pen)
-        reach = max(minimum, native_minimum or 0) + stroke_radius + DRC_TOLERANCE
-        query_box = shapely.box(minx - reach, miny - reach, maxx + reach, maxy + reach)
         # Same-label siblings (a footprint's several fp_poly / fp_line silk
         # strokes all read as "U10 poly") are otherwise indistinguishable in
         # ``items``; append the element's own UUID so a finding points at one
@@ -458,16 +464,71 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
         silk_item = f"{reference} {graphic.graphic_type}"
         if silk_uuid:
             silk_item = f"{silk_item} {{{silk_uuid}}}"
-        for idx in trees[silk_side].query(query_box):
+        inks.append(
+            _PrintedInk(
+                geom,
+                stroke_radius,
+                _stencil_ink(graphic, transform, geom, stroke_radius)
+                if silk_side in stencil_sides
+                else None,
+                silk_side,
+                graphic.layer,
+                location,
+                silk_item,
+            )
+        )
+
+    for side, label, layer, ink, location, failure in printed_text_shapes(pcb, trees, pcb.path):
+        if failure:
+            results.add(
+                DRCViolation(
+                    rule_id="silk_pad_clearance_geometry_unverified",
+                    severity="error",
+                    message=f"Could not check {label} against pads. {failure}",
+                    location=None,
+                    layer=layer,
+                    items=(label, "pad clearance"),
+                )
+            )
+            continue
+        if ink.is_empty:
+            continue
+        # Glyph ink is already the printed shape, polygonized by KiCad to
+        # DRC_TOLERANCE inward, the error every threshold here absorbs. On a
+        # stencil-only face it is its own exact ink: there is no pen to subtract.
+        inks.append(
+            _PrintedInk(
+                ink,
+                0.0,
+                _StencilInk(ink, 0.0) if side in stencil_sides else None,
+                side,
+                layer,
+                location,
+                label,
+            )
+        )
+
+    for ink in inks:
+        side_entries = apertures_by_side[ink.side]
+        minx, miny, maxx, maxy = ink.shape.bounds
+        if ink.stencil is not None and ink.stencil.arc is not None:
+            # The ordinary arc is tessellated and can miss its true extrema.
+            x0, y0, x1, y1 = ink.stencil.shape.bounds
+            pen = ink.stencil.pen_radius
+            minx, miny = min(minx, x0 - pen), min(miny, y0 - pen)
+            maxx, maxy = max(maxx, x1 + pen), max(maxy, y1 + pen)
+        reach = max(minimum, native_minimum or 0) + ink.pen_radius + DRC_TOLERANCE
+        query_box = shapely.box(minx - reach, miny - reach, maxx + reach, maxy + reach)
+        for idx in trees[ink.side].query(query_box):
             aperture = side_entries[int(idx)]
             if aperture.stencil_only:
-                assert stencil_ink is not None
-                distance = stencil_ink.gap(aperture)
+                assert ink.stencil is not None
+                distance = ink.stencil.gap(aperture)
                 if native_minimum is None or distance + STENCIL_FLOAT_EPSILON_MM >= native_minimum:
                     continue
                 severity, required = "warning", native_minimum
             else:
-                distance = aperture.ink_gap(geom, stroke_radius)
+                distance = aperture.ink_gap(ink.shape, ink.pen_radius)
                 if danger is None:
                     if distance + DRC_TOLERANCE >= minimum:
                         continue
@@ -484,11 +545,11 @@ def check_silk_pad_clearance(pcb: PCB, rules: DesignRules) -> DRCResults:
                     rule_id="silk_pad_clearance",
                     severity=severity,
                     message=f"Silk to pad clearance {distance:.{precision}f}mm < {required}mm",
-                    location=location,
-                    layer=graphic.layer,
+                    location=ink.location,
+                    layer=ink.layer,
                     actual_value=distance,
                     required_value=required,
-                    items=(silk_item, aperture.reference),
+                    items=(ink.item, aperture.reference),
                 )
             )
     results.rules_checked = 1

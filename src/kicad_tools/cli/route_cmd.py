@@ -1115,19 +1115,30 @@ def _search_stage_cap(args) -> float | None:
     ``--search-timeout`` breaks that tie.  When set (positive) it caps each
     *individual* search stage -- the initial negotiated pass, each escalation
     attempt, each placement-feedback iteration -- while ``--timeout`` keeps
-    hard-capping the invocation as a whole.  When unset this returns
-    ``args.timeout`` unchanged, so every pre-#5266 invocation keeps its exact
-    previous behaviour.
+    hard-capping the invocation as a whole.  When unset this returns a
+    positive ``args.timeout`` unchanged, so every pre-#5266 invocation keeps
+    its exact previous behaviour.
 
     Note this is only ever an *upper bound*: :func:`_budgeted_timeout` and
     :func:`_per_attempt_budgeted_timeout` still take the minimum with the
     remaining total budget, so a ``--search-timeout`` larger than what
     ``--timeout`` still has left can never escape the hard deadline.
+
+    Issue #11623: ``--timeout 0`` (or a negative value) is the "no wall-clock
+    limit" sentinel, and it leaves as ``None``.  The engines read ``None`` as
+    unbounded but a literal ``0.0`` as an already-expired deadline, so handing
+    the sentinel over verbatim stopped the two-phase detailed router at its
+    first net and routed nothing on an explicitly unlimited run.  Since
+    #11595 an omitted ``--timeout`` is the default budget, which made this
+    the only way to ask for an unbounded run.
     """
     search = getattr(args, "search_timeout", None)
     if search is not None and search > 0:
         return float(search)
-    return getattr(args, "timeout", None)
+    timeout = getattr(args, "timeout", None)
+    if not timeout or timeout <= 0:
+        return None
+    return float(timeout)
 
 
 def _budgeted_timeout(args) -> float | None:
@@ -6990,6 +7001,127 @@ def _write_drc_constraint_sidecars(
     record_constraint_publication(output_path, source_pcb_path)
     if not quiet and written:
         print(f"  DRC-constraint sidecars: {', '.join(str(p) for p in written)}")
+
+
+def _preflight_drc_constraint_sidecars(
+    *,
+    pcb_path: Path,
+    output_path: Path,
+    args,
+    simulate_auto_pour: bool = True,
+) -> None:
+    """Validate DRC sidecar propagation before expensive routing begins (Issue #11597).
+
+    ``simulate_auto_pour=False`` is for byte-copy paths (the ``--complete``
+    no-op) that never add zones.
+
+    Runs :func:`write_drc_constraints` in ``dry_run=True`` mode against the real
+    source board and intended output path so ``RuleLooseningError``,
+    ``DRUUnloadableError``, and destination sidecar conflicts abort immediately
+    — before grid construction, layer escalation, A* routing, saving a routed
+    PCB, or zone fill — while naming the real ``.kicad_dru`` path rather than a
+    deleted scratch directory.
+
+    Unknown manufacturer profiles and filesystem ``OSError`` are skipped here
+    so existing graceful-degradation contracts stay intact.
+    """
+    manufacturer = getattr(args, "manufacturer", None)
+    if not manufacturer:
+        return
+
+    from kicad_tools.manufacturers import (
+        get_profile,
+        resolve_pcb_fabrication_overrides,
+        write_drc_constraints,
+    )
+
+    try:
+        profile = get_profile(manufacturer)
+    except ValueError:
+        return
+
+    layers = _effective_layer_count_for_rules(args, pcb_path)
+    starting_layers = int(getattr(args, "starting_layers", None) or 2)
+    if layers is None:
+        layers = starting_layers
+    elif str(getattr(args, "layers", "auto") or "auto") == "auto":
+        # The escalation ladder never tries a rung below ``starting_layers``
+        # (Issue #3400), so the first attempt's rules are that rung's.
+        layers = max(layers, starting_layers)
+    copper_oz = float(getattr(args, "copper_oz", 1.0) or 1.0)
+    target_output = Path(getattr(args, "_lint_gate_output", None) or output_path)
+
+    rules = profile.get_design_rules(layers=layers, copper_oz=copper_oz)
+    try:
+        rules, fab_override_msg = resolve_pcb_fabrication_overrides(
+            target_output, rules, manufacturer_id=profile.id
+        )
+        if fab_override_msg is None and pcb_path.resolve() != target_output.resolve():
+            rules, _ = resolve_pcb_fabrication_overrides(
+                pcb_path, rules, manufacturer_id=profile.id
+            )
+    except (ValueError, KeyError) as exc:
+        raise DRCConstraintPropagationError(
+            f"cannot preserve source DRC constraints: {exc}"
+        ) from exc
+    except OSError:
+        return
+
+    # The zones the routed board will carry include those auto-pour adds, and
+    # their pad/via clearances feed the loosening gate -- so evaluate the board
+    # as auto-pour would leave it, on a scratch copy (never the user's files).
+    scratch_dir = tempfile.mkdtemp(prefix="kct-preflight-")
+    try:
+        board_for_rules = pcb_path
+        if (
+            simulate_auto_pour
+            and getattr(args, "auto_pour", True)
+            and not getattr(args, "dry_run", False)
+        ):
+            try:
+                from kicad_tools.router.auto_pour import auto_pour_if_missing
+
+                staged = Path(scratch_dir) / pcb_path.name
+                shutil.copy2(pcb_path, staged)
+                skip_nets = (
+                    [n.strip() for n in args.skip_nets.split(",")]
+                    if getattr(args, "skip_nets", None)
+                    else []
+                )
+                auto_pour_if_missing(
+                    staged,
+                    quiet=True,
+                    edge_clearance=getattr(args, "edge_clearance", None),
+                    force_pour_nets=([] if getattr(args, "_route_only_nets", None) else skip_nets),
+                    protected_nets=(
+                        args._placement_disposition.preserve_copper_nets
+                        if getattr(args, "_placement_disposition", None) is not None
+                        else frozenset()
+                    ),
+                    net_class_map=getattr(args, "_loaded_net_class_map", None),
+                )
+                board_for_rules = staged
+            except Exception:  # noqa: BLE001 - the real auto-pour reports its own failures
+                board_for_rules = pcb_path
+        write_drc_constraints(
+            target_output,
+            rules,
+            manufacturer_id=profile.id,
+            layers=layers,
+            copper_oz=copper_oz,
+            source_pcb_path=pcb_path,
+            route_edge_clearance_mm=getattr(args, "edge_clearance", None),
+            _board_path=board_for_rules,
+            dry_run=True,
+        )
+    except (ValueError, KeyError) as exc:
+        raise DRCConstraintPropagationError(
+            f"cannot preserve source DRC constraints: {exc}"
+        ) from exc
+    except OSError:
+        return
+    finally:
+        shutil.rmtree(scratch_dir, ignore_errors=True)
 
 
 #: Issue #6425: internal ``DRCChecker`` rule id -> the kicad-cli violation
@@ -20997,8 +21129,10 @@ def _lattice_attempt_deadline(args, attempt_timeout: float | None) -> float | No
       ``--deterministic-budget`` without ``--timeout``, where
       :func:`_per_attempt_budgeted_timeout` returns ``None``), **or is 0 /
       negative** -- the documented unbounded sentinel
-      (:func:`_set_wall_clock_deadline`), which is not a slice at all -> the
-      absolute deadline verbatim, byte-identical to the pre-#4798 behaviour.
+      (:func:`_set_wall_clock_deadline`; :func:`_search_stage_cap` maps it to
+      ``None`` since Issue #11623, so this half is the guard), which is not a
+      slice at all -> the absolute deadline verbatim, byte-identical to the
+      pre-#4798 behaviour.
     * otherwise (a real, positive slice) -> ``min(absolute deadline, now +
       attempt slice)``, with the candidate returned verbatim when no absolute
       deadline is configured.
@@ -21020,13 +21154,15 @@ def _lattice_attempt_deadline(args, attempt_timeout: float | None) -> float | No
     # UNBOUNDED sentinel -- see :func:`_set_wall_clock_deadline`, "If
     # ``args.timeout`` is falsy (None, 0, or negative) the deadline is set to
     # ``None`` so the rest of the orchestration treats the run as unbounded."
-    # On that path ``_per_attempt_budgeted_timeout`` returns the timeout
-    # verbatim (``_remaining_budget`` is ``None``) and no absolute deadline is
-    # stamped, so computing ``now + attempt_timeout`` here would hand the
-    # lattice an already-expired ceiling and abort an explicitly unbounded run
-    # instantly.  Returning ``absolute`` is also inert for a *genuine*
-    # exhausted-budget ``0.0``: that can only arise when ``_remaining_budget``
-    # clamps at zero, which requires an absolute deadline already <= now, where
+    # Before Issue #11623 ``_per_attempt_budgeted_timeout`` returned the
+    # timeout verbatim on that path (``_remaining_budget`` is ``None``) and no
+    # absolute deadline was stamped, so computing ``now + attempt_timeout``
+    # here would hand the lattice an already-expired ceiling and abort an
+    # explicitly unbounded run instantly.  ``_search_stage_cap`` now maps the
+    # sentinel to ``None``; this comparison stays as the guard.  Returning
+    # ``absolute`` is also inert for a *genuine* exhausted-budget ``0.0``:
+    # that can only arise when ``_remaining_budget`` clamps at zero, which
+    # requires an absolute deadline already <= now, where
     # ``min(absolute, now) == absolute`` anyway.  Note ``not attempt_timeout``
     # would NOT cover negatives (``not -5.0`` is ``False``), hence the explicit
     # comparison.
@@ -26753,6 +26889,14 @@ def _run_main_impl(args, parser, argv) -> int:
             if not getattr(args, "quiet", False):
                 print(f"  Would write {output_path} (unchanged)")
             return 0
+        # Issue #11597: check the sidecars this byte-copy publishes BEFORE
+        # writing the PCB, so a conflicting destination leaves it untouched.
+        _preflight_drc_constraint_sidecars(
+            pcb_path=pcb_path,
+            output_path=output_path,
+            args=args,
+            simulate_auto_pour=False,
+        )
         _write_routed_pcb(pcb_path, output_path, "", guard_copper_loss=True)
         if not getattr(args, "quiet", False):
             print(f"  Wrote {output_path} (unchanged)")
@@ -27287,6 +27431,14 @@ def _run_main_impl(args, parser, argv) -> int:
     # Per Q4: auto-load project.kct EscalationPolicy + envelope_hard +
     # mounting_hole_group when a project.kct sits next to the PCB.
     _analyze_dry_run = bool(args.dry_run and args.analyze)
+    if not _analyze_dry_run:
+        # Issue #11597: validate sidecar DRC constraint preservation before
+        # escalation, grid construction, routing, saving, or zone fill.
+        _preflight_drc_constraint_sidecars(
+            pcb_path=pcb_path,
+            output_path=output_path,
+            args=args,
+        )
     if not _analyze_dry_run and (
         getattr(args, "auto_pcb_size", False)
         or getattr(args, "auto_mfr_tier", False)
