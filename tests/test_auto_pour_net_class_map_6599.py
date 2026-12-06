@@ -137,14 +137,13 @@ def test_route_flows_forward_loaded_net_class_map(tmp_path: Path, extra_args, fl
             }
         )
     )
-    seen: dict = {}
+    calls = []
 
     def _capture(*_a, **kwargs):
-        seen.update(kwargs)
-        seen["_caller"] = next(
-            fr.function for fr in inspect.stack() if fr.filename.endswith("route_cmd.py")
-        )
-        raise _Stop
+        caller = next(fr.function for fr in inspect.stack() if fr.filename.endswith("route_cmd.py"))
+        calls.append((caller, kwargs.get("net_class_map")))
+        if caller != "_preflight_drc_constraint_sidecars":
+            raise _Stop
 
     with patch("kicad_tools.router.auto_pour.auto_pour_if_missing", side_effect=_capture):
         with pytest.raises(_Stop):
@@ -160,8 +159,8 @@ def test_route_flows_forward_loaded_net_class_map(tmp_path: Path, extra_args, fl
                 ]
             )
 
-    assert seen["_caller"] == flow
-    ncm = seen.get("net_class_map")
-    assert ncm is not None, f"{flow} flow did not forward net_class_map"
-    assert ncm["VBUS"].route_via == "pathfinder"
-    assert ncm["VBUS"].is_pour_net is False
+    assert [caller for caller, _ in calls] == ["_preflight_drc_constraint_sidecars", flow]
+    for caller, ncm in calls:
+        assert ncm is not None, f"{caller} did not forward net_class_map"
+        assert ncm["VBUS"].route_via == "pathfinder"
+        assert ncm["VBUS"].is_pour_net is False
