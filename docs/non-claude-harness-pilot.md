@@ -11,9 +11,11 @@ opencode can inspect a design with the same toolkit.
 The pcba-bench side is defined by `PROTOCOL.md`, `JUDGING.md` and
 `judging/panel.toml` in [2AMLogic/pcba-bench](https://github.com/2AMLogic/pcba-bench).
 Use the same accepted pcba-bench revision for both plans. Its protocol,
-supplement and judge panel define the scored run. The original 0.22.0 pin
-predates the harness commands exercised here. Start the pilot after the
-benchmark pin update lands and record the revision in #7776. [Benchmark pin update](https://github.com/2AMLogic/pcba-bench/pull/1)
+supplement and judge panel define the scored run. The benchmark pin update has
+landed, so the pinned release carries the harness commands exercised here. A
+run has no deadline under that revision's protocol (v3), and the steps below
+follow its ceiling and end-of-run rules. Record the revision in #7776.
+[Benchmark pin update](https://github.com/2AMLogic/pcba-bench/pull/1)
 
 ## Authorization
 
@@ -44,9 +46,12 @@ kct --version
 kct build-native --check
 ```
 
-Record the commit and `kct --version` in the pre-run checklist. If the native
-check reports a missing backend, run `kct build-native` in this environment
-and repeat the check before timing the run.
+Record the commit and `kct --version` in the pre-run checklist. A fresh
+install reports `C++ backend: not installed`, because the wheel ships the C++
+sources and not the compiled extension. That is the expected state. Run
+`kct build-native` in this environment (it needs CMake and a C++ compiler) and
+repeat the check before timing the run. The generated `TEST_INSTRUCTIONS.md`
+has the contributor's run environment do the same.
 
 ## Plan A: pcba-bench kicad-tools track under Codex CLI
 
@@ -82,9 +87,11 @@ Run from a clone of pcba-bench unless noted.
 
 ```bash
 # 1. Create the run branch and workspace from the accepted benchmark revision.
+#    A run has no deadline. --ceiling-minutes is the safety cut-off the prompt
+#    states (default 480); 60 keeps this plan's bound.
 bench/start --track kicad-tools \
             --agent "codex-cli <version> / <gpt-6.1-sol|gpt-6-astra>" \
-            --tools prompts/tools/kicad-tools.md        # --minutes 60 default
+            --tools prompts/tools/kicad-tools.md --ceiling-minutes 60
 
 # 2. Follow the setup in submissions/<run-id>/TEST_INSTRUCTIONS.md.
 # It registers the pinned executable with "kct mcp setup --client codex".
@@ -99,12 +106,18 @@ kct build-native --check                     # expect "C++ backend: available"
 cd -
 
 # 4. Open Codex CLI with the workspace as cwd, send PROMPT.md as the first
-#    message and, at the same moment, mark the start
+#    message and, at the same moment, mark the start. In a second terminal,
+#    start the snapshot timer and leave it running.
 bench/finish <run-id> --mark-start
-#    If the agent stops early, send ONLY prompts/continue.md (REMAINING filled in).
+bench/snapshot <run-id>
+#    The run ends when the agent stops after writing .done. If it stops
+#    without .done, send ONLY prompts/continue.md, verbatim: it has no
+#    placeholder to fill in.
 
-# 5. At 60 minutes, stop the agent and submit
+# 5. Stop the agent when it declares the run finished, or at the ceiling
+#    (Ctrl-C), and submit. Pass --end-reason ceiling only in the second case.
 bench/finish <run-id> --transcript <path-to-codex-session.jsonl> --continues <N>
+bench/curve <run-id>            # optional until a result PR
 ```
 
 `bench/start` and `bench/finish` flags are as in PROTOCOL.md §5. If a flag
@@ -115,7 +128,9 @@ gap (it is a documentation gap in this page).
 
 - A commit on `run/<run-id>` holding `submissions/<run-id>/deliverables/<id>/`
   for each attempted board (KiCad 10 schematic and PCB, Gerbers, drill, BOM,
-  CPL, `DECISIONS.md`), `run.json`, `tools.md` and the transcript.
+  CPL, `DECISIONS.md`), `run.json`, `tools.md` and the transcript. The same
+  commit is `judge/<run-id>`, the branch Plan B opens. `bench/finish` prints
+  the `git push` line for both.
 - `run.json` records toolkit `kicad-tools`, the agent and model, prompt hashes
   and the number of continue prompts.
 - The transcript shows `kct` CLI calls and `kct` MCP tool calls. It shows no
@@ -178,12 +193,14 @@ if the operator registers it, the MCP server.
 
 ### Inputs
 
-- A **completed run branch** to judge. Prefer Plan A's submitted branch. An
+- A **completed run** to judge, opened as its `judge/<run-id>` branch, the
+  alias `bench/finish` creates for judges. Prefer Plan A's run. An
   alternative completed run must carry the accepted tool pin so its own
   `judging/prepare` can verify the judge environment.
-- opencode logged in on the operator's seat with GLM-5.3 selected. Check the
-  model id opencode reports against `panel.toml`: `finalize` refuses
-  judgements from any other model.
+- opencode logged in on the operator's seat with GLM-5.3 selected. Prove the
+  model with the `judging/verify-opencode-runtime` receipt (step 3 below):
+  `judging/prepare` copies the model in `meta.json` from `panel.toml`, so
+  `finalize`'s model check passes whatever the session ran.
 - `kicad-cli` and the [benchmark-pinned environment](#install-the-benchmark-pin)
   on `PATH`, with the grader image built.
 
@@ -197,15 +214,26 @@ kct skills install --harness opencode
 kct skills install --harness opencode --check
 cd -
 
-# 2. Open the judge branch in opencode with the pcba-bench repo root as cwd,
-#    and send prompts/judge-session.md verbatim, with {RUN_ID} and {VENDOR}
-#    (= zhipu) filled in. If it stops early, send only prompts/judge-continue.md.
+# 2. Open the judge/<run-id> branch in opencode with the pcba-bench repo root
+#    as cwd, and send prompts/judge-session.md verbatim, with {RUN_ID} and
+#    {VENDOR} (= zhipu) filled in. If it stops early, send only
+#    prompts/judge-continue.md, with {REMAINING} filled in.
+#
+#    Drive the session with "opencode run --format json", saving each turn's
+#    complete output to its own turn-*.jsonl, under a dedicated XDG_DATA_HOME.
+#    The receipt in step 3 is built from those files; an interactive session
+#    leaves nothing for the verifier to read.
 #
 #    The prompt makes the judge run:
 #      judging/prepare <run-id> --judge zhipu
 #      (review in the printed WORKSPACE, following its JUDGE_PROMPT.md)
 #      ./check-judgement          # must print OK
 #      judging/submit <workspace-id>
+#
+# 3. Verify the model the session ran (JUDGING.md, "Verify the OpenCode judge
+#    model"). Share the receipt and keep the session data private.
+judging/verify-opencode-runtime --session-id <session-id> --cwd <repo> \
+  --data-home <XDG_DATA_HOME> --opencode <opencode> turn-*.jsonl
 ```
 
 Do not run `judging/finalize` by hand and do not open the results PR: with only
@@ -218,6 +246,7 @@ throwaway branch afterwards.
   matching `judgement.schema.json`, and `meta.json` naming the model and
   harness.
 - A transcript or terminal log showing the judge's `kct` / `kicad-cli` calls.
+- The `judging/verify-opencode-runtime` receipt for the model the session ran.
 
 ### What counts as a pass
 
@@ -225,8 +254,10 @@ throwaway branch afterwards.
    mismatch).
 2. The judge ran at least one `kct ... --format json` command and at least one
    `kicad-cli` command on a copy of the deliverable, and the output parsed.
-3. `./check-judgement` printed `OK` and `judging/submit` committed the
-   judgement with `meta.json` recording `glm-5.3` / `opencode`.
+3. `./check-judgement` printed `OK`, `judging/submit` committed the judgement
+   with `meta.json` recording `glm-5.3` / `opencode`, and the
+   `judging/verify-opencode-runtime` receipt confirms the session ran that
+   model.
 4. The judge needed no harness-specific workaround to do any of the above.
 
 The judgement's content is not graded in the pilot.
@@ -259,7 +290,8 @@ issue, PR, log or transcript)
 **Machine**
 
 - [ ] Run on a host where heavy work is allowed. The dispatch workers
-      (`loom-worker-N`) are shared and are not simulation or benchmark hosts.
+      (`loom-worker-N`, `loom-crew-N`) are shared and are not simulation or
+      benchmark hosts.
 - [ ] Record the pcba-bench commit, the version in the scored supplement
       and panel, and the matching `kct --version` from the pilot environment.
 - [ ] `kct build-native --check` reports the C++ backend (otherwise routing
@@ -270,7 +302,7 @@ issue, PR, log or transcript)
 
 | Run | Wall clock | Agent sessions | Notes |
 |---|---|---|---|
-| Plan A | 60 min fixed, plus about 30 min setup and submit | 1 long session, plus continue prompts | the dominant cost; token use scales with how many boards the agent attempts |
+| Plan A | up to 60 min (the `--ceiling-minutes` passed to `bench/start`), plus about 30 min setup and submit | 1 long session, plus continue prompts | the dominant cost; token use scales with how many boards the agent attempts |
 | Plan A2 (optional) | up to 15 min | 1 short session | small |
 | Plan B | up to 60 min (judge timer) | 1 session, one run branch | smaller than Plan A: reads evidence, writes JSON |
 
@@ -281,7 +313,8 @@ one session on each subscription for a first attempt.
 
 - Stop the agent: interrupt the harness (Ctrl-C in Codex CLI or opencode), then
   close the terminal session.
-- Check nothing is left running: `pgrep -fa 'codex|opencode|kct|kicad-cli'`.
+- Check nothing is left running: `pgrep -fa 'codex|opencode|kct|kicad-cli|bench/snapshot'`.
+  Without a `bench/finish`, the snapshot timer does not stop by itself.
 - Do not run `bench/finish` after an abort, unless the operator wants the
   partial deliverables kept. An unfinished `run/<run-id>` branch and the
   workspace under `~/pcba-bench-runs/<run-id>/` can be deleted.
