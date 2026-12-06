@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-06T05:31:54Z (snapshot; compare against live labels)_
+_Generated: 2026-12-06T10:54:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,13 +24,13 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-_None._
+- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -42,8 +42,8 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session
 - **#11608**: kct check: add an annular_ring rule that grades via and PTH rings against the resolved DFM floors
+- **#11617**: silk_pad_clearance never measures silk text against pads
 
 ## PRs Awaiting Review
 
@@ -73,6 +73,7 @@ Issues carrying `loom:curated`.
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11559**: Slow Tests scheduled run is failing *(curated)* *(held)*
 - **#11608**: kct check: add an annular_ring rule that grades via and PTH rings against the resolved DFM floors *(curated)*
+- **#11617**: silk_pad_clearance never measures silk text against pads *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -90,13 +91,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 0 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| Important | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 2 |
-| Held, no other bucket | 10 |
+| Held, no other bucket | 9 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 12 |
+| Curated | 13 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->

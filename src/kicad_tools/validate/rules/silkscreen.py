@@ -258,6 +258,12 @@ _TEXT_BEARINGS = {
 }
 _TEXT_WIDTH_GUARD_MM = 0.01
 
+# Stroke width the text bounding box assumes when the board authors none
+# (``font_thickness is None``, Issue #11618).  A geometric stand-in, not a
+# plotted value: it keeps the box the Issue #9433 fits were measured with, and
+# the guard bands absorb the difference to KiCad's size-derived default.
+_ASSUMED_STROKE_MM = 0.15
+
 # Floating-point tolerance for clearance comparisons (0.1 micron), matching
 # ``edge.py``'s ``_CLEARANCE_EPSILON_MM``.
 _CLEARANCE_EPSILON_MM = 1e-4
@@ -555,7 +561,10 @@ def check_silkscreen_text_thickness(
     The text-thickness sibling of :func:`check_silkscreen_text_height`: a
     visible silk text (board-level ``gr_text`` or footprint text) whose
     ``font_thickness`` is below ``design_rules.min_silkscreen_width_mm``
-    prints too thin to be reliable.  Hidden text is skipped.
+    prints too thin to be reliable.  Hidden text is skipped, and so is text
+    whose file authors no ``(thickness ...)``: KiCad plots that at a default
+    the board does not record, so there is no stroke to measure (Issue
+    #11618).
 
     Args:
         pcb: The PCB to check
@@ -580,18 +589,19 @@ def check_silkscreen_text_thickness(
     for text in pcb.texts:
         if not is_silkscreen_layer(text.layer) or text.hidden:
             continue
-        if too_thin(text.font_thickness):
+        thickness = text.font_thickness
+        if thickness is not None and too_thin(thickness):
             results.add(
                 DRCViolation(
                     rule_id="silkscreen_text_thickness",
                     severity=severity,
                     message=(
-                        f"Silkscreen text thickness {text.font_thickness:.2f}mm "
+                        f"Silkscreen text thickness {thickness:.2f}mm "
                         f"< minimum {min_thickness:.2f}mm"
                     ),
                     location=text.position,
                     layer=text.layer,
-                    actual_value=text.font_thickness,
+                    actual_value=thickness,
                     required_value=min_thickness,
                     items=(text.text[:20] if text.text else "gr_text",),
                 )
@@ -602,7 +612,8 @@ def check_silkscreen_text_thickness(
         for fp_text in footprint.texts:
             if not is_silkscreen_layer(fp_text.layer) or fp_text.hidden:
                 continue
-            if not too_thin(fp_text.font_thickness):
+            thickness = fp_text.font_thickness
+            if thickness is None or not too_thin(thickness):
                 continue
             if library:
                 results.suppressed_count += 1
@@ -612,12 +623,12 @@ def check_silkscreen_text_thickness(
                     rule_id="silkscreen_text_thickness",
                     severity=severity,
                     message=(
-                        f"Silkscreen text thickness {fp_text.font_thickness:.2f}mm "
+                        f"Silkscreen text thickness {thickness:.2f}mm "
                         f"< minimum {min_thickness:.2f}mm on {footprint.reference}"
                     ),
                     location=footprint.position,
                     layer=fp_text.layer,
-                    actual_value=fp_text.font_thickness,
+                    actual_value=thickness,
                     required_value=min_thickness,
                     items=(f"{footprint.reference} ({fp_text.text_type})",),
                 )
@@ -843,7 +854,7 @@ def _footprint_text_drawn_angle(angle: float, keep_upright: bool) -> float:
 def _text_bbox_geometry(
     text: str,
     font_size: tuple[float, float],
-    font_thickness: float,
+    font_thickness: float | None,
     center: tuple[float, float],
     angle: float = 0.0,
     justify: Sequence[str] = (),
@@ -855,22 +866,24 @@ def _text_bbox_geometry(
     about the anchor before rotation. ``angle`` is the absolute
     board-frame text angle in KiCad degrees (positive turns toward negative
     board y); the default ``0`` yields the axis-aligned box.  Returns ``None``
-    for empty text.
+    for empty text.  A ``None`` ``font_thickness`` (the board authors no
+    stroke) is drawn at ``_ASSUMED_STROKE_MM``.
     """
     from shapely.affinity import rotate  # type: ignore[import-untyped]
     from shapely.geometry import box
 
     if not text:
         return None
+    stroke = _ASSUMED_STROKE_MM if font_thickness is None else font_thickness
     quantum = font_size[0] / 21.0
     advance = quantum * sum(
         _TEXT_CHAR_ADVANCE_QUANTA.get(c, _TEXT_ADVANCE_DEFAULT_QUANTA) for c in text
     )
     left = quantum * _TEXT_BEARINGS.get(text[0], (0, 0))[0]
     right = quantum * _TEXT_BEARINGS.get(text[-1], (0, 0))[1]
-    aperture = min(font_thickness, min(font_size) / 4)
+    aperture = min(stroke, min(font_size) / 4)
     width = advance - left - right + aperture + _TEXT_WIDTH_GUARD_MM
-    height = font_size[1] + font_thickness
+    height = font_size[1] + stroke
     cx, cy = center
     offset = (left - right) / 2
     # Plotted left/right strings shift from their centred positions by half
