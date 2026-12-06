@@ -2,6 +2,72 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-06
+
+- **Issue #5934** (closed): Pour-oracle completion (#5785) lands different stitches and pour copper on a byte-identical board
+- **PR #6017**: fix(route): make the pour-oracle completion reproducible on identical boards
+- **Issue #6012** (closed): test_zones_cmd::TestRunFillZones::test_no_kicad_cli_returns_failure fails on main: asserts old 'kicad-cli not found' text
+- **PR #6018**: test(zones): expect 'kicad-cli not installed' after #5932 message change
+- **Issue #5985** (closed): Generated boards carry no pad pintype, so detect-mistakes pin-type rail evidence never runs
+- **PR #6000**: feat(pcb): write schematic pin types onto generated PCB pads
+- **Issue #6010** (closed): route-auto --nets -o: later nets chain from a missing or stale output file when an earlier net wrote nothing
+- **Issue #5945** (closed): router: best-so-far checkpointing, --resume, and regressing-pass rollback for kct route / route-auto
+- **PR #6003**: feat(router): best-so-far --checkpoint, --resume and regressing-pass rollback for route / route-auto
+- **Issue #5946** (closed): check: evidence-hash-bound waivers, check --diff, and explicit 'unknown' coverage states
+- **PR #6007**: feat(check): evidence-bound waivers, check --diff, and explicit coverage states
+- **Issue #5944** (closed): router: classify each unrouted connection as congested vs blocked in kct route JSON
+- **PR #6002**: feat(router): classify each unrouted connection as congested or blocked in kct route JSON
+- **Issue #5979** (closed): test(agent-guide): close extractor blind spots in test_agent_guide_commands (fenced blocks, uv run, '...')
+- **PR #5996**: fix(agent-guide): close command-extractor blind spots; wire kct audit HV flags
+- **Issue #5981** (closed): board03: test_board_03_regression fails locally on main with kicad-cli 10.0.1 (4 annular_width DRC errors), a possible regression of #5191
+- **PR #5989**: test(board03): xfail known kicad-cli <10.0.6 J1 oval annular false positive
+- **Issue #5980** (closed): validate --sync: warn when two nets' pads are swapped wholesale (names swapped, connectivity intact)
+- **PR #5997**: fix(validate): flag wholesale net-name swaps in validate --sync
+- **Issue #5970** (closed): fix(explain): BypassCapDistanceCheck treats caps, resistors, connectors and fuses as ICs (65 of 90 bypass findings on board 03)
+- **PR #5988**: fix(explain): restrict BypassCapDistanceCheck to real ICs
+- **Issue #5935** (closed): test_route_cmd_success_output: board 00 routes with 2 DRC violations and no SUCCESS headline (fails on main)
+- **Issue #5932** (closed): fix(cli): find_kicad_cli memoises a transient probe timeout as 'kicad-cli not installed', silently skipping zone refill
+- **PR #5990**: fix(cli): never cache a kicad-cli probe timeout as 'not installed'; warn loudly on skipped zone refill
+- **PR #5987**: test(route): name the skipped zone fill when board 00 loses its SUCCESS headline
+- **Issue #5905** (closed): test(router): board02 jlcpcb-tier1 baseline test_drc_clean_at_jlcpcb_tier1 fails on main (1 error vs ceiling 0)
+- **PR #5933**: test(router): make board02 tier1 baseline robust to transient kicad-cli probe failure
+- **Issue #5939** (closed): fix(explain): is_power_net substring matching classifies USB_D+, ISENSE_A+, PG_3V3 as power rails (false decoupling errors on board 03)
+- **PR #5971**: fix(explain): classify power nets by pin type and whole-token names, not substrings
+- **Issue #5982** (closed): fix(mcp): flush libc stdio before restoring fd 1 so unflushed native printf can't trail onto the JSON-RPC stream
+- **PR #5983**: fix(mcp): flush libc stdio before restoring fd 1 so unflushed native printf can't trail onto the JSON-RPC stream
+- **Issue #5941** (closed): Ecosystem registry: add TraceMaker, fastroute, PCBWorld, kicadmium and broader-search projects; refresh circuit-skills
+- **PR #5978**: docs(ecosystem): register TraceMaker, fastroute, PCBWorld, kicadmium and broader-search projects
+- **Issue #5964** (closed): [Epic #5952] AGENTS.md parity: single-source contributor guidance rendered into CLAUDE.md and AGENTS.md (+ drift test)
+- **PR #5975**: docs: single-source contributor guidance into CLAUDE.md and AGENTS.md (#5964)
+- **Issue #5937** (closed): fix(validate): validate --sync pad-net check is a placeholder — swapped pad nets report in_sync: true
+- **PR #5974**: fix(validate): finish the validate --sync pad-net check
+- **Issue #5940** (closed): fix(explain): detect-mistakes flags all 9 LEDs on board 02 as missing series resistor (shared line resistors not recognized)
+- **PR #5972**: fix(explain): recognise shared LED series resistors via path rule
+- **Issue #5966** (closed): fix(docs): agent-guide sync step fails as written (--apply needs --confirm) + parse-test every kct invocation in the guide
+- **PR #5977**: fix(docs): agent-guide kct commands work as written; parse-test every invocation
+- **Issue #5965** (closed): fix(mcp): redirect stdio at the file-descriptor level so native/child-process output can't corrupt JSON-RPC frames
+- **PR #5968**: fix(mcp): redirect stdio at the fd level so native/child output can't corrupt frames
+- **Issue #5973** (closed): fix(loom-hook): post-worktree timeout ignores leading-zero values; TERM to the hook orphans uv
+- **PR #5976**: chore(loom): post-worktree hook follow-ups — decimal timeout, re-raise TERM/INT after killing the sync
+- **Issue #5967** (closed): chore(loom): post-worktree hook (uv sync --frozen --extra dev) never exits for background builders; bound it and find the stall
+- **PR #5969**: chore(loom): bound and instrument the post-worktree uv sync hook (#5967)
+- **Issue #5960** (closed): [Epic #5952] kct agent-guide: harness-neutral agent primer + README harness setup section
+- **PR #5963**: feat(agent-guide): harness-neutral agent primer as `kct agent-guide` + README harness section (#5960)
+- **Issue #5961** (closed): [Epic #5952] MCP stdio smoke test per client: handshake, tools/list and a tool call from each kct mcp setup launch command
+- **PR #5962**: fix(mcp): keep stdio stdout JSON-RPC-only; add per-client stdio smoke test
+- **Issue #5951** (closed): feat(agents): make kicad-tools bilingual — Codex CLI and opencode support for MCP setup, skills and usage guide
+- **PR #5959**: feat(skills): kct skills install --harness opencode (#5951)
+- **Issue #5950** (closed): feat(skills): ship /kct:* skills in the wheel with 'kct skills install' (needed for pcba-bench sandboxed toolkit track)
+- **PR #5958**: feat(skills): ship /kct:* skills in the wheel with `kct skills install`
+- **Issue #5938** (closed): fix(cli): drc, erc and detect-mistakes print progress text to stdout under --format json, breaking JSON parsing
+- **PR #5957**: fix(cli): keep --format json stdout a single JSON document (#5938)
+- **Issue #5953** (closed): [Epic #5952] kct mcp setup --client codex|opencode
+- **PR #5956**: feat(mcp): kct mcp setup --client codex|opencode (#5953)
+- **Issue #5954** (closed): [Epic #5952] Audit /kct:* skills and agent-facing text for Claude-only assumptions (+ lint test)
+- **PR #5955**: feat: make kct skills and MCP descriptions harness-neutral (#5954)
+- **Issue #5870** (closed): test_board03_pour_fill_is_reproducible flakes under concurrent CPU load
+- **PR #5936**: fix(route): add --deterministic-rescue so board-03 pour test is load-independent
+
 ### 2026-10-04
 
 - **Issue #5607** (closed): boards: committed board06 output/ artifact is stale relative to the recipe (needs a KiCad-capable refresh)
