@@ -19,6 +19,15 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-06
 
+- **PR #11625**: fix: mark kct init DRU floors and preflight route DRC sidecars
+- **PR #11621**: fix(silkscreen): measure rendered silk text against pads
+- **PR #11626**: fix: make kct route --timeout 0 unlimited in every engine; slow tests pass it
+- **PR #11622**: docs: align the non-Claude pilot runbook with pcba-bench protocol v3
+- **PR #11619**: fix: report an unknown text stroke when the board authors no thickness token
+- **Issue #11597** (closed): route: fails late with 'cannot preserve source DRC constraints' against rules written by kct itself
+- **Issue #11617** (closed): silk_pad_clearance never measures silk text against pads
+- **Issue #11618** (closed): FootprintText.font_thickness defaults to 0.15 mm when the (thickness …) token is absent; check it against KiCad's plotted default
+- **Issue #9687** (closed): Operator checklist from the 2AMLogic move: PyPI trusted publisher (before next v* tag), App installs, clone origins, org settings
 - **Issue #11363** (closed): Confirm the nightly failure-issue jobs fire once and dedupe on a real post-merge run
 - **Issue #11357** (closed): CodeQL default setup scans every push to main: move main to a daily scheduled scan
 
