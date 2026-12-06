@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Sequence
 
 from .base import DesignRules
@@ -277,14 +278,25 @@ def _is_legacy_init_generated_dru(existing: str) -> bool:
     except ValueError:
         return False
 
+    declared_candidates = sorted(
+        {float(v) for v in re.findall(r"constraint text_height \(min ([0-9.]+)mm\)", normalized)}
+    )
     copper_weights = {1.0} | {float(r.outer_copper_oz) for r in profile.design_rules.values()}
     for copper_oz in sorted(copper_weights):
         try:
             rules = profile.get_design_rules(layers, copper_oz)
         except ValueError:
             continue
-        if normalized == _render_historical_init_dru(rules, mfr_upper, layers):
-            return True
+        # A project-declared designator height (Issue #9448) splits the silkscreen
+        # rule; the historical writer emitted it, so try each ``text_height``
+        # value the file itself carries -- the full-document comparison below
+        # still rejects any hand edit.
+        for declared in (None, *declared_candidates):
+            candidate = (
+                rules if declared is None else replace(rules, declared_reference_height_mm=declared)
+            )
+            if normalized == _render_historical_init_dru(candidate, mfr_upper, layers):
+                return True
 
     return False
 
