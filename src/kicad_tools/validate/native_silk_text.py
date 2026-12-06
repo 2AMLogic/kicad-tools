@@ -31,15 +31,17 @@ REFERENCE_FIELDS = frozenset({"Reference", "Value"})
 
 
 def _is_hidden(node: SExp) -> bool:
-    """Whether the board hides this text item."""
-    from kicad_tools.schema.pcb import FootprintText, GraphicText
+    """Whether KiCad hides this text item from plotted silkscreen.
 
-    if node.name == "gr_text":
-        return GraphicText.from_sexp(node).hidden
-    if node.name == "fp_text":
-        return FootprintText.from_sexp(node).hidden
-    if node.name == "property":
-        return FootprintText._from_property_sexp(node, node.get_string(0) or "field").hidden
+    KiCad honours item-level and effects-level ``hide`` tokens on footprint
+    fields (``property``) and legacy ``fp_text`` items, while ``gr_text``,
+    ``gr_text_box``, ``fp_text_box``, and ``table`` are always plotted
+    regardless of ``(effects ... (hide yes))``.
+    """
+    from kicad_tools.schema.pcb import _sexp_text_hidden
+
+    if node.name in ("fp_text", "property"):
+        return _sexp_text_hidden(node, prefix=2)
     return False
 
 
@@ -49,7 +51,8 @@ def _source_items(pcb: PCB, tree: SExp, eligible: set[tuple[str, str]], *, all_t
     By default only the items outside the bounding-box text model are
     yielded: text boxes, tables and the fields other than Reference and
     Value. ``all_text`` adds ``gr_text``, ``fp_text`` and every field. A
-    hidden ``gr_text``, ``fp_text`` or field is never yielded.
+    hidden ``fp_text`` or field is never yielded; ``gr_text``, text boxes
+    and tables are always plotted by KiCad.
     """
     from kicad_tools.schema.pcb import FootprintText, GraphicText
     from kicad_tools.validate.rules.silkscreen import _silk_side

@@ -41,6 +41,8 @@ def _text(
     *,
     layer: str = "F.SilkS",
     hidden: bool = False,
+    item_hide: str = "",
+    effects_hide: str = "",
     content: str = "ABC",
     index: int = 0,
 ) -> str:
@@ -49,15 +51,19 @@ def _text(
     # Footprint text is placed in the footprint's frame; the footprint sits at (10, 10).
     ax, ay = (x - 10, y - 10) if kind in _FOOTPRINT_KINDS else (x, y)
     field = kind in ("reference", "value", "field")
-    # A hidden field carries ``hide`` beside its layer; other text carries it in ``effects``.
-    hide = " (hide yes)" if hidden and field else ""
-    effects = f"(effects {_FONT}{' (hide yes)' if hidden and not field else ''})"
+    if hidden and not item_hide and not effects_hide:
+        if field:
+            item_hide = "(hide yes)"
+        else:
+            effects_hide = "(hide yes)"
+    hide = f" {item_hide}" if item_hide else ""
+    effects = f"(effects {_FONT}{f' {effects_hide}' if effects_hide else ''})"
     box = " (border no) (stroke (width 0.15) (type solid))" if kind.endswith("_box") else ""
     if field:
         name, value = {
             "reference": ("Reference", "R1"),
             "value": ("Value", "10k"),
-            "field": ("Note", "ABC"),
+            "field": ("Note", content),
         }[kind]
         head = f'(property "{name}" "{value}" (at {ax:g} {ay:g}) (layer "{layer}")'
     elif box:
@@ -135,9 +141,135 @@ def test_text_over_pad_is_reported_and_moved_clear_is_not(tmp_path, kind):
     assert not _findings(_board(tmp_path, [(kind, _text(kind, 10, 14))]))
 
 
-@pytest.mark.parametrize("kind", ["gr_text", "reference", "value", "field", "fp_text"])
-def test_hidden_text_is_not_measured(tmp_path, kind):
-    assert not _findings(_board(tmp_path, [(kind, _text(kind, 10, 10, hidden=True))]))
+@pytest.mark.parametrize("kind", ["reference", "value", "field", "fp_text"])
+@pytest.mark.parametrize(
+    "hide_kw",
+    [
+        pytest.param({"item_hide": "(hide yes)"}, id="item-hide-yes"),
+        pytest.param({"item_hide": "hide"}, id="item-bare-hide"),
+        pytest.param({"effects_hide": "(hide yes)"}, id="effects-hide-yes"),
+        pytest.param({"effects_hide": "hide"}, id="effects-bare-hide"),
+    ],
+)
+def test_hidden_text_is_not_measured(tmp_path, kind, hide_kw):
+    assert not _findings(_board(tmp_path, [(kind, _text(kind, 10, 10, **hide_kw))]))
+
+
+def test_hidden_references_in_tracked_fixture_produce_no_false_positives():
+    # Regression: u3_wide_copper_contact.kicad_pcb hides U3 and J1 references with
+    # bare ``hide`` atoms; KiCad plots no silkscreen ink for them.
+    fixture = Path(__file__).parent / "fixtures" / "u3_wide_copper_contact.kicad_pcb"
+    assert not _findings(PCB.load(fixture))
+
+
+@pytest.mark.parametrize(
+    "kind,hide_kw",
+    [
+        pytest.param("reference", {"effects_hide": "(hide no)"}, id="reference-effects-hide-no"),
+        pytest.param("value", {"effects_hide": "(hide no)"}, id="value-effects-hide-no"),
+        pytest.param("field", {"effects_hide": "(hide no)"}, id="field-effects-hide-no"),
+        pytest.param("fp_text", {"effects_hide": "(hide no)"}, id="fp_text-effects-hide-no"),
+        pytest.param("gr_text", {"effects_hide": "(hide no)"}, id="gr_text-effects-hide-no"),
+        pytest.param("reference", {"item_hide": "(hide no)"}, id="reference-item-hide-no"),
+        pytest.param("fp_text", {"item_hide": "(hide no)"}, id="fp_text-item-hide-no"),
+    ],
+)
+def test_explicit_hide_no_is_measured(tmp_path, kind, hide_kw):
+    _kicad(tmp_path)
+    (finding,) = _findings(_board(tmp_path, [(kind, _text(kind, 10, 10, **hide_kw))]))
+    assert (finding.rule_id, finding.severity, finding.layer) == (
+        "silk_pad_clearance",
+        "error",
+        "F.SilkS",
+    )
+    assert finding.items == (_label(kind), "R1-1")
+
+
+@pytest.mark.parametrize("effects_hide", ["(hide yes)", "hide"])
+def test_gr_text_with_effects_hide_is_still_measured(tmp_path, effects_hide):
+    # KiCad always plots board-level gr_text on the silkscreen gerber even when
+    # ``(effects ... (hide yes))`` or bare ``hide`` is present.
+    _kicad(tmp_path)
+    (finding,) = _findings(
+        _board(tmp_path, [("gr_text", _text("gr_text", 10, 10, effects_hide=effects_hide))])
+    )
+    assert (finding.rule_id, finding.severity, finding.layer) == (
+        "silk_pad_clearance",
+        "error",
+        "F.SilkS",
+    )
+    assert finding.items == (_label("gr_text"), "R1-1")
+
+
+@pytest.mark.parametrize("kind", ["field", "fp_text", "gr_text"])
+def test_quoted_hide_text_content_is_not_treated_as_hidden(tmp_path, kind):
+    _kicad(tmp_path)
+    (finding,) = _findings(_board(tmp_path, [(kind, _text(kind, 10, 10, content="hide"))]))
+    assert finding.rule_id == "silk_pad_clearance"
+    assert finding.severity == "error"
+
+
+@pytest.mark.parametrize(
+    "sexp_str,expected",
+    [
+        (
+            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") hide (effects (font (size 1 1))))',
+            True,
+        ),
+        (
+            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1))))',
+            True,
+        ),
+        (
+            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (hide no) (effects (font (size 1 1))))',
+            False,
+        ),
+        (
+            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1)) (hide no)))',
+            False,
+        ),
+        (
+            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1)) (hide no)))',
+            False,
+        ),
+        (
+            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (hide no) (effects (font (size 1 1)) (hide yes)))',
+            True,
+        ),
+        ('(property "Note" "hide" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1))))', False),
+        ('(fp_text user "ABC" (at 0 0) (layer "F.SilkS") hide (effects (font (size 1 1))))', True),
+        (
+            '(fp_text user "ABC" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1))))',
+            True,
+        ),
+        (
+            '(fp_text user "ABC" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1)) (hide no)))',
+            False,
+        ),
+        (
+            '(fp_text user "ABC" (at 0 0) (layer "F.SilkS") hide (effects (font (size 1 1)) (hide no)))',
+            False,
+        ),
+        ('(fp_text user "hide" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1))))', False),
+        (
+            '(gr_text "ABC" (at 10 10) (layer "F.SilkS") (effects (font (size 1 1)) (hide no)))',
+            False,
+        ),
+        ('(gr_text "hide" (at 10 10) (layer "F.SilkS") (effects (font (size 1 1))))', False),
+    ],
+)
+def test_schema_text_hide_parsing_matches_kicad_tokens(sexp_str, expected):
+    from kicad_tools.schema.pcb import FootprintText, GraphicText
+    from kicad_tools.sexp.parser import parse_string
+
+    node = parse_string(sexp_str)
+    if node.name == "property":
+        parsed = FootprintText._from_property_sexp(node, node.get_string(0) or "field")
+    elif node.name == "fp_text":
+        parsed = FootprintText.from_sexp(node)
+    else:
+        parsed = GraphicText.from_sexp(node)
+    assert parsed.hidden is expected
 
 
 def test_text_is_measured_against_the_pads_of_its_own_side(tmp_path):
@@ -243,7 +375,8 @@ def test_unavailable_glyph_geometry_is_reported_as_unmeasured(tmp_path, monkeypa
         [
             ("gr_text", _text("gr_text", 10, 10, index=1)),
             ("gr_text", _text("gr_text", 10, 14, layer="F.Fab", index=2)),
-            ("gr_text", _text("gr_text", 10, 10, hidden=True, index=3)),
+            ("value", _text("value", 10, 10, hidden=True, index=3)),
+            ("fp_text", _text("fp_text", 10, 10, item_hide="hide", index=6)),
             ("gr_text", _text("gr_text", 10, 10, layer="B.SilkS", index=4)),
             ("reference", _text("reference", 10, 10, index=5)),
         ],

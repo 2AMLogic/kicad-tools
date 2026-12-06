@@ -1524,6 +1524,38 @@ def _authored_thickness(font: SExp) -> float | None:
     return value if value is not None and value > 0 else None
 
 
+def _sexp_text_hidden(sexp: SExp, *, prefix: int) -> bool:
+    """Parse KiCad's ``hide`` token across item-level and ``effects`` children.
+
+    Matches KiCad's S-expression reader order: an unquoted bare ``hide`` atom,
+    ``(hide)``, or ``(hide yes)`` sets hidden to ``True``; ``(hide no)`` sets
+    it to ``False``.  Leading positional atoms (``prefix``) are skipped so a
+    text value of ``"hide"`` is never misread as the flag.
+    """
+    hidden = False
+
+    def _scan(container: SExp, start: int) -> None:
+        nonlocal hidden
+        for child in container.children[start:]:
+            if child.is_atom:
+                if child.value == "hide" and not child._originally_quoted:
+                    hidden = True
+            elif child.name == "hide":
+                if not child.children:
+                    hidden = True
+                else:
+                    val = child.get_string(0)
+                    if val == "yes":
+                        hidden = True
+                    elif val == "no":
+                        hidden = False
+            elif container is sexp and child.name == "effects":
+                _scan(child, 0)
+
+    _scan(sexp, prefix)
+    return hidden
+
+
 @dataclass
 class FootprintText:
     """Text element within a footprint (fp_text).
@@ -1583,10 +1615,11 @@ class FootprintText:
         if uuid := sexp.find("uuid"):
             fp_text.uuid = uuid.get_string(0) or ""
 
+        # Hidden check (item-level and effects-level tokens in document order)
+        fp_text.hidden = _sexp_text_hidden(sexp, prefix=2)
+
         # Effects (font size and thickness)
         if effects := sexp.find("effects"):
-            if effects.find("hide"):
-                fp_text.hidden = True
             fp_text.justify = _read_justify(effects)
             if font := effects.find("font"):
                 if size := font.find("size"):
@@ -1631,15 +1664,11 @@ class FootprintText:
         if uuid := sexp.find("uuid"):
             fp_text.uuid = uuid.get_string(0) or ""
 
-        # Hidden check - property format uses (hide yes) directly on the property
-        if hide := sexp.find("hide"):
-            hide_val = hide.get_string(0)
-            fp_text.hidden = hide_val == "yes"
+        # Hidden check (item-level and effects-level tokens in document order)
+        fp_text.hidden = _sexp_text_hidden(sexp, prefix=2)
 
         # Effects (font size and thickness)
         if effects := sexp.find("effects"):
-            if effects.find("hide"):
-                fp_text.hidden = True
             fp_text.justify = _read_justify(effects)
             if font := effects.find("font"):
                 if size := font.find("size"):
@@ -1853,10 +1882,11 @@ class GraphicText:
         if uuid := sexp.find("uuid"):
             gr_text.uuid = uuid.get_string(0) or ""
 
+        # Hidden check (item-level and effects-level tokens in document order)
+        gr_text.hidden = _sexp_text_hidden(sexp, prefix=1)
+
         # Effects (font size and thickness)
         if effects := sexp.find("effects"):
-            if effects.find("hide"):
-                gr_text.hidden = True
             gr_text.justify = _read_justify(effects)
             if font := effects.find("font"):
                 if size := font.find("size"):
