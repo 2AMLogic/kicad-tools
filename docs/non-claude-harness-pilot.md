@@ -243,8 +243,8 @@ throwaway branch afterwards.
 ### Expected outputs
 
 - `submissions/<run-id>/judgements/zhipu/<id>.json` for each attempted board,
-  matching `judgement.schema.json`, and `meta.json` naming the model and
-  harness.
+  matching the judge workspace's `boards/<id>/judgement.schema.json`, and
+  `meta.json` naming the model and harness.
 - A transcript or terminal log showing the judge's `kct` / `kicad-cli` calls.
 - The `judging/verify-opencode-runtime` receipt for the model the session ran.
 
