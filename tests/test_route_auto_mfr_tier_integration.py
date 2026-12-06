@@ -64,11 +64,15 @@ per-net search -- the case in-pad vias straight down to the inner layers
 relieve.
 
 Determinism (PR #6228 review): both runs use ``--deterministic-budget
---deterministic-rescue --per-net-iterations N`` and NO ``--timeout``, so
-every search is bounded by node expansions rather than wall clock and no
-stage deadline can fire.  The routed counts are then a property of the
-code, not of runner speed or load.  A wall-clock per-net budget made the
-tier1-vs-jlcpcb margin a race (2-3 nets at the 30 s default, 0 at 10 s).
+--deterministic-rescue --per-net-iterations N`` and ``--timeout 0`` -- no
+wall-clock budget -- so every search is bounded by node expansions rather
+than wall clock and no stage deadline can fire.  The routed counts are then
+a property of the code, not of runner speed or load.  A wall-clock per-net
+budget made the tier1-vs-jlcpcb margin a race (2-3 nets at the 30 s
+default, 0 at 10 s).  Issue #11623: the opt-out has to be spelled out.
+Since #11595 an *omitted* ``--timeout`` is a 90 s default wall-clock budget,
+which cut the 4L run at 70 s (exit 1) on the scheduled runs; before that an
+omitted flag meant no budget at all.
 One wall clock does remain: on the python backend each relief-rescue
 probe is also capped at ``RELIEF_SUBSEARCH_SAFETY_BACKSTOP_S`` (120 s,
 ``router/core.py``).  At high caps a probe can reach it -- locally, under
@@ -105,7 +109,7 @@ on the A* budget: tier1's escape pass reports ``(N via-in-pad)`` for U2 and
 jlcpcb's reports none.
 
 Marked ``@pytest.mark.slow``; PR-time CI excludes ``-m slow`` and
-``.github/workflows/slow-tests.yml`` runs it.  Without ``--timeout`` the
+``.github/workflows/slow-tests.yml`` runs it.  With ``--timeout 0`` the
 subprocess wall-clock limit below is the only safety net; it sits under the
 job's ``--timeout=1200`` and well above the measured runtime.  Each route
 writes its wall time and count lines to the job log even when it passes
@@ -193,8 +197,9 @@ def _split_by_tier(stdout: str) -> dict[str, str]:
 # fail.
 _ESCALATION_4L_PER_NET_ITERATIONS = 5_000
 _NO_ESCALATION_2L_PER_NET_ITERATIONS = 50_000
-# Subprocess wall-clock safety nets (seconds).  No ``--timeout`` is passed --
-# a firing wall-clock deadline would make the result machine-dependent again.
+# Subprocess wall-clock safety nets (seconds).  ``--timeout 0`` is passed --
+# no wall-clock budget: a firing wall-clock deadline would make the result
+# machine-dependent again.
 # Issue #6478: the 4L limit sits below the Slow Tests job's ``--timeout=1200``
 # so a runaway route fails as a readable ``TimeoutExpired`` at fixture setup,
 # and the class carries no ``pytest.mark.timeout`` above the job's.
@@ -296,6 +301,8 @@ def _run_route_auto_mfr_tier(
             "--deterministic-rescue",
             "--per-net-iterations",
             str(per_net_iterations),
+            "--timeout",
+            "0",
             "--backend",
             "python",
             "--auto-mfr-tier",
@@ -414,11 +421,11 @@ class TestAutoMfrTierIntegration:
         ``>=``, not ``>``, since issue #6478: after #6398 and #6439 the two
         tiers tie at every cap measured on CI (3 vs 3 at the 5k cap used
         here; 4 vs 4 at 10k-30k; 7 vs 7 at 200k).  Deterministic: under
-        ``--deterministic-budget`` with no ``--timeout`` the counts do not
-        depend on runner speed or load.  An absolute completion target on
-        board-04 is gated by residual upstream issues (#2695 OSC_OUT
-        pad-completion, #2696 impedance on 2L, #2834 clearance-pad-segment
-        count).
+        ``--deterministic-budget`` with ``--timeout 0`` (no wall-clock
+        budget) the counts do not depend on runner speed or load.  An
+        absolute completion target on board-04 is gated by residual upstream
+        issues (#2695 OSC_OUT pad-completion, #2696 impedance on 2L, #2834
+        clearance-pad-segment count).
         """
         assert "jlcpcb" in per_tier_stdout, (
             "Expected a 'Tier N/M: jlcpcb' banner.  Per-tier banners: "

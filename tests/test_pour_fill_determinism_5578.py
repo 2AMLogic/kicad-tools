@@ -175,11 +175,22 @@ BOARD03 = REPO_ROOT / "boards/03-usb-joystick/output/usb_joystick.kicad_pcb"
 #: those names (Issue #5934); the closer now acts on the board's own clusters
 #: and the refill no longer reads stale fills, see
 #: ``tests/test_oracle_determinism_5934.py``.
+#:
+#: ``--timeout 0`` is load-bearing too (Issue #11623).  Since #11595 an
+#: omitted ``--timeout`` means a 90 s default wall-clock budget, and board
+#: 03 needs several hundred seconds on a CI runner: that budget cut route
+#: ``a`` in both scheduled runs (once to a 71 % partial board, once before
+#: any board was written).  ``--timeout 0`` is the documented opt-out (no
+#: wall-clock cutoff); the run stays bounded by the
+#: ``--deterministic-budget`` iteration caps and the test's own
+#: ``pytest.mark.timeout`` hang guard.
 _DETERMINISTIC_FLAGS = (
     "--seed",
     "42",
     "--deterministic-budget",
     "--deterministic-rescue",
+    "--timeout",
+    "0",
 )
 
 #: Printed by ``_complete_pour_nets_with_oracle`` when the oracle stage runs.
