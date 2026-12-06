@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-06T10:54:30Z (snapshot; compare against live labels)_
+_Generated: 2026-12-06T16:03:41Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,13 +24,14 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session
+- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
+- **#11623**: slow-tests.yml: deterministic-budget slow tests hit #11595's 90 s default kct route wall-clock budget
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -44,25 +45,26 @@ Issues currently being built (`loom:building`).
 
 - **#11608**: kct check: add an annular_ring rule that grades via and PTH rings against the resolved DFM floors
 - **#11617**: silk_pad_clearance never measures silk text against pads
+- **#11623**: slow-tests.yml: deterministic-budget slow tests hit #11595's 90 s default kct route wall-clock budget
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11621**: fix(silkscreen): measure rendered silk text against pads
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#11622**: docs: align the non-Claude pilot runbook with pcba-bench protocol v3
 
 ## Proposed
 
 Issues carrying `loom:curated`.
 
 - **#7487**: Re-rule or remove board 03 usb_geometry via-in-pad window exception by 2027-10-19 (#7457 / #7084 Q10) *(curated)* *(held)*
-- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(curated)*
+- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(curated)* *(held)*
 - **#7856**: [Epic #6441] Phase 5 measurement: coupled-trunk retention >= 95% on boards 03, 06b, 06rf, 07 *(curated)* *(held)*
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
@@ -74,6 +76,7 @@ Issues carrying `loom:curated`.
 - **#11559**: Slow Tests scheduled run is failing *(curated)* *(held)*
 - **#11608**: kct check: add an annular_ring rule that grades via and PTH rings against the resolved DFM floors *(curated)*
 - **#11617**: silk_pad_clearance never measures silk text against pads *(curated)*
+- **#11623**: slow-tests.yml: deterministic-budget slow tests hit #11595's 90 s default kct route wall-clock budget *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -91,13 +94,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 2 |
+| Important | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 9 |
-| PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 13 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 14 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
