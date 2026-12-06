@@ -1762,6 +1762,7 @@ def write_drc_constraints(
     router_pair_limits: Iterable[PairLimits] | None = None,
     max_ampacity_width_mm: float | None = None,
     route_edge_clearance_mm: float | None = None,
+    dry_run: bool = False,
     _board_path: str | Path | None = None,
     _report_dru_path: str | Path | None = None,
 ) -> list[Path]:
@@ -1865,6 +1866,9 @@ def write_drc_constraints(
             applied to both sidecars without being written into the project;
             ``None`` (default) reads the project.  See
             :func:`merge_project_rules`.
+        dry_run: When True, run all ``.kicad_pro`` / ``.kicad_dru`` merge,
+            loosening-gate, loadability, and destination-conflict checks
+            without writing any live sidecars (returns ``[]``).
         _report_dru_path: Internal -- ``.kicad_dru`` path to name in
             diagnostics when ``pcb_path`` is a scratch copy (#9430).
         _board_path: Internal -- board to read keepout rule areas from when
@@ -1912,6 +1916,16 @@ def write_drc_constraints(
                     shutil.copyfile(authored, staged.with_suffix(suffix))
                 elif destination.exists():
                     shutil.copyfile(destination, staged.with_suffix(suffix))
+            effective_report_dru_path = (
+                _report_dru_path
+                if _report_dru_path is not None
+                else (
+                    source.with_suffix(".kicad_dru")
+                    if source.with_suffix(".kicad_dru").exists()
+                    else pcb_path.with_suffix(".kicad_dru")
+                )
+            )
+            effective_board_path = _board_path if _board_path is not None else pcb_path
             rendered = write_drc_constraints(
                 staged,
                 rules,
@@ -1928,7 +1942,8 @@ def write_drc_constraints(
                 router_pair_limits=router_pair_limits,
                 max_ampacity_width_mm=max_ampacity_width_mm,
                 route_edge_clearance_mm=route_edge_clearance_mm,
-                _board_path=pcb_path,
+                _board_path=effective_board_path,
+                _report_dru_path=effective_report_dru_path,
             )
             for result in rendered:
                 authored = source.with_suffix(result.suffix)
@@ -1958,6 +1973,8 @@ def write_drc_constraints(
                     raise ValueError(
                         f"DRC sidecar conflict: {destination} differs from source {authored} and its merged rules"
                     )
+            if dry_run:
+                return []
             for result in rendered:
                 shutil.copyfile(result, pcb_path.with_suffix(result.suffix))
             return [pcb_path.with_suffix(result.suffix) for result in rendered]
@@ -2024,6 +2041,8 @@ def write_drc_constraints(
             from kicad_tools.sync.discover import resolve_declared_reference_height_for_pcb
 
             declared_height = resolve_declared_reference_height_for_pcb(pcb_path)
+            if declared_height is None and board != pcb_path:
+                declared_height = resolve_declared_reference_height_for_pcb(board)
             if declared_height is None and source_pcb_path is not None:
                 declared_height = resolve_declared_reference_height_for_pcb(source_pcb_path)
             if declared_height is not None:
@@ -2110,6 +2129,8 @@ def write_drc_constraints(
         )
 
     content = json.dumps(project_data, indent=2)
+    if dry_run:
+        return []
     conflict = f"{pro_path.name} changed while rendering DRC constraints"
     # Create exclusively or open without truncating. Verify the descriptor we
     # will write through, so a later rename cannot redirect us to an editor's save.

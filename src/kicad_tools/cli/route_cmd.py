@@ -6992,6 +6992,81 @@ def _write_drc_constraint_sidecars(
         print(f"  DRC-constraint sidecars: {', '.join(str(p) for p in written)}")
 
 
+def _preflight_drc_constraint_sidecars(
+    *,
+    pcb_path: Path,
+    output_path: Path,
+    args,
+) -> None:
+    """Validate DRC sidecar propagation before expensive routing begins (Issue #11597).
+
+    Runs :func:`write_drc_constraints` in ``dry_run=True`` mode against the real
+    source board and intended output path so ``RuleLooseningError``,
+    ``DRUUnloadableError``, and destination sidecar conflicts abort immediately
+    — before grid construction, layer escalation, A* routing, saving a routed
+    PCB, or zone fill — while naming the real ``.kicad_dru`` path rather than a
+    deleted scratch directory.
+
+    Unknown manufacturer profiles and filesystem ``OSError`` are skipped here
+    so existing graceful-degradation contracts stay intact.
+    """
+    manufacturer = getattr(args, "manufacturer", None)
+    if not manufacturer:
+        return
+
+    from kicad_tools.manufacturers import (
+        get_profile,
+        resolve_pcb_fabrication_overrides,
+        write_drc_constraints,
+    )
+
+    try:
+        profile = get_profile(manufacturer)
+    except ValueError:
+        return
+
+    layers = _effective_layer_count_for_rules(args, pcb_path)
+    if layers is None:
+        layers = int(getattr(args, "starting_layers", 2) or 2)
+    copper_oz = float(getattr(args, "copper_oz", 1.0) or 1.0)
+    target_output = Path(getattr(args, "_lint_gate_output", None) or output_path)
+
+    rules = profile.get_design_rules(layers=layers, copper_oz=copper_oz)
+    try:
+        rules, fab_override_msg = resolve_pcb_fabrication_overrides(
+            target_output, rules, manufacturer_id=profile.id
+        )
+        if fab_override_msg is None and pcb_path.resolve() != target_output.resolve():
+            rules, _ = resolve_pcb_fabrication_overrides(
+                pcb_path, rules, manufacturer_id=profile.id
+            )
+    except (ValueError, KeyError) as exc:
+        raise DRCConstraintPropagationError(
+            f"cannot preserve source DRC constraints: {exc}"
+        ) from exc
+    except OSError:
+        return
+
+    try:
+        write_drc_constraints(
+            target_output,
+            rules,
+            manufacturer_id=profile.id,
+            layers=layers,
+            copper_oz=copper_oz,
+            source_pcb_path=pcb_path,
+            route_edge_clearance_mm=getattr(args, "edge_clearance", None),
+            _board_path=pcb_path,
+            dry_run=True,
+        )
+    except (ValueError, KeyError) as exc:
+        raise DRCConstraintPropagationError(
+            f"cannot preserve source DRC constraints: {exc}"
+        ) from exc
+    except OSError:
+        return
+
+
 #: Issue #6425: internal ``DRCChecker`` rule id -> the kicad-cli violation
 #: type describing the same defect.  Only checks whose two reports locate the
 #: same item at the same point (a via's centre) are listed; clearance checks
@@ -27287,6 +27362,14 @@ def _run_main_impl(args, parser, argv) -> int:
     # Per Q4: auto-load project.kct EscalationPolicy + envelope_hard +
     # mounting_hole_group when a project.kct sits next to the PCB.
     _analyze_dry_run = bool(args.dry_run and args.analyze)
+    if not _analyze_dry_run:
+        # Issue #11597: validate sidecar DRC constraint preservation before
+        # escalation, grid construction, routing, saving, or zone fill.
+        _preflight_drc_constraint_sidecars(
+            pcb_path=pcb_path,
+            output_path=output_path,
+            args=args,
+        )
     if not _analyze_dry_run and (
         getattr(args, "auto_pcb_size", False)
         or getattr(args, "auto_mfr_tier", False)
