@@ -182,9 +182,10 @@ class TextStrokeRepairResult:
         return len(self.fixes)
 
 
-#: Font thickness the schema substitutes when a text element carries no
-#: explicit ``(thickness ...)`` node (``schema.pcb`` parses it to 0.15), so
-#: the raw-tree repair measures the same value the checks read.
+#: Stroke the raw-tree repair assumes when a text element carries no explicit
+#: ``(thickness ...)`` node.  The schema leaves such a stroke unknown and the
+#: check skips it (Issue #11618); the repair still floors the assumed value,
+#: which only bites under a minimum above 0.15 mm.
 _DEFAULT_FONT_THICKNESS_MM = 0.15
 
 
@@ -411,9 +412,11 @@ class SilkscreenRepairer:
         The height repair scales thickness only when it scales the whole
         font; a legal-height text drawn with a thin stroke stays thin.  This
         pass floors the printed stroke independently, mirroring
-        ``check_silkscreen_text_thickness``: an element with no explicit
-        ``(thickness ...)`` node is measured at the schema's 0.15 mm default
-        and only rewritten when that default is itself below the minimum.
+        ``check_silkscreen_text_thickness`` where the board authors one.  An
+        element with no explicit ``(thickness ...)`` node -- which the check
+        skips, since KiCad's plotted default is not a board fact (Issue
+        #11618) -- is measured at ``_DEFAULT_FONT_THICKNESS_MM`` and only
+        rewritten when that is itself below the minimum.
 
         Args:
             min_width_mm: The minimum acceptable stroke width in mm.
@@ -1559,8 +1562,8 @@ class SilkscreenRepairer:
             font = effects.find("font")
         if font is None:
             # No font node to write a thickness into; the height repair has
-            # the same limit (an element with no explicit thickness prints
-            # at the 0.15 mm schema default).
+            # the same limit (an element with no explicit thickness is
+            # measured at ``_DEFAULT_FONT_THICKNESS_MM``).
             return
 
         old_thickness = self._get_font_thickness(text_node)

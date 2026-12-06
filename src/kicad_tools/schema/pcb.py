@@ -1507,6 +1507,23 @@ def _read_justify(effects: SExp) -> tuple[str, ...]:
     return tuple(str(a) for a in node.get_atoms() if str(a) in _JUSTIFY_TOKENS)
 
 
+def _authored_thickness(font: SExp) -> float | None:
+    """A text font's ``(thickness …)`` value, or ``None`` when KiCad supplies the stroke.
+
+    An absent token, ``(thickness 0)`` and a negative value all leave the
+    stroke to a default the board does not record.  A black-box probe on the
+    pinned image plots ``height / 8`` (``height / 5`` for a bold font), and
+    KiCad 7-9 plot a token-less footprint text at 0.15 mm instead, so the
+    value depends on the toolchain that plots the board and is not a board
+    fact (Issue #11618; ``scripts/research/probe_text_thickness_default.py``).
+    """
+    thickness = font.find("thickness")
+    if thickness is None:
+        return None
+    value = thickness.get_float(0)
+    return value if value is not None and value > 0 else None
+
+
 @dataclass
 class FootprintText:
     """Text element within a footprint (fp_text).
@@ -1520,7 +1537,10 @@ class FootprintText:
     position: tuple[float, float]
     layer: str
     font_size: tuple[float, float]  # (width, height) in mm
-    font_thickness: float  # stroke thickness in mm
+    # Stroke thickness in mm as authored by ``(font (thickness …))``.  ``None``
+    # when the file authors none: KiCad then plots a default of its own that
+    # the board does not record (see ``_authored_thickness``).
+    font_thickness: float | None
     uuid: str = ""
     hidden: bool = False
     # Serialized board-frame angle; position remains footprint-local for fp_text.
@@ -1544,7 +1564,7 @@ class FootprintText:
             position=(0.0, 0.0),
             layer="",
             font_size=(1.0, 1.0),
-            font_thickness=0.15,
+            font_thickness=None,
         )
 
         # Position
@@ -1573,8 +1593,7 @@ class FootprintText:
                     w = size.get_float(0) or 1.0
                     h = size.get_float(1) or w
                     fp_text.font_size = (w, h)
-                if thickness := font.find("thickness"):
-                    fp_text.font_thickness = thickness.get_float(0) or 0.15
+                fp_text.font_thickness = _authored_thickness(font)
 
         return fp_text
 
@@ -1593,7 +1612,7 @@ class FootprintText:
             position=(0.0, 0.0),
             layer="",
             font_size=(1.0, 1.0),
-            font_thickness=0.15,
+            font_thickness=None,
         )
 
         # Position
@@ -1627,8 +1646,7 @@ class FootprintText:
                     w = size.get_float(0) or 1.0
                     h = size.get_float(1) or w
                     fp_text.font_size = (w, h)
-                if thickness := font.find("thickness"):
-                    fp_text.font_thickness = thickness.get_float(0) or 0.15
+                fp_text.font_thickness = _authored_thickness(font)
 
         return fp_text
 
@@ -1798,7 +1816,10 @@ class GraphicText:
     position: tuple[float, float]
     layer: str
     font_size: tuple[float, float]  # (width, height) in mm
-    font_thickness: float  # stroke thickness in mm
+    # Stroke thickness in mm as authored by ``(font (thickness …))``.  ``None``
+    # when the file authors none: KiCad then plots a default of its own that
+    # the board does not record (see ``_authored_thickness``).
+    font_thickness: float | None
     uuid: str = ""
     hidden: bool = False
     # Board text position and serialized angle are both board-frame.
@@ -1816,7 +1837,7 @@ class GraphicText:
             position=(0.0, 0.0),
             layer="",
             font_size=(1.0, 1.0),
-            font_thickness=0.15,
+            font_thickness=None,
         )
 
         # Position
@@ -1842,8 +1863,7 @@ class GraphicText:
                     w = size.get_float(0) or 1.0
                     h = size.get_float(1) or w
                     gr_text.font_size = (w, h)
-                if thickness := font.find("thickness"):
-                    gr_text.font_thickness = thickness.get_float(0) or 0.15
+                gr_text.font_thickness = _authored_thickness(font)
 
         return gr_text
 

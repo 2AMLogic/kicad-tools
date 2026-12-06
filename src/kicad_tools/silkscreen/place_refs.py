@@ -263,7 +263,7 @@ def _read_text_angle(ref_node: SExp) -> float:
 def _oriented_text_geometry(
     text: str,
     font_size: tuple[float, float],
-    thickness: float,
+    thickness: float | None,
     center: tuple[float, float],
     angle: float,
     justify: Sequence[str] = (),
