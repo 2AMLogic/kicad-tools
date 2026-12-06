@@ -133,6 +133,12 @@ def test_cli_passes_original_sidecar_after_auto_pour_staging(tmp_path, monkeypat
         raise Loaded()
 
     monkeypatch.setattr(router_package, "load_pcb_for_routing", capture)
+    # The mismatched staged sidecar is a deliberate decoy for the loader; the
+    # Issue #11597 preflight would (correctly) reject it before routing.
+    monkeypatch.setattr(
+        "kicad_tools.cli.route_cmd._preflight_drc_constraint_sidecars",
+        lambda **kwargs: None,
+    )
     with pytest.raises(Loaded):
         main([str(board), "-o", str(output), "--force", "--quiet"])
     assert seen == [0.6]

@@ -18,7 +18,11 @@ import pytest
 from kicad_tools.cli.init_cmd import create_dru_content, init_project
 from kicad_tools.cli.kicad_toolchain import kicad_cli_env, scratch_config_home
 from kicad_tools.manufacturers import get_profile
-from kicad_tools.manufacturers.dru_generator import generate_dru
+from kicad_tools.manufacturers.dru_generator import (
+    DRU_FLOORS_BLOCK_BEGIN,
+    DRU_FLOORS_BLOCK_END,
+    generate_dru,
+)
 
 KICAD_CLI = shutil.which("kicad-cli")
 
@@ -48,7 +52,7 @@ BOARD = """\
 @pytest.mark.parametrize("mfr", ["jlcpcb", "seeed"])
 @pytest.mark.parametrize("layers", [2, 4])
 def test_init_dru_embeds_generate_dru_output(mfr: str, layers: int):
-    """Drift guard: the init DRU body is exactly ``generate_dru`` output."""
+    """Drift guard: the init DRU body is exact ``generate_dru`` output in the managed block."""
     rules = get_profile(mfr).get_design_rules(layers)
 
     content = create_dru_content(rules, mfr, layers)
@@ -56,7 +60,8 @@ def test_init_dru_embeds_generate_dru_output(mfr: str, layers: int):
     expected = generate_dru(rules, mfr.upper())
     _, _, expected_rules = expected.partition("\n")
     assert content.startswith("(version 1)\n")
-    assert content.endswith(expected_rules)
+    assert DRU_FLOORS_BLOCK_BEGIN in content
+    assert content.endswith(f"{expected_rules}{DRU_FLOORS_BLOCK_END}\n")
 
 
 def test_init_dru_uses_correct_constraints():

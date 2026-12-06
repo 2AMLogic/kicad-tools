@@ -143,7 +143,13 @@ def test_committed_dru_carries_the_attach_zone_block():
     assert has_attach_zone_block((OUTPUT / f"{STEM}.kicad_dru").read_text(encoding="utf-8"))
 
 
-def test_export_replays_committed_rules_and_respects_a_designer_clearance(tmp_path):
+def test_export_replays_committed_rules_and_respects_a_designer_clearance(tmp_path, monkeypatch):
+    # Export selects keepout rules for the KiCad version that will enforce them.
+    released_version = json.loads((OUTPUT / "drc_report.json").read_text())["kicad_version"]
+    monkeypatch.setattr(
+        "kicad_tools.manufacturers.project_generator._installed_kicad_cli_version",
+        lambda: released_version,
+    )
     board = tmp_path / f"{STEM}.kicad_pcb"
     dru = board.with_suffix(".kicad_dru")
     for path in (board, dru, board.with_suffix(".kicad_pro"), tmp_path / "net_class_map.json"):
