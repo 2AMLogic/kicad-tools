@@ -593,6 +593,7 @@ class DRCChecker:
         "check_via_in_pad",
         "check_via_type_capability",
         "check_tht_smd_spacing",
+        "check_annular_ring",
         "check_via_under_body",
         "check_width_consistency",
         "check_zero_length_segments",
@@ -833,6 +834,11 @@ class DRCChecker:
         "via_type_unsupported": CATEGORY_MANUFACTURING,
         "min_pad_size": CATEGORY_MANUFACTURING,
         "pth_annular_ring": CATEGORY_MANUFACTURING,
+        # Fab-view annular-ring bands (Issue #11608): the errors are the same
+        # fab-blocking ring defects as the two ids above; the info finding is a
+        # coverage note, never a defect of the board.
+        "annular_ring": CATEGORY_MANUFACTURING,
+        "annular_ring_incomplete": CATEGORY_ADVISORY,
         "pad_grid": CATEGORY_MANUFACTURING,
         "dimensions": CATEGORY_MANUFACTURING,
         "dimension_trace_width": CATEGORY_MANUFACTURING,
@@ -1136,6 +1142,32 @@ class DRCChecker:
                 danger_mm=danger_mm,
                 warning_mm=warning_mm,
                 via_drill_mm=ANCHOR_DRILL_MM if via_drill_mm is None else via_drill_mm,
+            )
+        )
+
+    def check_annular_ring(self) -> DRCResults:
+        """Via and plated-pad annular rings against the fab floors (Issue #11608); fab-view (jlcpcb) only.
+
+        Vias are graded against ``min_annular_ring_mm`` and, when the resolved
+        stackup records one, the ``annular_ring_via_warning_mm`` band; plated
+        through-hole pads against ``min_pth_annular_ring_mm``.  Both floors are
+        already DFM-floored by the time this runs, so the rule adds nothing of
+        its own.  A pad the rule cannot measure is reported
+        ``annular_ring_incomplete`` at info rather than cleared.
+        """
+        if not self.fab_view:
+            return DRCResults()
+        from .rules.annular_ring import check_annular_ring
+
+        rules = self.design_rules
+        return self._absolutize(
+            check_annular_ring(
+                self.pcb,
+                rules.min_annular_ring_mm,
+                rules.min_pth_annular_ring_mm
+                if rules.min_pth_annular_ring_mm is not None
+                else rules.min_annular_ring_mm,
+                via_warning_mm=rules.annular_ring_via_warning_mm,
             )
         )
 

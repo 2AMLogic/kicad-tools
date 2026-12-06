@@ -15,6 +15,7 @@ limits, and live in one table at the top of `validate/rules/physical_gap.py`:
 | Copper gap | 0.10 to < 0.15 mm | `warning` |
 | Pad-to-pad mask bridge on **2 oz** copper (exception below) | < 0.20 mm | `error` |
 | THT pad (any drill) or via drilled >= 1.0 mm, to SMD pad; via drilled >= 1.0 mm, to exposed via annulus except a same-net anchor↔anchor pair (`tht_smd_spacing`) | < 2.032 mm / < 3.05 mm | `error` / `warning` |
+| Via ring `(diameter - drill) / 2` below the stackup's `annular_ring_via` floor or its recorded warning band; plated pad ring below `annular_ring_pth` (`annular_ring`) | < 0.10 mm / < 0.15 mm via, < 0.254 mm pad on the 4-layer 2 oz entry | `error` / `warning` |
 
 Same-net near-parallel copper (e.g. 0.08 mm) is always listed; it uses the same
 tiers. The mask-bridge check needs a known copper weight (stackup or `--copper`);
@@ -95,6 +96,17 @@ fab's exact tenting test is unverified. A pair is reported once, naming every
 layer it meets on. Every via on boards 03 / 05 / 06 / 07 resolves as tented, so
 their counts are unchanged and the live calibration of this pairing is unverified.
 
+`annular_ring` (Issue #11608) grades each via's ring, `(diameter - drill) / 2`,
+and each plated through-hole pad's ring against the resolved stackup's
+`dfm_thresholds` entry in `manufacturers/data/jlcpcb.yaml` (the floors
+`dimension_annular_ring` / `pth_annular_ring` already enforce): below a danger
+floor is an `error`, and a via ring below the stackup's recorded warning band
+(0.15 mm on 4-layer 2 oz only) is a `warning`. Laser microvias carry their own
+floor and are not judged. A pad the rule cannot measure -- `custom`,
+`trapezoid`, an offset drill, a `padstack` -- reports `annular_ring_incomplete`
+at *info* rather than being cleared. The [DRC guide](drc-and-validation.md)
+carries the bands and the limits of the evidence.
+
 **Design decision: flattened board geometry, not exported gerbers.** The pass runs
 on the same per-layer copper union as the opt-in check: it exists and is tested,
 needs no gerber export step, and avoids a new gerber-parsing dependency surface.
@@ -102,7 +114,7 @@ needs no gerber export step, and avoids a new gerber-parsing dependency surface.
 An explicit `--physical-copper-gap MM` still wins (single threshold, all `error`).
 Other manufacturers are unchanged: coverage still reports
 `skipped:opt_in:--physical-copper-gap` (and `skipped:opt_in:--mfr jlcpcb` for
-`tht_smd_spacing`).
+`tht_smd_spacing` and `annular_ring`).
 
 ## Opt-in threshold
 

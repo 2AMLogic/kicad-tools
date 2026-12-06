@@ -10,6 +10,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from .annular_ring import check_annular_ring
     from .base import DRC_TOLERANCE, DRCRule
     from .board_id import BoardIdRule
     from .body_envelope import (
@@ -96,6 +97,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "check_schematic_fields": ".schematic_fields",
     "check_schematic_wire_symbol": ".schematic_wire_symbol",
     "check_all_silkscreen": ".silkscreen",
+    "check_annular_ring": ".annular_ring",
     "check_silk_body_visibility": ".silkscreen",
     "check_silk_edge_clearance": ".silkscreen",
     "check_silk_hole_overlap": ".silkscreen",
@@ -155,6 +157,7 @@ __all__ = [
     "ViaUnderBodyRule",
     "WidthConsistencyRule",
     "check_all_silkscreen",
+    "check_annular_ring",
     "check_schematic_fields",
     "check_schematic_wire_symbol",
     "check_silk_body_visibility",
