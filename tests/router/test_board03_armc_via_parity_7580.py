@@ -20,11 +20,13 @@ the profile board 03's copper is derived under -- and holds every gate of
   Q36 bounds hold explicitly;
 * every segment is on a 45-degree multiple.
 
-Issue #7920: the route runs WITHOUT ``--timeout`` (the tier-1 test's
+Issue #7920: the route runs with NO wall-clock budget (the tier-1 test's
 ``--timeout 600`` starved pour-net oracle completion on loaded CI runners),
 and the fixture refuses a non-zero exit or any time-budget marker in the log
 before a single gate runs, so a wall-clock loss is reported as such rather
-than as copper-LVS opens.
+than as copper-LVS opens.  Issue #11623: since #11595 an *omitted*
+``--timeout`` is the 90 s default budget, so "no wall-clock budget" is
+spelled ``--timeout 0``.
 
 Pinned kicad-cli DRC and tier-1 ``kct check`` are recorded on #7580 for the
 same route; they need Docker / a full check and stay out of this test.
@@ -56,7 +58,8 @@ from kicad_tools.validate.rules.diffpair_uncoupled_length import is_via_count_fi
 REPO = Path(__file__).resolve().parents[2]
 BOARD = REPO / "boards" / "03-usb-joystick"
 # Issue #7920: the subprocess hang guard, NOT a routing budget -- the route
-# itself runs without ``--timeout`` (see the fixture).  Measured fixture time:
+# itself runs with ``--timeout 0``, no wall-clock budget (see the fixture).
+# Measured fixture time:
 # ~180-190 s on an idle Mac; 452-504 s in the lightly loaded passing
 # ``slow-tests.yml`` runs (pinned image, ``pytest -n auto`` on a 4 vCPU
 # runner); 929 s uncapped in run 40036478350, where the runner was loaded
@@ -142,12 +145,17 @@ def armc_route(tmp_path_factory) -> Path:
         "--per-net-iterations",
         "1000000",
         "--no-placement-delta-feedback",
+        "--timeout",
+        "0",
     ]
-    # Issue #7920: NO ``--timeout``.  With ``--timeout 600`` the route took
-    # 489-599 s on loaded CI runners, the post-route finishing reserve ran
-    # out, and ``KiCad Oracle Completion (pour nets)`` was skipped (#6273):
-    # exit 10 with ~20 GND/VCC pour links open, which this test then reported
-    # as copper-LVS opens.  Without ``--timeout`` the route is bounded by the
+    # Issue #7920: NO wall-clock budget, i.e. ``--timeout 0``.  With
+    # ``--timeout 600`` the route took 489-599 s on loaded CI runners, the
+    # post-route finishing reserve ran out, and ``KiCad Oracle Completion
+    # (pour nets)`` was skipped (#6273): exit 10 with ~20 GND/VCC pour links
+    # open, which this test then reported as copper-LVS opens.  Issue #11623:
+    # since #11595 an *omitted* ``--timeout`` is the 90 s default budget,
+    # which cut this route at 90 s; the opt-out has to be spelled
+    # ``--timeout 0``.  The route is then bounded by the
     # ``--deterministic-budget`` iteration caps alone (the #5752 recipe for
     # board 03's baseline test), so the copper and the pour completion no
     # longer depend on runner speed.  ROUTE_TIMEOUT stays the hang guard.

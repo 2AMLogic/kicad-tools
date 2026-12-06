@@ -1,4 +1,4 @@
-"""Per-item printed geometry for silk text boxes, tables and footprint fields.
+"""Per-item printed geometry for silk text, text boxes, tables and footprint fields.
 
 The native worker only uses the public pcbnew API and the standard library.
 The public item and glyph geometry preserves blank space inside a text box.
@@ -18,48 +18,101 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.sexp.parser import SExp
 
+#: Printed-text item kinds, as :func:`text_keepout_shapes` reports them.
+TEXT_KINDS = frozenset({"text", "text box", "table"})
 
-def _source_items(pcb: PCB, tree: SExp, eligible: set[tuple[str, str]]):
-    from kicad_tools.schema.pcb import FootprintText
+#: Fields the other silk rules name ``"<ref> (reference)"`` and ``"<ref> (value)"``.
+REFERENCE_FIELDS = frozenset({"Reference", "Value"})
+
+
+def _is_hidden(node: SExp) -> bool:
+    """Whether KiCad hides this text item from plotted silkscreen.
+
+    KiCad honours item-level and effects-level ``hide`` tokens on footprint
+    fields (``property``) and legacy ``fp_text`` items, while ``gr_text``,
+    ``gr_text_box``, ``fp_text_box``, and ``table`` are always plotted
+    regardless of ``(effects ... (hide yes))``.
+    """
+    from kicad_tools.schema.pcb import _sexp_text_hidden
+
+    if node.name in ("fp_text", "property"):
+        return _sexp_text_hidden(node, prefix=2)
+    return False
+
+
+def _source_items(pcb: PCB, tree: SExp, eligible: set[tuple[str, str]], *, all_text: bool = False):
+    """Yield ``(node, side, kind, label, layer)`` for the eligible printed text of ``tree``.
+
+    By default only the items outside the bounding-box text model are
+    yielded: text boxes, tables and the fields other than Reference and
+    Value. ``all_text`` adds ``gr_text``, ``fp_text`` and every field. A
+    hidden ``fp_text`` or field is never yielded; ``gr_text``, text boxes
+    and tables are always plotted by KiCad.
+    """
+    from kicad_tools.schema.pcb import FootprintText, GraphicText
     from kicad_tools.validate.rules.silkscreen import _silk_side
 
     def candidates():
         for node in tree.children:
             if node.name in ("gr_text_box", "table"):
-                yield node, None, "table" if node.name == "table" else "text box"
+                yield node, None, "table" if node.name == "table" else "text box", node.name
+            elif all_text and node.name == "gr_text":
+                legend = GraphicText.from_sexp(node)
+                yield node, None, "text", " ".join(legend.text.split())[:20] or "gr_text"
             elif node.name in ("footprint", "module"):
                 for child in node.children:
                     if child.name == "fp_text_box":
-                        yield child, node, "text box"
-                    elif child.name == "property" and child.get_string(0) not in (
-                        "Reference",
-                        "Value",
+                        yield child, node, "text box", child.name
+                    elif child.name == "property" and (
+                        all_text or child.get_string(0) not in REFERENCE_FIELDS
                     ):
-                        yield child, node, "text"
+                        name = child.get_string(0) or "field"
+                        yield (
+                            child,
+                            node,
+                            "text",
+                            name.lower() if name in REFERENCE_FIELDS else name,
+                        )
+                    elif all_text and child.name == "fp_text":
+                        yield (
+                            child,
+                            node,
+                            "text",
+                            FootprintText.from_sexp(child).text_type or "user",
+                        )
 
-    for node, parent, kind in candidates():
+    for node, parent, kind, label in candidates():
+        if _is_hidden(node):
+            continue
         layer_node = node.find_child("layer")
         layer = layer_node.get_string(0) if layer_node is not None else ""
         side = _silk_side(layer or "")
         if (side, kind) not in eligible:
             continue
-        label = str(node.name)
         if parent is not None:
-            if node.name == "property":
-                # Reference and Value already participate in the normal silk text model.
-                label = node.get_string(0) or "field"
-                if FootprintText._from_property_sexp(node, label).hidden:
-                    continue
             owner = pcb._get_footprint_reference(parent) or parent.get_string(0) or "footprint"
             label = f"{owner} ({label})"
         yield node, side, kind, label, layer
 
 
-def text_keepout_shapes(pcb: PCB, eligible: set[tuple[str, str]], board_path: Path):
-    """Yield (side, type, label, layer, shape, location, failure) for eligible text."""
+def text_keepout_shapes(
+    pcb: PCB,
+    eligible: set[tuple[str, str]],
+    board_path: Path | None,
+    *,
+    all_text: bool = False,
+):
+    """Yield (side, type, label, layer, shape, location, failure) for eligible text.
+
+    ``shape`` and ``location`` are board-relative. A ``failure`` marks an
+    item KiCad could not measure. Without ``board_path`` the text is measured
+    without its project, so text variables stay unresolved.
+    """
     from uuid import NAMESPACE_URL, uuid5
 
     from shapely.affinity import translate  # type: ignore[import-untyped]
@@ -69,8 +122,7 @@ def text_keepout_shapes(pcb: PCB, eligible: set[tuple[str, str]], board_path: Pa
     tree = getattr(pcb, "_sexp", None)
     if tree is None or not eligible:
         return
-    items = list(_source_items(pcb, tree, eligible))
-    if not items:
+    if not list(_source_items(pcb, tree, eligible, all_text=all_text)):
         return
 
     def cells(node):
@@ -81,35 +133,38 @@ def text_keepout_shapes(pcb: PCB, eligible: set[tuple[str, str]], board_path: Pa
                 if span is None or all((span.get_int(i) or 0) > 0 for i in (0, 1)):
                     yield cell
 
-    # Old boards may omit UUIDs. Assign only the scratch copy reproducible
-    # lookup keys; never publish invented identities or mutate the caller's tree.
-    if any(n.find_child("uuid") is None for node, *_ in items for n in (node, *cells(node))):
-        tree = parse_string(serialize_sexp(tree))
-        items = list(_source_items(pcb, tree, eligible))
+    # KiCad rewrites a malformed, repeated or upper-case UUID when it loads a
+    # board, and old boards omit them. Key the scratch copy by reproducible
+    # synthetic identities; never publish invented identities or mutate the
+    # caller's tree.
+    tree = parse_string(serialize_sexp(tree))
+    items = list(_source_items(pcb, tree, eligible, all_text=all_text))
 
     def lookup_id(node, scope):
-        identity = node.find_child("uuid")
-        if identity is not None:
-            return identity.get_string(0) or ""
         uid = str(uuid5(NAMESPACE_URL, f"kicad-tools/silk-keepout/{scope}/{node.name}"))
-        node.append(SExp.list("uuid", uid))
+        identity = node.find_child("uuid")
+        if identity is None:
+            node.append(SExp.list("uuid", uid))
+        else:
+            identity.set_atom(0, uid)
         return uid
 
     requests = []
     labels = []
     for index, (node, _side, _kind, label, _layer) in enumerate(items):
-        authored = node.find_child("uuid") is not None
+        identity = node.find_child("uuid")
+        authored = identity.get_string(0) if identity is not None else None
         uid = lookup_id(node, index)
         cell_ids = tuple(lookup_id(cell, f"{index}/{i}") for i, cell in enumerate(cells(node)))
         requests.append((uid, cell_ids))
-        labels.append(f"{label} {{{uid}}}" if authored else label)
-    project_path = board_path.with_suffix(".kicad_pro")
+        labels.append(f"{label} {{{authored}}}" if authored else label)
+    project_path = board_path.with_suffix(".kicad_pro") if board_path is not None else None
     ox, oy = pcb._board_origin
     try:
         results = _native_shapes(
             serialize_sexp(tree),
-            board_path.name,
-            project_path.read_bytes() if project_path.is_file() else None,
+            board_path.name if board_path is not None else "board.kicad_pcb",
+            project_path.read_bytes() if project_path and project_path.is_file() else None,
             tuple(requests),
         )
         error = ""
@@ -131,6 +186,20 @@ def text_keepout_shapes(pcb: PCB, eligible: set[tuple[str, str]], board_path: Pa
             continue
         geometry, (x, y) = results[uid]
         yield side, kind, label, layer, translate(geometry, -ox, -oy), (x - ox, y - oy), ""
+
+
+def printed_text_shapes(pcb: PCB, sides: Iterable[str], board_path: Path | None):
+    """Yield (side, label, layer, shape, location, failure) for the visible text on ``sides``.
+
+    Covers every printed text item a fabricator's gerber shows: ``gr_text``,
+    footprint fields and ``fp_text``, text boxes and table cells. The
+    bounding-box text model never stands in for the glyphs.
+    """
+    eligible = {(side, kind) for side in sides for kind in TEXT_KINDS}
+    for side, _kind, label, layer, shape, location, failure in text_keepout_shapes(
+        pcb, eligible, board_path, all_text=True
+    ):
+        yield side, label, layer, shape, location, failure
 
 
 @lru_cache(maxsize=4)
@@ -184,6 +253,8 @@ def _worker(board_path: Path, request_path: Path, output_path: Path) -> None:
     import pcbnew  # type: ignore[import-not-found]  # Provided by the selected KiCad runtime.
 
     board = pcbnew.LoadBoard(str(board_path))
+    if board is None:
+        raise ValueError("KiCad could not load the board")
     project = board_path.with_suffix(".kicad_pro")
     if project.is_file():
         manager = pcbnew.GetSettingsManager()

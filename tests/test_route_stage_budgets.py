@@ -109,6 +109,33 @@ class TestSearchStageCap:
         # Fair slice of the 2400 s total would be 1200 s; the stage cap wins.
         assert slice_0 == pytest.approx(600.0, abs=1.0)
 
+    # -- Issue #11623: ``--timeout 0`` means "no wall-clock limit" -----------
+
+    @pytest.mark.parametrize("timeout", [0.0, -5.0])
+    def test_unlimited_sentinel_reaches_the_engines_as_none(self, timeout):
+        """``--timeout 0`` is unbounded for every engine, not a zero-length cap.
+
+        The engines read ``None`` as "no wall clock" and a literal ``0.0`` as
+        an already-expired deadline.  Only the lattice engine guarded the
+        literal (``_lattice_attempt_deadline``); the two-phase detailed
+        router stops as soon as ``elapsed >= timeout``, so a verbatim ``0.0``
+        ended its initial pass at net 0 and routed nothing (Issue #11623).
+        """
+        args = _staged_args(timeout=timeout, search_timeout=None)
+        assert args._wall_clock_deadline is None
+        assert route_cmd._search_stage_cap(args) is None
+        assert route_cmd._budgeted_timeout(args) is None
+        assert (
+            route_cmd._per_attempt_budgeted_timeout(args, attempt_index=0, max_attempts=3) is None
+        )
+
+    def test_stage_cap_still_applies_without_a_total(self):
+        """``--search-timeout`` keeps bounding each stage under ``--timeout 0``."""
+        args = _staged_args(timeout=0.0, search_timeout=600.0)
+        assert args._wall_clock_deadline is None
+        assert route_cmd._search_stage_cap(args) == 600.0
+        assert route_cmd._budgeted_timeout(args) == 600.0
+
 
 # =============================================================================
 # 2. Initial-stage exhaustion still leaves time for permitted later work

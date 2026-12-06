@@ -21,6 +21,8 @@ from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.checker import DRCChecker
 from kicad_tools.validate.rules.silkscreen import check_all_silkscreen, check_silk_hole_overlap
 
+pytestmark = pytest.mark.usefixtures("unmeasured_silk_text_off")
+
 BOARD = Path(__file__).resolve().parent.parent / "boards" / "03-usb-joystick"
 ROUTED = BOARD / "output" / "usb_joystick_routed.kicad_pcb"
 PROFILES = ("jlcpcb", "jlcpcb-tier1")

@@ -1115,19 +1115,30 @@ def _search_stage_cap(args) -> float | None:
     ``--search-timeout`` breaks that tie.  When set (positive) it caps each
     *individual* search stage -- the initial negotiated pass, each escalation
     attempt, each placement-feedback iteration -- while ``--timeout`` keeps
-    hard-capping the invocation as a whole.  When unset this returns
-    ``args.timeout`` unchanged, so every pre-#5266 invocation keeps its exact
-    previous behaviour.
+    hard-capping the invocation as a whole.  When unset this returns a
+    positive ``args.timeout`` unchanged, so every pre-#5266 invocation keeps
+    its exact previous behaviour.
 
     Note this is only ever an *upper bound*: :func:`_budgeted_timeout` and
     :func:`_per_attempt_budgeted_timeout` still take the minimum with the
     remaining total budget, so a ``--search-timeout`` larger than what
     ``--timeout`` still has left can never escape the hard deadline.
+
+    Issue #11623: ``--timeout 0`` (or a negative value) is the "no wall-clock
+    limit" sentinel, and it leaves as ``None``.  The engines read ``None`` as
+    unbounded but a literal ``0.0`` as an already-expired deadline, so handing
+    the sentinel over verbatim stopped the two-phase detailed router at its
+    first net and routed nothing on an explicitly unlimited run.  Since
+    #11595 an omitted ``--timeout`` is the default budget, which made this
+    the only way to ask for an unbounded run.
     """
     search = getattr(args, "search_timeout", None)
     if search is not None and search > 0:
         return float(search)
-    return getattr(args, "timeout", None)
+    timeout = getattr(args, "timeout", None)
+    if not timeout or timeout <= 0:
+        return None
+    return float(timeout)
 
 
 def _budgeted_timeout(args) -> float | None:
@@ -21118,8 +21129,10 @@ def _lattice_attempt_deadline(args, attempt_timeout: float | None) -> float | No
       ``--deterministic-budget`` without ``--timeout``, where
       :func:`_per_attempt_budgeted_timeout` returns ``None``), **or is 0 /
       negative** -- the documented unbounded sentinel
-      (:func:`_set_wall_clock_deadline`), which is not a slice at all -> the
-      absolute deadline verbatim, byte-identical to the pre-#4798 behaviour.
+      (:func:`_set_wall_clock_deadline`; :func:`_search_stage_cap` maps it to
+      ``None`` since Issue #11623, so this half is the guard), which is not a
+      slice at all -> the absolute deadline verbatim, byte-identical to the
+      pre-#4798 behaviour.
     * otherwise (a real, positive slice) -> ``min(absolute deadline, now +
       attempt slice)``, with the candidate returned verbatim when no absolute
       deadline is configured.
@@ -21141,13 +21154,15 @@ def _lattice_attempt_deadline(args, attempt_timeout: float | None) -> float | No
     # UNBOUNDED sentinel -- see :func:`_set_wall_clock_deadline`, "If
     # ``args.timeout`` is falsy (None, 0, or negative) the deadline is set to
     # ``None`` so the rest of the orchestration treats the run as unbounded."
-    # On that path ``_per_attempt_budgeted_timeout`` returns the timeout
-    # verbatim (``_remaining_budget`` is ``None``) and no absolute deadline is
-    # stamped, so computing ``now + attempt_timeout`` here would hand the
-    # lattice an already-expired ceiling and abort an explicitly unbounded run
-    # instantly.  Returning ``absolute`` is also inert for a *genuine*
-    # exhausted-budget ``0.0``: that can only arise when ``_remaining_budget``
-    # clamps at zero, which requires an absolute deadline already <= now, where
+    # Before Issue #11623 ``_per_attempt_budgeted_timeout`` returned the
+    # timeout verbatim on that path (``_remaining_budget`` is ``None``) and no
+    # absolute deadline was stamped, so computing ``now + attempt_timeout``
+    # here would hand the lattice an already-expired ceiling and abort an
+    # explicitly unbounded run instantly.  ``_search_stage_cap`` now maps the
+    # sentinel to ``None``; this comparison stays as the guard.  Returning
+    # ``absolute`` is also inert for a *genuine* exhausted-budget ``0.0``:
+    # that can only arise when ``_remaining_budget`` clamps at zero, which
+    # requires an absolute deadline already <= now, where
     # ``min(absolute, now) == absolute`` anyway.  Note ``not attempt_timeout``
     # would NOT cover negatives (``not -5.0`` is ``False``), hence the explicit
     # comparison.
