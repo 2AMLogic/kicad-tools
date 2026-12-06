@@ -116,8 +116,10 @@ bench/snapshot <run-id>
 
 # 5. Stop the agent when it declares the run finished, or at the ceiling
 #    (Ctrl-C), and submit. Pass --end-reason ceiling only in the second case.
+#    bench/curve (PROTOCOL.md §5 step 3) runs the pinned grader on every
+#    snapshot and writes curve.json; the pass criteria below do not read it.
 bench/finish <run-id> --transcript <path-to-codex-session.jsonl> --continues <N>
-bench/curve <run-id>            # optional until a result PR
+bench/curve <run-id>
 ```
 
 `bench/start` and `bench/finish` flags are as in PROTOCOL.md §5. If a flag
