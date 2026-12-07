@@ -17,8 +17,17 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-07
+
+- **PR #11629**: fix: exclude permit queue wait from route DRC cost estimates
+- **Issue #11559** (closed): Slow Tests scheduled run is failing
+
 ### 2026-12-06
 
+- **PR #11630**: chore(loom): resync installed Loom to v0.20.101
+- **Issue #11201** (closed): Rotated pad roundoff prevents the per-layer thermal check of centre-connected parallel traces
+- **Issue #11008** (closed): Evaluate Gerber spacing against net classes with an absolute opposing-edge etch allowance
+- **Issue #7727** (closed): Operator live check: EasyEDA pad-parser layout and jlcparts catalog coverage numbers (follow-up to #7686)
 - **PR #11625**: fix: mark kct init DRU floors and preflight route DRC sidecars
 - **PR #11621**: fix(silkscreen): measure rendered silk text against pads
 - **PR #11626**: fix: make kct route --timeout 0 unlimited in every engine; slow tests pass it
