@@ -49,7 +49,6 @@ import shutil
 import sys
 import tempfile
 from dataclasses import replace
-from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
@@ -1647,29 +1646,53 @@ def apply_attach_zone_dru_rules(
     return merged if merged is not None else dru_text
 
 
-@lru_cache(maxsize=1)
+_detected_kicad_cli_version: list[str] = []
+
+
 def _installed_kicad_cli_version() -> str | None:
     """Resolve the installed ``kicad-cli``'s raw version string, or ``None``.
 
-    Cached: ``write_drc_constraints`` runs once per exported board (and the
-    export/route/check paths each call it), so an uncached lookup would spawn
-    a ``kicad-cli version`` subprocess per call for a value that cannot change
-    within a process.  Tests that stub the lookup must call
-    ``_installed_kicad_cli_version.cache_clear()``.
+    A parseable answer is memoised for the process: ``write_drc_constraints``
+    runs once per exported board (and the export/route/check paths each call
+    it), so an uncached lookup would spawn a ``kicad-cli version`` subprocess
+    per call for a value that cannot change within a process.  Anything else
+    is returned as answered and *asked again* next time, exactly as the two
+    lookups it composes already do (#5932, #5910).  Memoising a failed probe
+    pinned it for the life of the process, and with it the keepout block --
+    :func:`~kicad_tools.manufacturers.keepout_dru.apply_keepout_rules` fails
+    toward enforcement on an undetectable version -- so on kicad-cli >= 10.0.6
+    every later sidecar double-reported a track through a keepout (Issue
+    #11651).  ``find_kicad_cli`` memoises its own definitive answer, so
+    re-asking is free when kicad-cli is simply absent.
 
     Returns ``None`` -- never raises -- when ``kicad-cli`` is absent or
     unreadable: a version we cannot determine must not produce a warning.
+    Tests that stub the lookup must call ``_installed_kicad_cli_version.cache_clear()``.
     """
+    if _detected_kicad_cli_version:
+        return _detected_kicad_cli_version[0]
     try:
         from kicad_tools.cli.runner import find_kicad_cli
         from kicad_tools.export.gerber import get_kicad_cli_version
 
         cli = find_kicad_cli()
-        if cli is None:
-            return None
-        return get_kicad_cli_version(cli)
+        raw = None if cli is None else get_kicad_cli_version(cli)
     except Exception:  # pragma: no cover - defensive; this is a warning path
         return None
+    from .dru_generator import parse_kicad_cli_version
+
+    if raw and parse_kicad_cli_version(raw) is not None:
+        _detected_kicad_cli_version[:] = [raw]
+    return raw
+
+
+def _clear_detected_kicad_cli_version() -> None:
+    _detected_kicad_cli_version.clear()
+
+
+_installed_kicad_cli_version.cache_clear = (  # type: ignore[attr-defined]
+    _clear_detected_kicad_cli_version
+)
 
 
 def _warn_if_smd_pad_clearance_is_inert(rules: DesignRules, dru_path: Path) -> None:
