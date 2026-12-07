@@ -51,7 +51,18 @@ _PARTIAL_RE = re.compile(r"^PARTIAL:", re.MULTILINE)
 
 
 def _route(pcb: Path, out: Path, *extra: str) -> subprocess.CompletedProcess:
-    """Run ``kct route`` as a subprocess and capture combined output."""
+    """Run ``kct route`` as a subprocess and capture combined output.
+
+    Issue #11628: since #11595 an omitted ``--timeout`` enforces a 90 s default
+    wall-clock budget, which under ``Test (extended)``'s
+    ``KCT_NATIVE_MAX_CONCURRENCY=2`` races cross-worker ``kicad-cli`` permit
+    queueing across zone fill, pour-oracle completion, and post-route DRC.
+    These checks test diagnostic wording on completed routes (bounded by the
+    600 s subprocess hang guard and 900 s pytest timeout), so pass
+    ``--timeout 0`` unless ``extra`` explicitly sets ``--timeout``.
+    """
+    has_timeout = any(arg == "--timeout" or arg.startswith("--timeout=") for arg in extra)
+    timeout_args = () if has_timeout else ("--timeout", "0")
     cmd = [
         sys.executable,
         "-m",
@@ -60,6 +71,7 @@ def _route(pcb: Path, out: Path, *extra: str) -> subprocess.CompletedProcess:
         str(pcb),
         "--output",
         str(out),
+        *timeout_args,
         *extra,
     ]
     return subprocess.run(
@@ -318,3 +330,23 @@ def test_board01_escape_summary_survives_buffering(tmp_path):
     assert not _ESCAPE_EXHAUSTED_RE.search(output), (
         f"escape-exhausted wording on success:\n{output}"
     )
+
+
+def test_route_helper_passes_unlimited_timeout_unless_overridden(monkeypatch, tmp_path):
+    """Issue #11628: diagnostic subprocesses opt out of #11595's 90 s wall-clock budget."""
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    _route(BOARD_00, tmp_path / "a.kicad_pcb", "--layers", "2", "--verbose")
+    assert seen[-1][-2:] == ["--timeout", "0"] or (
+        "--timeout" in seen[-1] and seen[-1][seen[-1].index("--timeout") + 1] == "0"
+    )
+
+    _route(BOARD_00, tmp_path / "b.kicad_pcb", "--timeout", "45")
+    assert seen[-1].count("--timeout") == 1
+    assert seen[-1][seen[-1].index("--timeout") + 1] == "45"

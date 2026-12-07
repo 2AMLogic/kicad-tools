@@ -110,6 +110,7 @@ __all__ = [
     "is_native_launch",
     "native_slot",
     "slot_wait_ceiling",
+    "total_waited_seconds",
 ]
 
 #: Positive integer: the maximum number of simultaneous native processes.
@@ -281,6 +282,31 @@ def _deadline_owner(environ: Any) -> str | None:
 
 #: ``(owner, seconds already credited)`` for the item being timed right now.
 _credited: tuple[str | None, float] = (None, 0.0)
+#: Cumulative seconds spent blocked in :func:`_acquire` inside this process.
+_total_waited_seconds: float = 0.0
+_waited_lock = threading.Lock()
+
+
+def _record_process_wait(waited: float) -> None:
+    """Accumulate ``waited`` seconds of permit-queue time for this process."""
+    global _total_waited_seconds
+    if waited <= 0:
+        return
+    with _waited_lock:
+        _total_waited_seconds += waited
+
+
+def total_waited_seconds() -> float:
+    """Return cumulative seconds spent waiting for native permits in this process.
+
+    Callers that measure a native stage's duration to estimate the intrinsic
+    cost of a subsequent ``kicad-cli`` run on the same board (Issue #6273's
+    ``_zone_fill_seconds``, ``oracle_completion``'s ``drc_costs``) subtract the
+    delta of this counter so cross-worker permit contention (Issue #11628) does
+    not masquerade as the board's own KiCad runtime.  Returns ``0.0`` when the
+    gate is unconfigured.
+    """
+    return _total_waited_seconds
 
 
 def _extend_armed_deadline(seconds: float) -> float:
@@ -473,6 +499,7 @@ def _acquire(limit: int, environ: Any) -> _Permit:
                 fd = _try_slot(directory, index)
             except OSError as exc:
                 waited = time.monotonic() - started
+                _record_process_wait(waited)
                 credited = settle(waited)
                 _notice(f"slot file unavailable ({exc.__class__.__name__}); launching unbounded")
                 _record(
@@ -486,6 +513,7 @@ def _acquire(limit: int, environ: Any) -> _Permit:
                 return _Permit(None, None, waited)
             if fd is not None:
                 waited = time.monotonic() - started
+                _record_process_wait(waited)
                 credited = settle(waited)
                 _record(
                     {
@@ -501,6 +529,7 @@ def _acquire(limit: int, environ: Any) -> _Permit:
             # Measured worst-case native lifetime in this pool is 2.7 s, so a
             # wait this long means a defect, not contention. Proceed unbounded
             # rather than converting it into an unbounded hang.
+            _record_process_wait(waited)
             credited = settle(waited)
             _notice(
                 f"no slot after {waited:.0f}s (limit {limit}); launching unbounded. "

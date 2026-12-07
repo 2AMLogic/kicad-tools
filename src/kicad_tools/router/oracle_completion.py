@@ -916,6 +916,14 @@ def run_oracle_completion(
             lk for lk in links_from_violations(geo.unconnected_items) if lk.net in scope
         )
 
+    from kicad_tools import native_concurrency
+
+    def _own_elapsed(started_at: float, waited_before: float) -> float:
+        """Wall-clock seconds minus cross-process native-permit queue wait (#11628)."""
+        elapsed = time.monotonic() - started_at
+        waited = max(0.0, native_concurrency.total_waited_seconds() - waited_before)
+        return max(0.0, elapsed - waited)
+
     if not affordable(attempt=False):
         return OracleCompletionResult(
             ran=False,
@@ -924,8 +932,9 @@ def run_oracle_completion(
             deadline_detail=last_refusal[0],
         )
     started = time.monotonic()
+    wait_before = native_concurrency.total_waited_seconds()
     geo = oracle(pcb_path)
-    drc_costs.append(time.monotonic() - started)
+    drc_costs.append(_own_elapsed(started, wait_before))
     if not geo.ran:
         return OracleCompletionResult(ran=False, stop_reason=STOP_NOT_RUN, note=geo.note)
 
@@ -993,16 +1002,18 @@ def run_oracle_completion(
         #: welds no longer cost the round its clean ones.
         reuse: ClosureAttempt | None = None
         reuse_started = 0.0
+        reuse_wait_before = 0.0
 
         def subtract(att: ClosureAttempt, keys: Iterable[str]) -> bool:
             """Withdraw ``keys``' copper from the attempted board; ``False`` = cannot."""
-            nonlocal reuse_started
+            nonlocal reuse_started, reuse_wait_before
             if withdraw is None or not affordable(attempt=True):
                 return False
             doomed = {k: att.footprints[k] for k in sorted(keys) if att.footprints.get(k)}
             if not doomed or len(doomed) == len(att.footprints):
                 return False  # nothing to remove, or nothing would be left
             reuse_started = time.monotonic()
+            reuse_wait_before = native_concurrency.total_waited_seconds()
             try:
                 removed = withdraw(pcb_path, backup, doomed)
             except Exception as exc:  # withdrawal must never fail the loop
@@ -1090,6 +1101,7 @@ def run_oracle_completion(
             attempts += 1
             if reuse is None:
                 started = time.monotonic()
+                wait_before = native_concurrency.total_waited_seconds()
                 attempt = closer(pcb_path, links, frozenset(banned))
                 round_notes.extend(attempt.notes)
                 round_keys |= set(attempt.footprints)
@@ -1098,9 +1110,14 @@ def run_oracle_completion(
                     stop = STOP_NO_CLOSER
                     break
             else:
-                attempt, reuse, started = reuse, None, reuse_started
+                attempt, reuse, started, wait_before = (
+                    reuse,
+                    None,
+                    reuse_started,
+                    reuse_wait_before,
+                )
             geo_after = oracle(pcb_path)
-            attempt_costs.append(time.monotonic() - started)
+            attempt_costs.append(_own_elapsed(started, wait_before))
             if not geo_after.ran:
                 pcb_path.write_bytes(backup)
                 stop = STOP_ORACLE_FAILED
