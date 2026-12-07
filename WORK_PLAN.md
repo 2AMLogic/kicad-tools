@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-07T10:07:17Z (snapshot; compare against live labels)_
+_Generated: 2026-12-07T19:09:33Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,12 +25,13 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
+- **#11642**: Slow Tests scheduled run is failing
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#7688**: Ship 3D models in `kicad_project.zip` under `3dmodels/` and rewrite refs to `${KIPRJMOD}` (no embedding)
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -42,13 +43,17 @@ _None._
 
 Issues currently being built (`loom:building`).
 
+- **#7688**: Ship 3D models in `kicad_project.zip` under `3dmodels/` and rewrite refs to `${KIPRJMOD}` (no embedding)
 - **#11636**: fix(router,validate): roll back failed partial skew-tuner inserts and intersect projected overlap in _coupled_length
+- **#11649**: Explore embeddedci-com/pcb-router: compare its BGA escape, FPGA pin-swap and DRC-gated agent loop with kct
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#11639**: chore(loom): resync installed Loom to v0.20.103
+- **#11641**: feat(export): ship 3D models in kicad_project.zip under 3dmodels/
+- **#11645**: chore(deps): bump the github-actions group across 1 directory with 2 updates
 
 ## Approved (Awaiting Merge)
 
@@ -71,6 +76,8 @@ Issues carrying `loom:curated`.
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf *(curated)* *(held)*
 - **#11636**: fix(router,validate): roll back failed partial skew-tuner inserts and intersect projected overlap in _coupled_length *(curated)*
+- **#11642**: Slow Tests scheduled run is failing *(curated)*
+- **#11649**: Explore embeddedci-com/pcb-router: compare its BGA escape, FPGA pin-swap and DRC-gated agent loop with kct *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -88,13 +95,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 1 |
+| Important | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 11 |
+| Curated | 13 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->

@@ -683,13 +683,14 @@ def test_router_mask_follows_an_in_memory_move(tmp_path):
     assert not mask.segment_blocked((_OLD_X - ox, 102 - oy), (_OLD_X - ox, 114 - oy), 1, 0, 0.125)
 
 
-def _native_keepout_hits(board: Path) -> list[str]:
+def _native_keepout_hits(board: Path) -> tuple[list[str], str]:
     # Version-agnostic (#7198): kct's rule enforces the area on kicad-cli
     # < 10.0.6, native DRC itself from 10.0.6; either way one finding.
     cli = find_kicad_cli()
     if cli is None:
         pytest.skip("Native KiCad CLI is not installed")
     from kicad_tools.manufacturers import get_profile, write_drc_constraints
+    from kicad_tools.manufacturers.keepout_dru import DRU_KEEPOUT_BLOCK_BEGIN
 
     rules = get_profile("jlcpcb").get_design_rules(layers=2, copper_oz=1)
     write_drc_constraints(board, rules, manufacturer_id="jlcpcb", layers=2)
@@ -711,18 +712,32 @@ def _native_keepout_hits(board: Path) -> list[str]:
         check=False,
     )
     data = json.loads(report.read_text(encoding="utf-8"))
-    return sorted(
+    violations = [v for v in data["violations"] if v["type"] == "items_not_allowed"]
+    hits = sorted(
         item["description"]
-        for v in data["violations"]
-        if v["type"] == "items_not_allowed"
+        for v in violations
         for item in v["items"]
         if item["description"].startswith("Track")
     )
+    dru = board.with_suffix(".kicad_dru")
+    raw = "\n".join(
+        [
+            f"kicad-cli {data.get('kicad_version')}: {len(violations)} items_not_allowed violation(s)",
+            f"kct keepout block in {dru.name}: "
+            f"{DRU_KEEPOUT_BLOCK_BEGIN in dru.read_text(encoding='utf-8')}",
+        ]
+        + [
+            f"{v['type']} ({v['severity']}): {v['description']} -> "
+            f"{[item['description'] for item in v['items']]}"
+            for v in violations
+        ]
+    )
+    return hits, raw
 
 
 def test_native_drc_flags_the_new_keepout_location_not_the_old(tmp_path):
-    before = _native_keepout_hits(_keepout_board(tmp_path / "before" / "ant.kicad_pcb"))
-    assert len(before) == 1 and "[/OLD]" in before[0]
+    before, raw = _native_keepout_hits(_keepout_board(tmp_path / "before" / "ant.kicad_pcb"))
+    assert len(before) == 1 and "[/OLD]" in before[0], raw
 
-    after = _native_keepout_hits(_moved_keepout_board(tmp_path))
-    assert len(after) == 1 and "[/NEW]" in after[0], after
+    after, raw = _native_keepout_hits(_moved_keepout_board(tmp_path))
+    assert len(after) == 1 and "[/NEW]" in after[0], raw
