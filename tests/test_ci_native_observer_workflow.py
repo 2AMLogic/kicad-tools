@@ -81,13 +81,35 @@ def test_opt_in_and_resources_and_artifact_retention():
 
 
 def test_bulk_shards_retain_timings_and_gate_the_release_check():
-    assert JOB["strategy"] == {"fail-fast": False, "matrix": {"shard": [1, 2]}}
+    assert JOB["name"] == "Test (bulk ${{ matrix.shard }}/4)"
+    assert JOB["strategy"] == {"fail-fast": False, "matrix": {"shard": [1, 2, 3, 4]}}
     assert JOB["env"]["KCT_BULK_SHARD"] == "${{ matrix.shard }}"
+    assert JOB["env"]["KCT_BULK_SHARD_COUNT"] == "4"
     steps = {s.get("name"): s for s in JOB["steps"]}
     assert "if" not in steps["Run tests"]
     serial_steps = {"Run clearance conformance corpus", *GROUPS.values()} - {"Run tests"}
+    valid_gates = {f"matrix.shard == {i}" for i in (1, 2, 3, 4)}
+    assigned_gates = {}
     for name in serial_steps:
-        assert steps[name]["if"] in ("matrix.shard == 1", "matrix.shard == 2")
+        gate_expr = steps[name]["if"]
+        assert gate_expr in valid_gates, (name, gate_expr)
+        assigned_gates[name] = gate_expr
+    # All four shards carry serial native suites, and each paired diagnostics
+    # retention step stays pinned to the same shard as its runner step.
+    assert set(assigned_gates.values()) == valid_gates
+    paired_retention = {
+        "Run clearance conformance corpus": "Retain clearance conformance evidence",
+        "Run Board06 pad-departure regression": "Retain Board06 pad-departure diagnostics",
+        "Run native mask-to-copper gate": "Retain native mask diagnostics",
+        "Run native physical-stitch acceptance": "Retain native physical-stitch diagnostics",
+        "Run native zone acceptance": "Retain native zone diagnostics",
+    }
+    for run_name, retain_name in paired_retention.items():
+        assert assigned_gates[run_name] in steps[retain_name]["if"], (
+            run_name,
+            retain_name,
+            steps[retain_name]["if"],
+        )
     for name in ("Retain test timings", "Retain native workload observations"):
         assert "${{ matrix.shard }}" in steps[name]["with"]["name"]
     assert steps["Retain test timings"]["if"] == "${{ always() }}"
@@ -97,8 +119,12 @@ def test_bulk_shards_retain_timings_and_gate_the_release_check():
     assert "always()" in gate["if"]  # evaluate the job even if a dependency failed or was cancelled
 
 
-def test_bulk_shards_partition_the_collection_and_preserve_cross_module_groups(tmp_path):
-    for index in range(6):
+@pytest.mark.parametrize("shard_count", [None, 1, 2, 4])
+def test_bulk_shards_partition_the_collection_and_preserve_cross_module_groups(
+    tmp_path, shard_count
+):
+    module_count = 24
+    for index in range(module_count):
         (tmp_path / f"test_module_{index}.py").write_text(
             "import pytest\n"
             "def test_first(): pass\n"
@@ -131,16 +157,62 @@ def test_bulk_shards_partition_the_collection_and_preserve_cross_module_groups(t
         )
         return {line for line in result.stdout.splitlines() if "::test_" in line}
 
+    effective_count = 2 if shard_count is None else shard_count
+    count_args = () if shard_count is None else ("--bulk-shard-count", str(shard_count))
+
     full = collect()
-    first = collect("--bulk-shard", "1")
-    second = collect("--bulk-shard", "2")
-    assert len(full) == 18 and first and second
-    assert first.isdisjoint(second) and first | second == full
+    shards = [collect("--bulk-shard", str(i), *count_args) for i in range(1, effective_count + 1)]
+    assert len(full) == module_count * 3
+    assert all(shards), f"expected every shard to be non-empty: {[len(s) for s in shards]}"
+    for i, left in enumerate(shards):
+        for right in shards[i + 1 :]:
+            assert left.isdisjoint(right)
+    assert set().union(*shards) == full
+
     shared = {node for node in full if node.endswith("::test_shared")}
-    assert len(shared) == 6 and (shared <= first or shared <= second)
+    assert len(shared) == module_count
+    assert sum(shared <= s for s in shards) == 1
     for node in full:
         if node.endswith("::test_first"):
-            assert (node in first) == (node.replace("::test_first", "::test_second") in first)
+            sibling = node.replace("::test_first", "::test_second")
+            owners = [idx for idx, s in enumerate(shards) if node in s]
+            sibling_owners = [idx for idx, s in enumerate(shards) if sibling in s]
+            assert owners == sibling_owners and len(owners) == 1
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--bulk-shard", "0"),
+        ("--bulk-shard", "3"),
+        ("--bulk-shard", "5", "--bulk-shard-count", "4"),
+        ("--bulk-shard", "0", "--bulk-shard-count", "4"),
+        ("--bulk-shard-count", "0"),
+        ("--bulk-shard-count", "-1"),
+    ],
+)
+def test_bulk_shard_rejects_invalid_shard_or_count(tmp_path, args):
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "tests.ci_bulk_shard",
+            "-c",
+            str(config),
+            "--collect-only",
+            "-q",
+            *args,
+            str(tmp_path),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
 
 
 def test_board05_recipe_staging_group_and_timeout():
@@ -337,6 +409,7 @@ def test_existing_workflow_command_and_failure_propagation(tmp_path, group, boar
         KCT_NATIVE_DIAGNOSTICS="false",
         BOARD_07_CI_ENABLED=board07,
         KCT_BULK_SHARD="2",
+        KCT_BULK_SHARD_COUNT="4",
         KCT_BULK_EXTRA=bulk_extra,
     )
     result = subprocess.run(
@@ -454,6 +527,8 @@ def test_existing_workflow_command_and_failure_propagation(tmp_path, group, boar
             # step forwards the artifact path, which lands last.
             "--bulk-shard",
             "2",
+            "--bulk-shard-count",
+            "4",
             "--junitxml",
             str(tmp_path / "junit/bulk-2.xml"),
         ],
