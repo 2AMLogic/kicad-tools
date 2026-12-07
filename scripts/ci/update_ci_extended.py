@@ -11,11 +11,11 @@ verification runs (the hourly/nightly schedule and workflow_dispatch; main is
 no longer verified on every push since Issue #5986).
 
 Inputs are JUnit XML files from `pytest --junitxml`. In CI, the "Retain test
-timings" steps upload them. The bulk suite is sharded across two runners
-(Issue #11160), so one main (scheduled or dispatched) run yields three timing
-artifacts: junit-bulk-*-shard-1 and junit-bulk-*-shard-2 (one per bulk shard)
-and junit-extended-*. All three are inputs -- download them from the same run
-so the list covers the whole bulk pool. tests/ci_extended.txt is rewritten
+timings" steps upload them. The bulk suite is sharded across four runners
+(Issue #11160), so one main (scheduled or dispatched) run yields five timing
+artifacts: junit-bulk-*-shard-1 through junit-bulk-*-shard-4 (one per bulk
+shard) and junit-extended-*. All five are inputs -- download them from the same
+run so the list covers the whole bulk pool. tests/ci_extended.txt is rewritten
 wholesale, never merged with the existing list, so regenerating from a subset
 (for example one bulk shard plus extended) silently drops every slow test that
 ran on the missing shard back into the bulk pool. A skipped hourly run (newest
