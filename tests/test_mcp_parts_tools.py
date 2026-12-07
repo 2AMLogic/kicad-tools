@@ -6,7 +6,16 @@ the network.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+from typing import Any
+
 import pytest
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover - Python < 3.11
+    import tomli as tomllib  # type: ignore[import-not-found]
 
 from kicad_tools.mcp.tools.parts import parts_lookup, parts_search
 from kicad_tools.mcp.tools.registry import TOOL_REGISTRY
@@ -122,3 +131,36 @@ def test_lookup_backend_unavailable_exception(monkeypatch):
 def test_lookup_invalid_id(bad, monkeypatch):
     _patch(monkeypatch, lookup=_raise(AssertionError("client must not be called")))
     assert "error" in parts_lookup(bad)
+
+
+def _load_pyproject() -> dict[str, Any]:
+    root = Path(__file__).resolve().parents[1]
+    with open(root / "pyproject.toml", "rb") as fh:
+        data: dict[str, Any] = tomllib.load(fh)
+    return data
+
+
+def _requests_pins(requirements: list[str]) -> list[str]:
+    return [
+        req.replace(" ", "").lower()
+        for req in requirements
+        if req.replace(" ", "").lower().startswith("requests")
+    ]
+
+
+def test_mcp_extra_includes_requests_for_live_lcsc() -> None:
+    """``kicad-tools[mcp]`` must pull in ``requests`` for ``parts_lookup`` / ``parts_search`` (Issue #11632)."""
+    extras = _load_pyproject()["project"]["optional-dependencies"]
+    mcp_pins = _requests_pins(extras["mcp"])
+    parts_pins = _requests_pins(extras["parts"])
+    assert mcp_pins == ["requests>=2.28"], (
+        f"requests>=2.28 missing from [project.optional-dependencies].mcp: {extras['mcp']}"
+    )
+    assert mcp_pins == parts_pins
+
+
+def test_requests_remains_optional_not_core() -> None:
+    """``requests`` stays in optional extras (``parts``, ``mcp``, ``all``), not core dependencies."""
+    project = _load_pyproject()["project"]
+    assert _requests_pins(project["dependencies"]) == []
+    assert _requests_pins(project["optional-dependencies"]["parts"]) == ["requests>=2.28"]
