@@ -66,7 +66,12 @@ def _supported(pattern: str) -> bool:
         return True
     if not all(c in _ALLOWED for c in pattern):
         return False
-    if any(
+    # A leading quantifier leaves the regex reading without an atom to repeat,
+    # so only the wildcard interpretation applies (see ``_matches``), and it
+    # defines every quantifier sequence: ``+*`` is a literal ``+`` then a
+    # wildcard (issue #11655). Adjacent quantifiers are therefore rejected only
+    # where the regex reading is live.
+    if pattern[:1] not in _QUANTIFIERS and any(
         a in _QUANTIFIERS and b in _QUANTIFIERS for a, b in zip(pattern, pattern[1:], strict=False)
     ):
         return False

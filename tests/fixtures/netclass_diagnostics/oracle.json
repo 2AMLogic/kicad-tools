@@ -274,6 +274,36 @@
     },
     {
       "pattern": "",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -554,6 +584,36 @@
     },
     {
       "pattern": "USB",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "USB",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "USB",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "USB",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "USB",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "USB",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "USB",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -834,6 +894,36 @@
     },
     {
       "pattern": "USB_*",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "USB_*",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "USB_*",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "USB_*",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "USB_*",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "USB_*",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "USB_*",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -1114,6 +1204,36 @@
     },
     {
       "pattern": "USB?",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "USB?",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "USB?",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "USB?",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "USB?",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "USB?",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "USB?",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -1394,6 +1514,36 @@
     },
     {
       "pattern": "USB*",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "USB*",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "USB*",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "USB*",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "USB*",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "USB*",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "USB*",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -1674,6 +1824,36 @@
     },
     {
       "pattern": "*",
+      "net": "+3V3",
+      "matches": true
+    },
+    {
+      "pattern": "*",
+      "net": "A+B",
+      "matches": true
+    },
+    {
+      "pattern": "*",
+      "net": "+",
+      "matches": true
+    },
+    {
+      "pattern": "*",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "*",
+      "net": "+A",
+      "matches": true
+    },
+    {
+      "pattern": "*",
+      "net": "+\n",
+      "matches": true
+    },
+    {
+      "pattern": "*",
       "net": "^USB\\z$",
       "matches": true
     },
@@ -1954,6 +2134,36 @@
     },
     {
       "pattern": "?",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "?",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "?",
+      "net": "+",
+      "matches": true
+    },
+    {
+      "pattern": "?",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "?",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "?",
+      "net": "+\n",
+      "matches": true
+    },
+    {
+      "pattern": "?",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -2234,6 +2444,36 @@
     },
     {
       "pattern": "*USB*",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "*USB*",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "*USB*",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "*USB*",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "*USB*",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "*USB*",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "*USB*",
       "net": "^USB\\z$",
       "matches": true
     },
@@ -2514,6 +2754,36 @@
     },
     {
       "pattern": "a*b?",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "a*b?",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "a*b?",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "a*b?",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "a*b?",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "a*b?",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "a*b?",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -2794,6 +3064,36 @@
     },
     {
       "pattern": "USB_D",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "USB_D",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "USB_D",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "USB_D",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "USB_D",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "USB_D",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "USB_D",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -3074,6 +3374,36 @@
     },
     {
       "pattern": "usb_*",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "usb_*",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "usb_*",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "usb_*",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "usb_*",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "usb_*",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "usb_*",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -3354,6 +3684,36 @@
     },
     {
       "pattern": "A-B",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "A-B",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "A-B",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "A-B",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "A-B",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "A-B",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "A-B",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -3634,6 +3994,36 @@
     },
     {
       "pattern": "A B",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "A B",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "A B",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "A B",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "A B",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "A B",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "A B",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -3914,6 +4304,36 @@
     },
     {
       "pattern": "USB.1",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "USB.1",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "USB.1",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "USB.1",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "USB.1",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "USB.1",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "USB.1",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -4194,6 +4614,36 @@
     },
     {
       "pattern": "USB\\*",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "USB\\*",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "USB\\*",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "USB\\*",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "USB\\*",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "USB\\*",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "USB\\*",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -4474,6 +4924,36 @@
     },
     {
       "pattern": "USB[0-9]",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "USB[0-9]",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "USB[0-9]",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "USB[0-9]",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "USB[0-9]",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "USB[0-9]",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "USB[0-9]",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -4754,6 +5234,36 @@
     },
     {
       "pattern": "^USB$",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "^USB$",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "^USB$",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "^USB$",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "^USB$",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "^USB$",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "^USB$",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -5034,6 +5544,36 @@
     },
     {
       "pattern": "/USB/",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "/USB/",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "/USB/",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "/USB/",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "/USB/",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "/USB/",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "/USB/",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -5314,6 +5854,36 @@
     },
     {
       "pattern": "a**",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "a**",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "a**",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "a**",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "a**",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "a**",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "a**",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -5594,6 +6164,36 @@
     },
     {
       "pattern": "+3.3V",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "+3.3V",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "+3.3V",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "+3.3V",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "+3.3V",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "+3.3V",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "+3.3V",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -5874,6 +6474,36 @@
     },
     {
       "pattern": "+5V",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "+5V",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "+5V",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "+5V",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "+5V",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "+5V",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "+5V",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -6154,6 +6784,36 @@
     },
     {
       "pattern": "Net-(U5-CAPP)",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAPP)",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAPP)",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAPP)",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAPP)",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAPP)",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAPP)",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -6434,6 +7094,36 @@
     },
     {
       "pattern": "Net-U5-CAPP",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "Net-U5-CAPP",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "Net-U5-CAPP",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "Net-U5-CAPP",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "Net-U5-CAPP",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "Net-U5-CAPP",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "Net-U5-CAPP",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -6714,6 +7404,36 @@
     },
     {
       "pattern": "A.B",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "A.B",
+      "net": "A+B",
+      "matches": true
+    },
+    {
+      "pattern": "A.B",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "A.B",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "A.B",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "A.B",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "A.B",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -6994,6 +7714,36 @@
     },
     {
       "pattern": "C+P",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "C+P",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "C+P",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "C+P",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "C+P",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "C+P",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "C+P",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -7274,6 +8024,36 @@
     },
     {
       "pattern": "A.+B",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "A.+B",
+      "net": "A+B",
+      "matches": true
+    },
+    {
+      "pattern": "A.+B",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "A.+B",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "A.+B",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "A.+B",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "A.+B",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -7554,6 +8334,36 @@
     },
     {
       "pattern": "USB.X",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "USB.X",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "USB.X",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "USB.X",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "USB.X",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "USB.X",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "USB.X",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -7834,6 +8644,36 @@
     },
     {
       "pattern": "A|B",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "A|B",
+      "net": "A+B",
+      "matches": true
+    },
+    {
+      "pattern": "A|B",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "A|B",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "A|B",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "A|B",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "A|B",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -8114,6 +8954,36 @@
     },
     {
       "pattern": "(AB)*",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "(AB)*",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "(AB)*",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "(AB)*",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "(AB)*",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "(AB)*",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "(AB)*",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -8394,6 +9264,36 @@
     },
     {
       "pattern": "((A))",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "((A))",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "((A))",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "((A))",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "((A))",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "((A))",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "((A))",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -8674,6 +9574,36 @@
     },
     {
       "pattern": "A{2}",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "A{2}",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "A{2}",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "A{2}",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "A{2}",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "A{2}",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "A{2}",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -8954,6 +9884,36 @@
     },
     {
       "pattern": "Net-(U5-CAP)?",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAP)?",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAP)?",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAP)?",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAP)?",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAP)?",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "Net-(U5-CAP)?",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -9234,6 +10194,36 @@
     },
     {
       "pattern": "^USB\\z$",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "^USB\\z$",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "^USB\\z$",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "^USB\\z$",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "^USB\\z$",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "^USB\\z$",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "^USB\\z$",
       "net": "^USB\\z$",
       "matches": true
     },
@@ -9514,6 +10504,36 @@
     },
     {
       "pattern": "^A\\x2EB\\z$",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "^A\\x2EB\\z$",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "^A\\x2EB\\z$",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "^A\\x2EB\\z$",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "^A\\x2EB\\z$",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "^A\\x2EB\\z$",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "^A\\x2EB\\z$",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -9794,6 +10814,36 @@
     },
     {
       "pattern": "^\\x2B5V\\z$",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "^\\x2B5V\\z$",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "^\\x2B5V\\z$",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "^\\x2B5V\\z$",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "^\\x2B5V\\z$",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "^\\x2B5V\\z$",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "^\\x2B5V\\z$",
       "net": "^USB\\z$",
       "matches": false
     },
@@ -10074,11 +11124,3141 @@
     },
     {
       "pattern": "^\u00e9\\z$",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "^\u00e9\\z$",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "^\u00e9\\z$",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "^\u00e9\\z$",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "^\u00e9\\z$",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "^\u00e9\\z$",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "^\u00e9\\z$",
       "net": "^USB\\z$",
       "matches": false
     },
     {
       "pattern": "^\u00e9\\z$",
+      "net": "^USB\\z$\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "\n\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB\nX",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "Net-(U1-Pad1)",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "/sheet/USB",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB_\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB_\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB_\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB_D",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB__",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB_",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "usb_D",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "XUSB",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "US",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USBB",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB1",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB.1",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB*",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB\\x",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB[0-9]",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "A-B",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "A B",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "ab",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "aaab",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "a",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "b",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "XYZ",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "/USB/",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "+3.3V",
+      "matches": true
+    },
+    {
+      "pattern": "+*",
+      "net": "+3x3V",
+      "matches": true
+    },
+    {
+      "pattern": "+*",
+      "net": "+5V",
+      "matches": true
+    },
+    {
+      "pattern": "+*",
+      "net": "Net-(U5-CAPP)",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "Net-U5-CAPP",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "Net-(U5-CAPX)",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "Net-U5-CAPX",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "AXB",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "AXYB",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "AB",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "A.B",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "CCP",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "CPP",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "CP",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "CCCCCP",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "C+P",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USBX",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "USB.X",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "A.B\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "+5V\n",
+      "matches": true
+    },
+    {
+      "pattern": "+*",
+      "net": "\u00e9\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "+3V3",
+      "matches": true
+    },
+    {
+      "pattern": "+*",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "+",
+      "matches": true
+    },
+    {
+      "pattern": "+*",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "+*",
+      "net": "+A",
+      "matches": true
+    },
+    {
+      "pattern": "+*",
+      "net": "+\n",
+      "matches": true
+    },
+    {
+      "pattern": "+*",
+      "net": "^USB\\z$",
+      "matches": false
+    },
+    {
+      "pattern": "+*",
+      "net": "^USB\\z$\n",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "\n\n",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB\nX",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "Net-(U1-Pad1)",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "/sheet/USB",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB_\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB_\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB_\n",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB\n",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "\n",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB_D",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB__",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB_",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "usb_D",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "XUSB",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "US",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USBB",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB1",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB.1",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB*",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB\\x",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB[0-9]",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "A-B",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "A B",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "ab",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "aaab",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "a",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "b",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "XYZ",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "/USB/",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "+3.3V",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "+3x3V",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "+5V",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "Net-(U5-CAPP)",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "Net-U5-CAPP",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "Net-(U5-CAPX)",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "Net-U5-CAPX",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "AXB",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "AXYB",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "AB",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "A.B",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "CCP",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "CPP",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "CP",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "CCCCCP",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "C+P",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USBX",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "USB.X",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "A.B\n",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "+5V\n",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "\u00e9\n",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "+?",
+      "net": "+A",
+      "matches": true
+    },
+    {
+      "pattern": "+?",
+      "net": "+\n",
+      "matches": true
+    },
+    {
+      "pattern": "+?",
+      "net": "^USB\\z$",
+      "matches": false
+    },
+    {
+      "pattern": "+?",
+      "net": "^USB\\z$\n",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "\n\n",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB\nX",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "Net-(U1-Pad1)",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "/sheet/USB",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB_\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB_\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB_\n",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB\n",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "\n",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB_D",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB__",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB_",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "usb_D",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "XUSB",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "US",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USBB",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB1",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB.1",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB*",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB\\x",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB[0-9]",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "A-B",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "A B",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "ab",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "aaab",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "a",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "b",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "XYZ",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "/USB/",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "+3.3V",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "+3x3V",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "+5V",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "Net-(U5-CAPP)",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "Net-U5-CAPP",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "Net-(U5-CAPX)",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "Net-U5-CAPX",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "AXB",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "AXYB",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "AB",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "A.B",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "CCP",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "CPP",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "CP",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "CCCCCP",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "C+P",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USBX",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "USB.X",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "A.B\n",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "+5V\n",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "\u00e9\n",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "++",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "^USB\\z$",
+      "matches": false
+    },
+    {
+      "pattern": "++",
+      "net": "^USB\\z$\n",
+      "matches": false
+    },
+    {
+      "pattern": "?*",
+      "net": "\u00e9",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "\ud83d\ude00",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "\n\n",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB\nX",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "Net-(U1-Pad1)",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "/sheet/USB",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB_\u00e9",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB_\ud83d\ude00",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB_\n",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB\n",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "\n",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "?*",
+      "net": "USB",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB_D",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB__",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB_",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "usb_D",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "XUSB",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "US",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USBB",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB1",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB.1",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB*",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB\\x",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB[0-9]",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "A-B",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "A B",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "ab",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "aaab",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "a",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "b",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "XYZ",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "/USB/",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "+3.3V",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "+3x3V",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "+5V",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "Net-(U5-CAPP)",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "Net-U5-CAPP",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "Net-(U5-CAPX)",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "Net-U5-CAPX",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "AXB",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "AXYB",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "AB",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "A.B",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "CCP",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "CPP",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "CP",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "CCCCCP",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "C+P",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USBX",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "USB.X",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "A.B\n",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "+5V\n",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "\u00e9\n",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "+3V3",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "A+B",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "+",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "+A",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "+\n",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "^USB\\z$",
+      "matches": true
+    },
+    {
+      "pattern": "?*",
+      "net": "^USB\\z$\n",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "\u00e9",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "\ud83d\ude00",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "\n\n",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB\nX",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "Net-(U1-Pad1)",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "/sheet/USB",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB_\u00e9",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB_\ud83d\ude00",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB_\n",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB\n",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "\n",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "*?",
+      "net": "USB",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB_D",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB__",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB_",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "usb_D",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "XUSB",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "US",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USBB",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB1",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB.1",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB*",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB\\x",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB[0-9]",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "A-B",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "A B",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "ab",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "aaab",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "a",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "b",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "XYZ",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "/USB/",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "+3.3V",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "+3x3V",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "+5V",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "Net-(U5-CAPP)",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "Net-U5-CAPP",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "Net-(U5-CAPX)",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "Net-U5-CAPX",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "AXB",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "AXYB",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "AB",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "A.B",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "CCP",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "CPP",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "CP",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "CCCCCP",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "C+P",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USBX",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "USB.X",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "A.B\n",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "+5V\n",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "\u00e9\n",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "+3V3",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "A+B",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "+",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "+A",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "+\n",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "^USB\\z$",
+      "matches": true
+    },
+    {
+      "pattern": "*?",
+      "net": "^USB\\z$\n",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "\u00e9",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "\ud83d\ude00",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "\n\n",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB\nX",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "Net-(U1-Pad1)",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "/sheet/USB",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB_\u00e9",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB_\ud83d\ude00",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB_\n",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB\n",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "\n",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "**",
+      "net": "USB",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB_D",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB__",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB_",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "usb_D",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "XUSB",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "US",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USBB",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB1",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB.1",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB*",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB\\x",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB[0-9]",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "A-B",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "A B",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "ab",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "aaab",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "a",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "b",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "XYZ",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "/USB/",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "+3.3V",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "+3x3V",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "+5V",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "Net-(U5-CAPP)",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "Net-U5-CAPP",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "Net-(U5-CAPX)",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "Net-U5-CAPX",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "AXB",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "AXYB",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "AB",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "A.B",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "CCP",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "CPP",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "CP",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "CCCCCP",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "C+P",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USBX",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "USB.X",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "A.B\n",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "+5V\n",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "\u00e9\n",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "+3V3",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "A+B",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "+",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "+A",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "+\n",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "^USB\\z$",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "net": "^USB\\z$\n",
+      "matches": true
+    },
+    {
+      "pattern": "*+",
+      "net": "\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "\n\n",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB\nX",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "Net-(U1-Pad1)",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "/sheet/USB",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB_\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB_\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB_\n",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB\n",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "\n",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB_D",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB__",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB_",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "usb_D",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "XUSB",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "US",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USBB",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB1",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB.1",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB*",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB\\x",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB[0-9]",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "A-B",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "A B",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "ab",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "aaab",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "a",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "b",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "XYZ",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "/USB/",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "+3.3V",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "+3x3V",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "+5V",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "Net-(U5-CAPP)",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "Net-U5-CAPP",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "Net-(U5-CAPX)",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "Net-U5-CAPX",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "AXB",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "AXYB",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "AB",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "A.B",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "CCP",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "CPP",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "CP",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "CCCCCP",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "C+P",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USBX",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "USB.X",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "A.B\n",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "+5V\n",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "\u00e9\n",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "+",
+      "matches": true
+    },
+    {
+      "pattern": "*+",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "*+",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "+\n",
+      "matches": true
+    },
+    {
+      "pattern": "*+",
+      "net": "^USB\\z$",
+      "matches": false
+    },
+    {
+      "pattern": "*+",
+      "net": "^USB\\z$\n",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "\n\n",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB\nX",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "Net-(U1-Pad1)",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "/sheet/USB",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB_\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB_\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB_\n",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB\n",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "\n",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB_D",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB__",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB_",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "usb_D",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "XUSB",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "US",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USBB",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB1",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB.1",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB*",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB\\x",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB[0-9]",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "A-B",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "A B",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "ab",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "aaab",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "a",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "b",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "XYZ",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "/USB/",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "+3.3V",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "+3x3V",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "+5V",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "Net-(U5-CAPP)",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "Net-U5-CAPP",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "Net-(U5-CAPX)",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "Net-U5-CAPX",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "AXB",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "AXYB",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "AB",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "A.B",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "CCP",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "CPP",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "CP",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "CCCCCP",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "C+P",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USBX",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "USB.X",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "A.B\n",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "+5V\n",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "\u00e9\n",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "?+",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "^USB\\z$",
+      "matches": false
+    },
+    {
+      "pattern": "?+",
+      "net": "^USB\\z$\n",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "\n\n",
+      "matches": true
+    },
+    {
+      "pattern": "??",
+      "net": "USB\nX",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "Net-(U1-Pad1)",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "/sheet/USB",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB_\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB_\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB_\n",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB\n",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "\n",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB_D",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB__",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB_",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "usb_D",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "XUSB",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "US",
+      "matches": true
+    },
+    {
+      "pattern": "??",
+      "net": "USBB",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB1",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB.1",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB*",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB\\x",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB[0-9]",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "A-B",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "A B",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "ab",
+      "matches": true
+    },
+    {
+      "pattern": "??",
+      "net": "aaab",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "a",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "b",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "XYZ",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "/USB/",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "+3.3V",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "+3x3V",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "+5V",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "Net-(U5-CAPP)",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "Net-U5-CAPP",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "Net-(U5-CAPX)",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "Net-U5-CAPX",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "AXB",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "AXYB",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "AB",
+      "matches": true
+    },
+    {
+      "pattern": "??",
+      "net": "A.B",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "CCP",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "CPP",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "CP",
+      "matches": true
+    },
+    {
+      "pattern": "??",
+      "net": "CCCCCP",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "C+P",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USBX",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "USB.X",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "A.B\n",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "+5V\n",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "\u00e9\n",
+      "matches": true
+    },
+    {
+      "pattern": "??",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "++",
+      "matches": true
+    },
+    {
+      "pattern": "??",
+      "net": "+A",
+      "matches": true
+    },
+    {
+      "pattern": "??",
+      "net": "+\n",
+      "matches": true
+    },
+    {
+      "pattern": "??",
+      "net": "^USB\\z$",
+      "matches": false
+    },
+    {
+      "pattern": "??",
+      "net": "^USB\\z$\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "\n\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB\nX",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "Net-(U1-Pad1)",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "/sheet/USB",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB_\u00e9",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB_\ud83d\ude00",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB_\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB_D",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB__",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB_",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "usb_D",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "XUSB",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "US",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USBB",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB1",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB.1",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB*",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB\\x",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB[0-9]",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "A-B",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "A B",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "ab",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "aaab",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "a",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "b",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "XYZ",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "/USB/",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "+3.3V",
+      "matches": true
+    },
+    {
+      "pattern": "+*V",
+      "net": "+3x3V",
+      "matches": true
+    },
+    {
+      "pattern": "+*V",
+      "net": "+5V",
+      "matches": true
+    },
+    {
+      "pattern": "+*V",
+      "net": "Net-(U5-CAPP)",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "Net-U5-CAPP",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "Net-(U5-CAPX)",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "Net-U5-CAPX",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "AXB",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "AXYB",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "AB",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "A.B",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "CCP",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "CPP",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "CP",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "CCCCCP",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "C+P",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USBX",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "USB.X",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "A.B\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "+5V\n",
+      "matches": true
+    },
+    {
+      "pattern": "+*V",
+      "net": "\u00e9\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "+3V3",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "A+B",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "+",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "++",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "+A",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "+\n",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
+      "net": "^USB\\z$",
+      "matches": false
+    },
+    {
+      "pattern": "+*V",
       "net": "^USB\\z$\n",
       "matches": false
     }

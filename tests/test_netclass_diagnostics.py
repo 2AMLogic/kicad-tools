@@ -169,11 +169,56 @@ def test_punctuated_supply_and_generated_names_issue_10122():
 
 
 def test_group_and_quantifier_boundary_syntax_stays_unsupported():
-    for pattern in ["A|B", "(AB)*", "((A))", "A{2}", "Net-(U5-CAP)?", "A(", "A)", "()", "(*)"]:
+    for pattern in [
+        "A|B",
+        "(AB)*",
+        "((A))",
+        "A{2}",
+        "Net-(U5-CAP)?",
+        "A(",
+        "A)",
+        "()",
+        "(*)",
+        # #11655: adjacent quantifiers stay unsupported wherever the regex
+        # interpretation is live, i.e. unless the pattern leads with one.
+        "a**",
+        "A+*",
+        "USB+*",
+        "+A**(",
+    ]:
         r = diagnose_netclasses(project([{"pattern": pattern, "netclass": "Power"}]), ["AB"])
         assert r["patterns"][0]["status"] == "unsupported", pattern
         assert r["patterns"][0]["matches"] is None
         assert "unsupported_pattern" in codes(r)
+
+
+def test_leading_quantifier_pairs_read_as_wildcard_only_issue_11655():
+    """A leading quantifier has no regex atom to repeat, so only the wildcard applies.
+
+    Native 10.0.6 reads ``+*`` as a literal ``+`` then a wildcard: the pcb-router
+    example's PWR class pattern selects its ``+`` rails and neither ``USB`` nor
+    ``A+B``. Under the wildcard reading ``+`` is literal and ``?``/``*`` are
+    wildcards, so every leading pair is well-defined without the regex branch.
+    """
+    nets = ["+3V3", "+5V", "USB", "A+B", "+", "++", "+A", "+\n"]
+    everything = sorted(nets)
+    expected = {
+        "+*": ["+", "++", "+3V3", "+5V", "+A", "+\n"],
+        "+?": ["++", "+A", "+\n"],
+        "++": ["++"],
+        "?*": everything,
+        "*?": everything,
+        "**": everything,
+        "*+": ["+", "++", "+\n"],
+        "?+": ["++"],
+        "??": ["++", "+A", "+\n"],
+        "+*V": ["+5V"],
+    }
+    for pattern, matches in expected.items():
+        r = diagnose_netclasses(project([{"pattern": pattern, "netclass": "PWR"}]), nets)
+        assert r["patterns"][0]["status"] == "supported", pattern
+        assert r["patterns"][0]["matches"] == sorted(matches), pattern
+        assert "unsupported_pattern" not in codes(r), pattern
 
 
 def test_explicit_assignment_membership_empty_and_legacy_forms():
