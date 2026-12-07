@@ -37,6 +37,7 @@ import itertools
 import logging
 import math
 import re
+import sys
 import warnings
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
@@ -53,7 +54,7 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from kicad_tools.core.board_outline import OutlineSegments
-    from kicad_tools.core.project_clearance import NetclassWidth
+    from kicad_tools.core.project_clearance import NetclassWidth, UnsupportedPatternPolicy
     from kicad_tools.placement.routing import RoutingPlacementDisposition
     from kicad_tools.progress import ProgressCallback
     from kicad_tools.sexp import SExp
@@ -5430,8 +5431,53 @@ def _install_fine_pitch_regions_from_components(
     return len(regions)
 
 
+def _sidecar_path(pcb_path: str | Path, project_path: str | Path | None) -> Path:
+    """``project_path``, or ``pcb_path``'s ``.kicad_pro`` sibling."""
+    return (
+        Path(project_path) if project_path is not None else Path(pcb_path).with_suffix(".kicad_pro")
+    )
+
+
+def _warn_unsupported_netclass_patterns(
+    pcb_path: str | Path, project_path: str | Path | None
+) -> None:
+    """Name each project netclass pattern kct cannot evaluate (issue #11655).
+
+    ``load_pcb_for_routing(on_unsupported_pattern="skip")`` leaves such a
+    pattern unevaluated, so the nets only it would match are routed with the
+    ``Default`` class -- possibly below the clearance or track width their
+    class authors.  Said on stderr, once per load, instead of silently;
+    ``kct check`` reports the exact verdict as ``netclass_clearance_unsupported``.
+    An unreadable project is left to the clearance resolver, which raises on it.
+    """
+    import json
+
+    from kicad_tools.core.project_clearance import unsupported_netclass_patterns
+
+    sidecar = _sidecar_path(pcb_path, project_path)
+    if not sidecar.is_file():
+        return
+    try:
+        project = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for row in unsupported_netclass_patterns(project):
+        print(
+            f"Warning: netclass pattern {row.pattern!r} -> class {row.target!r} ({row.path}) "
+            "is outside the subset kct can evaluate; the nets it would match are routed "
+            f"with the Default class, not {row.target!r}, whose clearance and track width "
+            "therefore do not apply. `kct check` reports this as "
+            "netclass_clearance_unsupported.",
+            file=sys.stderr,
+        )
+
+
 def _authored_net_clearances(
-    pcb_path: str | Path, project_path: str | Path | None, net_map: dict[str, int]
+    pcb_path: str | Path,
+    project_path: str | Path | None,
+    net_map: dict[str, int],
+    *,
+    on_unsupported_pattern: UnsupportedPatternPolicy = "raise",
 ) -> dict[str, float]:
     """``{net_name: authored minimum}`` for nets in a non-``Default`` netclass (#6243).
 
@@ -5440,7 +5486,9 @@ def _authored_net_clearances(
     stricter class this resolver cannot model, raises
     :class:`~kicad_tools.core.project_clearance.ProjectClearanceError` --
     routing silently below a designer's electrical minimum is the failure this
-    exists to prevent.
+    exists to prevent.  ``on_unsupported_pattern="skip"`` (issue #11655) is the
+    one relief: a pattern outside the verified subset is left unevaluated and
+    its nets keep ``Default``; the caller warns.
     """
     import json
 
@@ -5449,9 +5497,7 @@ def _authored_net_clearances(
         authored_netclass_clearances,
     )
 
-    sidecar = (
-        Path(project_path) if project_path is not None else Path(pcb_path).with_suffix(".kicad_pro")
-    )
+    sidecar = _sidecar_path(pcb_path, project_path)
     if not sidecar.is_file():
         return {}
     try:
@@ -5459,7 +5505,9 @@ def _authored_net_clearances(
     except (OSError, ValueError) as exc:
         raise ProjectClearanceError(f"Cannot read project {sidecar}: {exc}") from exc
     try:
-        resolved = authored_netclass_clearances(project, list(net_map))
+        resolved = authored_netclass_clearances(
+            project, list(net_map), on_unsupported_pattern=on_unsupported_pattern
+        )
     except ProjectClearanceError as exc:
         raise ProjectClearanceError(f"{sidecar}: {exc}") from exc
     return {name: value.clearance for name, value in resolved.items()}
@@ -5469,6 +5517,8 @@ def _authored_net_widths(
     pcb_path: str | Path,
     project_path: str | Path | None,
     net_map: dict[str, int],
+    *,
+    on_unsupported_pattern: UnsupportedPatternPolicy = "raise",
 ) -> dict[str, NetclassWidth]:
     """``{net_name: NetclassWidth}`` for nets in a non-``Default`` netclass (#10189).
 
@@ -5478,6 +5528,7 @@ def _authored_net_widths(
     :func:`~kicad_tools.core.project_clearance.authored_netclass_widths`.
     A missing project returns ``{}``; unreadable JSON or invalid/unsupported
     netclass declarations raise :class:`ProjectClearanceError`.
+    ``on_unsupported_pattern="skip"`` follows :func:`_authored_net_clearances`.
     """
     import json
 
@@ -5486,9 +5537,7 @@ def _authored_net_widths(
         authored_netclass_widths,
     )
 
-    sidecar = (
-        Path(project_path) if project_path is not None else Path(pcb_path).with_suffix(".kicad_pro")
-    )
+    sidecar = _sidecar_path(pcb_path, project_path)
     if not sidecar.is_file():
         return {}
     try:
@@ -5496,7 +5545,9 @@ def _authored_net_widths(
     except (OSError, ValueError) as exc:
         raise ProjectClearanceError(f"Cannot read project {sidecar}: {exc}") from exc
     try:
-        return authored_netclass_widths(project, list(net_map))
+        return authored_netclass_widths(
+            project, list(net_map), on_unsupported_pattern=on_unsupported_pattern
+        )
     except ProjectClearanceError as exc:
         raise ProjectClearanceError(f"{sidecar}: {exc}") from exc
 
@@ -5579,6 +5630,7 @@ def load_pcb_for_routing(
     mark_plane_zones: bool = True,
     explicit_trace_width: float | None = None,
     ignore_existing_nets: AbstractSet[str] | None = None,
+    on_unsupported_pattern: UnsupportedPatternPolicy = "raise",
 ) -> tuple[Autorouter, dict[str, int]]:
     """
     Load a KiCad PCB file and create an Autorouter with all components.
@@ -5594,7 +5646,8 @@ def load_pcb_for_routing(
             ORIGINAL board's project when ``pcb_path`` is a staged copy.  A
             missing project keeps the legacy (floor-free) rules; a project
             whose stricter netclasses cannot be resolved raises
-            :class:`~kicad_tools.core.project_clearance.ProjectClearanceError`.
+            :class:`~kicad_tools.core.project_clearance.ProjectClearanceError`,
+            except as ``on_unsupported_pattern`` allows.
         router_class_floors: Merge the router's own (name-classified) net
             classes into the per-net clearance floors (Issue #6427). Right for
             copper ``kct route`` lays and writes those classes for. A tool that
@@ -5728,6 +5781,17 @@ def load_pcb_for_routing(
                 classes (merged into ``router.net_class_map`` afterwards)
                 are user data and are never rewritten here.  ``None``
                 (default) preserves the pre-#4700 widths exactly.
+        on_unsupported_pattern: What to do with a ``netclass_patterns`` entry
+                outside the verified subset (issue #11655). ``"raise"`` (the
+                default) fails closed with ``ProjectClearanceError`` before any
+                routing, the behaviour every fail-closed caller keeps.
+                ``"skip"`` leaves that pattern unevaluated -- the nets only it
+                would match are routed with the ``Default`` class, below the
+                clearance or track width their class may author -- and prints
+                one stderr warning per such pattern; ``kct check`` reports the
+                verdict as ``netclass_clearance_unsupported``. Every other
+                project defect (unknown class, unreadable or unsupported
+                schema, invalid value) still raises.
 
     Returns:
         Tuple of (Autorouter instance, net_map dict)
@@ -6064,7 +6128,9 @@ def load_pcb_for_routing(
     base_floor = min(rules.trace_clearance, rules.via_clearance)
     authored_by_name = {
         name: value
-        for name, value in _authored_net_clearances(pcb_path, project_path, net_map).items()
+        for name, value in _authored_net_clearances(
+            pcb_path, project_path, net_map, on_unsupported_pattern=on_unsupported_pattern
+        ).items()
         if value > base_floor + 1e-9
     }
     rules = merge_named_floors(rules, authored_by_name, net_map, components)
@@ -6209,7 +6275,13 @@ def load_pcb_for_routing(
     # Issue #10189: honour non-``Default`` project netclass ``track_width``
     # declarations over the router's name-classified defaults. An explicit
     # ``--trace-width`` wins on nets with those declarations.
-    authored_widths_by_name = _authored_net_widths(pcb_path, project_path, net_map)
+    authored_widths_by_name = _authored_net_widths(
+        pcb_path, project_path, net_map, on_unsupported_pattern=on_unsupported_pattern
+    )
+    if on_unsupported_pattern == "skip":
+        # Issue #11655: said once per load, once both resolvers have skipped
+        # the pattern -- a load that fails for another reason never warns.
+        _warn_unsupported_netclass_patterns(pcb_path, project_path)
     for _net_name, _nw in authored_widths_by_name.items():
         if _nw.width <= 0:
             continue

@@ -15151,6 +15151,9 @@ def route_with_layer_escalation(
                     project_path=Path(display_input_path).with_suffix(".kicad_pro"),
                     # Issue #8564: record route decisions for `kct decisions explain-route`.
                     record_decisions=True,
+                    # Issue #11655: an unsupported netclass pattern warns and routes at
+                    # Default instead of aborting every attempt at load time.
+                    on_unsupported_pattern="skip",
                     placement_disposition=for_attempt(args, attempt_skip_nets),
                     skip_nets=attempt_skip_nets,
                     rules=rules,
@@ -16465,6 +16468,9 @@ def route_with_rule_relaxation(
                     project_path=Path(display_input_path).with_suffix(".kicad_pro"),
                     # Issue #8564: record route decisions for `kct decisions explain-route`.
                     record_decisions=True,
+                    # Issue #11655: an unsupported netclass pattern warns and routes at
+                    # Default instead of aborting every attempt at load time.
+                    on_unsupported_pattern="skip",
                     placement_disposition=for_attempt(args, skip_nets),
                     skip_nets=skip_nets,
                     rules=rules,
@@ -19056,6 +19062,9 @@ def route_with_combined_escalation(
                         project_path=Path(display_input_path).with_suffix(".kicad_pro"),
                         # Issue #8564: record route decisions for `kct decisions explain-route`.
                         record_decisions=True,
+                        # Issue #11655: an unsupported netclass pattern warns and routes at
+                        # Default instead of aborting every attempt at load time.
+                        on_unsupported_pattern="skip",
                         placement_disposition=for_attempt(args, skip_nets),
                         skip_nets=skip_nets,
                         rules=rules,
@@ -27762,6 +27771,9 @@ def _run_main_impl(args, parser, argv) -> int:
                 project_path=Path(display_input_path).with_suffix(".kicad_pro"),
                 # Issue #8564: record route decisions for `kct decisions explain-route`.
                 record_decisions=True,
+                # Issue #11655: an unsupported netclass pattern warns and routes at
+                # Default instead of aborting every attempt at load time.
+                on_unsupported_pattern="skip",
                 placement_disposition=for_attempt(args, skip_nets),
                 skip_nets=skip_nets,
                 rules=rules,
@@ -27857,6 +27869,9 @@ def _run_main_impl(args, parser, argv) -> int:
             fresh, _ = load_pcb_for_routing(
                 str(pcb_path),
                 project_path=Path(display_input_path).with_suffix(".kicad_pro"),
+                # Issue #11655: identical load parameters, including the
+                # non-fatal unsupported-netclass-pattern path.
+                on_unsupported_pattern="skip",
                 placement_disposition=for_attempt(args, skip_nets),
                 skip_nets=skip_nets,
                 rules=rules,

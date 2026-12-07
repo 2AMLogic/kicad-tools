@@ -302,3 +302,104 @@ def test_router_load_path_reads_projects_without_a_schema_statement(
     pcb.with_suffix(".kicad_pro").write_text(json.dumps(project_data))
     nets = {"/Power/VIN": 1, "/SIG": 2}
     assert _authored_net_clearances(pcb, None, nets) == expected
+
+
+# ---------------------------------------------------------------------------
+# Issue #11655: ``kct route`` must not be fatal on a pattern the resolver
+# cannot evaluate.  ``on_unsupported_pattern="skip"`` leaves that one row
+# unevaluated, so the nets only it would match keep ``Default``; every other
+# failure (unknown class, malformed block, unsupported schema) still raises,
+# and the default mode keeps failing closed for ``kct check``.
+# ---------------------------------------------------------------------------
+
+
+def _unsupported_pattern_project():
+    data = project()
+    data["net_settings"]["netclass_patterns"] = [
+        {"pattern": "USB*", "netclass": "High"},
+        {"pattern": "[A-Z]+", "netclass": "Low"},
+    ]
+    data["net_settings"]["classes"][3]["track_width"] = 0.3
+    return data
+
+
+def test_unsupported_pattern_is_skippable_for_routing_issue_11655():
+    from kicad_tools.core.project_clearance import (
+        authored_netclass_clearances,
+        authored_netclass_widths,
+    )
+
+    data = _unsupported_pattern_project()
+    before = deepcopy(data)
+    with pytest.raises(ProjectClearanceError, match=r"netclass_patterns\[1\]\.pattern"):
+        resolve_project_clearances(data, ["USB2", "PWR"])
+
+    nets = ["USB2", "PWR", "USB1"]
+    assert resolve_project_clearances(data, nets, on_unsupported_pattern="skip") == {
+        "USB2": NetclassClearance(0.4, "High"),
+        "USB1": NetclassClearance(0.1, "Low"),
+        "PWR": NetclassClearance(0.2, "Default"),
+    }
+    assert authored_netclass_clearances(data, nets, on_unsupported_pattern="skip") == {
+        "USB2": NetclassClearance(0.4, "High"),
+        "USB1": NetclassClearance(0.1, "Low"),
+    }
+    # The width walk takes the same branch: the skipped class's width is not applied.
+    assert {
+        name: nw.width
+        for name, nw in authored_netclass_widths(data, nets, on_unsupported_pattern="skip").items()
+    } == {"USB1": 0.3}
+    assert data == before
+
+
+def test_unsupported_pattern_rows_name_path_pattern_and_target_issue_11655():
+    from kicad_tools.core.project_clearance import (
+        UnsupportedNetclassPattern,
+        unsupported_netclass_patterns,
+    )
+
+    assert unsupported_netclass_patterns(_unsupported_pattern_project()) == [
+        UnsupportedNetclassPattern("net_settings.netclass_patterns[1].pattern", "[A-Z]+", "Low")
+    ]
+    assert unsupported_netclass_patterns(project()) == []
+    assert unsupported_netclass_patterns({}) == []
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda s: s.update(netclass_patterns=[{"pattern": "[A-Z]+", "netclass": "Missing"}]),
+        lambda s: s.update(netclass_assignments={"USB1": "High"}),
+        lambda s: s.update(meta={"version": 2}),
+    ],
+    ids=["undefined-class", "legacy-assignment", "schema-2"],
+)
+def test_skipping_an_unsupported_pattern_does_not_relax_any_other_failure(mutation):
+    """Only ``unsupported_pattern`` is tolerated; the rest still fails closed."""
+    data = _unsupported_pattern_project()
+    mutation(data["net_settings"])
+    with pytest.raises(ProjectClearanceError):
+        resolve_project_clearances(data, ["USB2", "PWR"], on_unsupported_pattern="skip")
+
+
+def test_every_design_template_project_resolves_issue_11655():
+    """kct's own templates ship ``+*V`` as a Power pattern (``netclass_templates``).
+
+    Before #11655 the resolver rejected the adjacent ``+*`` pair, so each of the
+    five template projects raised ``unsupported_pattern`` and ``kct route`` could
+    not load a board kct had just set up.
+    """
+    from kicad_tools.core.netclass_templates import DESIGN_TYPE_TEMPLATES, apply_design_template
+
+    nets = ["GND", "+3V3", "+5V", "VCC", "SDA", "SCL", "CLK", "USB_DP", "USB_DN", "VIN"]
+    assert len(DESIGN_TYPE_TEMPLATES) >= 5
+    for name in DESIGN_TYPE_TEMPLATES:
+        data = {
+            "net_settings": {
+                "meta": {"version": 5},
+                "classes": [{"name": "Default", "clearance": 0.2}],
+            }
+        }
+        apply_design_template(data, name)
+        resolved = resolve_project_clearances(data, nets)
+        assert resolved["+5V"].source_class != "Default", name

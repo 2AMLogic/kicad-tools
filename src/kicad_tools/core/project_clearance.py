@@ -2,7 +2,9 @@
 
 This is netclass resolution, not a custom .kicad_dru rule evaluator. Pattern
 support is the native-verified subset in netclass_diagnostics; unsupported
-input raises instead of silently routing with weaker constraints.
+input raises instead of silently routing with weaker constraints. The one
+exception is a caller that opts into ``on_unsupported_pattern="skip"`` and
+warns itself (``kct route``, issue #11655).
 """
 
 from __future__ import annotations
@@ -10,13 +12,42 @@ from __future__ import annotations
 import math
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal, NamedTuple
 
 from .netclass_diagnostics import diagnose_netclasses
+
+#: How a resolution treats a pattern outside the verified subset. ``"raise"``
+#: fails closed (the default: ``kct check`` and every fail-closed caller);
+#: ``"skip"`` leaves the pattern unevaluated, so the nets only it would match
+#: keep ``Default`` (issue #11655).
+UnsupportedPatternPolicy = Literal["raise", "skip"]
 
 
 class ProjectClearanceError(ValueError):
     """The project's effective netclass clearance cannot be resolved safely."""
+
+
+class UnsupportedNetclassPattern(NamedTuple):
+    """A ``netclass_patterns`` entry outside the verified subset."""
+
+    path: str
+    pattern: str
+    target: Any
+
+
+def unsupported_netclass_patterns(project: dict[str, Any]) -> list[UnsupportedNetclassPattern]:
+    """Every pattern a ``"skip"`` resolution leaves unevaluated (issue #11655).
+
+    Lets a caller name what it is not honouring -- pattern, class and path --
+    without evaluating the pattern. The input is neither modified nor matched.
+    """
+    return [
+        UnsupportedNetclassPattern(
+            f"net_settings.netclass_patterns[{row['index']}].pattern", row["pattern"], row["target"]
+        )
+        for row in diagnose_netclasses(project)["patterns"]
+        if row["status"] == "unsupported"
+    ]
 
 
 @dataclass(frozen=True)
@@ -99,7 +130,10 @@ _MAX_NETCLASS_FIELD_MM = (2**31 - 1) / 1_000_000
 
 
 def _prepare_netclass_resolution(
-    project: dict[str, Any], net_names: Iterable[str]
+    project: dict[str, Any],
+    net_names: Iterable[str],
+    *,
+    on_unsupported_pattern: UnsupportedPatternPolicy = "raise",
 ) -> tuple[list[str], dict[str, dict[str, Any]], dict[str, set[str]]] | None:
     """Shared netclass resolution front end: validate, migrate, match.
 
@@ -157,6 +191,11 @@ def _prepare_netclass_resolution(
         settings["classes"] = classes
     report = diagnose_netclasses(data, names)
     ignored = {"missing_default", "no_matches"}
+    if on_unsupported_pattern == "skip":
+        # Issue #11655: the diagnostic leaves an unsupported row's ``matches``
+        # as ``None``, so it adds no membership and the nets only it would
+        # match resolve to ``Default``. No other diagnostic is tolerated.
+        ignored.add("unsupported_pattern")
     errors = [d for d in report["diagnostics"] if d["code"] not in ignored]
     if errors:
         raise ProjectClearanceError("; ".join(f"{d['path']}: {d['message']}" for d in errors))
@@ -169,7 +208,8 @@ def _prepare_netclass_resolution(
 
     memberships: dict[str, set[str]] = {name: set() for name in names if name}
     for row in report["patterns"]:
-        for net in row["matches"]:
+        # A skipped unsupported row carries ``matches: None``.
+        for net in row["matches"] or ():
             memberships[net].add(row["target"])
     for net, targets in (settings.get("netclass_assignments") or {}).items():
         if net in memberships:
@@ -178,7 +218,10 @@ def _prepare_netclass_resolution(
 
 
 def resolve_project_clearances(
-    project: dict[str, Any], net_names: Iterable[str]
+    project: dict[str, Any],
+    net_names: Iterable[str],
+    *,
+    on_unsupported_pattern: UnsupportedPatternPolicy = "raise",
 ) -> dict[str, NetclassClearance]:
     """Resolve schema 3–5 netclasses with native priority/inheritance semantics.
 
@@ -192,10 +235,16 @@ def resolve_project_clearances(
     netclasses); an unversioned block is read as the current schema, as KiCad
     reads it (#6262). Malformed declarations, unsupported patterns, a stated
     but unsupported schema, and unresolved references fail explicitly.
+    ``on_unsupported_pattern="skip"`` is the one relief (issue #11655): an
+    unsupported pattern is left unevaluated and the nets only it would match
+    resolve to ``Default`` -- the caller must say so. Every other failure
+    still raises.
     Custom DRC rules, board minima and fabrication limits remain separate
     constraints for the routing caller to combine.
     """
-    prepared = _prepare_netclass_resolution(project, net_names)
+    prepared = _prepare_netclass_resolution(
+        project, net_names, on_unsupported_pattern=on_unsupported_pattern
+    )
     if prepared is None:
         return {}
     names, definitions, memberships = prepared
@@ -230,7 +279,10 @@ def resolve_project_clearances(
 
 
 def authored_netclass_clearances(
-    project: dict[str, Any], net_names: Iterable[str]
+    project: dict[str, Any],
+    net_names: Iterable[str],
+    *,
+    on_unsupported_pattern: UnsupportedPatternPolicy = "raise",
 ) -> dict[str, NetclassClearance]:
     """Nets whose effective clearance comes from a netclass other than ``Default``.
 
@@ -248,7 +300,7 @@ def authored_netclass_clearances(
     consulting the full resolver -- which keeps a ``Default``-only project
     routable whatever its schema metadata says.  Anything else goes through
     :func:`resolve_project_clearances` and inherits its explicit failures for
-    unsupported declarations.
+    unsupported declarations, or the ``"skip"`` relief of issue #11655.
     """
     if not isinstance(project, dict) or project.get("net_settings") is None:
         return {}
@@ -260,7 +312,9 @@ def authored_netclass_clearances(
     ):
         return {}
     names = [name for name in net_names if isinstance(name, str) and name]
-    resolved = resolve_project_clearances(project, names)
+    resolved = resolve_project_clearances(
+        project, names, on_unsupported_pattern=on_unsupported_pattern
+    )
     return {
         name: value for name, value in resolved.items() if name and value.source_class != "Default"
     }
@@ -295,7 +349,10 @@ def resolved_netclass_names(project: dict[str, Any], net_names: Iterable[str]) -
 
 
 def authored_netclass_widths(
-    project: dict[str, Any], net_names: Iterable[str]
+    project: dict[str, Any],
+    net_names: Iterable[str],
+    *,
+    on_unsupported_pattern: UnsupportedPatternPolicy = "raise",
 ) -> dict[str, NetclassWidth]:
     """Nets whose effective track width comes from a netclass other than ``Default``.
 
@@ -315,6 +372,8 @@ def authored_netclass_widths(
     ``{}`` without consulting the full resolver -- same rationale as the
     clearance fast path.  A ``track_width`` that is present but not a
     valid non-negative millimetre value fails explicitly.
+    ``on_unsupported_pattern="skip"`` follows :func:`resolve_project_clearances`
+    (issue #11655).
     """
     if not isinstance(project, dict) or project.get("net_settings") is None:
         return {}
@@ -325,7 +384,9 @@ def authored_netclass_widths(
         for item in classes
     ):
         return {}
-    prepared = _prepare_netclass_resolution(project, net_names)
+    prepared = _prepare_netclass_resolution(
+        project, net_names, on_unsupported_pattern=on_unsupported_pattern
+    )
     if prepared is None:
         return {}
     _names, definitions, memberships = prepared
