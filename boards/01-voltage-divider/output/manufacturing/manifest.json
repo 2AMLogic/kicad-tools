@@ -51,11 +51,11 @@
       "size": 2266
     },
     "assembly-back.pdf": {
-      "sha256": "cb1d9623b9a75b00611c9836298ec1d2ceb69d47e001adc2ff45fb9aceb5c92a",
+      "sha256": "266bffafa8d71f6339ff90721baed0e65025dfd800d62565fd91082d9c129463",
       "size": 8826
     },
     "assembly-front.pdf": {
-      "sha256": "6c930da40bd54318283a2fa6e2c4167e0d936cd833a2279fe081ffd3466d589c",
+      "sha256": "639ea1c2be3582cee9c542b591a3086af898974c6d08161a23c2bedd4c29c481",
       "size": 19112
     },
     "bom_jlcpcb.csv": {
@@ -63,8 +63,8 @@
       "size": 175
     },
     "check-report.json": {
-      "sha256": "d01313c3d445c7d3a1a3dcbb6d8d00051b1bbf1e0dd218a4e22412f0321a3598",
-      "size": 115114
+      "sha256": "8003b77f971846127f03dc24c6a4420880b59991d5201cc0d2667091692dca02",
+      "size": 116774
     },
     "cpl_jlcpcb.csv": {
       "sha256": "847457252c291c9086804931f5016de06f78dc1aa1020d4a0068bc98ddd89c36",
@@ -99,8 +99,8 @@
       "size": 200521
     },
     "images/schematic_voltage_divider.png": {
-      "sha256": "27f0d0565c634d8f676c0d0b5e2edc214da86fdaa29c5f495a58dde423e213bf",
-      "size": 118129
+      "sha256": "02421af6d6d8fcfc31b5d5d4ddbb02bba24ae16635caccd9e9c90b4acb05e10b",
+      "size": 118121
     },
     "kicad_project.zip": {
       "sha256": "33331b18a9b099af4520d2e056c224189d9c74b3e2a867d16afe6c466b1989ba",
@@ -115,20 +115,20 @@
       "size": 13488
     },
     "report.md": {
-      "sha256": "3a63d81ffc35b676797259c34fad5f2fcb5d433be71f49e006805d6dab5e463e",
+      "sha256": "c7c90f697a005a7ddaca9904dda2c3d809d2c724fe613e6d0ab00a8bc203cb04",
       "size": 2465
     },
     "report.pdf": {
-      "sha256": "3f0b1ba0dbe15d4f591e438b94d31f2aa1db07a6c292fb59d290a6cb8056f991",
-      "size": 932116
+      "sha256": "3101cd687ba84ac8329fa126ddbd423d829b54d8477a6fcb12caca46a7bacf8d",
+      "size": 916895
     },
     "schematic.pdf": {
-      "sha256": "fcc1bb17a15b7993c3df8b3b6e9ff07a0b44998ca6b3cb8f0925be90199c1c18",
+      "sha256": "8bf6b6c608457652a037bccf14069058f6d017f8477f3a823babcc342549dcb2",
       "size": 47852
     }
   },
   "generated_at": "2026-12-01T20:40:33Z",
-  "kicad_tools_version": "0.29.0",
+  "kicad_tools_version": "0.32.0",
   "manufacturer": "jlcpcb",
   "mode": "assembly",
   "native_rule_source": "existing_project_files",
@@ -201,6 +201,16 @@
         "no_lead_pads_not_applied": [],
         "pads": [
           {
+            "bore_sweep": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "hole": {
               "diameter_mm": 1.0,
               "shape": "round"
@@ -209,12 +219,33 @@
             "mpn": "ZX-PZ2.54-1-2PZZ",
             "no_lead": null,
             "pad": "1",
+            "reach": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ",
             "reference": "J2",
             "status": "unassessed",
+            "transverse_status": "unassessed",
             "wire": null
           },
           {
+            "bore_sweep": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "hole": {
               "diameter_mm": 1.0,
               "shape": "round"
@@ -223,12 +254,33 @@
             "mpn": "ZX-PZ2.54-1-2PZZ",
             "no_lead": null,
             "pad": "2",
+            "reach": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ",
             "reference": "J2",
             "status": "unassessed",
+            "transverse_status": "unassessed",
             "wire": null
           },
           {
+            "bore_sweep": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "hole": {
               "diameter_mm": 1.0,
               "shape": "round"
@@ -237,12 +289,33 @@
             "mpn": "ZX-PZ2.54-1-2PZZ",
             "no_lead": null,
             "pad": "1",
+            "reach": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ",
             "reference": "J1",
             "status": "unassessed",
+            "transverse_status": "unassessed",
             "wire": null
           },
           {
+            "bore_sweep": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "hole": {
               "diameter_mm": 1.0,
               "shape": "round"
@@ -251,18 +324,34 @@
             "mpn": "ZX-PZ2.54-1-2PZZ",
             "no_lead": null,
             "pad": "2",
+            "reach": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ",
             "reference": "J1",
             "status": "unassessed",
+            "transverse_status": "unassessed",
             "wire": null
           }
         ],
         "summary": {
+          "bore_sweep_failed": 0,
+          "bore_sweep_unassessed": 0,
           "failed": 0,
           "finished_hole_tolerance_mm": null,
           "finished_hole_tolerance_source": null,
           "no_lead": 0,
           "pads": 4,
+          "reach_failed": 0,
+          "reach_tolerance_unassessed": 0,
+          "reach_unassessed": 0,
           "tolerance_unassessed": 0,
           "unassessed": 4
         },
@@ -413,7 +502,7 @@
         "order_boards": 5,
         "parts": [
           {
-            "age_days": 3,
+            "age_days": 0,
             "lcsc": "C17414",
             "min_order": 1,
             "per_board": 2,
@@ -422,8 +511,8 @@
               "R2"
             ],
             "source": "live",
-            "stock": 43026975,
-            "verified": false
+            "stock": 40416093,
+            "verified": true
           },
           {
             "age_days": null,
