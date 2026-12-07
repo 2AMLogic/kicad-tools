@@ -41,10 +41,17 @@ pilot_env="$(mktemp -d)/venv"
 uv venv --python 3.12 "$pilot_env"
 source "$pilot_env/bin/activate"
 kct_pin="$(python -c 'import tomllib; print(tomllib.load(open("judging/panel.toml", "rb"))["kicad_tools_version"])')"
-uv pip install --python "$pilot_env/bin/python" "kicad-tools[mcp,native]==$kct_pin"
+uv pip install --python "$pilot_env/bin/python" "kicad-tools[mcp,native,parts]==$kct_pin"
 kct --version
 kct build-native --check
 ```
+
+Include `parts` (`requests`) alongside `mcp,native`: `kct mcp serve` at `0.30.0`
+exposes `parts_lookup` and `parts_search`, while `[mcp]` alone omits `requests`
+([#11632](https://github.com/2AMLogic/kicad-tools/issues/11632)), and
+pcba-bench's generated `TEST_INSTRUCTIONS.md` at `c55728ae` still installs
+`kicad-tools[mcp,native]` without `parts`
+([2AMLogic/pcba-bench#20](https://github.com/2AMLogic/pcba-bench/issues/20)).
 
 Record the commit and `kct --version` in the pre-run checklist. A fresh
 install reports `C++ backend: not installed`, because the wheel ships the C++
@@ -125,6 +132,24 @@ bench/curve <run-id>
 `bench/start` and `bench/finish` flags are as in PROTOCOL.md §5. If a flag
 differs at run time, use pcba-bench's version and record the difference as a
 gap (it is a documentation gap in this page).
+
+**macOS login-shell `PATH` caveat.** On macOS, Codex CLI spawns shell tool calls
+via `/bin/zsh -lc`, which sources `/etc/zprofile` (`path_helper`) and
+`~/.zprofile` (`brew shellenv`), reordering `/opt/homebrew/bin` and
+`/usr/local/bin` ahead of an inherited `PATH=<side>/kct/bin:$PATH` prefix even
+while MCP continues to invoke `<side>/kct/bin/kct` by absolute path from
+`codex-home/config.toml`
+([2AMLogic/pcba-bench#21](https://github.com/2AMLogic/pcba-bench/issues/21)).
+Before starting the clock on macOS, verify `zsh -lc 'which kct && kct --version'`
+under the launch environment so no global `/opt/homebrew/bin/kct` shim shadows
+the isolated run venv.
+
+**Native rollout token parsing.** At pcba-bench `c55728ae`, `bench/usage.py`
+parses `codex app-server` JSON-RPC logs rather than native Codex CLI rollout
+`sessions/*/*/*/*.jsonl` `token_count` events, so `bench/finish` records token
+totals from native rollout transcripts as operator-declared until
+[2AMLogic/pcba-bench#23](https://github.com/2AMLogic/pcba-bench/issues/23)
+lands.
 
 ### Expected outputs
 
@@ -222,7 +247,12 @@ cd -
 #    prompts/judge-continue.md, with {REMAINING} filled in.
 #
 #    Drive the session with "opencode run --format json", saving each turn's
-#    complete output to its own turn-*.jsonl, under a dedicated XDG_DATA_HOME.
+#    complete output to its own turn-*.jsonl, under dedicated
+#    XDG_{DATA,CONFIG,STATE,CACHE}_HOME directories. Pin both "model" and
+#    "small_model" to the full GLM-5.3 model ID (for example
+#    "zai-coding-plan/glm-5.3") in the isolated opencode.json so background
+#    title/summary helpers never invoke a flash model; on OpenCode 2.x also pass
+#    "--standalone" to suppress user-level plugins and global config.
 #    The receipt in step 3 is built from those files; an interactive session
 #    leaves nothing for the verifier to read.
 #
@@ -237,6 +267,15 @@ cd -
 judging/verify-opencode-runtime --session-id <session-id> --cwd <repo> \
   --data-home <XDG_DATA_HOME> --opencode <opencode> turn-*.jsonl
 ```
+
+**OpenCode 1.x vs 2.x runtime verifier.** At pcba-bench `c55728ae`,
+`judging/verify-opencode-runtime` targets OpenCode `1.19.6` (`opencode export
+--pure <session-id>` and SQLite v1 tables `session`, `message`, `part`).
+OpenCode `2.1.x` moved export to `opencode session export --standalone
+<session-id>` and migrated `opencode.db` to v2 tables (`session_v2`,
+`session_message`, `event`)
+([2AMLogic/pcba-bench#22](https://github.com/2AMLogic/pcba-bench/issues/22)).
+Until that verifier update lands, step 3 requires an OpenCode `1.19.x` binary.
 
 Do not run `judging/finalize` by hand and do not open the results PR: with only
 one judge committed, `judging/submit` correctly does not finalize. Delete the
@@ -376,3 +415,46 @@ filed in `2AMLogic/pcba-bench` and cross-linked from #7776 instead.
   gap that has severity "blocks the run" or "needs a workaround". Success
   criterion 3 of the epic is then met.
 - Update this page with anything the run showed to be wrong in it.
+
+## Recorded pilot outcome (2026-12-06)
+
+One attended pilot start per harness ran on 2026-12-06 against
+`2AMLogic/pcba-bench` `c55728ae` (protocol v3, `kicad-tools==0.30.0`, C++ router
+backend `1.0.0` built), using **1/10 Codex CLI** and **1/10 OpenCode/GLM-5.3**
+starts ([pilot receipt on #7776](https://github.com/2AMLogic/kicad-tools/issues/7776#issuecomment-7467091887),
+[Epic #5952 Phase 3 summary](https://github.com/2AMLogic/kicad-tools/issues/5952#issuecomment-7471604279)):
+
+- **Plan A (`codex-cli 0.163.0 / gpt-6-astra`, `run--afeabaf5`) — pass with
+  gaps.** Completed `00-simple-led` in 8.2 min (`declared_done`, 0 continues,
+  `leak_scan.clean: true`) and graded `manufacturable: true` in `pcba-bench/base`
+  ([submission `e76a3b3`](https://github.com/2AMLogic/pcba-bench/commit/e76a3b3246f4dea9c0ad28ea9d1d377cf2cd1c7a),
+  [curve `4a5f3dc`](https://github.com/2AMLogic/pcba-bench/commit/4a5f3dc5b15058481f7abf89be156c4e5eb85af7)).
+  Verified `kct` MCP calls (`transcript.jsonl` lines 26–28), single-document
+  `kct ... --format json` CLI outputs (`export`, `validate --lvs`,
+  `validate --sync`, `parts lookup`), and untimed scratch smoke checks
+  (`kct agent-guide --harness codex`, `kct skills install --harness codex --check`).
+- **Plan B (`opencode v2.1.3 / zai-coding-plan/glm-5.3`,
+  `ses_db24f14c8ffeBKcZYUMhZ2wsw0`) — stopped at Turn 1.** Untimed scratch smoke
+  checks passed (`kct mcp setup --client opencode --project --dry-run` v2
+  schema, `kct skills install --harness opencode --check`). The live session on
+  `judge/run--afeabaf5` stopped on Turn 1 before `judging/prepare` with
+  `provider.auth` HTTP `401` on a rotated local `~/.zai/coding-plan.env`
+  credential, and offline verification identified the OpenCode `2.1.3`
+  incompatibility in `judging/verify-opencode-runtime`
+  ([2AMLogic/pcba-bench#22](https://github.com/2AMLogic/pcba-bench/issues/22)).
+  Two full OpenCode `1.19.6 / glm-5.3` judge sessions inspecting
+  `kicad-tools==0.30.0` submissions with verified runtime receipts are merged in
+  `2AMLogic/pcba-bench`: `run--ebe05dfc`
+  ([PR #16](https://github.com/2AMLogic/pcba-bench/pull/16)) and `run--aeaf4b2c`
+  ([PR #14](https://github.com/2AMLogic/pcba-bench/pull/14)).
+
+| Gap issue | Severity | Surface | Summary |
+|---|---|---|---|
+| [#11632](https://github.com/2AMLogic/kicad-tools/issues/11632) | needs a workaround | `kicad-tools` MCP extra | `kicad-tools[mcp]` omits `requests` for `parts_lookup` / `parts_search` |
+| [2AMLogic/pcba-bench#20](https://github.com/2AMLogic/pcba-bench/issues/20) | needs a workaround | `pcba-bench` `bench/instructions` | `TEST_INSTRUCTIONS.md` installs `kicad-tools[mcp,native]` without `parts` |
+| [2AMLogic/pcba-bench#21](https://github.com/2AMLogic/pcba-bench/issues/21) | needs a workaround | `pcba-bench` `bench/instructions` | macOS `/bin/zsh -lc` reorders `/opt/homebrew/bin` ahead of `<side>/kct/bin` |
+| [2AMLogic/pcba-bench#22](https://github.com/2AMLogic/pcba-bench/issues/22) | blocks the run | `pcba-bench` `judging/verify-opencode-runtime` | Verifier hardcodes OpenCode 1.x `export --pure` and SQLite v1 tables |
+| [2AMLogic/pcba-bench#23](https://github.com/2AMLogic/pcba-bench/issues/23) | cosmetic | `pcba-bench` `bench/usage.py` | Usage parser does not read Codex CLI rollout `token_count` events |
+
+Epic #5952's Phase 3 validation item remains unchecked until the open
+workaround and blocking gaps above close.
