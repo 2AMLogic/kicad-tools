@@ -395,7 +395,10 @@ def is_library_rooted_ref(raw: str) -> bool:
 
 
 def model_source(
-    raw: str, path: Path | str | None = None, pcb_dir: Path | None = None
+    raw: str,
+    path: Path | str | None = None,
+    pcb_dir: Path | None = None,
+    digests: Mapping[str, str] | None = None,
 ) -> str | None:
     """Redistribution tier of a model ref (issue #7688).
 
@@ -410,11 +413,16 @@ def model_source(
                environment variable. Who may ship it is not knowable here.
 
     Decided from the ref text first, so an LCSC body is recognised by its name
-    however it resolves, then from the resolved *path* when one is given.
+    however it resolves, then from the resolved *path* when one is given: its
+    location, a sibling ``.meta.json`` recording ``source=lcsc`` and a content
+    match against the LCSC cache (:func:`kicad_tools.pcb.lcsc_guard.is_lcsc_sourced`,
+    the checks the no-commit guard uses; *digests* is that cache's digest map,
+    read once by a caller that classifies many refs).
     ``None`` for an empty or an embedded ref.
     """
     if not raw or raw.startswith(_EMBED_PREFIX):
         return None
+    from kicad_tools.pcb.lcsc_guard import is_lcsc_sourced, lcsc_cache_digests
     from kicad_tools.pcb.lcsc_models import DEFAULT_CACHE_ENV_VAR, lcsc_cache_dir
 
     if DEFAULT_CACHE_ENV_VAR in raw or _LCSC_FILE.match(Path(raw).name):
@@ -423,6 +431,10 @@ def model_source(
     if resolved is not None:
         if _LCSC_DIR.search(resolved.parent.as_posix()) or resolved.is_relative_to(
             lcsc_cache_dir().resolve()
+        ):
+            return "lcsc"
+        if resolved.is_file() and is_lcsc_sourced(
+            resolved, dict(digests) if digests is not None else lcsc_cache_digests()
         ):
             return "lcsc"
     names = [m.group(1) or m.group(2) for m in _VARIABLE.finditer(raw)]

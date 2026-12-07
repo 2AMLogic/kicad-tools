@@ -186,11 +186,14 @@ class FootprintBlock:
     """Leading whitespace of the line containing the opening paren."""
 
 
-def iter_footprint_blocks(pcb_text: str) -> list[FootprintBlock]:
+def iter_footprint_blocks(pcb_text: str, *, line_start_only: bool = True) -> list[FootprintBlock]:
     """Locate every top-level footprint block in *pcb_text*.
 
     Blocks are found with a string-aware scanner, so ``(footprint`` inside a
-    quoted string is never mis-detected.
+    quoted string is never mis-detected.  By default a block must open a line
+    (the KiCad writer layout); ``line_start_only=False`` finds a block wherever
+    it opens, for a board whose line breaks were collapsed (#7688): the
+    s-expression is the same, and so is the board KiCad loads.
     """
     blocks: list[FootprintBlock] = []
     i = 0
@@ -212,7 +215,7 @@ def iter_footprint_blocks(pcb_text: str) -> list[FootprintBlock]:
                     lib_id = pcb_text[q + 1 : q_end - 1]
                 line_start = pcb_text.rfind("\n", 0, i) + 1
                 indent = pcb_text[line_start:i]
-                if indent.strip() == "":
+                if not line_start_only or indent.strip() == "":
                     blocks.append(FootprintBlock(lib_id=lib_id, start=i, end=end, indent=indent))
                 i = end + 1
                 continue

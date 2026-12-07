@@ -53,7 +53,7 @@ import sys
 import tempfile
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -3200,6 +3200,8 @@ def _project_dependencies(
     ``${KIPRJMOD}/../...`` library reference may resolve outside the PCB
     directory only when it stays inside *limit* (Issue #5813).
     """
+    from kicad_tools.export.project_models import drop_excluded_bodies
+
     root = pcb.parent
     boundary = (limit or root).resolve()
     real_root = root.resolve()
@@ -3212,7 +3214,9 @@ def _project_dependencies(
         if sidecar.is_file():
             files.add(sidecar)
     files.update(_kiprjmod_model_bodies(pcb, real_root, boundary, explicit_root))
-    return sorted(files)
+    # An EasyEDA/LCSC body is never part of the project package (#7686), however
+    # a library folder or a ``${KIPRJMOD}`` model ref reached it.
+    return drop_excluded_bodies(sorted(files))
 
 
 def _project_libraries(real_root: Path, boundary: Path, explicit_root: bool) -> set[Path]:
@@ -3310,12 +3314,14 @@ def _library_aliases(options: ReadinessOptions) -> list[Path]:
     Their archive name is that path, not their target's, so two notices sharing
     one target are each delivered (and verified) at their own library path.
     """
+    from kicad_tools.export.project_models import drop_excluded_bodies
+
     if not options.pcb.is_file():
         return []
     real_root = options.pcb.parent.resolve()
     boundary = options.root.resolve()
     libraries = _project_libraries(real_root, boundary, options.project_root is not None)
-    return sorted(member for member in libraries if member != member.resolve())
+    return drop_excluded_bodies(sorted(m for m in libraries if m != m.resolve()))
 
 
 def _required_sources(options: ReadinessOptions) -> list[Path]:
@@ -3415,7 +3421,7 @@ def _normalize_project_archive(options: ReadinessOptions) -> dict[str, Any] | No
     for that bundle, or ``None`` when the archive holds no board.
     """
     from kicad_tools.export.project_identity import ProjectIdentityError
-    from kicad_tools.export.project_models import packed_model_bytes
+    from kicad_tools.export.project_models import excluded_archive_members, packed_model_bytes
     from kicad_tools.pcb.reinforcement_sidecar import SIDECAR_SUFFIX
 
     archive = options.output_dir / "kicad_project.zip"
@@ -3523,6 +3529,9 @@ def _normalize_project_archive(options: ReadinessOptions) -> dict[str, Any] | No
     ]:
         del rebuilt[name]
     models = _bundle_archive_models(options, layout.names[board], rebuilt)
+    # The final member set, whichever step added a member: no EasyEDA/LCSC body.
+    for name in excluded_archive_members(rebuilt):
+        del rebuilt[name]
     if rebuilt != members:
         tmp = archive.with_suffix(".zip.tmp")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -3602,7 +3611,11 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     project-local library member missing from the zip, one extra line says the
     bundle predates the exporter writing them (#8749). Pass/fail is unchanged.
     """
-    from kicad_tools.export.project_models import packaged_board_matches
+    from kicad_tools.export.project_models import (
+        excluded_archive_members,
+        packaged_board_matches,
+    )
+    from kicad_tools.pcb.lcsc_guard import MODEL_SUFFIXES
     from kicad_tools.pcb.reinforcement_sidecar import SIDECAR_SUFFIX
     from kicad_tools.router.current_paths import (
         CURRENT_PATHS_SIDECAR_BASENAME,
@@ -3674,10 +3687,16 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
             delivered_layout = False
             checked_layout: list[str] = []
 
+            # The export's own record of the refs it rewrote: the checked board
+            # is only compared against, never trusted to say what they were.
+            bindings = (_read_json(options.output_dir / "manifest.json").get("models") or {}).get(
+                "bindings"
+            )
+
             def matches(source: Path, archived: bytes, expected: bytes) -> bool:
                 """The member is the checked source, its model refs bundled or not (#7688)."""
                 return archived == expected or (
-                    source == pcb and packaged_board_matches(archived, expected)
+                    source == pcb and packaged_board_matches(archived, expected, bindings)
                 )
 
             for source in sorted(sources):
@@ -3706,8 +3725,18 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
                     names,
                     board_member,
                     zf.read(board_member) if board_member in names else None,
-                    pcb,
+                    bindings,
                 )
+            )
+            bodies = {
+                name: zf.read(name)
+                for name in names
+                if PurePosixPath(name).suffix.lower() in MODEL_SUFFIXES
+                or name.endswith(".meta.json")
+            }
+            problems.extend(
+                f"{name} inside kicad_project.zip is an excluded EasyEDA/LCSC body ({reason})"
+                for name, reason in sorted(excluded_archive_members(bodies).items())
             )
             if checked_layout and (delivered_layout or options.operation == "generate"):
                 problems.append(
@@ -3749,7 +3778,10 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
 
 
 def _bundled_model_problems(
-    names: Sequence[str], board_member: str, archived: bytes | None, source: Path
+    names: Sequence[str],
+    board_member: str,
+    archived: bytes | None,
+    bindings: Sequence[Mapping[str, Any]] | None,
 ) -> list[str]:
     """The packaged board and its ``3dmodels/`` members must agree (Issue #7688).
 
@@ -3766,14 +3798,14 @@ def _bundled_model_problems(
 
     if archived is None:
         return []
-    restored = restore_bundled_model_refs(archived, source.read_bytes())
+    restored = restore_bundled_model_refs(archived, bindings)
     prefix = (PurePosixPath(board_member).parent / MODELS_DIR).as_posix()
     shipped = {name[len(prefix) + 1 :] for name in names if name.startswith(prefix + "/")}
-    if not shipped and not restored.rewritten:
+    if not shipped and not restored.referenced:
         return []
     problems = [
         f"{board_member} references {prefix}/{name}, which is absent from kicad_project.zip"
-        for name in sorted(restored.rewritten - shipped)
+        for name in sorted(restored.referenced - shipped)
     ]
     problems += [
         f"{prefix}/{member} inside kicad_project.zip is referenced by no model in {board_member}"

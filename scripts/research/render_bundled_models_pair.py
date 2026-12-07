@@ -6,11 +6,13 @@ refs resolve to into ``3dmodels/`` inside ``kicad_project.zip``, and rewrite the
 packaged refs to ``${KIPRJMOD}/3dmodels/...``. This script produces the
 acceptance evidence for that: one kicad-cli renders four PNGs of one board --
 
-``source``   the checked board, ``KICADn_3DMODEL_DIR`` pointed at a model library
-``repeat``   the checked board again, to measure the renderer's own noise
+``source``   the checked board beside the project's own 3D bodies,
+             ``KICADn_3DMODEL_DIR`` pointed at a model library
+``repeat``   the same again, to measure the renderer's own noise
 ``package``  the board from a freshly built ``kicad_project.zip``, unzipped into
              an empty directory, with **no** model-library variable set at all
-``bare``     the checked board with no model library (the negative control)
+``bare``     the checked board alone in its own directory, with no model library
+             and none of the project's bodies (the negative control)
 
 -- and reports their SHA-256 digests and the share of pixels that differ
 between them. kicad-cli's render is not bit-deterministic: two renders of one
@@ -19,7 +21,9 @@ a documented tolerance, not pixel equality: the package render passes when it
 differs from the source render by no more than twice the ``source``/``repeat``
 noise (plus 0.1 % of the image), while the ``bare`` render differs by more than
 that -- which shows the bodies are what the package is supplying. The exit
-status is 0 exactly when it passes. kicad-cli runs as a black box: nothing here
+status is 0 exactly when it passes, and a package that leaves any model ref
+dangling never passes: a body lost from the package and from the render alike
+would otherwise look identical. kicad-cli runs as a black box: nothing here
 reads KiCad source.
 
 By default kicad-cli is the pinned CI image (read from ``ci.yml``, Issue #6962)
@@ -106,9 +110,34 @@ def build_package(board: Path, model_dir: Path, destination: Path) -> tuple[Path
 
     variables = dict.fromkeys(MODEL_VARIABLES[:5], str(model_dir))
     variables[MODEL_VARIABLES[5]] = str(destination / "no-lcsc-cache")
+    # ``${KIPRJMOD}`` is the board's own directory: the project's bodies resolve
+    # in the export exactly as they do beside the source board.
+    variables["KIPRJMOD"] = str(board.resolve().parent)
     bundle = bundle_project_models(board.read_bytes(), pcb_path=board, variables=variables)
     destination.mkdir(parents=True, exist_ok=True)
     return _create_project_zip(board, destination, models=bundle), bundle.to_dict()
+
+
+def stage_source(board: Path, directory: Path) -> Path:
+    """Copy *board* into *directory* with the project's own 3D bodies beside it.
+
+    kicad-cli writes beside the board it renders, so the render is of a copy;
+    but a ``${KIPRJMOD}`` or relative model ref resolves against that copy's
+    directory, so the project's bodies are copied at their relative paths.
+    Without them the source render would lose those bodies, and the package
+    (which carries them) would be compared against a render that never showed
+    them. Returns the staged board.
+    """
+    from kicad_tools.pcb.lcsc_guard import MODEL_SUFFIXES
+
+    staged = directory / board.name
+    shutil.copyfile(board, staged)
+    for path in sorted(board.parent.rglob("*")):
+        if path.suffix.lower() in MODEL_SUFFIXES and path.is_file():
+            target = directory / path.relative_to(board.parent)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+    return staged
 
 
 def unzip_into(archive: Path, directory: Path) -> Path:
@@ -206,17 +235,21 @@ def pixel_difference(first: Path, second: Path) -> dict[str, Any]:
     }
 
 
-def judge(comparison: dict[str, dict[str, Any]], bundled: int) -> dict[str, Any]:
+def judge(comparison: dict[str, dict[str, Any]], bundled: int, dangling: int = 0) -> dict[str, Any]:
     """The tolerance and the verdict for the ``noise``, ``drift`` and ``missing`` comparisons.
 
     ``drift`` (package against source) must stay within twice ``noise`` (two
     renders of the source) plus a floor. When bodies were bundled, ``missing``
     (the bare board against the source) must exceed that same limit: otherwise
     the source render shows no bodies to begin with, and a match proves nothing.
+    A package with *dangling* refs (a body neither the package nor its source
+    resolved) never passes: the two renders can agree on the missing body.
     """
     limit = round(_TOLERANCE_MULTIPLE * comparison["noise"]["different"] + _TOLERANCE_FLOOR, 5)
-    passes = comparison["drift"]["different"] <= limit and (
-        comparison["missing"]["different"] > limit or not bundled
+    passes = (
+        comparison["drift"]["different"] <= limit
+        and (comparison["missing"]["different"] > limit or not bundled)
+        and not dangling
     )
     return {
         "limit": limit,
@@ -225,6 +258,7 @@ def judge(comparison: dict[str, dict[str, Any]], bundled: int) -> dict[str, Any]
             "the package render shows the bodies the source render shows"
             if passes
             else "the package render does NOT show the bodies the source render shows"
+            + (f" ({dangling} model ref(s) resolve to no file)" if dangling else "")
         ),
     }
 
@@ -289,7 +323,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         work = Path(scratch).resolve()
         source = work / "source"
         source.mkdir()
-        shutil.copyfile(board, source / board.name)  # render a copy: kicad-cli writes beside it
+        source_board = stage_source(board, source)  # a copy: kicad-cli writes beside it
+        bare_dir = work / "bare"
+        bare_dir.mkdir()
+        bare_board = bare_dir / board.name  # the negative control keeps none of the bodies
+        shutil.copyfile(board, bare_board)
         package = work / "package"
         package.mkdir()
         home = work / "home"
@@ -343,10 +381,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         logs = {}
         for name, target, env in (
-            ("source", source / board.name, with_library),
-            ("repeat", source / board.name, with_library),
+            ("source", source_board, with_library),
+            ("repeat", source_board, with_library),
             ("package", packaged, base),
-            ("bare", source / board.name, base),
+            ("bare", bare_board, base),
         ):
             logs[name] = render(command(env), target, work / f"{name}.png")
             shutil.copyfile(work / f"{name}.png", out_dir / f"{name}.png")
@@ -360,7 +398,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "drift": between("package", "source"),
             "missing": between("bare", "source"),
         }
-        decision = judge(comparison, models["counts"]["bundled"])
+        decision = judge(comparison, models["counts"]["bundled"], models["counts"]["dangling"])
         record["comparison"] = {
             **comparison,
             **decision,

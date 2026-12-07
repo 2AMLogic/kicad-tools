@@ -493,8 +493,9 @@ def test_bundled_refs_restore_the_checked_board_byte_for_byte(library, tmp_path,
     bundle = bundle_project_models(pcb.read_bytes(), pcb_path=pcb)
 
     assert bundle.pcb != pcb.read_bytes()
-    assert packaged_board_matches(bundle.pcb, pcb.read_bytes())
-    restored = restore_bundled_model_refs(bundle.pcb, pcb.read_bytes())
+    bindings = bundle.to_dict()["bindings"]
+    assert packaged_board_matches(bundle.pcb, pcb.read_bytes(), bindings)
+    restored = restore_bundled_model_refs(bundle.pcb, bindings)
     assert restored.data == pcb.read_bytes()
     assert (
         restored.rewritten
@@ -508,13 +509,18 @@ def test_bundled_refs_restore_the_checked_board_byte_for_byte(library, tmp_path,
 def test_only_the_bundled_refs_may_differ_from_the_checked_board():
     checked = board(("R1", RESISTOR), ("R2", GENERATED)).encode()
     packaged = board(("R1", BUNDLED_PREFIX + "a.step"), ("R2", GENERATED)).encode()
-    assert packaged_board_matches(packaged, checked)
+    bindings = [
+        {"node": 0, "reference": "R1", "ref": RESISTOR, "quoted": True, "member": "3dmodels/a.step"}
+    ]
+    assert packaged_board_matches(packaged, checked, bindings)
+    # Without the export's record nothing maps a bundled ref back.
+    assert not packaged_board_matches(packaged, checked, None)
 
-    assert not packaged_board_matches(packaged.replace(b'"R2"', b'"R9"'), checked)
+    assert not packaged_board_matches(packaged.replace(b'"R2"', b'"R9"'), checked, bindings)
     # A ref moved somewhere other than the bundle is not this packaging's doing.
     elsewhere = packaged.replace(BUNDLED_PREFIX.encode(), b"${KIPRJMOD}/elsewhere/")
-    assert not packaged_board_matches(elsewhere, checked)
-    assert restore_bundled_model_refs(elsewhere, checked).rewritten == frozenset()
+    assert not packaged_board_matches(elsewhere, checked, bindings)
+    assert restore_bundled_model_refs(elsewhere, bindings).rewritten == frozenset()
 
 
 def test_model_source_tiers(tmp_path):
@@ -658,6 +664,172 @@ def test_kct_check_accepts_the_bundled_archive_and_rejects_an_edited_board(libra
     edited.write_text(edited.read_text().replace('"R1"', '"R9"'))
 
     assert _manifest_subcheck(edited).status == "FAILED"
+
+
+# ---------------------------------------------------------------------------
+# Review findings on 6ad09a0b6 (#11641)
+# ---------------------------------------------------------------------------
+
+LCSC_BODY = b"ISO-10303-21 easyeda body"
+
+
+def whole_zip_has_no_lcsc_body(archive: Path) -> None:
+    shipped = members(archive)
+    assert not [name for name, data in shipped.items() if data == LCSC_BODY], list(shipped)
+    assert not [name for name in shipped if name.endswith("C2286.step")], list(shipped)
+
+
+def test_an_lcsc_body_in_a_library_folder_never_ships_from_export(library, tmp_path):
+    pcb = project(tmp_path, board(("U1", "${KIPRJMOD}/Vendor.3dshapes/C2286.step")))
+    vendor = pcb.parent / "Vendor.3dshapes"
+    vendor.mkdir()
+    (vendor / "C2286.step").write_bytes(LCSC_BODY)
+    (vendor / "Other.step").write_bytes(b"ISO-10303-21 plain project body")
+    out = tmp_path / "bundle"
+    out.mkdir()
+
+    archive = _create_project_zip(pcb, out)
+
+    whole_zip_has_no_lcsc_body(archive)
+    # A library member that is not an LCSC body still ships.
+    assert "Vendor.3dshapes/Other.step" in members(archive)
+
+
+@pytest.mark.parametrize("where", ["models/C2286.step", "Vendor.3dshapes/C2286.step"])
+def test_an_lcsc_body_never_ships_from_readiness_and_verifies(library, tmp_path, where):
+    board_dir = model_design(tmp_path, f"${{KIPRJMOD}}/{where}", RESISTOR)
+    output = board_dir / "output"
+    body = output / where
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_bytes(LCSC_BODY)
+    generate(board_dir, "--sch", str(output / ROOT))
+
+    archive = output / "manufacturing" / "kicad_project.zip"
+    whole_zip_has_no_lcsc_body(archive)
+    models = json.loads((output / "manufacturing" / "manifest.json").read_text())["models"]
+    assert models["counts"]["excluded"] == 1
+    assert verify(board_dir, "--sch", str(output / ROOT)) == 0
+
+    # A package that carries one anyway fails verification.
+    options = options_for(board_dir, "--sch", str(output / ROOT))
+    reseal(options, lambda shipped: shipped.update({where: LCSC_BODY}))
+    assert any(
+        "excluded EasyEDA/LCSC body" in p for p in readiness_cmd._verify_project_provenance(options)
+    )
+
+
+def test_recorded_lcsc_provenance_excludes_a_project_body(library, tmp_path):
+    pcb = project(tmp_path, board(("U1", GENERATED), ("G1", "${KIPRJMOD}/3dshapes/gen2.wrl")))
+    shapes = pcb.parent / "3dshapes"
+    shapes.mkdir()
+    (shapes / "gen.step").write_bytes(b"ISO-10303-21 fetched elsewhere")
+    (shapes / "gen.meta.json").write_text(json.dumps({"source": "lcsc"}))
+    # No sidecar: the body's bytes equal one in the LCSC cache.
+    (shapes / "gen2.wrl").write_bytes(LCSC_BODY)
+    (library.parent / "lcsc" / "C9.wrl").write_bytes(LCSC_BODY)
+
+    bundle = bundle_project_models(pcb.read_bytes(), pcb_path=pcb)
+
+    assert [ref.report for ref in bundle.refs] == ["excluded", "excluded"]
+    assert bundle.to_dict()["counts"]["bundled"] == 0
+    assert not bodies_of(bundle.members)
+
+
+def test_only_a_3d_body_file_is_copied(library, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not a model")
+    pcb = project(tmp_path, board(("U1", str(secret)), ("U2", "${KIPRJMOD}/notes.txt")))
+    (pcb.parent / "notes.txt").write_text("notes")
+    escape = "${KICAD10_3DMODEL_DIR}/../../secret.txt"
+    pcb.write_text(board(("U1", str(secret)), ("U2", "${KIPRJMOD}/notes.txt"), ("U3", escape)))
+
+    bundle = bundle_project_models(pcb.read_bytes(), pcb_path=pcb)
+
+    assert [ref.report for ref in bundle.refs] == ["excluded"] * 3
+    assert not bundle.members
+    assert bundle.pcb == pcb.read_bytes()
+
+
+def test_a_kicad_ref_that_leaves_the_library_is_not_copied(library, tmp_path):
+    stray = library.parent / "stray.step"
+    stray.write_bytes(b"ISO-10303-21 stray")
+    pcb = project(tmp_path, board(("U1", "${KICAD10_3DMODEL_DIR}/../stray.step")))
+
+    bundle = bundle_project_models(pcb.read_bytes(), pcb_path=pcb)
+
+    assert bundle.refs[0].report == "excluded"
+    assert not bundle.members
+
+
+def test_a_checked_model_ref_edited_after_packaging_fails_the_freshness_checks(library, tmp_path):
+    board_dir = model_design(tmp_path, RESISTOR, RESISTOR)
+    output = board_dir / "output"
+    generate(board_dir, "--sch", str(output / ROOT))
+    assert _manifest_subcheck(output / CHECKED[0]).status == "PASSED"
+
+    pcb = output / CHECKED[0]
+    pcb.write_text(pcb.read_text().replace(RESISTOR, HEADER, 1))  # only one model reference changes
+
+    assert _manifest_subcheck(pcb).status == "FAILED"
+    options = options_for(board_dir, "--sch", str(output / ROOT))
+    assert any(
+        "differs from the checked source" in p
+        for p in readiness_cmd._verify_project_provenance(options)
+    )
+
+
+def test_a_synced_cache_serves_a_host_with_no_model_variable_set(library, tmp_path, monkeypatch):
+    pinned = tmp_path / "pinned"
+    for relative in ("Resistor_SMD.3dshapes/R_0805_2012Metric.step",):
+        (pinned / relative).parent.mkdir(parents=True)
+        (pinned / relative).write_bytes(b"ISO-10303-21 pinned resistor")
+    monkeypatch.setattr(model_audit, "resolve_pinned_model_dir", lambda: pinned)
+    for var in KICAD_VARS:
+        monkeypatch.delenv(var, raising=False)
+    pcb = project(tmp_path, board(("R1", RESISTOR)))
+
+    bundle = bundle_project_models(pcb.read_bytes(), pcb_path=pcb)
+
+    assert bundle.to_dict()["counts"] == {"bundled": 1, "dangling": 0, "excluded": 0, "embedded": 0}
+    assert bundle.members[f"{MODELS_DIR}/Resistor_SMD.3dshapes/R_0805_2012Metric.step"] == (
+        b"ISO-10303-21 pinned resistor"
+    )
+    assert ATTRIBUTION_MEMBER in bundle.members
+
+
+@pytest.mark.parametrize("project_first", [True, False], ids=["project-first", "kicad-first"])
+def test_identical_bytes_from_project_and_kicad_keep_the_attribution(
+    library, tmp_path, project_first
+):
+    same = (library / "Resistor_SMD.3dshapes" / "R_0805_2012Metric.step").read_bytes()
+    refs = [("P1", "${KIPRJMOD}/3dshapes/mine.step"), ("R1", RESISTOR)]
+    pcb = project(tmp_path, board(*(refs if project_first else refs[::-1])))
+    (pcb.parent / "3dshapes").mkdir()
+    (pcb.parent / "3dshapes" / "mine.step").write_bytes(same)
+
+    bundle = bundle_project_models(pcb.read_bytes(), pcb_path=pcb)
+
+    assert ATTRIBUTION_MEMBER in bundle.members
+    assert "kicad" in set(bundle.origins.values())
+    entry = next(
+        e for e in bundle.to_dict()["bundled"] if e["sha256"] == hashlib.sha256(same).hexdigest()
+    )
+    assert entry["source"] == "kicad"
+    assert entry["sources"] == ["kicad", "project"]
+    assert hashlib.sha256(same).hexdigest() in bundle.members[ATTRIBUTION_MEMBER].decode()
+
+
+def test_collapsed_line_breaks_do_not_hide_the_models(library, tmp_path):
+    text = board(("R1", RESISTOR), ("J1", HEADER))
+    collapsed = re.sub(r"\s+", " ", text)
+    assert "\n" not in collapsed
+    pcb = project(tmp_path, collapsed)
+
+    bundle = bundle_project_models(pcb.read_bytes(), pcb_path=pcb)
+
+    assert bundle.to_dict()["counts"]["bundled"] == 2
+    assert set(refs_of(bundle.pcb)) == {BUNDLED_RESISTOR, BUNDLED_HEADER}
+    assert packaged_board_matches(bundle.pcb, pcb.read_bytes(), bundle.to_dict()["bindings"])
 
 
 # ---------------------------------------------------------------------------

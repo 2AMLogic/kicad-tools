@@ -1091,7 +1091,11 @@ def _manifest_subcheck(pcb_path: Path) -> SubCheckResult:
                 raise ValueError("project archive must contain one exact source PCB member")
             # The archived board is the routed PCB, its 3D model refs bundled
             # into ``3dmodels/`` or not (#7688).
-            if not packaged_board_matches(archive.read(member), pcb_path.read_bytes()):
+            if not packaged_board_matches(
+                archive.read(member),
+                pcb_path.read_bytes(),
+                (manifest.get("models") or {}).get("bindings"),
+            ):
                 raise ValueError(
                     "routed PCB content differs from the manifest-bound project archive"
                 )

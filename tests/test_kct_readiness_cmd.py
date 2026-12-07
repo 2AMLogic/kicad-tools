@@ -2281,7 +2281,9 @@ def test_bundled_pcb_never_references_a_kiprjmod_model_missing_from_the_archive(
     )
 
     assert any("3dshapes/J2.wrl" in p for p in readiness_cmd._verify_project_provenance(options))
-    readiness_cmd._normalize_project_archive(options)
+    models = readiness_cmd._normalize_project_archive(options)
+    # The manifest records the refs the packaging rewrote; verification needs that record.
+    readiness_cmd._record_model_bundle(options, models)
 
     assert readiness_cmd._verify_project_provenance(options) == []
     with zipfile.ZipFile(manufacturing / "kicad_project.zip") as zf:

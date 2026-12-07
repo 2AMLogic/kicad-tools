@@ -315,14 +315,16 @@ and rewrite the packaged refs to `${KIPRJMOD}/3dmodels/…`. The checked board
 keeps its own refs. A KiCad library body keeps its library-relative name
 (`3dmodels/Resistor_SMD.3dshapes/R_0805_2012Metric.step`), so bodies from
 different libraries never share a file, and two footprints that use one body
-ship one copy.
+ship one copy; a body that a project ref and a KiCad library ref both supply
+keeps the attribution.
 
 | Where the body comes from | What the package does |
 | --- | --- |
-| A KiCad library (`${KICADn_3DMODEL_DIR}/…`) | Bundled. `3dmodels/ATTRIBUTION.md` travels with it: the CC-BY-SA 4.0 licence, the KiCad Libraries exception and a sha256 per file. |
+| A KiCad library (`${KICADn_3DMODEL_DIR}/…`) | Bundled (a host with no `KICADn_3DMODEL_DIR` set resolves against the synced subset). `3dmodels/ATTRIBUTION.md` travels with it: the CC-BY-SA 4.0 licence, the KiCad Libraries exception and a sha256 per file. |
 | The exporting project (`${KIPRJMOD}/…` or a relative path) | Bundled, with the `LICENSE` or `ATTRIBUTION` notice kept beside the body in the project. A ref that leaves the project through a symlink is not followed. |
 | An absolute path or another variable | Bundled, and listed as `other` in the manifest, since who may ship it is yours to know. |
-| An EasyEDA/LCSC body (`${KCT_LCSC_3D_DIR}/C….step`) | Never bundled; reported as excluded. |
+| An EasyEDA/LCSC body (`${KCT_LCSC_3D_DIR}/C….step`, a `C<digits>` file name, an `lcsc`/`easyeda` folder, a sibling `.meta.json` recording `source=lcsc`, or bytes equal to the LCSC cache) | Never bundled and never shipped by any route: the exclusion applies to the finished ZIP, so a body that a project library folder or a `${KIPRJMOD}` dependency would carry is dropped too. Reported as excluded. |
+| A file that is not a STEP or VRML body, or a `${KICADn_3DMODEL_DIR}` ref that leaves the library | Not copied; reported as excluded. |
 | A file that exists nowhere | Left as written and reported as dangling. |
 
 `manifest.json` lists all of it under `models`: each bundled file with the
@@ -335,8 +337,11 @@ Bodies are taken from whatever the exporting host resolves, so a host without
 a model library bundles none and says so: run `kct models sync` first to
 resolve against the pinned subset. `kct readiness --verify` and `kct check`
 do not need a model library: they compare the packaged board with the checked
-one with the bundled refs put back, and fail a package whose board references
-a `3dmodels/` file the archive does not carry.
+one with the bundled refs put back from the export's own record
+(`models.bindings` in `manifest.json`: the original ref of each rewritten
+node), so a checked board whose model ref was edited after packaging fails.
+They also fail a package whose board references a `3dmodels/` file the archive
+does not carry.
 
 ## Prerequisites
 

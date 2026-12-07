@@ -188,3 +188,39 @@ def test_pixel_difference_separates_noise_from_a_missing_body(tmp_path):
     red_only = _png(tmp_path / "red.png", red)
     assert harness.pixel_difference(source, red_only)["different"] == 1.0
     assert harness.pixel_difference(source, small)["different"] == 1.0
+
+
+def test_a_project_body_resolves_in_the_export_and_beside_the_source_render(tmp_path):
+    library = tmp_path / "lib"
+    library.mkdir()
+    board = tmp_path / "project" / "board.kicad_pcb"
+    (board.parent / "shapes").mkdir(parents=True)
+    (board.parent / "shapes" / "gen.step").write_bytes(b"ISO-10303-21 project body")
+    (board.parent / "notes.txt").write_text("not a body")
+    board.write_text(
+        '(kicad_pcb\n\t(footprint "Lib:R"\n'
+        '\t\t(property "Reference" "R1" (at 0 0 0) (layer "F.SilkS"))\n'
+        '\t\t(model "${KIPRJMOD}/shapes/gen.step" (offset (xyz 0 0 0)))\n'
+        "\t)\n)\n"
+    )
+    board.with_suffix(".kicad_pro").write_text("{}\n")
+
+    archive, models = harness.build_package(board, library, tmp_path / "bundle")
+
+    assert models["counts"] == {"bundled": 1, "dangling": 0, "excluded": 0, "embedded": 0}
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.read("3dmodels/shapes/gen.step") == b"ISO-10303-21 project body"
+    staged_dir = tmp_path / "source"
+    staged_dir.mkdir()
+    staged = harness.stage_source(board, staged_dir)
+    assert staged == staged_dir / "board.kicad_pcb"
+    assert (staged_dir / "shapes" / "gen.step").read_bytes() == b"ISO-10303-21 project body"
+    assert not (staged_dir / "notes.txt").exists()  # only 3D bodies travel with the source
+
+
+def test_judge_never_passes_a_package_with_a_dangling_ref():
+    # Both renders lack the body, so the pixels agree; the manifest says it is missing.
+    decision = harness.judge(_comparison(0.00073, 0.00070, 0.0306), 2, dangling=1)
+
+    assert decision["passes"] is False
+    assert "1 model ref(s) resolve to no file" in decision["verdict"]

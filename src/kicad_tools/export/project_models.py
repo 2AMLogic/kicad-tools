@@ -27,7 +27,16 @@ Source tiers (:func:`kicad_tools.pcb.model_audit.model_source`):
              manifest lists it as ``other``.
 ``lcsc``     an EasyEDA/LCSC body: never bundled, because nothing grants
              redistribution (research note section 3, #7686). Reported as
-             excluded.
+             excluded. Recognised by its ref text, its location, a sibling
+             ``.meta.json`` that records ``source=lcsc`` and a content match
+             against the LCSC cache -- the checks of
+             :mod:`kicad_tools.pcb.lcsc_guard` -- and applied to the final
+             member set of both packagers (:func:`drop_excluded_bodies`,
+             :func:`excluded_archive_members`), not only to the refs, so a body
+             a library folder or a dependency inventory carries is dropped too.
+
+Only a supported 3D body file (``MODEL_SUFFIXES``: STEP and VRML) is ever
+copied, whatever tier its ref resolves in.
 
 A ref that resolves to no file stays as written and is reported as
 ``dangling``. Embedded refs are left alone.
@@ -40,10 +49,11 @@ so readiness and ``kct check`` verify a bundle on a host that has none.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -57,6 +67,9 @@ __all__ = [
     "ModelRef",
     "RestoredBoard",
     "bundle_project_models",
+    "drop_excluded_bodies",
+    "excluded_archive_members",
+    "excluded_body_reason",
     "is_model_notice",
     "model_variables",
     "packed_model_bytes",
@@ -99,6 +112,10 @@ class ModelRef:
     """Footprint reference designator, ``""`` when the block has none."""
     raw: str
     """The ref exactly as the board spells it."""
+    node: int = -1
+    """Ordinal of the ref's ``(model ...)`` node among the board's model nodes."""
+    quoted: bool = True
+    """Whether the checked board writes the ref as a quoted string."""
     member: str | None = None
     """The ``3dmodels/`` member the packaged ref points at, when it was bundled."""
     report: str = ""
@@ -113,8 +130,13 @@ class ModelBundle:
     refs: list[ModelRef] = field(default_factory=list)
     #: Archive members relative to the board's directory (``3dmodels/...``).
     members: dict[str, bytes] = field(default_factory=dict)
-    #: Source tier of each body member; a notice member has no entry.
+    #: Source tier of each body member; a notice member has no entry. A body
+    #: that several refs supplied from different tiers reports ``kicad`` first
+    #: (its attribution is owed), then ``project``, then ``other``, whichever
+    #: ref came first.
     origins: dict[str, str] = field(default_factory=dict)
+    #: Every tier that supplied each body member.
+    tiers: dict[str, set[str]] = field(default_factory=dict)
     #: Checked ref text -> packaged ref text, for every bundled ref.
     rewrites: dict[str, str] = field(default_factory=dict)
     pcb: bytes = b""
@@ -155,6 +177,7 @@ class ModelBundle:
             member: {
                 "member": member,
                 "source": self.origins[member],
+                "sources": sorted(self.tiers.get(member, {self.origins[member]})),
                 "origins": [],
                 "sha256": hashlib.sha256(self.members[member]).hexdigest(),
                 "size": len(self.members[member]),
@@ -196,6 +219,22 @@ class ModelBundle:
         notices = sorted(set(self.members) - set(self.origins))
         if notices:
             report["notices"] = notices
+        bindings = [
+            {
+                "node": ref.node,
+                "reference": ref.reference,
+                "ref": ref.raw,
+                "quoted": ref.quoted,
+                "member": ref.member,
+            }
+            for ref in self.refs
+            if ref.member is not None
+        ]
+        if bindings:
+            # The checked board's own refs, node by node: what a verifier maps
+            # the packaged board back through, so an edit to the checked board
+            # after packaging is not erased by restoring from the edited board.
+            report["bindings"] = bindings
         report["size_bytes"] = self.size_bytes
         if self.growth_bytes is not None:
             report["growth_bytes"] = self.growth_bytes
@@ -224,17 +263,26 @@ def model_variables(pcb_path: Path) -> dict[str, str]:
     """Variables that resolve model refs for *pcb_path* on this host.
 
     The render environment (:func:`kicad_tools.pcb.model_audit.build_environment`),
-    plus the synced pinned model subset (#7683) for every ``KICADn_3DMODEL_DIR``
-    the host does not supply: the pinned toolchain renders from that subset,
-    so it is also where a bundle takes the bodies a pinned render shows.
+    plus the synced pinned model subset (#7683) for every supported
+    ``KICADn_3DMODEL_DIR`` the host leaves unset or points at a missing
+    directory: the pinned toolchain renders from that subset, so it is also
+    where a bundle takes the bodies a pinned render shows.
     """
+    from kicad_tools.cli import runner
     from kicad_tools.pcb import model_audit
 
     variables = dict(model_audit.build_environment("host", pcb_path=pcb_path))
     pinned = model_audit.resolve_pinned_model_dir()
     if pinned is not None:
-        for name, value in variables.items():
-            if _KICAD_MODEL_VAR.fullmatch(name) and not Path(value).is_dir():
+        # A host with no model library configured defines none of these, so the
+        # supported names are filled in, not only the ones already in the
+        # environment (a synced cache would otherwise be ignored).
+        names = {*runner.KICAD_3DMODEL_ENV_VARS, *variables}
+        for name in sorted(names):
+            if not _KICAD_MODEL_VAR.fullmatch(name):
+                continue
+            value = variables.get(name)
+            if value is None or not Path(value).is_dir():
                 variables[name] = str(pinned)
     return variables
 
@@ -267,15 +315,19 @@ def bundle_project_models(
     if variables is None:
         variables = model_variables(pcb_path)
 
+    from kicad_tools.pcb.lcsc_guard import MODEL_SUFFIXES, lcsc_cache_digests
+
+    digests = lcsc_cache_digests()
+    roots = _library_roots(variables)
     edits: list[tuple[int, int, int]] = []  # (token start, token end, ref index)
     copies: dict[int, tuple[str, str, Path]] = {}  # ref index -> (member, tier, file)
     contents: dict[int, bytes] = {}
-    for node in nodes:
+    for ordinal, node in enumerate(nodes):
         token = _ref_token(node.text)
         if token is None:
             continue
         raw, a, b = token
-        ref = ModelRef(reference=node.reference, raw=raw)
+        ref = ModelRef(reference=node.reference, raw=raw, node=ordinal, quoted=b - a != len(raw))
         bundle.refs.append(ref)
         index = len(bundle.refs) - 1
         edits.append((node.start + a, node.start + b, index))
@@ -285,7 +337,7 @@ def bundle_project_models(
         if raw.startswith("kicad-embed://"):
             continue
         klass, path, reason = model_audit.classify_ref(raw, variables, pcb_dir, set())
-        tier = model_audit.model_source(raw, path, pcb_dir)
+        tier = model_audit.model_source(raw, path, pcb_dir, digests)
         if klass not in _READABLE_CLASSES:
             excluded = tier == "lcsc"
             ref.report = "excluded" if excluded else "dangling"
@@ -294,9 +346,15 @@ def bundle_project_models(
             ref.report, ref.reason = "excluded", _LCSC_REASON
         elif tier in BUNDLED_SOURCES and path is not None:
             body = Path(path)
-            if tier == "project" and not body.resolve().is_relative_to(boundary):
+            if body.suffix.lower() not in MODEL_SUFFIXES:
+                ref.report = "excluded"
+                ref.reason = f"not a supported 3D model file ({body.suffix or 'no suffix'})"
+            elif tier == "project" and not body.resolve().is_relative_to(boundary):
                 ref.report = "excluded"
                 ref.reason = "resolves outside the project through a symlink"
+            elif tier == "kicad" and not _inside_any(body, roots):
+                ref.report = "excluded"
+                ref.reason = "resolves outside the KiCad 3D model library"
             else:
                 try:
                     contents[index] = body.read_bytes()
@@ -316,7 +374,8 @@ def bundle_project_models(
     for index, member in sorted(members.items()):
         ref = bundle.refs[index]
         bundle.members.setdefault(member, contents[index])
-        bundle.origins.setdefault(member, copies[index][1])
+        tier = copies[index][1]
+        bundle.tiers.setdefault(member, set()).add(tier)
         ref.member = member
         bundle.rewrites[ref.raw] = BUNDLED_PREFIX + member.removeprefix(MODELS_DIR + "/")
     bundle.pcb = _encode(
@@ -329,49 +388,72 @@ def bundle_project_models(
             ],
         )
     )
+    for member, tiers in bundle.tiers.items():
+        # Attribution follows the bytes: a body some ref took from the KiCad
+        # library carries it, however many project refs name the same bytes.
+        bundle.origins[member] = next(t for t in BUNDLED_SOURCES if t in tiers)
     if "kicad" in bundle.origins.values():
         _add_attribution(bundle)
     _add_project_notices(bundle, copies, members)
     return bundle
 
 
-def restore_bundled_model_refs(packaged: bytes, source: bytes) -> RestoredBoard:
-    """Map a packaged board back onto the refs *source* spells.
+def restore_bundled_model_refs(
+    packaged: bytes, bindings: Iterable[Mapping[str, Any]] | None
+) -> RestoredBoard:
+    """Map a packaged board back onto the refs the export recorded.
 
-    Both texts are walked node by node. A ref the packaging rewrote gets its
-    checked text back. When the two do not share the same model nodes, or a
-    ref that differs is not a bundled one, *packaged* is not this transform's
-    output and comes back unchanged with nothing rewritten.
+    *bindings* is the manifest's ``models.bindings``: for each ref the packaging
+    rewrote, the node it sits in, its original spelling and the member it now
+    names. The original refs come from that record, never from the board being
+    checked: a checked board edited after packaging must not be able to supply
+    the refs that make the comparison pass. A packaged board with no bindings,
+    or one the bindings do not describe (a node out of range, a ref that does
+    not name the recorded member), is not this transform's output and comes
+    back unchanged with nothing rewritten.
     """
-    unchanged = RestoredBoard(packaged, frozenset(), frozenset())
-    text, original = _decode(packaged), _decode(source)
-    nodes, checked = _model_nodes(text), _model_nodes(original)
-    if len(nodes) != len(checked):
-        return unchanged
+    text = _decode(packaged)
+    nodes = _model_nodes(text)
+    referenced: set[str] = set()
+    for node in nodes:
+        token = _ref_token(node.text)
+        if token is not None and token[0].startswith(BUNDLED_PREFIX):
+            referenced.add(token[0].removeprefix(BUNDLED_PREFIX))
+    unchanged = RestoredBoard(packaged, frozenset(), frozenset(referenced))
     edits: list[tuple[int, int, str]] = []
     rewritten: set[str] = set()
-    referenced: set[str] = set()
-    for node, checked_node in zip(nodes, checked, strict=False):
-        token, checked_token = _ref_token(node.text), _ref_token(checked_node.text)
-        if token is None or checked_token is None:
-            if node.text != checked_node.text:
-                return unchanged
-            continue
-        raw, a, b = token
-        if raw.startswith(BUNDLED_PREFIX):
-            referenced.add(raw.removeprefix(BUNDLED_PREFIX))
-        if node.text == checked_node.text:
-            continue
-        if not raw.startswith(BUNDLED_PREFIX):
+    seen: set[int] = set()
+    for binding in bindings or ():
+        try:
+            index, original = int(binding["node"]), str(binding["ref"])
+            member, quoted = str(binding["member"]), bool(binding["quoted"])
+        except (KeyError, TypeError, ValueError):
             return unchanged
-        edits.append((node.start + a, node.start + b, _token_text(*checked_token)))
+        if not 0 <= index < len(nodes) or index in seen:
+            return unchanged
+        seen.add(index)
+        token = _ref_token(nodes[index].text)
+        if token is None or token[0] != BUNDLED_PREFIX + member.removeprefix(MODELS_DIR + "/"):
+            return unchanged
+        raw, a, b = token
+        spelled = f'"{original}"' if quoted else original
+        edits.append((nodes[index].start + a, nodes[index].start + b, spelled))
         rewritten.add(raw.removeprefix(BUNDLED_PREFIX))
+    if not edits:
+        return unchanged
+    edits.sort()
     return RestoredBoard(_encode(_apply(text, edits)), frozenset(rewritten), frozenset(referenced))
 
 
-def packaged_board_matches(archived: bytes, source: bytes) -> bool:
-    """Whether *archived* is the checked board *source*, model refs bundled or not."""
-    return restore_bundled_model_refs(archived, source).data == source
+def packaged_board_matches(
+    archived: bytes, source: bytes, bindings: Iterable[Mapping[str, Any]] | None
+) -> bool:
+    """Whether *archived* is the checked board *source*, with its model refs bundled or not.
+
+    The restoration uses the export's recorded *bindings*, so it needs no model
+    library and cannot be satisfied by editing the checked board.
+    """
+    return archived == source or restore_bundled_model_refs(archived, bindings).data == source
 
 
 def place_models(members: Mapping[str, bytes], board_member: str) -> dict[str, bytes]:
@@ -399,6 +481,109 @@ def is_model_notice(member: str) -> bool:
     return _is_notice_name(name.name) and name.suffix.lower() in _NOTICE_SUFFIXES
 
 
+def _library_roots(variables: Mapping[str, str]) -> list[Path]:
+    """Directories a ``kicad`` body must lie in: the model library variables and the pinned subset."""
+    from kicad_tools.pcb import model_audit
+
+    roots = [
+        Path(value).resolve()
+        for name, value in variables.items()
+        if _KICAD_MODEL_VAR.fullmatch(name) and Path(value).is_dir()
+    ]
+    pinned = model_audit.resolve_pinned_model_dir()
+    if pinned is not None:
+        roots.append(Path(pinned).resolve())
+    return roots
+
+
+def _inside_any(path: Path, roots: Iterable[Path]) -> bool:
+    resolved = path.resolve()
+    return any(resolved.is_relative_to(root) for root in roots)
+
+
+def excluded_body_reason(path: Path, digests: Mapping[str, str] | None = None) -> str | None:
+    """Why the file at *path* may not ship in a package, or ``None``.
+
+    Only a 3D body file (``MODEL_SUFFIXES``) can be excluded, and only as an
+    EasyEDA/LCSC body (:func:`kicad_tools.pcb.model_audit.model_source`: its
+    name, location, sibling ``.meta.json`` record or a content match against
+    the LCSC cache).
+    """
+    from kicad_tools.pcb import model_audit
+    from kicad_tools.pcb.lcsc_guard import MODEL_SUFFIXES
+
+    if path.suffix.lower() not in MODEL_SUFFIXES or not path.is_file():
+        return None
+    return (
+        _LCSC_REASON if model_audit.model_source(path.name, path, None, digests) == "lcsc" else None
+    )
+
+
+def drop_excluded_bodies(paths: Iterable[Path]) -> list[Path]:
+    """*paths* without the EasyEDA/LCSC bodies that must never be packaged.
+
+    Applied to every file inventory a packager writes (library folders,
+    dependency inventories, symlinked members), because a ref scan alone does
+    not see a body that a folder carries: the final member set is what ships.
+    """
+    from kicad_tools.pcb.lcsc_guard import lcsc_cache_digests
+
+    digests = lcsc_cache_digests()
+    kept: list[Path] = []
+    for path in paths:
+        reason = excluded_body_reason(path, digests)
+        if reason is None:
+            kept.append(path)
+        else:
+            logger.warning("Not packaging %s: %s", path, reason)
+    return kept
+
+
+def excluded_archive_members(members: Mapping[str, bytes]) -> dict[str, str]:
+    """Archive members (name -> bytes) that are LCSC bodies, with the reason.
+
+    Decided from what the archive itself holds, so it applies to an archive on
+    any host: a name that is an LCSC id, a folder named for LCSC/EasyEDA, a
+    ``.meta.json`` beside the body that records ``source=lcsc``, or bytes equal
+    to a body of the LCSC cache.
+    """
+    from kicad_tools.pcb.lcsc_guard import MODEL_SUFFIXES, lcsc_cache_digests
+    from kicad_tools.pcb.lcsc_models import CACHE_SOURCE
+    from kicad_tools.pcb.model_audit import _LCSC_DIR, _LCSC_FILE
+
+    digests: Mapping[str, str] | None = None
+    found: dict[str, str] = {}
+    for name, data in members.items():
+        pure = PurePosixPath(name)
+        if pure.suffix.lower() not in MODEL_SUFFIXES:
+            continue
+        reason = None
+        if _LCSC_FILE.match(pure.name) or _LCSC_DIR.search(pure.parent.as_posix()):
+            reason = _LCSC_REASON
+        else:
+            for sibling in (
+                pure.with_name(pure.name + ".meta.json"),
+                pure.with_suffix(".meta.json"),
+            ):
+                recorded = members.get(sibling.as_posix())
+                if recorded is None:
+                    continue
+                try:
+                    meta = json.loads(recorded)
+                except ValueError:
+                    continue
+                if isinstance(meta, dict) and meta.get("source") == CACHE_SOURCE:
+                    reason = _LCSC_REASON
+                    break
+        if reason is None:
+            digests = lcsc_cache_digests() if digests is None else digests
+            if hashlib.sha256(data).hexdigest() in digests:
+                reason = _LCSC_REASON
+        if reason is not None:
+            found[name] = reason
+    return found
+
+
 def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="surrogateescape")
 
@@ -424,7 +609,9 @@ def _model_nodes(text: str) -> list[_Node]:
     from kicad_tools.pcb.models3d import _REFERENCE_RE, _model_node_spans, iter_footprint_blocks
 
     nodes: list[_Node] = []
-    for block in iter_footprint_blocks(text):
+    # Footprint boundaries come from the s-expression, not the line layout:
+    # KiCad loads a board whose line breaks were collapsed all the same.
+    for block in iter_footprint_blocks(text, line_start_only=False):
         body = text[block.start : block.end + 1]
         match = _REFERENCE_RE.search(body)
         reference = match.group(1) if match else ""

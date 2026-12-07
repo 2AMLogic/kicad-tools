@@ -1049,6 +1049,7 @@ def _create_project_zip(
     from kicad_tools.export.project_models import (
         MODELS_DIR,
         bundle_project_models,
+        drop_excluded_bodies,
         packed_model_bytes,
         place_models,
     )
@@ -1126,6 +1127,8 @@ def _create_project_zip(
         raise FileNotFoundError(f"No KiCad project files found in {project_dir}")
 
     library_files = [*_project_symbol_files(project_dir), *_project_footprint_files(project_dir)]
+    # An EasyEDA/LCSC body is never packaged, whichever inventory carried it (#7686).
+    library_files = drop_excluded_bodies(library_files)
     # In-project symlinked library members keep the library path they were found
     # under; the archive layout is keyed by real path for everything else.
     aliases = sorted({f for f in library_files if f != f.resolve()})
