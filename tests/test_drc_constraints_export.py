@@ -617,6 +617,81 @@ def test_unparseable_kicad_cli_version_degrades_silently(
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == []
 
 
+@pytest.mark.parametrize(
+    ("raw", "probes"),
+    [
+        ("10.0.6", 1),
+        ("10.0.1-1~ubuntu24.04.1 release build", 1),
+        (None, 2),
+        ("", 2),
+        ("   ", 2),
+        ("nightly", 2),
+    ],
+)
+def test_only_a_detected_kicad_cli_version_is_memoised(
+    monkeypatch, clear_kicad_version_cache, raw, probes
+):
+    """#11651: a probe that answers nothing usable is asked again next time.
+
+    Pinning ``None`` for the life of the process made every later
+    ``write_drc_constraints`` see an undetectable ``kicad-cli``.
+    """
+    from kicad_tools.cli import runner
+    from kicad_tools.export import gerber
+    from kicad_tools.manufacturers import project_generator
+
+    asked: list[str | None] = []
+    monkeypatch.setattr(runner, "find_kicad_cli", lambda: Path("/stub/kicad-cli"), raising=True)
+    monkeypatch.setattr(
+        gerber, "get_kicad_cli_version", lambda _cli: asked.append(raw) or raw, raising=True
+    )
+
+    for _ in range(2):
+        assert project_generator._installed_kicad_cli_version() == raw
+
+    assert len(asked) == probes
+
+
+_KEEPOUT_BOARD = """(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+  (net 0 "")
+  (net 1 "/SIG")
+  (zone (net 0) (net_name "") (name "wall") (layers "F.Cu" "B.Cu")
+    (uuid "cccccccc-0000-0000-0000-000000000001") (hatch edge 0.5)
+    (keepout (tracks not_allowed) (vias not_allowed))
+    (polygon (pts (xy 113 99) (xy 117 99) (xy 117 117) (xy 113 117)))))
+"""
+
+
+def test_a_failed_version_probe_does_not_pin_the_keepout_block(
+    tmp_path: Path, monkeypatch, clear_kicad_version_cache
+):
+    """#11651: one undetectable probe must not emit kct's keepout block forever.
+
+    With the block present on kicad-cli >= 10.0.6, native DRC and the kct
+    rule each report a track through a keepout, so one finding became two
+    whenever a test that stubbed ``find_kicad_cli`` ran earlier in the same
+    xdist worker than a native keepout test.
+    """
+    from kicad_tools.manufacturers.keepout_dru import DRU_KEEPOUT_BLOCK_BEGIN
+
+    board = tmp_path / "wall.kicad_pcb"
+    board.write_text(_KEEPOUT_BOARD)
+    dru = board.with_suffix(".kicad_dru")
+    rules = get_profile("jlcpcb").get_design_rules(layers=2, copper_oz=1)
+
+    with monkeypatch.context() as stub:
+        _stub_kicad_version(stub, None)
+        write_drc_constraints(board, rules, manufacturer_id="jlcpcb", layers=2)
+    assert DRU_KEEPOUT_BLOCK_BEGIN in dru.read_text(), "an unknown version fails toward enforcement"
+
+    _stub_kicad_version(monkeypatch, "10.0.6")
+    write_drc_constraints(board, rules, manufacturer_id="jlcpcb", layers=2)
+    assert DRU_KEEPOUT_BLOCK_BEGIN not in dru.read_text()
+
+
 @pytest.mark.parametrize("raw", ["10.0.1", "10.0.6", None])
 def test_warning_never_changes_the_emitted_sidecars(
     tmp_path: Path, monkeypatch, raw, clear_kicad_version_cache

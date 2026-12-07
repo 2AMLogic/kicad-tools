@@ -459,7 +459,7 @@ jobs:
 
       # setup-uv publishes only immutable full-version tags since v8 (no
       # @v8/@v9 major tags exist), hence the exact pin.
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           version: "latest"
           # setup-uv >=5 auto-enables the Actions cache on hosted runners
@@ -517,7 +517,7 @@ jobs:
 
       # setup-uv publishes only immutable full-version tags since v8 (no
       # @v8/@v9 major tags exist), hence the exact pin.
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           version: "latest"
           # setup-uv >=5 auto-enables the Actions cache on hosted runners
@@ -540,13 +540,13 @@ jobs:
         run: bash scripts/ci/jobs/typecheck.sh
 
   test:
-    name: Test (bulk ${{ matrix.shard }}/2)
+    name: Test (bulk ${{ matrix.shard }}/4)
     needs: [changes, kicad_pin, lint, typecheck]
     if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     # GitHub-hosted for every event (Issue #6013). It used to run on a
     # self-hosted runner for main pushes and same-repo PRs, where it took
     # ~30 min; on ubuntu-latest every step runs ~2.2x slower (#5747), so the
@@ -559,6 +559,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       KCT_BULK_SHARD: ${{ matrix.shard }}
+      KCT_BULK_SHARD_COUNT: "4"
       # Pin -n auto's worker count at GitHub-hosted parity (4 vCPU) so memory
       # stays bounded (the self-hosted container is not CPU-pinned and would
       # otherwise see every host core).
@@ -772,8 +773,12 @@ jobs:
         run: uv sync --frozen --extra dev --python 3.12
 
       - name: Run clearance conformance corpus
-        # The serial native suites run once, distributed across the two jobs.
-        if: matrix.shard == 1
+        # The six serial native suites run once, balanced across the four shards:
+        # shard 1: zones (~3.3-3.9m, pinned by tests/test_ci_zone_step_timeout.py)
+        # shard 2: stitch (~5.5m)
+        # shard 3: mask-copper (~2.5m) + board05 (~0.8m)
+        # shard 4: conformance (~1.6m) + board06 (~1.7m)
+        if: matrix.shard == 4
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
         # Epic #5509 Phase 1c: the kicad-cli-vs-consumers corpus behind
@@ -807,7 +812,7 @@ jobs:
         # every consumer row is a non-strict xfail, so a green step is exactly
         # when the measured disagreements are worth reading. Retaining only on
         # failure would discard the evidence in the case the epic cares about.
-        if: ${{ always() && matrix.shard == 1 }}
+        if: ${{ always() && matrix.shard == 4 }}
         uses: actions/upload-artifact@v7
         with:
           name: clearance-conformance-${{ github.run_id }}-${{ github.run_attempt }}
@@ -818,7 +823,7 @@ jobs:
           retention-days: 7
 
       - name: Run Board05 manufacturing regression
-        if: matrix.shard == 1
+        if: matrix.shard == 3
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
         # The redesigned board has over 8,000 segments. Run its single full
@@ -828,7 +833,7 @@ jobs:
         run: python3 scripts/ci/run_observed.py board05 -- bash scripts/ci/jobs/test.sh board05
 
       - name: Run Board06 pad-departure regression
-        if: matrix.shard == 1
+        if: matrix.shard == 4
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
         # Issue #10125: permitted clock and data moves each took about 20 s
@@ -843,7 +848,7 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/board06-native/pytest.log"
 
       - name: Retain Board06 pad-departure diagnostics
-        if: ${{ failure() && matrix.shard == 1 }}
+        if: ${{ failure() && matrix.shard == 4 }}
         uses: actions/upload-artifact@v7
         with:
           name: board06-native-${{ github.run_id }}-${{ github.run_attempt }}
@@ -852,7 +857,7 @@ jobs:
           retention-days: 7
 
       - name: Run native mask-to-copper gate
-        if: matrix.shard == 2
+        if: matrix.shard == 3
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
           KCT_MASK_NATIVE_PYTHON: '["/usr/bin/python3"]'
@@ -862,7 +867,7 @@ jobs:
         run: python3 scripts/ci/run_observed.py mask-copper -- bash scripts/ci/jobs/test.sh mask-copper --artifacts "$RUNNER_TEMP/mask-copper-native"
 
       - name: Retain native mask diagnostics
-        if: ${{ failure() && matrix.shard == 2 }}
+        if: ${{ failure() && matrix.shard == 3 }}
         uses: actions/upload-artifact@v7
         with:
           name: mask-copper-native-${{ github.run_id }}-${{ github.run_attempt }}
@@ -958,7 +963,8 @@ jobs:
           set -o pipefail
           # shellcheck disable=SC2086
           python3 scripts/ci/run_observed.py bulk -- bash scripts/ci/jobs/test.sh bulk \
-            --bulk-shard "$KCT_BULK_SHARD" --junitxml "$RUNNER_TEMP/junit/bulk-$KCT_BULK_SHARD.xml" \
+            --bulk-shard "$KCT_BULK_SHARD" --bulk-shard-count "$KCT_BULK_SHARD_COUNT" \
+            --junitxml "$RUNNER_TEMP/junit/bulk-$KCT_BULK_SHARD.xml" \
             $KCT_BULK_EXTRA \
             2>&1 | tee "$RUNNER_TEMP/bulk-$KCT_BULK_SHARD.log"
 
@@ -1172,7 +1178,7 @@ jobs:
 
       # setup-uv publishes only immutable full-version tags since v8 (no
       # @v8/@v9 major tags exist), hence the exact pin.
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           version: "latest"
           # setup-uv >=5 auto-enables the Actions cache on hosted runners
@@ -1228,7 +1234,7 @@ jobs:
 
       # setup-uv publishes only immutable full-version tags since v8 (no
       # @v8/@v9 major tags exist), hence the exact pin.
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           version: "latest"
           # setup-uv >=5 auto-enables the Actions cache on hosted runners
@@ -1457,7 +1463,7 @@ jobs:
 
       # setup-uv publishes only immutable full-version tags since v8 (no
       # @v8/@v9 major tags exist), hence the exact pin.
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           version: "latest"
           # setup-uv >=5 auto-enables the Actions cache on hosted runners
@@ -1554,7 +1560,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           version: "latest"
           enable-cache: false

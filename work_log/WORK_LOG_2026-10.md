@@ -2,6 +2,185 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-07
+
+- **Issue #6158** (closed): kct panel squares off rounded/non-rectangular board outlines
+- **PR #6194**: fix(panel): keep rounded/shaped board outlines as real arcs (#6158)
+- **Issue #6182** (closed): test(ci): lattice post-pass-gating skips_both tests still exceed 180 s in Test (extended) after #6140
+- **PR #6195**: test(router): share one lattice route across post-pass gating skip tests
+- **PR #6192**: perf(router): exact bbox skip in lattice clearance checks (#6182)
+- **Issue #6165** (closed): pcb_vscore_layers misses overshooting/KiKit score lines and unquoted layers; flags lines on the outline edge
+- **PR #6189**: fix(export): robust V-score layer detection (#6165)
+- **Issue #6180** (closed): PCB.export_drill() also plots copper Gerbers and returns gerbers.zip instead of a drill-file directory
+- **PR #6190**: fix(pcb): export_drill writes drill files only, no Gerbers or zip
+- **Issue #6171** (closed): generate_dru crashes on 2-layer profiles when a net class sets target_ampacity (inner_copper_oz=0)
+- **PR #6188**: fix(dru): skip internal ampacity rule on 2-layer profiles
+- **Issue #6169** (closed): Default --mfr from project.kct target_fab in the remaining jlcpcb-defaulted commands (export, fix-*, audit, pipeline, reason, estimate)
+- **PR #6183**: feat(cli): default --mfr from project.kct target_fab in the remaining jlcpcb-defaulted commands
+- **PR #6178**: fix(router): relief rescue counts a victim re-landed only when complete (#6151)
+- **Issue #6186** (closed): test_clearance_kernel_parity red on main: panel/vscore.py (#6176) references the clearance kernel without an allowlist entry
+- **PR #6187**: test(router): allow panel/vscore.py to reference the clearance kernel
+- **Issue #6175** (closed): main CI red: native-fill tests fail on KiCad 10.0.6 too; lint-gate SIGTERM test gets exit 130
+- **PR #6181**: fix: unbreak main CI -- native-fill identity after #6052, SIGTERM handler leak (#6175)
+- **Issue #6167** (closed): Gerber drill export passes flags kicad-cli rejects (--merge-npth, --minimal-header); OSH Park preset always fails
+- **PR #6179**: fix(export): pass real kicad-cli drill flags; OSH Park preset exports again
+- **Issue #6150** (closed): route-auto clearance gate follow-ups: severity ignore, DRU parse warning, hole-to-hole, physical_clearance
+- **PR #6160**: fix(router): route-auto gate honours severity ignore, warns on discarded DRUs, checks hole-to-hole and physical clearance
+- **Issue #6164** (closed): kct panel --cut vcut still routes 2 mm gaps and tabs between copies; V-scored panels should be butted
+- **PR #6176**: fix(panel): butt V-cut panels and score the shared edges
+- **Issue #6163** (closed): Gerber manufacturer presets' layer_rename maps are never applied (dead config)
+- **PR #6174**: fix(export): remove the never-applied Gerber layer_rename maps
+- **Issue #6166** (closed): tests: tests/test_mcp_optimize_placement.py::TestOptimizePlacement (4 tests) fail on main locally (result['success'] is False)
+- **PR #6173**: test(mcp): skip optimize_placement success tests when cmaes is absent
+- **Issue #6155** (closed): kct route: default --manufacturer from the board's project.kct target_fab (as kct check does)
+- **PR #6168**: feat(route): default --manufacturer from the board's project.kct target_fab
+- **Issue #6126** (closed): Footprint rotation leaves property/fp_text angles stale (KiCad stores them board-absolute)
+- **PR #6161**: fix(pcb): turn footprint text angles with their footprint (#6126)
+- **Issue #6156** (closed): kct export drops V-score lines: Cmts.User is never plotted to Gerbers after #6143
+- **PR #6162**: fix(export): ship V-score lines for V-cut panels; add kct panel --vcut-layer
+- **Issue #6095** (closed): pour oracle: live routes now merge the emitted project; source-project-only links fail a board that is connected under its shipped rules
+- **PR #6157**: fix(router): judge pour-oracle links under the shipped project only (#6095)
+- **Issue #6106** (closed): physical_copper_gap still keys copper by UUID; route-auto-style geometry keys (follow-up to #6088)
+- **PR #6159**: fix(check): name physical_copper_gap copper by geometry, not UUID
+- **Issue #6088** (closed): check: geometry-based finding keys for copper (track/via) findings so waivers survive re-routing
+- **PR #6091**: feat(check): key copper findings by geometry so waivers survive re-routing
+- **Issue #6143** (closed): Panel tabs produce malformed Edge.Cuts outline (invalid_outline DRC errors)
+- **PR #6154**: fix(panel): render Edge.Cuts as closed loops with tabs spliced in
+- **Issue #6133** (closed): router: proven-unreachable memo fingerprint omits corridor reservations; fixed fills/keepouts compared by identity only (follow-up to #6098)
+- **PR #6152**: fix(router): proven-unreachable memo fingerprint covers reservations and fill/keepout contents
+- **Issue #6147** (closed): kct route -o outside the board tree ignores the input's fabrication_overrides.json (phantom hole_to_hole on board 03)
+- **PR #6153**: fix(route): resolve fabrication_overrides.json from the input board when -o is elsewhere
+- **Issue #5886** (closed): Explore circuit-skills (punkfab): mine Claude Code PCB skills for gotchas, auto-keepouts, enclosure-fit gating and placement-first loop ideas
+- **PR #6047**: docs: evaluate circuit-skills (ideas only), verdict complementary
+- **Issue #5910** (closed): perf(router): cut the kicad-cli invocation count in kct route (52%/41% of wall on boards 02/03)
+- **PR #6131**: perf(route): memoise kicad-cli version probe
+- **Issue #5761** (closed): via_under_body: case-insensitive SON also matches 'Resonator' (crystal footprints selected)
+- **Issue #6119** (closed): update_footprint_position leaves footprint-embedded zones (keepouts) at the old location
+- **PR #6127**: fix(pcb): move footprint-embedded zones (keepouts) with their footprint
+- **Issue #6117** (closed): router: pure-Python A* fallback commits a via the C++ validator rejected (0.125 mm to a foreign pad, board 03 BTN1)
+- **PR #6145**: fix(router): Python fallback validates vias against foreign pads
+- **Issue #6090** (closed): kct route --lint-gate fails open on SIGTERM: --output left unjudged
+- **PR #6144**: fix(route): stage --lint-gate output so SIGTERM/SIGKILL never leave an unjudged board
+- **Issue #6148** (closed): route-auto hierarchical double-marks preserved copper on the C++ grid after #6141
+- **PR #6149**: fix(router): stop double-marking preserved copper on the C++ grid in route-auto (#6148)
+- **Issue #6139** (closed): route-auto: corridor strategies write tracks through bare NPTH holes (KiCad hole_clearance); gate them by hole clearance (follow-up to #6107)
+- **Issue #6122** (closed): route-auto foreign-copper gate: resolve per-net netclass and conditional .kicad_dru clearances (follow-up to #6107)
+- **PR #6146**: fix(route-auto): gate copper by hole clearance and per-pair clearance rules
+- **Issue #6103** (closed): router: preserved copper (load_existing_routes) never reaches the C++ grid -- C++ A* routes through it, then falls back to Python
+- **PR #6141**: fix(router): preserved copper reaches the C++ grid on load
+- **Issue #6125** (closed): Panel tiling offsets footprint-local coordinates and leaves zone/keepout polygons behind
+- **PR #6142**: fix(panel): make each panel copy a rigid motion of the source board
+- **Issue #6107** (closed): route-auto short gate misses other nets' pads, arcs and clearance: silent shorts/DRC errors still written (follow-up to #6001)
+- **PR #6118**: fix(route-auto): route around and refuse other nets' pads, arcs and clearance (#6107)
+- **Issue #6134** (closed): test(ci): lattice post-pass-gating and route-complete-report CLI tests time out in Test (extended) under load
+- **PR #6140**: test(ci): stub post-route kicad-cli in lattice/route-complete CLI tests (#6134)
+- **Issue #6137** (closed): ci: assert-no-bot-external red daily -- loom-fleet-reader-{1,2}[bot] issues mislabeled 'external' (trust pin covers only dispatch bot)
+- **PR #6138**: ci(label-external): trust loom-fleet-reader-{1,2}[bot] app accounts
+- **Issue #6129** (closed): main CI red: ruff UP031 in test_calibrate_fom.py + timeouts (6058, 5521) + board07 refill assertion
+- **Issue #6128** (closed): test: fix fleet copper-gap frame regression exceeding the CI timeout
+- **PR #6135**: test: fix main CI red -- copper-gap frame timeout, board07 refill premise, plan-gate cost
+- **Issue #6098** (closed): perf(router): C++ 'open set exhausted' still falls back to pure-Python A* on every give-up — ~5 min per unroutable net
+- **PR #6116**: perf(router): skip the Python fallback once it has proven a net unreachable
+- **Issue #6132** (closed): ci: ruff UP031 in tests/test_calibrate_fom.py:277 fails Lint & Format on main
+- **Issue #6099** (closed): router: detect_layer_stack silently treats 8+-layer boards as 2-layer (kct route, keepout resolution, route-auto hierarchical cap)
+- **PR #6110**: fix(router): build N-layer stacks instead of collapsing 8+ layers to 2
+- **Issue #6052** (closed): route: board 03 final pour fill varies run to run with identical copper (two fill signatures)
+- **PR #6109**: fix(route): canonicalize routed-board UUIDs so identical copper gives an identical fill
+- **Issue #6120** (closed): ci: Lint & Format red on main - optim_fom_cmd.py unformatted after #6114
+- **PR #6121**: style: ruff format optim_fom_cmd.py (main Lint & Format red)
+- **Issue #6124** (closed): chore(lint): main fails ruff format check in cli/optim_fom_cmd.py (from #6112)
+- **Issue #6123** (closed): main red: ruff format fails on src/kicad_tools/cli/optim_fom_cmd.py:110 (from #6112)
+- **Issue #6087** (closed): Footprint-embedded keepout rule areas are not covered by the #6039 intersectsArea DRU rules
+- **PR #6094**: fix(drc): enforce footprint-embedded keepouts in .kicad_dru and router
+- **Issue #6112** (closed): fom-debug composite collapses to ~1e-7 on most boards; :.6f text output hides it and score is not cross-board comparable
+- **PR #6114**: fix(optim): readable fom-debug score output and cross-board caveat
+- **Issue #6111** (closed): calibrate_fom.py per-board seeds use process-randomized hash(board); not reproducible without PYTHONHASHSEED
+- **PR #6113**: fix(research): stable per-board seed in calibrate_fom (no PYTHONHASHSEED dependence)
+- **Issue #6021** (closed): Re-run full FOM weight calibration on current fleet boards (default.yaml fitted on May 2026 boards)
+- **PR #6108**: feat(optim): re-calibrate FOM default weights on current fleet boards
+- **Issue #6093** (closed): test: format-json stdout contract exercises route-auto only on its error path
+- **Issue #6001** (closed): route-auto: classify unrouted connections as congested vs blocked (follow-up to #5944)
+- **PR #6105**: feat(route-auto): classify unrouted connections as congested/blocked
+- **Issue #6102** (closed): ci: update_ci_extended.py can silently move PR-required gates back into ci_extended
+- **PR #6104**: ci(tests): pr_required marker keeps merge gates out of ci_extended
+- **Issue #6085** (closed): schematic _patch_node: pin-UUID preservation guard never fires; rotate fields with symbol angle
+- **PR #6100**: fix(schematic): rotate fields with symbol, fix dead pin-UUID guard
+- **Issue #6078** (closed): pour oracle: closer's copper model reads carved saved fills while the oracle refills (GND cluster mismatch); carve fragments board-03 F.Cu GND pour
+- **PR #6097**: fix(zones): keep saved pour fills connected; check the saved fill in gates and export
+- **Issue #6019** (closed): perf(router): iterated 1-Steiner uses O(n^3) Python Prim per candidate; 44-pad net takes ~2 min (bit-exact 185x fix available)
+- **PR #6092**: perf(router): batched bit-identical 1-Steiner candidate scoring
+- **Issue #6059** (closed): route-auto: RoutingOrchestrator ignores board keepout rule areas (follow-up to #6008)
+- **PR #6096**: fix(route-auto): honour board keepout rule areas in every strategy
+- **Issue #6054** (closed): route: --lint-gate rolls back a route that introduces new kct check findings (split from #6006)
+- **PR #6084**: feat(route): --lint-gate rolls back a route that introduces new lint findings
+- **Issue #5994** (closed): test: format_json_stdout contract [route] exceeds its 50s subprocess budget locally on main
+- **PR #6089**: test(cli): speed up format-json contract route and suggest-footprint cases
+- **Issue #5992** (closed): perf(cli): cache kicad-cli probe_failed for a short TTL so a hanging kicad-cli doesn't cost ~30s per lookup
+- **PR #6086**: perf(cli): cache kicad-cli probe_failed for a short TTL
+- **Issue #6039** (closed): Emit an intersectsArea DRU rule per keepout rule area so KiCad DRC actually checks keepouts
+- **PR #6080**: fix(drc): emit an intersectsArea disallow rule per keepout rule area
+- **Issue #6058** (closed): physical_copper_gap mixes board-relative and sheet frames (arcs from raw sexp; findings never absolutized)
+- **PR #6082**: fix(check): physical_copper_gap uses one coordinate frame, reports sheet coords
+- **Issue #6057** (closed): Schematic model: edited elements still regenerate from builder defaults (justify, font, field positions)
+- **PR #6083**: fix(schematic): edited elements keep their KiCad styling (patch source node)
+- **Issue #6061** (closed): router: escape-stub generator is not keepout-rule-area aware (follow-up to #6008)
+- **PR #6081**: fix(router): keep escape stubs and vias out of keepout rule areas
+- **Issue #6023** (closed): pour oracle: align cluster model with KiCad per-net counts; try/finally restore in fill-strip
+- **PR #6079**: fix(fill): restore stripped fills on every failure path; keep oracle closer's original error
+- **Issue #5908** (closed): route: --order-method greedy|critical_first|congestion|hybrid are silent no-ops on the auto-layers / escalation paths
+- **PR #6046**: fix(route): reject --order-method greedy|critical_first|congestion|hybrid on escalation paths
+- **Issue #6009** (closed): router: relaxed blocker search (temporarily_unblock_routed_nets) finds no blockers -- C++ grid and route R-trees are not unblocked
+- **PR #6073**: fix(router): relaxed blocker search lifts routes off the C++ grid and R-trees
+- **Issue #6060** (closed): router: bus detection misses /DATA0-style (prefixed numeric-suffix) net names
+- **PR #6077**: fix(router): parse sheet-prefixed numeric bus names like /DATA0
+- **Issue #6070** (closed): schematic: lib_symbols property order in generated schematics depends on PYTHONHASHSEED (set iteration in _flatten_with_parent)
+- **PR #6074**: fix(schematic): deterministic property order when flattening extends symbols
+- **Issue #6006** (closed): check: detect-mistakes waivers, SARIF output, and route --lint-gate (follow-up to #5946)
+- **PR #6056**: feat(check): detect-mistakes evidence-bound waivers and SARIF output
+- **Issue #6071** (closed): schematic: removed elements resurrect when saving a deepcopied loaded Schematic (_source_consumed holds stale id()s)
+- **PR #6075**: fix(schematic): deepcopy/pickle of loaded Schematic no longer resurrects removed elements
+- **Issue #5911** (closed): perf(router): pour-net oracle completion loop is 34.6% of kct route wall time on board 03 (169 s)
+- **PR #6053**: perf(router): batch oracle link-route writes and run both oracle DRC projects concurrently
+- **Issue #6062** (closed): router: route_all_hierarchical (negotiated) skips keepout rule-area install (follow-up to #6008)
+- **PR #6072**: fix(router): install keepout rule areas in route_all_hierarchical
+- **Issue #6051** (closed): Schematic model load/save still drops fidelity: label alignment, text font/ID, power-symbol field positions, version, embedded_fonts
+- **PR #6064**: fix(schematic): re-emit untouched elements verbatim on load + save
+- **Issue #6055** (closed): evidence: ev2 local net evidence compares sheet-coordinate findings to board-relative pads (empty on boards with non-zero origin)
+- **PR #6063**: fix(check): put ev2 local net evidence pads in sheet coordinates
+- **Issue #6008** (closed): route: grid engine ignores board-file keepout rule areas (only lattice honours them) -- no tracking issue since #4605
+- **PR #6034**: fix(route): enforce board-file keepout rule areas in the grid engine
+- **Issue #6013** (closed): ci: fit the Test job on GitHub-hosted runners by moving its slowest tests to a non-PR job
+- **PR #6014**: ci: run Test on GitHub-hosted runners by moving its slow tail to a main-only job
+- **Issue #6004** (closed): pintype annotation: resolve references for sheets placed more than once
+- **PR #6049**: fix(pintype): resolve references per sheet placement
+- **Issue #6048** (closed): Schematic model round-trip: Arduino_Mega/Arduino_Uno templates unloadable by kicad-cli after load+save
+- **PR #6050**: fix(schematic): keep load/save output loadable by kicad-cli
+- **Issue #6005** (closed): Schematic model drops (mirror x|y): pin_position wrong for mirrored symbols
+- **PR #6038**: fix(schematic): honour (mirror x|y) on placed symbols
+- **Issue #6016** (closed): perf(pcb): _NoConnectZone.build is O(R*W*J) - seconds-to-minutes on dense sheets
+- **PR #6042**: perf(pcb): index no-connect zone flood fill (O(W) instead of O(R*W*J))
+- **Issue #6041** (closed): evidence radius: bare clearance/dimensions/width_consistency/mask_to_copper rule IDs get 5 mm, docs promise 3 mm
+- **Issue #6011** (closed): check: limit net-membership evidence to pads near the finding (waiver churn on GND/power nets)
+- **PR #6040**: feat(check): limit net-membership evidence to pads near the finding
+- **Issue #6027** (closed): Board 09 readiness still lists closed #5061 GND-connectivity blocker
+- **PR #6037**: fix(boards): compute board 09 strict-connectivity blocker instead of hardcoding closed #5061
+- **Issue #6015** (closed): check waivers: upgrade note for legacy silkscreen fp_line waivers; per-line items for silk_edge_clearance
+- **PR #6035**: fix(check): per-line items for silk_edge_clearance; re-waive hint for legacy fp_line waivers
+- **Issue #6028** (closed): detect-mistakes power-trace width: reports first (not narrowest) segment and flags no-load regulator bias pins
+- **PR #6036**: fix(explain): power-trace width reports narrowest segment, skips no-load VREG nets
+- **Issue #6032** (closed): validate --sync: root-sheet /X <-> /Sheet/X name swap is not detected
+- **PR #6033**: fix(validate): detect root-sheet /X <-> /Sheet/X net name swaps
+- **Issue #5999** (closed): validate --sync: detect name swaps between same-named nets on different sheets (/A/CLK <-> /B/CLK)
+- **PR #6031**: fix(validate): detect name swaps between same-leaf nets on different sheets
+- **Issue #6029** (closed): is_switch_node_name false positives: SWD debug pin, *_SW load-switched rails and button nets
+- **PR #6030**: fix(router): tighten is_switch_node_name false positives
+- **Issue #5998** (closed): power_pin_nets treats buck switch node (power_out SW pin) as a rail; then annotate remaining fleet boards
+- **PR #6026**: fix(explain): buck switch node is not a power rail; annotate board 09 pin types
+- **Issue #5995** (closed): explain: is_ic_footprint misses non-U active parts (oscillators, SOT-223/DPAK regulators, Sensor: library)
+- **PR #6024**: fix(explain): recognise non-U active parts in is_ic_footprint
+- **Issue #5984** (closed): Re-calibrate FOM decoupling_proximity weight after power-rail classifier change (#5939)
+- **PR #6022**: docs(optim): re-check FOM decoupling_proximity weight after #5939 classifier change; keep 0.0181
+
 ### 2026-10-06
 
 - **Issue #5934** (closed): Pour-oracle completion (#5785) lands different stitches and pour copper on a byte-identical board
