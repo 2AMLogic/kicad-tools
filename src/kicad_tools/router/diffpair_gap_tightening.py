@@ -544,7 +544,7 @@ def _coupling(p_segs: list[Segment], n_segs: list[Segment]) -> _Coupling:
     from kicad_tools.validate.rules.diffpair_routing_continuity import (
         DEFAULT_COUPLING_WINDOW_MM,
         DEFAULT_PARALLEL_TOLERANCE_DEG,
-        _segment_coupled_overlap,
+        DiffPairRoutingContinuityRule,
         _segment_length,
     )
 
@@ -560,28 +560,14 @@ def _coupling(p_segs: list[Segment], n_segs: list[Segment]) -> _Coupling:
             for s in segs
         ]
 
-    def coupled(own: list[CopperElement], partner: list[CopperElement]) -> float:
-        # ``DiffPairRoutingContinuityRule._coupled_length``.
-        total = 0.0
-        for o in own:
-            length = _segment_length(o)
-            best = 0.0
-            for q in partner:
-                best = max(
-                    best,
-                    _segment_coupled_overlap(
-                        o, q, DEFAULT_COUPLING_WINDOW_MM, DEFAULT_PARALLEL_TOLERANCE_DEG
-                    ),
-                )
-                if best >= length:
-                    break
-            total += best
-        return total
-
+    rule = DiffPairRoutingContinuityRule(
+        coupling_window_mm=DEFAULT_COUPLING_WINDOW_MM,
+        parallel_tolerance_deg=DEFAULT_PARALLEL_TOLERANCE_DEG,
+    )
     pe, ne = elems(p_segs), elems(n_segs)
     p_total = sum(_segment_length(e) for e in pe)
     n_total = sum(_segment_length(e) for e in ne)
-    p_cpl, n_cpl = coupled(pe, ne), coupled(ne, pe)
+    p_cpl, n_cpl = rule._coupled_length(pe, ne), rule._coupled_length(ne, pe)
     if p_total > 0 and n_total > 0:
         fraction = (min(p_cpl / p_total, 1.0) + min(n_cpl / n_total, 1.0)) / 2
     else:

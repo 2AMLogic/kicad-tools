@@ -393,6 +393,7 @@ def tune_diff_pair_skew(
     escape_segment_ids: set[int] | None = None,
     skew_target: PairSkewTarget | None = None,
     route_parts: Callable[[Route], NetLengthParts] | None = None,
+    rollback_on_failure: bool = False,
 ) -> tuple[Route, Route, DiffPairTuneResult]:
     """Tune the skew of a detected diff pair by serpentining the shorter half.
 
@@ -570,7 +571,7 @@ def tune_diff_pair_skew(
     # (:func:`_pattern_then_plain_options`), so a rerun would only repeat the
     # ladder's run.
     if intra_pair_clearance_mm <= 0.0 and max_uncoupled_mm is None:
-        return reference
+        return _maybe_rollback_failed_cascade(reference, pair, routes_by_net, rollback_on_failure)
     # Issue #7546: no rung closed the pair, so the same cascade runs with
     # asymmetric chamfers: 0.55-width crowns on 0.02 mm feet
     # (:data:`SKEW_BUMP_FOOT_CHAMFER_MM`), whose loops cost the partner two
@@ -584,7 +585,7 @@ def tune_diff_pair_skew(
     )
     best = asymmetric if _asymmetric_chamfers_win(asymmetric, reference) else reference
     if best[2].success or not gated_bumps:
-        return best
+        return _maybe_rollback_failed_cascade(best, pair, routes_by_net, rollback_on_failure)
     # Issue #7891: no bump closes the pair, so the cascade runs once more with
     # a tail fold as each insert's first option (:mod:`.diffpair_tail_fold`):
     # the shorter leg runs past its own terminal beside the partner's
@@ -596,7 +597,35 @@ def tune_diff_pair_skew(
         plain_foot_chamfer_mm=SKEW_BUMP_FOOT_CHAMFER_MM,
         tail_fold=True,
     )
-    return folded if _asymmetric_chamfers_win(folded, best) else best
+    chosen = folded if _asymmetric_chamfers_win(folded, best) else best
+    return _maybe_rollback_failed_cascade(chosen, pair, routes_by_net, rollback_on_failure)
+
+
+def _maybe_rollback_failed_cascade(
+    outcome: tuple[Route, Route, DiffPairTuneResult],
+    pair: DetectedPair,
+    routes_by_net: dict[int, Route],
+    rollback_on_failure: bool,
+) -> tuple[Route, Route, DiffPairTuneResult]:
+    """Restore original routes when ``rollback_on_failure`` is set and tuning failed (#11636)."""
+    res = outcome[2]
+    if not rollback_on_failure or res.success or res.inserts_applied == 0:
+        return outcome
+    orig_p = routes_by_net.get(pair.pair.positive.net_id, outcome[0])
+    orig_n = routes_by_net.get(pair.pair.negative.net_id, outcome[1])
+    msg = (
+        f"{res.message}; rolled back partial inserts"
+        if res.message
+        else "Rolled back partial inserts on failed cascade"
+    )
+    rolled_back = dataclasses.replace(
+        res,
+        inserts_applied=0,
+        skew_after_mm=res.skew_before_mm,
+        skew_after_ps=res.skew_before_ps,
+        message=msg,
+    )
+    return orig_p, orig_n, rolled_back
 
 
 def _need_for_layer(need_on: Callable[[Any, Route], float], shorter: Route, layer: Any) -> float:
