@@ -118,6 +118,10 @@ def _init_type_category_map() -> None:
             ViolationType.SOLDER_MASK_CLEARANCE: ViolationCategory.MANUFACTURING,
             ViolationType.MIN_PAD_SIZE: ViolationCategory.MANUFACTURING,
             ViolationType.PTH_ANNULAR_RING: ViolationCategory.MANUFACTURING,
+            # Fab-view ring bands (Issue #11608): the same fab-capability class
+            # as the two ids above; the coverage note is filed with its rule.
+            ViolationType.ANNULAR_RING: ViolationCategory.MANUFACTURING,
+            ViolationType.ANNULAR_RING_INCOMPLETE: ViolationCategory.MANUFACTURING,
             ViolationType.IMPEDANCE: ViolationCategory.MANUFACTURING,
             # Netclass defaults below the fab floor (Issue #5875) -- a
             # manufacturer-capability question, same as the DIMENSION_*
@@ -239,6 +243,14 @@ class ViolationType(Enum):
     # Issue #8914: a THT/SMD pad whose shape the rule cannot measure, reported
     # at info so missing coverage is never read as a cleared pad.
     THT_SMD_SPACING_INCOMPLETE = "tht_smd_spacing_incomplete"
+    # Fab-view annular-ring bands (Issue #11608): a via or plated pad ring
+    # below the resolved fab danger floor (error) or in the via warning band
+    # (warning).  Explicit in ``from_string`` below: the fuzzy fallback has no
+    # branch for it and would drop it to UNKNOWN.
+    ANNULAR_RING = "annular_ring"
+    # A plated pad or via whose ring the rule could not measure, reported at
+    # info so missing coverage is never read as a cleared ring.
+    ANNULAR_RING_INCOMPLETE = "annular_ring_incomplete"
     EDGE_CLEARANCE_TRACE = "edge_clearance_trace"
     EDGE_CLEARANCE_PAD = "edge_clearance_pad"
     EDGE_CLEARANCE_PAD_HOLE = "edge_clearance_pad_hole"
@@ -534,6 +546,11 @@ class ViolationType(Enum):
             # would drop to UNKNOWN and corrupt the downstream ``type`` field.
             "tht_smd_spacing_incomplete": cls.THT_SMD_SPACING_INCOMPLETE,
             "mask_to_copper_incomplete": cls.MASK_TO_COPPER_INCOMPLETE,
+            # Issue #11608: explicit for the same reason as tht_smd_spacing --
+            # the fuzzy fallback has no "annular" branch, so both ids would
+            # drop to UNKNOWN and corrupt the downstream ``type`` field.
+            "annular_ring": cls.ANNULAR_RING,
+            "annular_ring_incomplete": cls.ANNULAR_RING_INCOMPLETE,
             # Issue #11294: explicit for the same reason -- the fuzzy fallback
             # reads "solder" and "mask" in the id as a solder-mask bridge.
             "mask_to_copper_solder_land": cls.MASK_TO_COPPER_SOLDER_LAND,

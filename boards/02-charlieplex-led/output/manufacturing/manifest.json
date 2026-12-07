@@ -51,15 +51,15 @@
       "size": 5328
     },
     "README.txt": {
-      "sha256": "c26a18a3c55925695cb60ae8ca525561019d79a89d975ce2265c46a64558280a",
-      "size": 3906
+      "sha256": "a80c20d7598503500adf434a7a7792556db1889ad69c8ded7b4cc3d09a07f531",
+      "size": 4017
     },
     "assembly-back.pdf": {
-      "sha256": "41da13809693446ad9b4166605034b7b41f602517c5ba2e5399a579d9d3b1ea5",
+      "sha256": "acd2cc6b7a5e6de20452af88d23acbdd0f1afafef881bb31796f7dbe0d59134e",
       "size": 21763
     },
     "assembly-front.pdf": {
-      "sha256": "fa8da66a10383a49409532ab2ac480ce45cae2db3fd773755eec9fea1c2f683f",
+      "sha256": "1151e39f38b215addf30715f7262fd9069ec2b4f45da35571ec8da772b758b2c",
       "size": 39816
     },
     "bom_jlcpcb.csv": {
@@ -67,8 +67,8 @@
       "size": 512
     },
     "check-report.json": {
-      "sha256": "80940e941cc2566350bc9411172fe6fce5cac97a119fa9ca196b3ba0d3089653",
-      "size": 550084
+      "sha256": "27d3bb32a8f965a646ea7df7381ff11f955a7b2d3ca179269c1b2f78921497bb",
+      "size": 551085
     },
     "cpl_jlcpcb.csv": {
       "sha256": "cd53004603cfefc7146f71b00d3ff72082534c85d7595fc848b2a7e3c7d622f3",
@@ -127,8 +127,8 @@
       "size": 277628
     },
     "kct-check.json": {
-      "sha256": "80940e941cc2566350bc9411172fe6fce5cac97a119fa9ca196b3ba0d3089653",
-      "size": 550084
+      "sha256": "27d3bb32a8f965a646ea7df7381ff11f955a7b2d3ca179269c1b2f78921497bb",
+      "size": 551085
     },
     "kicad_project.zip": {
       "sha256": "21fc962de4aaf683e48a0ec37b886bee69667bbdc66eb951aced4a3b8388fb61",
@@ -143,7 +143,7 @@
       "size": 252
     },
     "native-erc.json": {
-      "sha256": "4b396a7775e94dd9ffb054ab4f254c400dfc6292617cba6538b08ffbe583c1ba",
+      "sha256": "347988a7703dc08c69fecedc1242fdb889b4811abdd0394729a33801ad202857",
       "size": 988
     },
     "project.kct": {
@@ -171,20 +171,20 @@
       "size": 532
     },
     "report.md": {
-      "sha256": "02361b93ac68a66ead231b1f27b84cd58aad0ecd73cffcdced77f9f7a464d433",
+      "sha256": "a80a3ab0aa7d7bef0f8ad512969c939481f94c49eedf66c0b4ef52c9abc0ae07",
       "size": 3079
     },
     "report.pdf": {
-      "sha256": "f8ac6455a018bd203e631abf581e381c0407a59ac8afad73ea8fe954a01c9ea2",
-      "size": 1817975
+      "sha256": "093b6f1b0069cb32054471b84269715cbee4c340b3985518a89af06441acd236",
+      "size": 1817980
     },
     "schematic.pdf": {
-      "sha256": "78ee2b030ff996984433e2466d0c860743a23ff3a505cf90e7dc1b46c31de722",
+      "sha256": "27e01810d0beadf8e78c981de4f6721280af3ce37003f636087c0db924893908",
       "size": 86059
     }
   },
   "generated_at": "2026-12-02T20:34:39+00:00",
-  "kicad_tools_version": "0.29.0",
+  "kicad_tools_version": "0.32.0",
   "manufacturer": "jlcpcb",
   "mode": "assembly",
   "native_rule_source": "existing_project_files",
@@ -1388,35 +1388,16 @@
       "status": "OK"
     },
     {
-      "message": "19 of 19 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches",
+      "details": "unverified: J2 -> C65114, R1 -> C17630, R2 -> C17630, R3 -> C17630, R4 -> C17630, D1 -> C131244, D2 -> C131244, D3 -> C131244 (and 6 more)",
+      "message": "5 of 19 assigned item(s) verified (offline catalog and parts cache); 14 unverifiable (not in parts cache or offline catalog)",
       "name": "bom_lcsc_values",
-      "status": "OK"
+      "status": "WARN"
     },
     {
       "data": {
         "inventory_covered": [],
         "order_boards": 5,
         "parts": [
-          {
-            "age_days": null,
-            "lcsc": "C131244",
-            "min_order": 1,
-            "per_board": 9,
-            "refs": [
-              "D1",
-              "D2",
-              "D3",
-              "D4",
-              "D5",
-              "D6",
-              "D7",
-              "D8",
-              "D9"
-            ],
-            "source": "offline_catalog",
-            "stock": 0,
-            "verified": false
-          },
           {
             "age_days": 0,
             "lcsc": "C17414",
@@ -1426,23 +1407,8 @@
               "R5"
             ],
             "source": "live",
-            "stock": 41547120,
+            "stock": 40416093,
             "verified": true
-          },
-          {
-            "age_days": null,
-            "lcsc": "C17630",
-            "min_order": 1,
-            "per_board": 4,
-            "refs": [
-              "R1",
-              "R2",
-              "R3",
-              "R4"
-            ],
-            "source": "offline_catalog",
-            "stock": 1874003,
-            "verified": false
           },
           {
             "age_days": 0,
@@ -1453,11 +1419,11 @@
               "C2"
             ],
             "source": "live",
-            "stock": 2383382,
+            "stock": 2226792,
             "verified": true
           },
           {
-            "age_days": 0,
+            "age_days": 47,
             "lcsc": "C49678",
             "min_order": 1,
             "per_board": 1,
@@ -1465,19 +1431,7 @@
               "C1"
             ],
             "source": "live",
-            "stock": 17999243,
-            "verified": true
-          },
-          {
-            "age_days": null,
-            "lcsc": "C65114",
-            "min_order": 1,
-            "per_board": 1,
-            "refs": [
-              "J2"
-            ],
-            "source": "offline_catalog",
-            "stock": 59462,
+            "stock": 22082274,
             "verified": false
           },
           {
@@ -1493,7 +1447,7 @@
             "verified": false
           },
           {
-            "age_days": 3,
+            "age_days": 49,
             "lcsc": "C965497",
             "min_order": 1,
             "per_board": 1,
@@ -1501,7 +1455,7 @@
               "U1"
             ],
             "source": "live",
-            "stock": 421,
+            "stock": 126,
             "verified": false
           }
         ],
@@ -1510,10 +1464,14 @@
           "parts_cache": "hit"
         },
         "strict": false,
-        "unresolved": []
+        "unresolved": [
+          "C131244",
+          "C17630",
+          "C65114"
+        ]
       },
-      "details": "D1,D2,D3... -> C131244: needs 45, stock 0 (unverified offline_catalog)",
-      "message": "1 LCSC part(s) show insufficient stock for 5 board(s) on unverified data (stale cache/offline catalog)",
+      "details": "C131244, C17630, C65114",
+      "message": "Stock not verified: 3 assigned LCSC number(s) found in neither the parts cache nor the offline catalog; 5 other part(s) have recorded stock; parts cache searched, match found; offline catalog searched, match found",
       "name": "bom_lcsc_stock",
       "status": "WARN"
     },

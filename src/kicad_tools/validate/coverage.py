@@ -283,6 +283,8 @@ def precheck(
         return skipped(category, "opt_in:--physical-copper-gap")
     if category == "tht_smd_spacing" and not getattr(checker, "fab_view", False):
         return skipped(category, "opt_in:--mfr jlcpcb")
+    if category == "annular_ring" and not getattr(checker, "fab_view", False):
+        return skipped(category, "opt_in:--mfr jlcpcb")
     if category == "routing_policy" and not getattr(checker, "require_routing_policy", False):
         from kicad_tools.validate.rules.routing_policy import declares_routing_policy
 

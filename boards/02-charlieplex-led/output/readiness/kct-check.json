@@ -8,7 +8,7 @@
     "warnings": 0,
     "infos": 76,
     "waived": 0,
-    "rules_checked": 86,
+    "rules_checked": 89,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -41,6 +41,7 @@
       "spec_conformance_dimensions": 1,
       "spec_conformance_layers": 1,
       "spec_conformance_min_trace": 1,
+      "spec_conformance_min_space": 1,
       "spec_conformance_target_fab": 1,
       "mask_to_copper": 1,
       "mask_negative_expansion": 1,
@@ -49,13 +50,12 @@
     "passed": true,
     "stale_waivers": 0,
     "orphan_waivers": 0,
-    "coverage_checked": 47,
+    "coverage_checked": 49,
     "coverage_skipped": 7,
     "coverage_unknown": [
       "mask_multi_segment",
       "mask_negative_expansion",
-      "model_coverage",
-      "spec_conformance"
+      "model_coverage"
     ],
     "coverage_blocking_unknown": [],
     "attach_zone_exemption": "not_applicable"
@@ -15604,7 +15604,7 @@
   "meta_checks": {
     "drc": {
       "status": "PASSED",
-      "detail": "86 rules checked, 0 error(s), 0 warning(s)"
+      "detail": "89 rules checked, 0 error(s), 0 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -15656,6 +15656,12 @@
       "state": "checked",
       "reason": null,
       "blocking": true
+    },
+    "annular_ring": {
+      "status": "checked",
+      "state": "checked",
+      "reason": null,
+      "blocking": false
     },
     "board_id": {
       "status": "checked",
@@ -15934,9 +15940,9 @@
       "blocking": true
     },
     "spec_conformance": {
-      "status": "unknown:unread_spec_keys:requirements.manufacturing.min_space",
-      "state": "unknown",
-      "reason": "unread_spec_keys:requirements.manufacturing.min_space",
+      "status": "checked",
+      "state": "checked",
+      "reason": null,
       "blocking": false
     },
     "thermal_asymmetry": {
@@ -16001,7 +16007,7 @@
     }
   },
   "fab_dfm_parity": {
-    "table_version": "1e283ac8",
+    "table_version": "67ffad23",
     "source": "https://github.com/2AMLogic/kicad-tools/issues/8838",
     "retrieved": "2026-11-12",
     "manufacturer": "jlcpcb",
@@ -16064,10 +16070,12 @@
       },
       {
         "category": "annular_ring",
-        "kct_rules": [],
-        "status": "not_covered",
+        "kct_rules": [
+          "annular_ring"
+        ],
+        "status": "partial",
         "danger_capable": false,
-        "note": "no rule: no copper-weight-aware annular-ring floor exists yet. Observed 100 warnings."
+        "note": "`annular_ring` (#11608) grades every via ring `(diameter - drill) / 2` and every plated component pad ring against the resolved stackup's `annular_ring_via` / `annular_ring_pth` danger floors (error), and vias additionally against the stackup's `annular_ring_via` warning band (0.15 mm on 4-layer 2 oz, basis observed_jlcdfm; warning). Laser microvias carry their own floor and are excluded. Fab-view gated -- runs only when the effective --mfr is exactly `jlcpcb`. Observed 0 danger, 100 warnings on the #8838 board; the fab's count does not split vias from component pads and no PTH warning edge was observed, so plated pads get no warning. Partial for that unrecorded PTH warning edge, and because a custom / trapezoid pad, an offset drill, a padstack pad or via and an unknown drill kind are reported `annular_ring_incomplete` at info instead of measured. The error floor is the one `dimension_annular_ring` / `pth_annular_ring` already enforce for every manufacturer, so a below-floor ring is listed under both ids."
       },
       {
         "category": "negative_soldermask_expansion",

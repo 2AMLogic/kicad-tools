@@ -153,6 +153,9 @@ mcp = [
     # invoking the MCP subsystem -- so it belongs here rather than in the core
     # dependency list (issue #5804).
     "jsonschema>=4.20",
+    # `kct mcp serve` unconditionally registers `parts_search` and `parts_lookup`
+    # (#7993), whose live LCSC/JLCPCB backend requires `requests` (issue #11632).
+    "requests>=2.28",
 ]
 # C++ native router acceleration (requires C++ compiler)
 native = [
@@ -250,7 +253,7 @@ dev = [
     "pytest-cov>=4.0",
     "pytest-benchmark>=4.0",
     "pytest-timeout>=2.3",
-    "ruff==0.17.5",
+    "ruff==0.17.6",
     "mypy>=1.0",
     "rtree>=1.0",
     "numpy>=1.24",

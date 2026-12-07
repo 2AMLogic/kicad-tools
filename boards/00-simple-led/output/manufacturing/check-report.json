@@ -8,7 +8,7 @@
     "warnings": 0,
     "infos": 10,
     "waived": 0,
-    "rules_checked": 87,
+    "rules_checked": 86,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -40,10 +40,6 @@
       "sch_wire_through_symbol": 1,
       "spec_conformance_dimensions": 1,
       "spec_conformance_layers": 1,
-      "spec_conformance_min_trace": 1,
-      "spec_conformance_min_via": 1,
-      "spec_conformance_min_drill": 1,
-      "spec_conformance_target_fab": 1,
       "mask_to_copper": 1,
       "mask_negative_expansion": 1,
       "mask_multi_segment": 1
@@ -51,8 +47,8 @@
     "passed": true,
     "stale_waivers": 0,
     "orphan_waivers": 0,
-    "coverage_checked": 47,
-    "coverage_skipped": 6,
+    "coverage_checked": 48,
+    "coverage_skipped": 7,
     "coverage_unknown": [
       "mask_multi_segment",
       "mask_negative_expansion",
@@ -183,7 +179,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0698337009 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 1; opening pad:R1/2; exposed copper segment (net LED_ANODE); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0698337009 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 1; opening pad:R1/2; exposed copper segment (net LED_ANODE); same-net own-pad entry",
       "location": [
         149.7182505,
         85.5
@@ -212,7 +208,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.120537999 mm\u00b2; beyond owner pad copper 1.03017656e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 2; opening pad:D1/2; exposed copper segment (net LED_ANODE); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.120537999 mm\u00b2; beyond owner pad copper 1.03017656e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 2; opening pad:D1/2; exposed copper segment (net LED_ANODE); same-net own-pad entry",
       "location": [
         156.95259515419087,
         87.18259515419086
@@ -244,7 +240,7 @@
       "message": "Mask-to-copper overlap: own_pour_thermal; exposed area 0.579356351 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 3; opening pad:J1/1; exposed copper zone (net VCC); same-net; 4 thermal spokes (declared spoke 0.4 mm, relief gap 0.3 mm)",
       "location": [
         141.0,
-        85.555
+        86.905
       ],
       "layer": "F.Cu",
       "actual_value": 0.0,
@@ -264,7 +260,7 @@
       "status": "info",
       "waived": false,
       "key": "mask_to_copper|183805f5-c666-5727-b289-c2245fa1ea13,32052f3c-489e-539f-968f-5ca4a5852de5|VCC|F.Cu",
-      "evidence_hash": "ev4:d619bf5b2f386a97"
+      "evidence_hash": "ev4:3bfa128ff5cd1093"
     },
     {
       "rule_id": "mask_to_copper",
@@ -302,7 +298,7 @@
       "message": "Mask-to-copper overlap: own_pour_thermal; exposed area 0.566699927 mm\u00b2; beyond owner pad copper 3.99884127e-07 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 5; opening pad:J1/2; exposed copper zone (net GND); same-net; 4 thermal spokes (declared spoke 0.4 mm, relief gap 0.3 mm)",
       "location": [
         141.0,
-        88.10693271104515
+        89.43306728895485
       ],
       "layer": "B.Cu",
       "actual_value": 0.0,
@@ -322,7 +318,7 @@
       "status": "info",
       "waived": false,
       "key": "mask_to_copper|c69021ac-3c65-52e4-a948-48dce109d60d,d8d8efe2-a45a-5150-91bd-d377cd5e0752|GND|B.Cu",
-      "evidence_hash": "ev4:fee6c7f767a7b5a3"
+      "evidence_hash": "ev4:b2a8379f27d069c2"
     },
     {
       "rule_id": "mask_to_copper_openings",
@@ -363,7 +359,7 @@
         "source_sha256": "3cccde58c75cd3df1334e7af01c19491ebd6ed9da77deb750a4fca0e8f7aa44d",
         "project_sha256": "53d8f23774031e1bb024cfc201c2fb0ae800afd2f4bb554b46a4359b8834b4f8",
         "rules_sha256": "b1be95e9fb56ff826f5ca6d9ee9b5c085987f1257ec1cd0e8d41c23e0f396f81",
-        "export_profile_sha256": "57db09bbad1eda3521ef20a55d5cf22331fa68405bfda4774536271d58f38dc2"
+        "export_profile_sha256": "8889cec4dad2f10a50e9be49e9ef79e2762b3de6f92a9dc1bc9fdb8f1ec06b54"
       },
       "measurements": [
         {
@@ -396,13 +392,17 @@
           "exposed_beyond_owner_mm2": 0.0,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
+          "owner_land": null,
+          "owner_strip": null,
           "pour_spokes": 4,
           "pour_relief_gap_mm": 0.2,
           "pour_spoke_width_mm": 0.3,
           "owner_nets": [
             "VCC"
           ],
-          "within_own_pad_failed_condition": 4
+          "within_own_pad_failed_condition": 4,
+          "trace_entirely_on_land": null,
+          "outside_land_trace_clearance_mm": null
         },
         {
           "opening_uuids": [
@@ -434,13 +434,17 @@
           "exposed_beyond_owner_mm2": 0.0,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
+          "owner_land": null,
+          "owner_strip": null,
           "pour_spokes": null,
           "pour_relief_gap_mm": null,
           "pour_spoke_width_mm": null,
           "owner_nets": [
             "LED_ANODE"
           ],
-          "within_own_pad_failed_condition": null
+          "within_own_pad_failed_condition": null,
+          "trace_entirely_on_land": false,
+          "outside_land_trace_clearance_mm": 0.0
         },
         {
           "opening_uuids": [
@@ -472,13 +476,17 @@
           "exposed_beyond_owner_mm2": 1.030176562670029e-08,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
+          "owner_land": null,
+          "owner_strip": null,
           "pour_spokes": null,
           "pour_relief_gap_mm": null,
           "pour_spoke_width_mm": null,
           "owner_nets": [
             "LED_ANODE"
           ],
-          "within_own_pad_failed_condition": null
+          "within_own_pad_failed_condition": null,
+          "trace_entirely_on_land": false,
+          "outside_land_trace_clearance_mm": 0.0
         },
         {
           "opening_uuids": [
@@ -489,7 +497,7 @@
           "copper_layer": "F.Cu",
           "location_mm": [
             141.0,
-            85.555
+            86.905
           ],
           "clearance_mm": 0.0,
           "exposed_area_mm2": 0.579356350566979,
@@ -510,13 +518,17 @@
           "exposed_beyond_owner_mm2": 0.0,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
+          "owner_land": null,
+          "owner_strip": null,
           "pour_spokes": 4,
           "pour_relief_gap_mm": 0.3,
           "pour_spoke_width_mm": 0.4,
           "owner_nets": [
             "VCC"
           ],
-          "within_own_pad_failed_condition": 4
+          "within_own_pad_failed_condition": 4,
+          "trace_entirely_on_land": null,
+          "outside_land_trace_clearance_mm": null
         },
         {
           "opening_uuids": [
@@ -548,13 +560,17 @@
           "exposed_beyond_owner_mm2": 1.1368683772161765e-14,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
+          "owner_land": null,
+          "owner_strip": null,
           "pour_spokes": 3,
           "pour_relief_gap_mm": 0.3,
           "pour_spoke_width_mm": 0.4,
           "owner_nets": [
             "GND"
           ],
-          "within_own_pad_failed_condition": 4
+          "within_own_pad_failed_condition": 4,
+          "trace_entirely_on_land": null,
+          "outside_land_trace_clearance_mm": null
         },
         {
           "opening_uuids": [
@@ -565,10 +581,10 @@
           "copper_layer": "B.Cu",
           "location_mm": [
             141.0,
-            88.10693271104515
+            89.43306728895485
           ],
           "clearance_mm": 0.0,
-          "exposed_area_mm2": 0.5666999266779169,
+          "exposed_area_mm2": 0.5666999266779168,
           "relation": "overlap",
           "disposition": "own_pour_thermal",
           "uncertainty_mm": 0.010004,
@@ -583,16 +599,20 @@
           "same_net": true,
           "own_pad_entry": null,
           "owner_ref": "J1/2",
-          "exposed_beyond_owner_mm2": 3.9988412679703883e-07,
+          "exposed_beyond_owner_mm2": 3.998841267970392e-07,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
+          "owner_land": null,
+          "owner_strip": null,
           "pour_spokes": 4,
           "pour_relief_gap_mm": 0.3,
           "pour_spoke_width_mm": 0.4,
           "owner_nets": [
             "GND"
           ],
-          "within_own_pad_failed_condition": 4
+          "within_own_pad_failed_condition": 4,
+          "trace_entirely_on_land": null,
+          "outside_land_trace_clearance_mm": null
         }
       ],
       "intent_audit": [],
@@ -604,9 +624,6 @@
           "native_version": "10.0.6",
           "export_identity": {
             "command": [
-              "docker",
-              "run",
-              "kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec",
               "kicad-cli"
             ],
             "arguments": [
@@ -625,7 +642,10 @@
             "variables": [],
             "plot_profile_source_sha256": "3cccde58c75cd3df1334e7af01c19491ebd6ed9da77deb750a4fca0e8f7aa44d",
             "stdout": "Plotted to '<scratch>/gerbers/simple_led_routed-F_Cu.gbr'.\nPlotted to '<scratch>/gerbers/simple_led_routed-B_Cu.gbr'.\nPlotted to '<scratch>/gerbers/simple_led_routed-F_Mask.gbr'.\nPlotted to '<scratch>/gerbers/simple_led_routed-B_Mask.gbr'.\n",
-            "stderr": ""
+            "stderr": "",
+            "command_file_sha256": "170493658ffb66d554137711b4e1a8c760de23a5056267424f0148d3e3323f68",
+            "evidence_reference_image": "kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec",
+            "evidence_wkt_decimal_places_mm": 12
           },
           "features": [
             {
@@ -892,43 +912,43 @@
           "curve_error_mm_per_construction": 1e-06,
           "layers_wkt": {
             "B.Cu": {
-              "sha256": "6c14a56330ec594af701c0bf1e7caf8e84d871cc1116dd45129238b6a4e73f3b",
-              "bytes": 138141
+              "sha256": "f00e5dbcef1e177ef577648b903a0fdc1ef56a03c76f7e7db90a6991d3e3ca3d",
+              "bytes": 124596
             },
             "B.Mask": {
-              "sha256": "3f0742ee5b9ea2044554aad20eb6d4da45eaad5c983ddaf163728400e834f156",
-              "bytes": 156117
+              "sha256": "b11715d9b346ff8d1fc3daaab77c790227200d5b69839dbf65a1cef964ea7e20",
+              "bytes": 140348
             },
             "F.Cu": {
-              "sha256": "cd83c50b5a236da5171c9be1bf76ede21df3a14bb6227cf301fb10391346d8bc",
-              "bytes": 429138
+              "sha256": "b442deefa95c0b17f0794e3126c57a667fc3201fd185f57fdd9424529ab6da97",
+              "bytes": 386781
             },
             "F.Mask": {
-              "sha256": "3124a7011498fa73d26716b9d2c177ea115d4ed50a5402420a9f923b10e80e2f",
-              "bytes": 489863
+              "sha256": "a62a79c8a4c16448e8733a88b91bd02c69f0ba6722ddfed2a73863f4be169543",
+              "bytes": 440626
             }
           },
           "gerber_sha256": {
-            "F.Mask": "0729295e922f1763707c5b8d806b9280b3cc035158fe540ba2f3aef476013294",
-            "B.Mask": "939b87f500227bcc691470155eec45098c224abbc72c75f832285229f83217e6",
-            "F.Cu": "0b8be26dd4fa6822a7f552e7811a02a7396647a6416018679b11879dd1912afa",
-            "B.Cu": "38b9ddbccc7fad507e55cdc0e1a1dc50e3479137e1e712deb8466048b1c4b199"
+            "F.Mask": "931831b106c2103156b420ffb5fbf3678a9422ef75fd3403bb03d177bc0eb70c",
+            "B.Mask": "6d6af3eab679fae9bc71697a1a31e1a31ad9b7c6d88e8d816c1e676675370378",
+            "F.Cu": "b7a6578adb119580f9760a155436358493182caed5f9a65f93e4278122f414bf",
+            "B.Cu": "6419c7229f009514db9446a831b6c38d7107046587690023bc8e559d51d6d343"
           },
           "unsupported": [],
           "source_geometries": {}
         },
         "objects": {
-          "worker_sha256": "72d5a5841144a1cbab758c8f1db27823ac13792f22af7b43a00350097e1778bb",
+          "worker_sha256": "41a6a311d9ba9c5fb3d08260029b17d823d23af37355e45708601ef2a5d39348",
           "native_python_command": [
-            "docker",
-            "run",
-            "kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec",
             "python3"
           ],
           "native_version": "10.0.6",
-          "objects_sha256": "5786433b29d1771f29ecd117e7585793918447e0fd0db33707a42a9e30a42aea",
+          "objects_sha256": "1b2a331b40fbfd29934178c0e0a933310e526ba719ea16bcad0004436b784062",
           "max_error_mm_per_construction": 0.005,
-          "attribution": "native full-board object UUID; no neighbor removal"
+          "attribution": "native full-board object UUID; no neighbor removal",
+          "python_sha256": "889c603f0d17cb54060951bcf4c4f9b8c9ebd9e52b392c70209bbb9755d797d9",
+          "pcbnew_sha256": "decfa18059b9731ae3247fb7990e580c02c501f1b89114f31938512955bb6d17",
+          "pcbnew_extension_sha256": "b20ed7a14df5f0f628e8c08fe31c5321dec70ab694a19cacd0a0fa74eede64c7"
         },
         "source_objects": {
           "aa479e34-ce43-51e3-854b-c6853fc7e7c8": {
@@ -940,11 +960,11 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "216220e5918526f7d4c74eb238cb2f0e8396660128705062862db6630fca97ed",
+                "sha256": "f8ac1d05c0d14b1f1b8d6646831f84cf5189b501b860d0090651a6d72c451b62",
                 "bytes": 24260
               },
               "F.Mask": {
-                "sha256": "216220e5918526f7d4c74eb238cb2f0e8396660128705062862db6630fca97ed",
+                "sha256": "f8ac1d05c0d14b1f1b8d6646831f84cf5189b501b860d0090651a6d72c451b62",
                 "bytes": 24260
               }
             }
@@ -958,11 +978,11 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "b0ddb40a1009850fdef383a38759cc9db8c0d02a02302c8f68f85adced623b3d",
+                "sha256": "4ded65e567148414f40f01098fcaa5560bcf4c53727461ff0a9d70692a48e740",
                 "bytes": 24260
               },
               "F.Mask": {
-                "sha256": "b0ddb40a1009850fdef383a38759cc9db8c0d02a02302c8f68f85adced623b3d",
+                "sha256": "4ded65e567148414f40f01098fcaa5560bcf4c53727461ff0a9d70692a48e740",
                 "bytes": 24260
               }
             }
@@ -977,19 +997,19 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "9b998254129dda07730be2a2704ae267264aca0eb9b3190ab32c27bde4051c8e",
+                "sha256": "fff96edb1b29dc5586407ebf73c631ccec993eeb56757508039cd4c293f19ef3",
                 "bytes": 75
               },
               "B.Cu": {
-                "sha256": "9b998254129dda07730be2a2704ae267264aca0eb9b3190ab32c27bde4051c8e",
+                "sha256": "fff96edb1b29dc5586407ebf73c631ccec993eeb56757508039cd4c293f19ef3",
                 "bytes": 75
               },
               "F.Mask": {
-                "sha256": "9b998254129dda07730be2a2704ae267264aca0eb9b3190ab32c27bde4051c8e",
+                "sha256": "fff96edb1b29dc5586407ebf73c631ccec993eeb56757508039cd4c293f19ef3",
                 "bytes": 75
               },
               "B.Mask": {
-                "sha256": "9b998254129dda07730be2a2704ae267264aca0eb9b3190ab32c27bde4051c8e",
+                "sha256": "fff96edb1b29dc5586407ebf73c631ccec993eeb56757508039cd4c293f19ef3",
                 "bytes": 75
               }
             }
@@ -1004,19 +1024,19 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "c4b0e64201059f2ae7a74b70ffa34ab930036c44a03bbec05b68d64bd098127c",
+                "sha256": "88002ae5e676e9a49a859b94f925b950e7752f4fbfa2675011be5f52904de15d",
                 "bytes": 46072
               },
               "B.Cu": {
-                "sha256": "c4b0e64201059f2ae7a74b70ffa34ab930036c44a03bbec05b68d64bd098127c",
+                "sha256": "88002ae5e676e9a49a859b94f925b950e7752f4fbfa2675011be5f52904de15d",
                 "bytes": 46072
               },
               "F.Mask": {
-                "sha256": "c4b0e64201059f2ae7a74b70ffa34ab930036c44a03bbec05b68d64bd098127c",
+                "sha256": "88002ae5e676e9a49a859b94f925b950e7752f4fbfa2675011be5f52904de15d",
                 "bytes": 46072
               },
               "B.Mask": {
-                "sha256": "c4b0e64201059f2ae7a74b70ffa34ab930036c44a03bbec05b68d64bd098127c",
+                "sha256": "88002ae5e676e9a49a859b94f925b950e7752f4fbfa2675011be5f52904de15d",
                 "bytes": 46072
               }
             }
@@ -1030,11 +1050,11 @@
             "margin_source": "object:89b97481-3eb8-52a0-8726-cde8a2383d65:solder_mask_margin=0.5",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "c6f90e2ee16d250d366dd9dcaab12c5ca82627c26d62c2a11b8861678fa1e50f",
+                "sha256": "c3bf703bd386e79d47af76edeb685ff7a61bb20d762327574c7800a4b9e9d4b6",
                 "bytes": 34304
               },
               "F.Mask": {
-                "sha256": "1998e0aeb4823a5abcf1207323398bbb8906caca23b67b31d2456db515784a7f",
+                "sha256": "0d17c2e8729ca5a224b5dfbc34e3f77e50c813a8ac6d9530e726f218921b24c8",
                 "bytes": 48320
               }
             }
@@ -1048,11 +1068,11 @@
             "margin_source": "object:23366775-459f-5612-9089-8735f5971f09:solder_mask_margin=0.5",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "610e63cc39cf086fbe7226b04014f1d2fbb349dc8dbd72f0ffbec1eb37338fb8",
+                "sha256": "c65790cb0f5e0551163a5425e17355c40783efd726b85c3dcb549230a59c6544",
                 "bytes": 34304
               },
               "F.Mask": {
-                "sha256": "c5efbe54a576492754fbed08f9850c1803660aa14940c04cdc4554a61e66c289",
+                "sha256": "ac8bf6b7d6389bc0568bf47563440ea9b1ccfdee491cf2e9cd28e1c25dff1509",
                 "bytes": 48320
               }
             }
@@ -1066,11 +1086,11 @@
             "margin_source": "object:aa245eaf-e77f-56b7-8f74-63a677fe720a:solder_mask_margin=0.5",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "89aff43542ebc50800a651a8214e8c88769f4d44f5ad27ec6eb522e414ec448d",
+                "sha256": "86bf943800d3ee6ec6b7fb881ca457a1bce7e2282db1c63b98429eeacc156d32",
                 "bytes": 34304
               },
               "F.Mask": {
-                "sha256": "4abcaea632c181bc663d680937d72615a7789af6085c949c3e98509b3b8ea658",
+                "sha256": "a6b7a67ad16c32c556dcc786b49885a2b60e739c5c66146e3f6966dbf9ee9963",
                 "bytes": 48320
               }
             }
@@ -1085,19 +1105,19 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "32bc2c5e82b5eee018830bc1bf4254b418778b1a2d1b018cb609745c5b010699",
+                "sha256": "187d68adf65364fc6af2e2b55023cabe6c47556edddb05651c730daea999211a",
                 "bytes": 80
               },
               "B.Cu": {
-                "sha256": "32bc2c5e82b5eee018830bc1bf4254b418778b1a2d1b018cb609745c5b010699",
+                "sha256": "187d68adf65364fc6af2e2b55023cabe6c47556edddb05651c730daea999211a",
                 "bytes": 80
               },
               "F.Mask": {
-                "sha256": "32bc2c5e82b5eee018830bc1bf4254b418778b1a2d1b018cb609745c5b010699",
+                "sha256": "187d68adf65364fc6af2e2b55023cabe6c47556edddb05651c730daea999211a",
                 "bytes": 80
               },
               "B.Mask": {
-                "sha256": "32bc2c5e82b5eee018830bc1bf4254b418778b1a2d1b018cb609745c5b010699",
+                "sha256": "187d68adf65364fc6af2e2b55023cabe6c47556edddb05651c730daea999211a",
                 "bytes": 80
               }
             }
@@ -1112,19 +1132,19 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "2ce3e3215a3ab10e2537019995c909c89bc1ffcd0177f9ba178053eaae21938e",
+                "sha256": "d8d036c3aa6eba662200140ed4444f64d01bcca9cd56ad26caa0b82bc0d96ee0",
                 "bytes": 44600
               },
               "B.Cu": {
-                "sha256": "2ce3e3215a3ab10e2537019995c909c89bc1ffcd0177f9ba178053eaae21938e",
+                "sha256": "d8d036c3aa6eba662200140ed4444f64d01bcca9cd56ad26caa0b82bc0d96ee0",
                 "bytes": 44600
               },
               "F.Mask": {
-                "sha256": "2ce3e3215a3ab10e2537019995c909c89bc1ffcd0177f9ba178053eaae21938e",
+                "sha256": "d8d036c3aa6eba662200140ed4444f64d01bcca9cd56ad26caa0b82bc0d96ee0",
                 "bytes": 44600
               },
               "B.Mask": {
-                "sha256": "2ce3e3215a3ab10e2537019995c909c89bc1ffcd0177f9ba178053eaae21938e",
+                "sha256": "d8d036c3aa6eba662200140ed4444f64d01bcca9cd56ad26caa0b82bc0d96ee0",
                 "bytes": 44600
               }
             }
@@ -1136,7 +1156,7 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "1975456e255d9ef09275268a26d9fba4a76a5efdcb2341ad78607fcb09067a0b",
+                "sha256": "eb888c234d39fd53c25240eba0092a73a061c49e445fdfa5f3e64abf1ec3d397",
                 "bytes": 12326
               }
             }
@@ -1148,7 +1168,7 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "4b9284ff6abda1d646ca523e17079631278246e51bc2361a60bf0a4bd66ea21e",
+                "sha256": "426eded285adc95cc7c626a366b9278c80da3890b245cc0184603608b0d80347",
                 "bytes": 12344
               }
             }
@@ -1160,8 +1180,8 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "9d94698be62f751613dd411f7a024c7097caccfcb83ed324627b50290303b19c",
-                "bytes": 12090
+                "sha256": "c695502c6400147d3e80891f4d363bc4d734f65e25663b7ed3fd00e2ca3fb570",
+                "bytes": 12077
               }
             }
           },
@@ -1172,8 +1192,8 @@
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "B.Cu": {
-                "sha256": "c8e26b8a532da9cd63cd61aa7c842d573674592f9f2f1bbab146e38cb313a176",
-                "bytes": 5618
+                "sha256": "bf3c1947558c785fa7f808931af2d8170b765c7abf7f1afb7f0c9e9e90e05642",
+                "bytes": 5612
               }
             }
           }
@@ -1209,29 +1229,10 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "0729295e922f1763707c5b8d806b9280b3cc035158fe540ba2f3aef476013294",
-              "F.Cu": "0b8be26dd4fa6822a7f552e7811a02a7396647a6416018679b11879dd1912afa"
+              "F.Mask": "931831b106c2103156b420ffb5fbf3678a9422ef75fd3403bb03d177bc0eb70c",
+              "F.Cu": "b7a6578adb119580f9760a155436358493182caed5f9a65f93e4278122f414bf"
             },
             "openings": [
-              {
-                "opening_uuids": [
-                  "23366775-459f-5612-9089-8735f5971f09"
-                ],
-                "bounds_mm": [
-                  138.5,
-                  93.0,
-                  140.5,
-                  95.0
-                ],
-                "land_covers_opening": null,
-                "minimum_land_border_mm": null,
-                "status": "excluded",
-                "reason": "unnetted_fiducial",
-                "owner_ref": null,
-                "owner_net": null,
-                "footprint_ref": "FID3",
-                "measurement_indices": []
-              },
               {
                 "opening_uuids": [
                   "89b97481-3eb8-52a0-8726-cde8a2383d65"
@@ -1253,40 +1254,40 @@
               },
               {
                 "opening_uuids": [
-                  "c69021ac-3c65-52e4-a948-48dce109d60d"
+                  "23366775-459f-5612-9089-8735f5971f09"
                 ],
                 "bounds_mm": [
-                  140.15,
-                  87.92,
-                  141.85,
-                  89.61999999999999
+                  138.5,
+                  93.0,
+                  140.5,
+                  95.0
                 ],
-                "land_covers_opening": false,
+                "land_covers_opening": null,
                 "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "J1/2",
-                "owner_net": "GND",
-                "footprint_ref": "J1",
+                "status": "excluded",
+                "reason": "unnetted_fiducial",
+                "owner_ref": null,
+                "owner_net": null,
+                "footprint_ref": "FID3",
                 "measurement_indices": []
               },
               {
                 "opening_uuids": [
-                  "64fc289f-9d09-5741-886f-9dab05a0ae7e"
+                  "aa245eaf-e77f-56b7-8f74-63a677fe720a"
                 ],
                 "bounds_mm": [
-                  153.82999999999998,
-                  86.6,
-                  155.63,
-                  88.4
+                  138.5,
+                  80.0,
+                  140.5,
+                  82.0
                 ],
-                "land_covers_opening": false,
+                "land_covers_opening": null,
                 "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "D1/1",
-                "owner_net": "GND",
-                "footprint_ref": "D1",
+                "status": "excluded",
+                "reason": "unnetted_fiducial",
+                "owner_ref": null,
+                "owner_net": null,
+                "footprint_ref": "FID1",
                 "measurement_indices": []
               },
               {
@@ -1312,23 +1313,42 @@
               },
               {
                 "opening_uuids": [
-                  "32052f3c-489e-539f-968f-5ca4a5852de5"
+                  "c69021ac-3c65-52e4-a948-48dce109d60d"
                 ],
                 "bounds_mm": [
                   140.15,
-                  85.38000000000001,
+                  87.92,
                   141.85,
-                  87.08
+                  89.61999999999999
                 ],
-                "land_covers_opening": true,
-                "minimum_land_border_mm": 0.0,
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "J1/1",
-                "owner_net": "VCC",
+                "owner_ref": "J1/2",
+                "owner_net": "GND",
                 "footprint_ref": "J1",
+                "measurement_indices": []
+              },
+              {
+                "opening_uuids": [
+                  "44d6ac9f-90ee-5bb7-beeb-dc9efbb91ae6"
+                ],
+                "bounds_mm": [
+                  149.0,
+                  84.85,
+                  150.0,
+                  86.15
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "R1/2",
+                "owner_net": "LED_ANODE",
+                "footprint_ref": "R1",
                 "measurement_indices": [
-                  3
+                  1
                 ]
               },
               {
@@ -1354,43 +1374,43 @@
               },
               {
                 "opening_uuids": [
-                  "44d6ac9f-90ee-5bb7-beeb-dc9efbb91ae6"
+                  "64fc289f-9d09-5741-886f-9dab05a0ae7e"
                 ],
                 "bounds_mm": [
-                  149.0,
-                  84.85,
-                  150.0,
-                  86.15
+                  153.82999999999998,
+                  86.6,
+                  155.63,
+                  88.4
                 ],
                 "land_covers_opening": false,
                 "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "R1/2",
-                "owner_net": "LED_ANODE",
-                "footprint_ref": "R1",
-                "measurement_indices": [
-                  1
-                ]
+                "owner_ref": "D1/1",
+                "owner_net": "GND",
+                "footprint_ref": "D1",
+                "measurement_indices": []
               },
               {
                 "opening_uuids": [
-                  "aa245eaf-e77f-56b7-8f74-63a677fe720a"
+                  "32052f3c-489e-539f-968f-5ca4a5852de5"
                 ],
                 "bounds_mm": [
-                  138.5,
-                  80.0,
-                  140.5,
-                  82.0
+                  140.15,
+                  85.38000000000001,
+                  141.85,
+                  87.08
                 ],
-                "land_covers_opening": null,
-                "minimum_land_border_mm": null,
-                "status": "excluded",
-                "reason": "unnetted_fiducial",
-                "owner_ref": null,
-                "owner_net": null,
-                "footprint_ref": "FID1",
-                "measurement_indices": []
+                "land_covers_opening": true,
+                "minimum_land_border_mm": 0.0,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "J1/1",
+                "owner_net": "VCC",
+                "footprint_ref": "J1",
+                "measurement_indices": [
+                  3
+                ]
               }
             ],
             "opening_counts": {
@@ -1434,10 +1454,29 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "939b87f500227bcc691470155eec45098c224abbc72c75f832285229f83217e6",
-              "B.Cu": "38b9ddbccc7fad507e55cdc0e1a1dc50e3479137e1e712deb8466048b1c4b199"
+              "B.Mask": "6d6af3eab679fae9bc71697a1a31e1a31ad9b7c6d88e8d816c1e676675370378",
+              "B.Cu": "6419c7229f009514db9446a831b6c38d7107046587690023bc8e559d51d6d343"
             },
             "openings": [
+              {
+                "opening_uuids": [
+                  "a0ca3eb3-a60b-5458-9531-e7b0a329e7d2"
+                ],
+                "bounds_mm": [
+                  156.37,
+                  86.6,
+                  158.17000000000002,
+                  88.4
+                ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "D1/2",
+                "owner_net": "LED_ANODE",
+                "footprint_ref": "D1",
+                "measurement_indices": []
+              },
               {
                 "opening_uuids": [
                   "c69021ac-3c65-52e4-a948-48dce109d60d"
@@ -1479,25 +1518,6 @@
                 "measurement_indices": [
                   4
                 ]
-              },
-              {
-                "opening_uuids": [
-                  "a0ca3eb3-a60b-5458-9531-e7b0a329e7d2"
-                ],
-                "bounds_mm": [
-                  156.37,
-                  86.6,
-                  158.17000000000002,
-                  88.4
-                ],
-                "land_covers_opening": false,
-                "minimum_land_border_mm": null,
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "D1/2",
-                "owner_net": "LED_ANODE",
-                "footprint_ref": "D1",
-                "measurement_indices": []
               },
               {
                 "opening_uuids": [
@@ -1633,7 +1653,7 @@
       "schema_version": 1,
       "rule_id": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0698337009 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 1; opening pad:R1/2; exposed copper segment (net LED_ANODE); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0698337009 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 1; opening pad:R1/2; exposed copper segment (net LED_ANODE); same-net own-pad entry",
       "refs": [],
       "pads": [],
       "nets": [
@@ -1651,7 +1671,7 @@
       "schema_version": 1,
       "rule_id": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.120537999 mm\u00b2; beyond owner pad copper 1.03017656e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 2; opening pad:D1/2; exposed copper segment (net LED_ANODE); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.120537999 mm\u00b2; beyond owner pad copper 1.03017656e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 2; opening pad:D1/2; exposed copper segment (net LED_ANODE); same-net own-pad entry",
       "refs": [],
       "pads": [],
       "nets": [
@@ -1677,7 +1697,7 @@
       ],
       "point": [
         141.0,
-        85.555
+        86.905
       ],
       "bbox": null,
       "layer": "F.Cu",
@@ -1713,7 +1733,7 @@
       ],
       "point": [
         141.0,
-        88.10693271104515
+        89.43306728895485
       ],
       "bbox": null,
       "layer": "B.Cu",
@@ -1745,9 +1765,12 @@
     "flag_overrides_stackup": false,
     "floors_outer_oz": 1.0,
     "dfm_table": {
-      "version": 4,
+      "version": 5,
       "stackup": "2-layer, 1oz outer / 0oz inner (assumed: no stackup/--copper weight declared)",
+      "construction": null,
+      "resolved_by": "weight",
       "entry": "2layer_1oz",
+      "unsourced": [],
       "thresholds": {
         "trace_spacing": {
           "danger_mm": 0.127,
@@ -1755,7 +1778,11 @@
           "warning_basis": null,
           "basis": "capability_page",
           "source_url": "https://jlcpcb.com/capabilities/pcb-capabilities",
-          "retrieved": "2026-01-16"
+          "retrieved": "2026-01-16",
+          "scope": {
+            "layers": "outer",
+            "nets": "unlike_net"
+          }
         },
         "pad_spacing": {
           "danger_mm": 0.15,
@@ -1763,7 +1790,11 @@
           "warning_basis": null,
           "basis": "capability_page",
           "source_url": "https://jlcpcb.com/capabilities/pcb-capabilities",
-          "retrieved": "2026-09-10"
+          "retrieved": "2026-09-10",
+          "scope": {
+            "layers": "outer",
+            "nets": "unlike_net"
+          }
         },
         "annular_ring_via": {
           "danger_mm": 0.15,
@@ -1797,13 +1828,14 @@
           "source_url": "https://github.com/2AMLogic/kicad-tools/issues/9421",
           "retrieved": "2026-11-18"
         }
-      }
+      },
+      "same_net_distinction": "unsourced: this entry has no same-net spacing figure; its spacing floors are the fab's general minimums and say nothing about same-net copper"
     }
   },
   "meta_checks": {
     "drc": {
       "status": "PASSED",
-      "detail": "87 rules checked, 0 error(s), 0 warning(s)"
+      "detail": "86 rules checked, 0 error(s), 0 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -1855,11 +1887,23 @@
       "reason": null,
       "blocking": true
     },
+    "annular_ring": {
+      "status": "checked",
+      "state": "checked",
+      "reason": null,
+      "blocking": false
+    },
     "board_id": {
       "status": "checked",
       "state": "checked",
       "reason": null,
       "blocking": false
+    },
+    "body_envelope": {
+      "status": "skipped:no_body_envelopes_declared",
+      "state": "skipped",
+      "reason": "no_body_envelopes_declared",
+      "blocking": true
     },
     "bypass_distance": {
       "status": "checked",
@@ -2193,7 +2237,7 @@
     }
   },
   "fab_dfm_parity": {
-    "table_version": "1e283ac8",
+    "table_version": "67ffad23",
     "source": "https://github.com/2AMLogic/kicad-tools/issues/8838",
     "retrieved": "2026-11-12",
     "manufacturer": "jlcpcb",
@@ -2256,10 +2300,12 @@
       },
       {
         "category": "annular_ring",
-        "kct_rules": [],
-        "status": "not_covered",
+        "kct_rules": [
+          "annular_ring"
+        ],
+        "status": "partial",
         "danger_capable": false,
-        "note": "no rule: no copper-weight-aware annular-ring floor exists yet. Observed 100 warnings."
+        "note": "`annular_ring` (#11608) grades every via ring `(diameter - drill) / 2` and every plated component pad ring against the resolved stackup's `annular_ring_via` / `annular_ring_pth` danger floors (error), and vias additionally against the stackup's `annular_ring_via` warning band (0.15 mm on 4-layer 2 oz, basis observed_jlcdfm; warning). Laser microvias carry their own floor and are excluded. Fab-view gated -- runs only when the effective --mfr is exactly `jlcpcb`. Observed 0 danger, 100 warnings on the #8838 board; the fab's count does not split vias from component pads and no PTH warning edge was observed, so plated pads get no warning. Partial for that unrecorded PTH warning edge, and because a custom / trapezoid pad, an offset drill, a padstack pad or via and an unknown drill kind are reported `annular_ring_incomplete` at info instead of measured. The error floor is the one `dimension_annular_ring` / `pth_annular_ring` already enforce for every manufacturer, so a below-floor ring is listed under both ids."
       },
       {
         "category": "negative_soldermask_expansion",

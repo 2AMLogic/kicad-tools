@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-06T22:48:09Z (snapshot; compare against live labels)_
+_Generated: 2026-12-07T19:09:33Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,6 +25,7 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
+- **#11642**: Slow Tests scheduled run is failing
 
 ## Ready
 
@@ -42,13 +43,17 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#11608**: kct check: add an annular_ring rule that grades via and PTH rings against the resolved DFM floors
+- **#7688**: Ship 3D models in `kicad_project.zip` under `3dmodels/` and rewrite refs to `${KIPRJMOD}` (no embedding)
+- **#11636**: fix(router,validate): roll back failed partial skew-tuner inserts and intersect projected overlap in _coupled_length
+- **#11649**: Explore embeddedci-com/pcb-router: compare its BGA escape, FPGA pin-swap and DRC-gated agent loop with kct
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11639**: chore(loom): resync installed Loom to v0.20.103
+- **#11641**: feat(export): ship 3D models in kicad_project.zip under 3dmodels/
+- **#11645**: chore(deps): bump the github-actions group across 1 directory with 2 updates
 
 ## Approved (Awaiting Merge)
 
@@ -61,18 +66,18 @@ _None._
 Issues carrying `loom:curated`.
 
 - **#7487**: Re-rule or remove board 03 usb_geometry via-in-pad window exception by 2027-10-19 (#7457 / #7084 Q10) *(curated)* *(held)*
+- **#7688**: Ship 3D models in `kicad_project.zip` under `3dmodels/` and rewrite refs to `${KIPRJMOD}` (no embedding) *(curated)*
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(curated)* *(held)*
-- **#7856**: [Epic #6441] Phase 5 measurement: coupled-trunk retention >= 95% on boards 03, 06b, 06rf, 07 *(curated)* *(held)*
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
-- **#11008**: Evaluate Gerber spacing against net classes with an absolute opposing-edge etch allowance *(curated)* *(held)*
 - **#11350**: Main verification CI has been red since 2026-11-09: make it green and make a red main visible *(curated)* *(held)*
 - **#11353**: Move the slowest non-required PR tests into the existing ci_extended lane (after main is green) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#11559**: Slow Tests scheduled run is failing *(curated)* *(held)*
-- **#11608**: kct check: add an annular_ring rule that grades via and PTH rings against the resolved DFM floors *(curated)*
-- **#11623**: slow-tests.yml: deterministic-budget slow tests hit #11595's 90 s default kct route wall-clock budget *(curated)* *(held)*
+- **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf *(curated)* *(held)*
+- **#11636**: fix(router,validate): roll back failed partial skew-tuner inserts and intersect projected overlap in _coupled_length *(curated)*
+- **#11642**: Slow Tests scheduled run is failing *(curated)*
+- **#11649**: Explore embeddedci-com/pcb-router: compare its BGA escape, FPGA pin-swap and DRC-gated agent loop with kct *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -90,11 +95,11 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
-| Held, no other bucket | 9 |
-| PRs awaiting review | 0 |
+| In Progress (`loom:building`) | 3 |
+| Held, no other bucket | 7 |
+| PRs awaiting review | 3 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 13 |
 | Architect / Hermit proposals | 0 |

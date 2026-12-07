@@ -1130,6 +1130,12 @@ class DesignRules:
     # means no wall data is recorded for this fab: barrel screening keeps the
     # explicit 20 um model default and marks the guarantee unknown.
     barrel_plating: BarrelPlatingSpec | None = None
+    # Appended last to preserve positional constructor order (Issue #11608).
+    # Warning band edge of the fab-view ``annular_ring`` rule for vias. The
+    # exact stackup's ``annular_ring_via`` ``warning_mm`` supplies it (the
+    # edge JLCDFM was observed to grade Warning). ``None`` means no band is
+    # recorded: only the danger floor applies, so no via warning is emitted.
+    annular_ring_via_warning_mm: float | None = None
 
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
@@ -1190,6 +1196,20 @@ class DesignRules:
             return self
         return replace(self, trace_width_warning_mm=warning)
 
+    def with_annular_ring_via_advisory(self, entry: DfmEntry | None) -> DesignRules:
+        """Bind the via annular-ring warning edge to this exact DFM stackup (Issue #11608).
+
+        Like :meth:`with_trace_width_advisory`, the edge follows the entry
+        exactly: a stackup entry that carries no ``annular_ring_via``
+        ``warning_mm`` -- or no entry at all -- clears it, so a band observed on
+        one stackup is never carried to another.
+        """
+        threshold = entry.thresholds.get("annular_ring_via") if entry is not None else None
+        warning = threshold.warning_mm if threshold is not None else None
+        if self.annular_ring_via_warning_mm == warning:
+            return self
+        return replace(self, annular_ring_via_warning_mm=warning)
+
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
         return {
@@ -1241,6 +1261,7 @@ class DesignRules:
             "barrel_plating": (
                 self.barrel_plating.to_dict() if self.barrel_plating is not None else None
             ),
+            "annular_ring_via_warning_mm": self.annular_ring_via_warning_mm,
         }
 
 
@@ -1540,9 +1561,11 @@ class ManufacturerProfile:
         other's layers.  A threshold the entry does not carry (a construction
         entry's unsourced number) applies nothing, so the profile floor stands.
         The separate trace-width advisory follows the exact entry and clears
-        when its threshold is absent.
+        when its threshold is absent; the via annular-ring warning edge
+        (:attr:`DesignRules.annular_ring_via_warning_mm`, Issue #11608) is bound
+        the same way.
         """
-        rules = rules.with_trace_width_advisory(entry)
+        rules = rules.with_trace_width_advisory(entry).with_annular_ring_via_advisory(entry)
         if entry is None:
             return rules
 
@@ -1615,10 +1638,10 @@ class ManufacturerProfile:
         effective = self.apply_dfm_floors(rules, entry)
         if copper_oz != rules.outer_copper_oz:
             # A fallback preset keeps its established capability floors. Its
-            # measured advisory only applies if the requested weight has evidence.
-            effective = effective.with_trace_width_advisory(
-                self.get_dfm_entry(layers, copper_oz, inner, construction=construction)
-            )
+            # measured advisories only apply if the requested weight has evidence.
+            requested = self.get_dfm_entry(layers, copper_oz, inner, construction=construction)
+            effective = effective.with_trace_width_advisory(requested)
+            effective = effective.with_annular_ring_via_advisory(requested)
         return effective
 
     def copper_options(

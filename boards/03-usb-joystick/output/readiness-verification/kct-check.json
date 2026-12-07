@@ -56,7 +56,7 @@
     "stale_waivers": 0,
     "orphan_waivers": 0,
     "coverage_checked": 45,
-    "coverage_skipped": 9,
+    "coverage_skipped": 10,
     "coverage_unknown": [
       "mask_multi_segment",
       "mask_negative_expansion",
@@ -61608,6 +61608,12 @@
       "reason": null,
       "blocking": true
     },
+    "annular_ring": {
+      "status": "skipped:opt_in:--mfr jlcpcb",
+      "state": "skipped",
+      "reason": "opt_in:--mfr jlcpcb",
+      "blocking": false
+    },
     "board_id": {
       "status": "checked",
       "state": "checked",
@@ -61952,7 +61958,7 @@
     }
   },
   "fab_dfm_parity": {
-    "table_version": "1e283ac8",
+    "table_version": "67ffad23",
     "source": "https://github.com/2AMLogic/kicad-tools/issues/8838",
     "retrieved": "2026-11-12",
     "manufacturer": "jlcpcb-tier1",
@@ -62015,10 +62021,12 @@
       },
       {
         "category": "annular_ring",
-        "kct_rules": [],
-        "status": "not_covered",
+        "kct_rules": [
+          "annular_ring"
+        ],
+        "status": "partial",
         "danger_capable": false,
-        "note": "no rule: no copper-weight-aware annular-ring floor exists yet. Observed 100 warnings."
+        "note": "`annular_ring` (#11608) grades every via ring `(diameter - drill) / 2` and every plated component pad ring against the resolved stackup's `annular_ring_via` / `annular_ring_pth` danger floors (error), and vias additionally against the stackup's `annular_ring_via` warning band (0.15 mm on 4-layer 2 oz, basis observed_jlcdfm; warning). Laser microvias carry their own floor and are excluded. Fab-view gated -- runs only when the effective --mfr is exactly `jlcpcb`. Observed 0 danger, 100 warnings on the #8838 board; the fab's count does not split vias from component pads and no PTH warning edge was observed, so plated pads get no warning. Partial for that unrecorded PTH warning edge, and because a custom / trapezoid pad, an offset drill, a padstack pad or via and an unknown drill kind are reported `annular_ring_incomplete` at info instead of measured. The error floor is the one `dimension_annular_ring` / `pth_annular_ring` already enforce for every manufacturer, so a below-floor ring is listed under both ids."
       },
       {
         "category": "negative_soldermask_expansion",

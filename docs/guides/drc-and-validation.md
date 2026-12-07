@@ -771,6 +771,48 @@ stackups have no recorded observation and get no warning. The threshold and its
 provenance are the optional `trace_width` entry of `4layer_1oz` in
 `src/kicad_tools/manufacturers/data/jlcpcb.yaml` (`dfm_thresholds`, issue #10173).
 
+### JLCPCB annular rings: the fab's warning band (`annular_ring`)
+
+JLCDFM graded 100 annular rings as Warning (0 Danger) on the reported 4-layer
+2 oz board, and `kct check` reported none of them. `kct check --mfr jlcpcb`
+now grades every via and plated through-hole pad ring against the resolved
+stackup's `dfm_thresholds` entry (issue #11608):
+
+| Ring | Measured as | Band | Severity |
+|---|---|---|---|
+| Via | `(diameter - drill) / 2` | below `annular_ring_via` `danger_mm` | `error` |
+| Via | `(diameter - drill) / 2` | below `annular_ring_via` `warning_mm`, where the entry records one | `warning` |
+| Plated through-hole pad | `(min(pad size x, y) - drill) / 2` (both drill axes for a slot) | below `annular_ring_pth` `danger_mm` | `error` |
+
+Both edges are inclusive: a ring exactly at an edge is clean. The via warning
+band exists only where a stackup entry records one -- 0.15 mm on 4-layer 2 oz
+(`observed_jlcdfm`). The same 0.55 / 0.3 mm via (0.125 mm ring) is therefore a
+warning on 4-layer 2 oz (0.10 mm floor, 0.15 mm band), clean on 4-layer 1 oz
+(0.10 mm floor, no band), and an error on the 2-layer and 6-layer entries, whose
+via floor is 0.15 mm. Plated pads have no recorded warning edge and get no
+warning. Their floor is copper-weight aware: the same 0.200 mm pad ring is an
+error on a 2 oz entry (`annular_ring_pth` 0.254 mm) and clean on 2-layer 1 oz
+(0.18 mm).
+
+Laser microvias carry their own floor and are not judged, and non-plated holes
+have no ring. A pad the rule cannot measure -- `custom`, `trapezoid`, a drill
+offset from the pad centre, or a `padstack` whose per-layer copper the nominal
+size does not describe -- is listed as `annular_ring_incomplete` at *info*
+(unjudged, not cleared) instead of being guessed from its bounding box.
+
+The error floor here is the floor the `dimensions` category
+(`dimension_annular_ring`) and `solder_mask` category (`pth_annular_ring`)
+already enforce for every manufacturer, so under `--mfr jlcpcb` a below-floor
+ring is listed once per rule id. `annular_ring` is fab-view gated: it runs only
+when the effective `--mfr` is exactly `jlcpcb`, and other manufacturers report
+`skipped:opt_in:--mfr jlcpcb`. The fab's count does not split vias from
+component pads and no plated-pad warning edge was ever observed, which is why
+the fab DFM parity table keeps the row `partial`.
+
+**Fix:** widen the annulus (a larger via or pad diameter, or a smaller drill),
+or waive the finding in `.kct_waivers.json`. To opt out of the category, run
+`kct check --skip annular_ring`.
+
 ### JLCPCB heavy inner copper: a recognised construction binds to its own DFM entry
 
 JLCPCB's stackup selector lists four-layer 1.6 mm builds with 2 oz outer copper
@@ -1015,6 +1057,10 @@ results = rule.check(pcb, design_rules)
 **Fix:** Via annular ring = (via diameter - drill diameter) / 2
 
 Increase via pad size or use larger drill.
+
+Under `--mfr jlcpcb` the fab-view `annular_ring` category (see "JLCPCB annular
+rings" above) also grades via rings against the stackup's recorded warning band,
+so a via that meets the minimum can still be a warning there.
 
 ### PTH Annular Ring and Hole-to-Edge Rules
 
