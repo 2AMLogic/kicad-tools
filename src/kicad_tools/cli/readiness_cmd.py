@@ -58,7 +58,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import lru_cache, partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools.analysis.routing_quality import (
@@ -3393,7 +3393,7 @@ def _archive_layout(options: ReadinessOptions, sources: Sequence[Path]) -> Archi
     return archive_layout(identity, sources, directory_of, _library_aliases(options))
 
 
-def _normalize_project_archive(options: ReadinessOptions) -> None:
+def _normalize_project_archive(options: ReadinessOptions) -> dict[str, Any] | None:
     """Make kicad_project.zip the editable project provenance requires (#5813, #10108).
 
     The exporter only archives the PCB directory's top level and its library
@@ -3409,13 +3409,18 @@ def _normalize_project_archive(options: ReadinessOptions) -> None:
     export that archived the wrong bytes.  When another file already occupies
     the delivered name, nothing is renamed and :class:`ProjectIdentityError`
     names both files.
+
+    The board's 3D bodies are then carried under ``3dmodels/`` beside the
+    delivered board (Issue #7688).  Returns the manifest's ``models`` section
+    for that bundle, or ``None`` when the archive holds no board.
     """
     from kicad_tools.export.project_identity import ProjectIdentityError
+    from kicad_tools.export.project_models import packed_model_bytes
     from kicad_tools.pcb.reinforcement_sidecar import SIDECAR_SUFFIX
 
     archive = options.output_dir / "kicad_project.zip"
     if not archive.is_file():
-        return
+        return None
     layout = _archive_layout(options, _required_sources(options))
     base = options.pcb.parent.resolve()
     rerooted = not all(source.is_relative_to(base) for source in layout.names)
@@ -3517,13 +3522,56 @@ def _normalize_project_archive(options: ReadinessOptions) -> None:
         if name.endswith((".kicad_pcb", ".kicad_pro", ".kicad_dru")) and name not in delivered_names
     ]:
         del rebuilt[name]
-    if rebuilt == members:
+    models = _bundle_archive_models(options, layout.names[board], rebuilt)
+    if rebuilt != members:
+        tmp = archive.with_suffix(".zip.tmp")
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name in sorted(rebuilt):
+                zf.writestr(name, rebuilt[name])
+        os.replace(tmp, archive)
+    if models is not None:
+        models["growth_bytes"] = packed_model_bytes(archive, layout.names[board])
+    return models
+
+
+def _bundle_archive_models(
+    options: ReadinessOptions, board_member: str, rebuilt: dict[str, bytes]
+) -> dict[str, Any] | None:
+    """Carry the board's 3D bodies under ``3dmodels/`` beside the delivered board (#7688).
+
+    The plan is derived from the checked board and then applied to the
+    archived one: a ref the exporter already bundled is left as it is, and
+    every body that resolves on this host is added, so ``kct export`` and
+    ``kct readiness`` deliver the same layout whichever engine ran the export.
+    The archived board's other bytes are never re-read from disk here.
+    """
+    from kicad_tools.export.project_models import MODELS_DIR, bundle_project_models, place_models
+
+    if board_member not in rebuilt or not options.pcb.is_file():
+        return None
+    try:
+        bundle = bundle_project_models(
+            options.pcb.read_bytes(), pcb_path=options.pcb, boundary=options.root
+        )
+        rebuilt[board_member] = bundle.rewrite(rebuilt[board_member])
+    except Exception as exc:
+        logger.warning("3D models were not bundled into kicad_project.zip: %s", exc)
+        return None
+    prefix = (PurePosixPath(board_member).parent / MODELS_DIR).as_posix() + "/"
+    for name in [name for name in rebuilt if name.startswith(prefix)]:
+        del rebuilt[name]
+    rebuilt.update(place_models(bundle.members, board_member))
+    return bundle.to_dict()
+
+
+def _record_model_bundle(options: ReadinessOptions, models: dict[str, Any] | None) -> None:
+    """Describe the archive's ``3dmodels/`` members in the manifest that will checksum them."""
+    if models is None:
         return
-    tmp = archive.with_suffix(".zip.tmp")
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
-        for name in sorted(rebuilt):
-            zf.writestr(name, rebuilt[name])
-    os.replace(tmp, archive)
+    path = options.output_dir / "manifest.json"
+    manifest = _read_json(path)
+    manifest["models"] = models
+    path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
 _PROJECT_LIB_REEXPORT_HINT = (
@@ -3554,6 +3602,7 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     project-local library member missing from the zip, one extra line says the
     bundle predates the exporter writing them (#8749). Pass/fail is unchanged.
     """
+    from kicad_tools.export.project_models import packaged_board_matches
     from kicad_tools.pcb.reinforcement_sidecar import SIDECAR_SUFFIX
     from kicad_tools.router.current_paths import (
         CURRENT_PATHS_SIDECAR_BASENAME,
@@ -3624,14 +3673,22 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
                     problems.append(f"{name} inside kicad_project.zip has no checked source")
             delivered_layout = False
             checked_layout: list[str] = []
+
+            def matches(source: Path, archived: bytes, expected: bytes) -> bool:
+                """The member is the checked source, its model refs bundled or not (#7688)."""
+                return archived == expected or (
+                    source == pcb and packaged_board_matches(archived, expected)
+                )
+
             for source in sorted(sources):
                 delivered, checked = layout.names[source], layout.checked(source)
-                if delivered in names and zf.read(delivered) == layout.member_bytes(
-                    source, source.read_bytes()
+                raw = source.read_bytes()
+                if delivered in names and matches(
+                    source, zf.read(delivered), layout.member_bytes(source, raw)
                 ):
                     delivered_layout = delivered_layout or delivered != checked
                 elif checked in names and (delivered not in names or options.operation == "verify"):
-                    if zf.read(checked) == source.read_bytes():
+                    if matches(source, zf.read(checked), raw):
                         checked_layout.append(checked)
                     else:
                         problems.append(
@@ -3644,6 +3701,14 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
                 else:
                     problems.append(f"{delivered} is absent from kicad_project.zip")
                     missing_members.append(delivered)
+            problems.extend(
+                _bundled_model_problems(
+                    names,
+                    board_member,
+                    zf.read(board_member) if board_member in names else None,
+                    pcb,
+                )
+            )
             if checked_layout and (delivered_layout or options.operation == "generate"):
                 problems.append(
                     "kicad_project.zip keeps checked file names instead of forming the "
@@ -3680,6 +3745,41 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
         and all(_is_project_local_library_member(m) for m in missing_members)
     ):
         problems.append(_PROJECT_LIB_REEXPORT_HINT)
+    return problems
+
+
+def _bundled_model_problems(
+    names: Sequence[str], board_member: str, archived: bytes | None, source: Path
+) -> list[str]:
+    """The packaged board and its ``3dmodels/`` members must agree (Issue #7688).
+
+    Every ref the packaging rewrote must have its body in the archive, and a
+    body in the archive that no model references was not shipped by the
+    packaging.  Checked without resolving a model library, so it holds on any
+    host.  A board that bundles nothing, and ships none, adds no check.
+    """
+    from kicad_tools.export.project_models import (
+        MODELS_DIR,
+        is_model_notice,
+        restore_bundled_model_refs,
+    )
+
+    if archived is None:
+        return []
+    restored = restore_bundled_model_refs(archived, source.read_bytes())
+    prefix = (PurePosixPath(board_member).parent / MODELS_DIR).as_posix()
+    shipped = {name[len(prefix) + 1 :] for name in names if name.startswith(prefix + "/")}
+    if not shipped and not restored.rewritten:
+        return []
+    problems = [
+        f"{board_member} references {prefix}/{name}, which is absent from kicad_project.zip"
+        for name in sorted(restored.rewritten - shipped)
+    ]
+    problems += [
+        f"{prefix}/{member} inside kicad_project.zip is referenced by no model in {board_member}"
+        for member in sorted(shipped - restored.referenced)
+        if not is_model_notice(member)
+    ]
     return problems
 
 
@@ -4327,7 +4427,7 @@ def _gate_artifacts(
             blockers=[f"Manufacturing export could not run ({run.detail})."],
         )
     try:
-        _normalize_project_archive(options)
+        models = _normalize_project_archive(options)
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         return CheckOutcome(
             name="artifacts",
@@ -4335,6 +4435,7 @@ def _gate_artifacts(
             detail=f"could not collect project dependencies: {exc}",
             blockers=[f"Project dependencies could not be collected ({exc})."],
         )
+    _record_model_bundle(options, models)
 
     problems: list[str] = []
 

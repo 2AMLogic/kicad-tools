@@ -65,9 +65,11 @@ __all__ = [
     "audit_pcb_models",
     "build_environment",
     "classify_footprint",
+    "classify_ref",
     "expected_pin_count",
     "host_library_dependent",
     "is_library_rooted_ref",
+    "model_source",
 ]
 
 CLASSES: tuple[str, ...] = (
@@ -117,6 +119,10 @@ _LCSC_FILE = re.compile(r"^C\d+\.(step|stp|wrl)$", re.IGNORECASE)
 # ``PinHeader_1x05_P2.54mm`` -> 1 row x 5 pins.  Anchored on a following
 # ``_P<pitch>`` so ``SOIC-8_3.9x4.9mm_P1.27mm`` (a body size) never matches.
 _PIN_GRID = re.compile(r"(?<![\d.])(\d{1,2})x(\d{1,3})(?=_P\d)")
+_KICAD_MODEL_VAR = re.compile(r"KICAD\d+_3DMODEL_DIR")
+#: Directories an EasyEDA/LCSC body is filed under (the same shapes the pinned
+#: subset's manifest refuses, ``models3d_pinned._LCSC_LIKE``).
+_LCSC_DIR = re.compile(r"(^|/)(lcsc|lcsc-3d|easyeda)(/|$)", re.IGNORECASE)
 
 
 @dataclass
@@ -308,13 +314,17 @@ def _embedded_names(node: Any) -> set[str]:
     return names
 
 
-def _classify_ref(
+def classify_ref(
     raw: str,
     variables: Mapping[str, str],
     pcb_dir: Path,
     embedded: set[str],
 ) -> tuple[str, str | None, str]:
-    """Return ``(class, path, reason)`` for one enabled model ref."""
+    """Return ``(class, path, reason)`` for one enabled model ref.
+
+    *path* is the file the ref resolved to, set only for a class that names an
+    existing file (``resolved``, ``placeholder``, ``lcsc_content_changed``).
+    """
     if not raw:
         return "dangling", None, "empty model path"
     if raw.startswith(_EMBED_PREFIX):
@@ -382,6 +392,53 @@ def is_library_rooted_ref(raw: str) -> bool:
     if not raw or raw.startswith(_EMBED_PREFIX):
         return False
     return any((m.group(1) or m.group(2)) != "KIPRJMOD" for m in _VARIABLE.finditer(raw))
+
+
+def model_source(
+    raw: str, path: Path | str | None = None, pcb_dir: Path | None = None
+) -> str | None:
+    """Redistribution tier of a model ref (issue #7688).
+
+    ``kicad``   a stock KiCad library body: rooted at ``${KICADn_3DMODEL_DIR}``,
+               or a file inside the synced pinned subset.
+    ``project`` a body of the board's own project: rooted at ``${KIPRJMOD}``,
+               a relative path, or a file inside *pcb_dir*.
+    ``lcsc``    an EasyEDA/LCSC body: rooted at ``${KCT_LCSC_3D_DIR}``, named
+               ``C<digits>.step``, or filed under an ``lcsc``/``easyeda``
+               directory.
+    ``other``   anything else, typically an absolute path or another
+               environment variable. Who may ship it is not knowable here.
+
+    Decided from the ref text first, so an LCSC body is recognised by its name
+    however it resolves, then from the resolved *path* when one is given.
+    ``None`` for an empty or an embedded ref.
+    """
+    if not raw or raw.startswith(_EMBED_PREFIX):
+        return None
+    from kicad_tools.pcb.lcsc_models import DEFAULT_CACHE_ENV_VAR, lcsc_cache_dir
+
+    if DEFAULT_CACHE_ENV_VAR in raw or _LCSC_FILE.match(Path(raw).name):
+        return "lcsc"
+    resolved = Path(path).resolve() if path is not None else None
+    if resolved is not None:
+        if _LCSC_DIR.search(resolved.parent.as_posix()) or resolved.is_relative_to(
+            lcsc_cache_dir().resolve()
+        ):
+            return "lcsc"
+    names = [m.group(1) or m.group(2) for m in _VARIABLE.finditer(raw)]
+    if any(_KICAD_MODEL_VAR.fullmatch(name) for name in names):
+        return "kicad"
+    if resolved is not None:
+        pinned = resolve_pinned_model_dir()
+        if pinned is not None and resolved.is_relative_to(pinned):
+            return "kicad"
+    rooted_in_project = all(name == "KIPRJMOD" for name in names)
+    if not rooted_in_project:
+        return "other"
+    if resolved is not None and pcb_dir is not None and resolved.is_relative_to(pcb_dir):
+        return "project"
+    literal = Path(raw)
+    return "other" if literal.is_absolute() or raw.startswith("~") else "project"
 
 
 def host_library_dependent(entries: list[FootprintCoverage]) -> list[FootprintCoverage]:
@@ -453,7 +510,7 @@ def classify_footprint(
         if hidden is not None and hidden.get_first_atom() != "no":
             continue
         raw = str(model.get_first_atom() or "")
-        klass, path, reason = _classify_ref(raw, variables, pcb_dir, embedded)
+        klass, path, reason = classify_ref(raw, variables, pcb_dir, embedded)
         verdicts.append((klass, path, reason, raw))
         ref_rows.append((reference, raw, klass, path))
 

@@ -1,0 +1,147 @@
+{
+  "board": "boards/01-voltage-divider/output/voltage_divider_routed.kicad_pcb",
+  "board_sha256": "773a724f5447be173a74c6552f0b1fb2b067e2a37b4b2a08c579a416b9e7457d",
+  "kicad_cli": {
+    "image": "kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec",
+    "evidence": "pinned CI image through Docker",
+    "version": "10.0.6",
+    "pinned_version": "10.0.6"
+  },
+  "model_dir": {
+    "name": "10.0.6",
+    "files": 56
+  },
+  "render": [
+    "--quality",
+    "basic",
+    "--side",
+    "top",
+    "--rotate",
+    "-70,0,0",
+    "--perspective",
+    "--background",
+    "opaque",
+    "--width",
+    "1200",
+    "--height",
+    "675"
+  ],
+  "models": {
+    "dir": "3dmodels",
+    "counts": {
+      "bundled": 2,
+      "dangling": 0,
+      "excluded": 0,
+      "embedded": 0
+    },
+    "bundled": [
+      {
+        "member": "3dmodels/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step",
+        "source": "kicad",
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step"
+        ],
+        "sha256": "ea4d0799007ebdd3945072bf255d673d2fe87eb05fda85fd8d7993ad9397da41",
+        "size": 75616,
+        "refs": [
+          "J1",
+          "J2"
+        ]
+      },
+      {
+        "member": "3dmodels/Resistor_SMD.3dshapes/R_0805_2012Metric.step",
+        "source": "kicad",
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0805_2012Metric.step"
+        ],
+        "sha256": "ded342cdb394fb45395227beaaa75cc390613cf2581b29cd6d22c12abd6103b2",
+        "size": 40592,
+        "refs": [
+          "R1",
+          "R2"
+        ]
+      }
+    ],
+    "notices": [
+      "3dmodels/ATTRIBUTION.md"
+    ],
+    "size_bytes": 119592,
+    "growth_bytes": 27157
+  },
+  "png": {
+    "source": {
+      "file": "source.png",
+      "size": 39655,
+      "pixels": [
+        1176,
+        648
+      ],
+      "sha256": "2a2a7abaae8a858d365a28fb752935b5bab8622d8bf7c336b07c9865cd57e9b5"
+    },
+    "repeat": {
+      "file": "repeat.png",
+      "size": 38981,
+      "pixels": [
+        1176,
+        648
+      ],
+      "sha256": "74ebde97a924c5d0fbc89182afefb12b25e8009077dc4ee3c84e81aa84b1dbf3"
+    },
+    "package": {
+      "file": "package.png",
+      "size": 39432,
+      "pixels": [
+        1176,
+        648
+      ],
+      "sha256": "7ce39fd52e2b081d4c0e41bf5437e4c4e7871cd39f6970e788a941e686fd03c8"
+    },
+    "bare": {
+      "file": "bare.png",
+      "size": 37833,
+      "pixels": [
+        1176,
+        648
+      ],
+      "sha256": "82dd01bf9611611d4a1f575ccc83ed9c2c328d661d1c9eb50581e66a38857ea8"
+    }
+  },
+  "comparison": {
+    "noise": {
+      "size": [
+        1176,
+        648
+      ],
+      "changed": 0.0113,
+      "different": 0.00117
+    },
+    "drift": {
+      "size": [
+        1176,
+        648
+      ],
+      "changed": 0.01119,
+      "different": 0.00116
+    },
+    "missing": {
+      "size": [
+        1176,
+        648
+      ],
+      "changed": 0.04129,
+      "different": 0.03146
+    },
+    "limit": 0.00334,
+    "passes": true,
+    "verdict": "the package render shows the bodies the source render shows",
+    "channel_delta": 16,
+    "note": "shares of pixels beyond channel_delta; drift is the package against the source, noise two renders of the source, missing the bare board against it"
+  },
+  "kicad_cli_stderr": {
+    "source": "",
+    "repeat": "",
+    "package": "",
+    "bare": ""
+  },
+  "verdict": "the package render shows the bodies the source render shows"
+}

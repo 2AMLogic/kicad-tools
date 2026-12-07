@@ -101,6 +101,7 @@ __all__ = [
     "iter_footprint_blocks",
     "make_library_resolver",
     "model_coverage",
+    "model_ref_token",
 ]
 
 
@@ -643,10 +644,25 @@ _KICAD_MODEL_VAR_RE = re.compile(r"\$\{(KICAD\d*_3DMODEL_DIR)\}")
 
 def _model_ref_path(model_block: str) -> str | None:
     """The file reference of a ``(model "ref" ...)`` node, or None."""
-    m = _MODEL_REF_RE.match(model_block.lstrip())
-    if m is None:
+    token = model_ref_token(model_block)
+    return token[0] if token is not None else None
+
+
+def model_ref_token(model_block: str) -> tuple[str, int, int] | None:
+    """The file reference of a ``(model ...)`` node and the span it occupies in *model_block*.
+
+    The span covers the quoted string when the ref is quoted, so a replacement
+    chooses its own quoting, and the bare token otherwise. ``None`` when the
+    node carries no recognizable ref.
+    """
+    stripped = model_block.lstrip()
+    match = _MODEL_REF_RE.match(stripped)
+    if match is None:
         return None
-    return m.group(1) if m.group(1) is not None else m.group(2)
+    lead = len(model_block) - len(stripped)
+    if match.group(1) is not None:
+        return match.group(1), lead + match.start(1) - 1, lead + match.end(1) + 1
+    return match.group(2) or "", lead + match.start(2), lead + match.end(2)
 
 
 def _model_ref_missing(model_block: str, model_dir: Path | None) -> bool:
