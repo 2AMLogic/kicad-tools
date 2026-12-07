@@ -419,9 +419,11 @@ def test_tier1_launch_corridor_meets_the_common_run_bound(recipe, monkeypatch, p
     _load(monkeypatch, recipe, _with_tier1_corridor(pre_reissue))
     geometry = recipe.usb_geometry(ROUTED)
     assert geometry["common_coupled_mm"] >= 4.0
-    # 5.131 mm until #10561 counted the clipped window-edge tracks.
+    # 5.131 mm until #10561 counted the clipped window-edge tracks; #11636
+    # intersects the 0.5 mm clearance capsule instead of crediting the whole
+    # segment past y = 16.6 where D- branches horizontally (5.481665 staged).
     assert geometry["common_coupled_mm"] == pytest.approx(
-        5.643664 if Path(recipe.__file__) == STAGED_ROUTING_PLAN else 5.131664, abs=1e-6
+        5.481665 if Path(recipe.__file__) == STAGED_ROUTING_PLAN else 5.131664, abs=1e-6
     )
     assert max(geometry["lengths_mm"].values()) <= 16.0
     assert geometry["branch_skew_mm"] <= recipe.USB_FS_MAX_SKEW_MM
@@ -515,12 +517,12 @@ def test_a_track_touching_a_window_corner_contributes_no_length(staged_plan, tmp
 
 
 def test_a_split_is_invisible_to_the_coupling_rule(staged_plan, tmp_path):
-    """The rule credits a whole piece, so a straight run that is coupled along
-    only part of its length must reach it as one piece however it was split.
+    """Subdividing a straight run leaves the coupled measurement invariant.
 
-    D+ runs the window's full height; D- sits beside it only from y = 15 up.
-    Split at y = 14, the lower piece is outside the coupling window on its
-    own and would lose its credit; the joined run measures 3.8 mm either way.
+    D+ runs the window's full height (3.8 mm); D- sits beside it only from
+    y = 15 up (1.8 mm).  Issue #11636 intersects D-'s 0.5 mm clearance capsule
+    onto D+ (1.8 + sqrt(0.7^2 - 0.3^2) = 2.432457 mm) regardless of whether D+
+    is whole or split at y = 14.
     """
     runs = {
         "USB_D+": (0.2, [(38.0, 13.0), (38.0, 16.8)]),
@@ -538,7 +540,8 @@ def test_a_split_is_invisible_to_the_coupling_rule(staged_plan, tmp_path):
             return staged_plan.usb_common_run(tracks, window, net)
 
         coupled.append(rule._coupled_length(common("USB_D+"), common("USB_D-")))
-    assert coupled == pytest.approx([3.8, 3.8], abs=1e-6)
+    expected = 1.8 + math.sqrt((0.5 + 0.2 + 1e-6) ** 2 - 0.3**2)
+    assert coupled == pytest.approx([expected, expected], abs=1e-6)
 
 
 def test_collinear_join_keeps_bends_breaks_and_width_changes(staged_plan):
@@ -623,7 +626,9 @@ def test_splitting_diagonal_at_a_bend_preserves_coupling(
         else:
             with pytest.raises(ValueError, match="USB branch bounds failed") as exc:
                 staged_plan.usb_geometry(path)
-            assert _measured_common_mm(exc.value) == pytest.approx(1.060660, abs=1e-6)
+            # At spacing=0.600004 (> 0.600001 window+width), 4.24 nm at the
+            # corner sits outside the partner diagonal's clearance capsule (#11636).
+            assert _measured_common_mm(exc.value) == pytest.approx(1.060656, abs=1e-6)
 
 
 @pytest.mark.parametrize("net,other", [("USB_D+", "USB_D-"), ("USB_D-", "USB_D+")])

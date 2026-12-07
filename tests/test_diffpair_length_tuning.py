@@ -1253,3 +1253,133 @@ class TestUncoupledGuardAndOvershootRevert:
         assert result.reason == "overshoot"
         assert p_out is p
         assert result.inserts_applied == 0
+
+
+# =============================================================================
+# Issue #11636: rollback of failed partial inserts on uncoupled-fallback pairs
+# =============================================================================
+
+
+class TestUncoupledFallbackFailedCascadeRollback11636:
+    def test_rollback_on_failure_restores_original_route_after_partial_insert(self):
+        """rollback_on_failure=True discards partial inserts when success=False; default keeps #6788."""
+        pair = _make_pair(p_id=1, n_id=2)
+        p = _straight_route(1, "USB_D+", 20.0, y=0.0)
+        n = _straight_route(2, "USB_D-", 40.0, y=5.0)
+        cfg = SerpentineConfig(amplitude=0.1, min_spacing=0.2, gap_factor=2.0, max_iterations=4)
+
+        # Default (rollback_on_failure=False) preserves #6788 partial inserts.
+        p_keep, n_keep, res_keep = tune_diff_pair_skew(
+            pair,
+            {1: p, 2: n},
+            tolerance_mm=0.1,
+            intra_pair_clearance_mm=0.1,
+            max_inserts=1,
+            config=cfg,
+        )
+        assert res_keep.success is False
+        assert res_keep.inserts_applied == 1
+        assert p_keep is not p
+
+        # rollback_on_failure=True restores the untuned route by reference.
+        p_rb, n_rb, res_rb = tune_diff_pair_skew(
+            pair,
+            {1: p, 2: n},
+            tolerance_mm=0.1,
+            intra_pair_clearance_mm=0.1,
+            max_inserts=1,
+            config=cfg,
+            rollback_on_failure=True,
+        )
+        assert res_rb.success is False
+        assert res_rb.reason == "exceeded_max_inserts"
+        assert res_rb.inserts_applied == 0
+        assert res_rb.skew_after_mm == pytest.approx(res_rb.skew_before_mm)
+        assert p_rb is p
+        assert p_rb.segments is p.segments
+        assert n_rb is n
+
+    def test_autorouter_checker_skew_limit_rolls_back_failed_uncoupled_fallback_pair(self):
+        """Autorouter.apply_diffpair_length_tuning rolls back failed uncoupled-fallback cascades."""
+        import dataclasses
+
+        from kicad_tools.router.core import Autorouter
+        from kicad_tools.router.diffpair_detection import detect_diff_pairs
+        from kicad_tools.router.rules import NetClassRouting
+
+        ar = Autorouter(width=60.0, height=20.0)
+        ar.net_names = {1: "USB3_RX2+", 2: "USB3_RX2-"}
+        nc = NetClassRouting(
+            name="USB3_SS",
+            length_critical=False,
+            skew_tolerance_mm=0.1,
+            coupled_routing=True,
+            diffpair_partner="USB3_RX2-",
+        )
+        ar.net_class_map = {
+            "USB3_RX2+": nc,
+            "USB3_RX2-": dataclasses.replace(nc, diffpair_partner="USB3_RX2+"),
+        }
+        # Short 4 mm P host cannot close 15 mm skew under 2x gap excursion cap -> partial bump + no_suitable_segment.
+        p_orig = Route(
+            net=1,
+            net_name="USB3_RX2+",
+            segments=[Segment(0.0, 0.0, 4.0, 0.0, 0.2, Layer.F_CU, net=1, net_name="USB3_RX2+")],
+        )
+        n_orig = Route(
+            net=2,
+            net_name="USB3_RX2-",
+            segments=[Segment(0.0, 5.0, 19.0, 5.0, 0.2, Layer.F_CU, net=2, net_name="USB3_RX2-")],
+        )
+        ar.routes = [p_orig, n_orig]
+        before_p_segs = list(p_orig.segments)
+        ar._lattice_pair_outcomes = {
+            "USB3_RX2": "uncoupled-fallback:pair-no-path-keepout-constrained"
+        }
+
+        pairs = detect_diff_pairs(net_names=ar.net_names)
+        results = ar.apply_diffpair_length_tuning(
+            detected_pairs=pairs, verbose=False, engage="checker_skew_limit"
+        )
+        res = results[("USB3_RX2+", "USB3_RX2-")]
+        assert res.success is False
+        assert res.inserts_applied == 0
+        assert res.skew_after_mm == pytest.approx(res.skew_before_mm)
+        by_net = {r.net: r for r in ar.routes}
+        assert by_net[1].segments == before_p_segs
+
+    def test_autorouter_checker_skew_limit_commits_succeeded_uncoupled_fallback_pair(self):
+        """An uncoupled-fallback pair whose tuning DOES close the skew limit still commits."""
+        import dataclasses
+
+        from kicad_tools.router.core import Autorouter
+        from kicad_tools.router.diffpair_detection import detect_diff_pairs
+        from kicad_tools.router.rules import NetClassRouting
+
+        ar = Autorouter(width=60.0, height=20.0)
+        ar.net_names = {1: "USB3_TX2+", 2: "USB3_TX2-"}
+        nc = NetClassRouting(
+            name="USB3_SS",
+            length_critical=False,
+            skew_tolerance_mm=0.2,
+            coupled_routing=True,
+            diffpair_partner="USB3_TX2-",
+        )
+        ar.net_class_map = {
+            "USB3_TX2+": nc,
+            "USB3_TX2-": dataclasses.replace(nc, diffpair_partner="USB3_TX2+"),
+        }
+        ar.routes = [
+            _straight_route(1, "USB3_TX2+", 20.0, y=0.0),
+            _straight_route(2, "USB3_TX2-", 20.6, y=5.0),
+        ]
+        ar._lattice_pair_outcomes = {"USB3_TX2": "uncoupled-fallback:pair-no-path"}
+
+        pairs = detect_diff_pairs(net_names=ar.net_names)
+        results = ar.apply_diffpair_length_tuning(
+            detected_pairs=pairs, verbose=False, engage="checker_skew_limit"
+        )
+        res = results[("USB3_TX2+", "USB3_TX2-")]
+        assert res.success is True
+        assert res.reason == "tuned"
+        assert res.inserts_applied >= 1
