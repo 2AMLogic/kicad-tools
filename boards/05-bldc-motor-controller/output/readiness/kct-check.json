@@ -8,7 +8,7 @@
     "warnings": 0,
     "infos": 432,
     "waived": 0,
-    "rules_checked": 91,
+    "rules_checked": 93,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -50,7 +50,7 @@
     "passed": true,
     "stale_waivers": 0,
     "orphan_waivers": 0,
-    "coverage_checked": 47,
+    "coverage_checked": 48,
     "coverage_skipped": 7,
     "coverage_unknown": [
       "mask_multi_segment",
@@ -36125,10 +36125,10 @@
             }
           },
           "gerber_sha256": {
-            "F.Mask": "7dbd9e067f73a00b09f19ebad27ac572cedd15b488f51bfddda8b98362d0fd85",
-            "B.Mask": "2a533bc53ec9f74c3aad5c027c8a2ac73bfb736ef031a356525cb092ebcdd91c",
-            "F.Cu": "44ef429b0351cf507005be77cb238ec5a39a30c6ddafcb7951b67c3afc54a243",
-            "B.Cu": "371cf3fbbe23b032d69553ce9255d29a6dd65d75995ffd88f5c953184eac403f"
+            "F.Mask": "1485e35c10fd43017f028bb7db48dae24065bfb1e3ea2f7acb62596872ac59f6",
+            "B.Mask": "cb7581c38d309474509c4874d9b6ad62f451d9f44301f64f3e36610e250468af",
+            "F.Cu": "f8368785a669688e4b8d36202616a2789bc44d69bc76bbfd4c7cc4d2ab2fdd05",
+            "B.Cu": "7ac089222e3b5b032aea275b7ede87b209aa8be01fb074bee429b179f4ac289a"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -46015,8 +46015,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "7dbd9e067f73a00b09f19ebad27ac572cedd15b488f51bfddda8b98362d0fd85",
-              "F.Cu": "44ef429b0351cf507005be77cb238ec5a39a30c6ddafcb7951b67c3afc54a243"
+              "F.Mask": "1485e35c10fd43017f028bb7db48dae24065bfb1e3ea2f7acb62596872ac59f6",
+              "F.Cu": "f8368785a669688e4b8d36202616a2789bc44d69bc76bbfd4c7cc4d2ab2fdd05"
             },
             "openings": [
               {
@@ -49753,8 +49753,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "2a533bc53ec9f74c3aad5c027c8a2ac73bfb736ef031a356525cb092ebcdd91c",
-              "B.Cu": "371cf3fbbe23b032d69553ce9255d29a6dd65d75995ffd88f5c953184eac403f"
+              "B.Mask": "cb7581c38d309474509c4874d9b6ad62f451d9f44301f64f3e36610e250468af",
+              "B.Cu": "7ac089222e3b5b032aea275b7ede87b209aa8be01fb074bee429b179f4ac289a"
             },
             "openings": [
               {
@@ -59008,7 +59008,7 @@
   "meta_checks": {
     "drc": {
       "status": "PASSED",
-      "detail": "91 rules checked, 0 error(s), 0 warning(s)"
+      "detail": "93 rules checked, 0 error(s), 0 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -59062,6 +59062,12 @@
       "state": "checked",
       "reason": null,
       "blocking": true
+    },
+    "annular_ring": {
+      "status": "checked",
+      "state": "checked",
+      "reason": null,
+      "blocking": false
     },
     "board_id": {
       "status": "checked",
@@ -59407,7 +59413,7 @@
     }
   },
   "fab_dfm_parity": {
-    "table_version": "1e283ac8",
+    "table_version": "67ffad23",
     "source": "https://github.com/2AMLogic/kicad-tools/issues/8838",
     "retrieved": "2026-11-12",
     "manufacturer": "jlcpcb",
@@ -59470,10 +59476,12 @@
       },
       {
         "category": "annular_ring",
-        "kct_rules": [],
-        "status": "not_covered",
+        "kct_rules": [
+          "annular_ring"
+        ],
+        "status": "partial",
         "danger_capable": false,
-        "note": "no rule: no copper-weight-aware annular-ring floor exists yet. Observed 100 warnings."
+        "note": "`annular_ring` (#11608) grades every via ring `(diameter - drill) / 2` and every plated component pad ring against the resolved stackup's `annular_ring_via` / `annular_ring_pth` danger floors (error), and vias additionally against the stackup's `annular_ring_via` warning band (0.15 mm on 4-layer 2 oz, basis observed_jlcdfm; warning). Laser microvias carry their own floor and are excluded. Fab-view gated -- runs only when the effective --mfr is exactly `jlcpcb`. Observed 0 danger, 100 warnings on the #8838 board; the fab's count does not split vias from component pads and no PTH warning edge was observed, so plated pads get no warning. Partial for that unrecorded PTH warning edge, and because a custom / trapezoid pad, an offset drill, a padstack pad or via and an unknown drill kind are reported `annular_ring_incomplete` at info instead of measured. The error floor is the one `dimension_annular_ring` / `pth_annular_ring` already enforce for every manufacturer, so a below-floor ring is listed under both ids."
       },
       {
         "category": "negative_soldermask_expansion",

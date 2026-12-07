@@ -43,15 +43,15 @@
     {
       "name": "bom",
       "status": "passed",
-      "detail": "3 BOM line(s) carry procurement identifiers; part check OK: 3 of 3 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches; CPL includes 2 through-hole component(s) for fab assembly."
+      "detail": "3 BOM line(s) carry procurement identifiers; part check WARN: 1 of 3 assigned item(s) verified (offline catalog); 2 unverifiable (not in parts cache or offline catalog) [unverified: R1 -> C17630, D1 -> C87271]; CPL includes 2 through-hole component(s) for fab assembly."
     }
   ],
   "engine": {
-    "kicad_tools_version": "0.29.0",
+    "kicad_tools_version": "0.32.0",
     "dirty": false,
     "manufacturer": "jlcpcb",
-    "commit": "3bc966c01dc454e3790f0187998a1135f0977ad0",
-    "source_digest": "2189bffba3d5e5561a4e6dd69cb3a9d092c07c447b2c28325c543d09f898e41e",
+    "commit": "1f678a14ea959fe52e716021a96169b5aaeb6028",
+    "source_digest": "1dd20dda217f3d80b49b1a75ca0e55baedf76c4e032a298af5e88d0c9f1427cf",
     "kicad_cli_version": "10.0.6",
     "rules_digest": "7cc48922398d094261e15d9c0ae3076ff6f151cc7a8b20198b856c20518eaded"
   },
@@ -114,23 +114,23 @@
     "lcsc_stock_order": {
       "order_boards": 5,
       "inventory_covered": [],
-      "status": "OK",
-      "message": "3 LCSC part(s) have recorded stock for 5 board(s)",
-      "details": "",
+      "status": "WARN",
+      "message": "Stock not verified: 2 assigned LCSC number(s) found in neither the parts cache nor the offline catalog; 1 other part(s) have recorded stock; parts cache searched, no matching row; offline catalog searched, match found",
+      "details": "C17630, C87271",
       "sources": {
         "offline_catalog": "hit",
-        "parts_cache": "hit"
+        "parts_cache": "miss"
       }
     },
     "drc_violations": 0,
     "nets_routed_pct": 100.0
   },
   "inputs": {
-    "output/manufacturing/README.txt": "0802beaf2ce5f5a845111492c7572f8c9751d3167549707c5a3db5a2f732d0ce",
-    "output/manufacturing/assembly-back.pdf": "1472ddb9cd461827a80b2f19108bf624fbb95d69eaa6b1df65b97591fda092ec",
-    "output/manufacturing/assembly-front.pdf": "343b0a23786e48cff6174121f821b6d4750f8d8f1dceb21b3fbc6b54aae13555",
+    "output/manufacturing/README.txt": "ccee2279d2a83f981facfda31b80ef70622b58695d7c927eaf4b48a76e8112eb",
+    "output/manufacturing/assembly-back.pdf": "06744c88359bc56c85a13ec41991c2bfd7a3f25c33bc69a794f0d3fdbaae72e1",
+    "output/manufacturing/assembly-front.pdf": "fc92cf14b51c4a65ef5649bf8a2e9af93f961957fa9e06875ef41ad4f3dba4fb",
     "output/manufacturing/bom_jlcpcb.csv": "bff6f5bac21cb349473f4bd2c2a55f1245bfe32e5a3a804ce99a46b8d502801c",
-    "output/manufacturing/check-report.json": "ae0dadcd7f3942135029da8a022a4d677afb2fb06858420ff8d094f960a70691",
+    "output/manufacturing/check-report.json": "ef2b7d6fb2061eb120babc126156e737c8105dae233146bf1945fce760b9fd85",
     "output/manufacturing/cpl_jlcpcb.csv": "aae5fc27c33e43d1e058dab990fddd66a2092c4c9ada334c6f839e16a56cf811",
     "output/manufacturing/gerbers/gerbers.zip": "485e32e7f9d277557bc26877616a817098c4b61f75e7eb04fd565aac96fb5e57",
     "output/manufacturing/images/assembly.png": "7088f9c757679c93aaf08e90f1eaca4e46b1ce32ac59184e91d1d7963de763e6",
@@ -141,13 +141,13 @@
     "output/manufacturing/images/pcb_front.png": "f66352be4783cd7b1ebde04adb5abfbd57e0cb7d5cfd8839a89e6a6e2340d3cf",
     "output/manufacturing/images/schematic_simple_led.png": "c90b07e37b51eb037d80cf8bcac2ab4392d8eca7868d0f6409ff154e62b7727a",
     "output/manufacturing/kicad_project.zip": "1087c9665db09fd14fcbe06f08df639dcd90f5f6121e5520ef4a745153f30c0d",
-    "output/manufacturing/manifest.json": "fab9fd9d7da430c534f75bbe1ebef16f9db55ed9c57419c4a66a0d3897cd7c92",
+    "output/manufacturing/manifest.json": "29196eda8fb180cd4cc02a7749c028f45306c206acac15d1e8547954e499529b",
     "output/manufacturing/native-drc.json": "360a511bc1089cdfc823b5d3f881fffa32c4c9b4b90810aa8540cf2bb8eb6079",
     "output/manufacturing/procurement-review.md": "9031a5c3b93e948252943a0d3211e727c20aa2eff9d32fc3632386a931af9d80",
-    "output/manufacturing/report.md": "b68c7b3b969d0d60019ace9bf792c3eed60a4c519c026710af9713eb2787ca03",
-    "output/manufacturing/report.pdf": "72ea7274413eeb13df3354fc708f31baa6816c45defd0cbe6c0e58ef35429590",
-    "output/manufacturing/schematic.pdf": "7ae2eb1fa49771bad312da659b03b98b63c8dc2d358d9f05356bf2b72e99e0a3",
-    "output/manufacturing.zip": "93b1a0d5044338d22079f7fdf40337e61ed0fc9387bca080ebc5bec468b51ca2",
+    "output/manufacturing/report.md": "1a0ea3725e94898779360154c12b4e2cf6bf67fd041e91133664c83ebfe835e4",
+    "output/manufacturing/report.pdf": "6b7851a489eca30d14827fed90963eb40b233df583567aa01d1d6063fb2bc78d",
+    "output/manufacturing/schematic.pdf": "97eaed4a7f4dc26caa27bb97a299188bf3cc21b6a8be18ba522a2e818d3647fd",
+    "output/manufacturing.zip": "d662c93b19b7135331d28410e4420eade15c3a19b550b98ce2e12edc485b9769",
     "output/net_class_map.json": "091d7580244d0e2d09f69bc150aeea7686c52cd318b93ff013d080bc73c091fc",
     "output/readiness/fill-consistency.json": "c74a8f516c5f132ff02797a5180f6b3f94446ac18c44f38870cacf70e14a8178",
     "output/readiness/fill-refilled/simple_led_routed.kicad_dru": "b1be95e9fb56ff826f5ca6d9ee9b5c085987f1257ec1cd0e8d41c23e0f396f81",
@@ -156,7 +156,7 @@
     "output/readiness/fill-saved/simple_led_routed.kicad_dru": "b1be95e9fb56ff826f5ca6d9ee9b5c085987f1257ec1cd0e8d41c23e0f396f81",
     "output/readiness/fill-saved/simple_led_routed.kicad_pcb": "3cccde58c75cd3df1334e7af01c19491ebd6ed9da77deb750a4fca0e8f7aa44d",
     "output/readiness/fill-saved/simple_led_routed.kicad_pro": "53d8f23774031e1bb024cfc201c2fb0ae800afd2f4bb554b46a4359b8834b4f8",
-    "output/readiness/kct-check.json": "ae0dadcd7f3942135029da8a022a4d677afb2fb06858420ff8d094f960a70691",
+    "output/readiness/kct-check.json": "ef2b7d6fb2061eb120babc126156e737c8105dae233146bf1945fce760b9fd85",
     "output/readiness/native-drc-raw.json": "a690539d6f9cd1e6ed09d84e0fc08660e135ec7198c30dbda47804db764222a1",
     "output/readiness/native-drc.json": "360a511bc1089cdfc823b5d3f881fffa32c4c9b4b90810aa8540cf2bb8eb6079",
     "output/readiness/refilled-native/native-drc-raw.json": "a690539d6f9cd1e6ed09d84e0fc08660e135ec7198c30dbda47804db764222a1",

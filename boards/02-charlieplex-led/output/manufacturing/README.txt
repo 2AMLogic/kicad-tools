@@ -69,7 +69,7 @@ LCSC stock order
   order size: 5 board(s)
   no parts declared as held in operator inventory
   parts data sources: parts cache searched, match found; offline catalog searched, match found
-  stock check WARN: 1 LCSC part(s) show insufficient stock for 5 board(s) on unverified data (stale cache/offline catalog)
+  stock check WARN: Stock not verified: 3 assigned LCSC number(s) found in neither the parts cache nor the offline catalog; 5 other part(s) have recorded stock; parts cache searched, match found; offline catalog searched, match found
 
 Assembly prep
 -------------

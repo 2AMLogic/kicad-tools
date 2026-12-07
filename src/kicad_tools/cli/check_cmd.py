@@ -4538,6 +4538,7 @@ def run_selected_checks(
         "via_in_pad": checker.check_via_in_pad,
         "via_type": checker.check_via_type_capability,
         "tht_smd_spacing": checker.check_tht_smd_spacing,
+        "annular_ring": checker.check_annular_ring,
         "via_under_body": checker.check_via_under_body,
         "width_consistency": checker.check_width_consistency,
         "zero_length_segment": checker.check_zero_length_segments,

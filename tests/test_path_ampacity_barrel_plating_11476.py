@@ -228,8 +228,8 @@ class TestProfiles:
 
     def test_design_rules_appends_the_field_and_serializes_it(self):
         names = [f.name for f in dataclasses.fields(type(_design_rules_2oz()))]
-        assert names[-1] == "barrel_plating"
-        assert names[-2] == "min_plated_slot_length_width_ratio"
+        assert names[-1] == "annular_ring_via_warning_mm"
+        assert names[-2] == "barrel_plating"
         assert _design_rules_2oz().to_dict()["barrel_plating"] is None
         spec = _jlcpcb_profile()
         assert _rules(spec).to_dict()["barrel_plating"] == spec.to_dict()

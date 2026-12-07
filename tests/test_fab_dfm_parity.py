@@ -44,9 +44,8 @@ def _all_recorded_counts():
 #: after ``tht_smd_spacing`` shipped).
 #:
 #: An empty tuple means "no rule id is planned for this category yet" and is
-#: exempt from the guard; ``annular_ring`` is the only such row (no
-#: copper-weight-aware floor is designed).  Rows whose rule is in flight name
-#: the id that PR will register.
+#: exempt from the guard.  Rows whose rule is in flight name the id that PR
+#: will register.
 FAB_CATEGORY_RULES: dict[str, tuple[str, ...]] = {
     "trace_spacing": ("clearance", "physical_copper_gap"),
     "pad_spacing": ("clearance", "physical_copper_gap"),
@@ -55,7 +54,7 @@ FAB_CATEGORY_RULES: dict[str, tuple[str, ...]] = {
     "silkscreen_to_pad": ("silkscreen",),
     # In flight on #8844 (PR #8854) as a rule id under the ``silkscreen`` category.
     "silkscreen_to_hole": ("silk_hole_overlap",),
-    "annular_ring": (),
+    "annular_ring": ("annular_ring",),
     "negative_soldermask_expansion": ("mask_negative_expansion",),
     "soldermask_opening_multiple_segments": ("mask_multi_segment",),
     "unconnected_trace_end": ("dangling_copper",),
@@ -302,7 +301,7 @@ EXPECTED_DEFAULT_STANZA = (
     "  partial     tht_to_smd [danger-capable]: tht_smd_spacing\n"
     "  partial     silkscreen_to_pad [danger-capable]: silkscreen\n"
     "  partial     silkscreen_to_hole [danger-capable]: silk_hole_overlap\n"
-    "  not covered annular_ring: -\n"
+    "  partial     annular_ring: annular_ring\n"
     "  covered     negative_soldermask_expansion: mask_negative_expansion\n"
     "  covered     soldermask_opening_multiple_segments: mask_multi_segment\n"
     "  covered     unconnected_trace_end: dangling_copper\n"
@@ -681,8 +680,10 @@ def test_stanza_comparison_rendering_and_marking():
         "| kct 0 err, 1 warn | fab 54 danger, 14 warn "
         "| ** fab danger, kct 0 errors **" in stanza
     )
+    # Issue #11608: the row is measured now, so its kct zero is a real zero.
     assert (
-        "  not covered annular_ring: - | kct n/a (not measured) | fab 0 danger, 100 warn" in stanza
+        "  partial     annular_ring: annular_ring | kct 0 err, 0 warn | fab 0 danger, 100 warn"
+        in stanza
     )
     # A measured zero (kct covers the row, found nothing) renders as 0, not n/a.
     assert (
@@ -692,6 +693,19 @@ def test_stanza_comparison_rendering_and_marking():
     # The mark is absent where kct did report errors.
     assert "tht_smd_spacing | kct 1 err" not in stanza  # no findings fed for it here
     assert stanza.count("** fab danger, kct 0 errors **") >= 1
+
+
+def test_stanza_renders_n_a_for_a_row_kct_does_not_measure():
+    """AC 7 (issue #8940) on a synthetic table: every shipped row is measured
+    since #11608 flipped ``annular_ring``, so the ``n/a`` rendering is pinned
+    against a ``not_covered`` row built here rather than on the real table."""
+    table = (fdp.ParityRow("mystery", (), "not_covered", False, note="no rule"),)
+    stanza = fdp.format_parity_stanza(
+        fdp.evaluate_parity(
+            "jlcpcb", table, recorded_counts={"mystery": {"danger": 1, "warning": 0}}
+        )
+    )
+    assert "  not covered mystery: - | kct n/a (not measured) | fab 1 danger, 0 warn" in stanza
 
 
 def test_stanza_without_comparison_has_no_new_columns():
@@ -716,7 +730,41 @@ def test_json_comparison_present_and_absent():
         "fab_only_danger": False,
     }
     assert comparison["silkscreen_to_hole"]["fab_only_danger"] is True
-    assert comparison["annular_ring"]["kct_errors"] is None
+    # Issue #11608: the row is measured, so its kct count is a number, not None.
+    assert comparison["annular_ring"] == {
+        "kct_errors": 0,
+        "kct_warnings": 0,
+        "fab_danger": 0,
+        "fab_warning": 100,
+        "fab_only_danger": False,
+    }
+    unmeasured = fdp.evaluate_parity(
+        "jlcpcb",
+        table=(fdp.ParityRow("mystery", (), "not_covered", False, note="no rule"),),
+        findings=[],
+        recorded_counts={"mystery": {"danger": 0, "warning": 1}},
+    )
+    assert unmeasured.to_dict()["comparison"]["mystery"]["kct_errors"] is None
+
+
+def test_annular_ring_findings_count_to_its_row_and_the_older_ids_do_not():
+    """Issue #11608: the rule's error and warning both land on ``annular_ring``.
+
+    ``dimension_annular_ring`` / ``pth_annular_ring`` share the error floor but
+    belong to no JLCDFM-attributed row, so they never inflate the comparison.
+    """
+    findings = [
+        _finding("annular_ring"),
+        _finding("annular_ring", "warning"),
+        _finding("annular_ring", "info"),
+        _finding("annular_ring_incomplete", "info"),
+        _finding("dimension_annular_ring"),
+        _finding("pth_annular_ring"),
+    ]
+    rep = fdp.evaluate_parity("jlcpcb", findings=findings, recorded_counts=RECORDED_8838)
+    by_cat = {c.category: c for c in rep.comparisons}
+    assert (by_cat["annular_ring"].kct_errors, by_cat["annular_ring"].kct_warnings) == (1, 1)
+    assert sum((c.kct_errors or 0) + (c.kct_warnings or 0) for c in rep.comparisons) == 2
 
 
 def test_recorded_category_absent_from_table_is_surfaced():

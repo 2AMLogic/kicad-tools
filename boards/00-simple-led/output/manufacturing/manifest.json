@@ -47,15 +47,15 @@
   },
   "files": {
     "README.txt": {
-      "sha256": "0802beaf2ce5f5a845111492c7572f8c9751d3167549707c5a3db5a2f732d0ce",
-      "size": 2254
+      "sha256": "ccee2279d2a83f981facfda31b80ef70622b58695d7c927eaf4b48a76e8112eb",
+      "size": 2428
     },
     "assembly-back.pdf": {
-      "sha256": "1472ddb9cd461827a80b2f19108bf624fbb95d69eaa6b1df65b97591fda092ec",
+      "sha256": "06744c88359bc56c85a13ec41991c2bfd7a3f25c33bc69a794f0d3fdbaae72e1",
       "size": 7497
     },
     "assembly-front.pdf": {
-      "sha256": "343b0a23786e48cff6174121f821b6d4750f8d8f1dceb21b3fbc6b54aae13555",
+      "sha256": "fc92cf14b51c4a65ef5649bf8a2e9af93f961957fa9e06875ef41ad4f3dba4fb",
       "size": 17513
     },
     "bom_jlcpcb.csv": {
@@ -63,8 +63,8 @@
       "size": 194
     },
     "check-report.json": {
-      "sha256": "ae0dadcd7f3942135029da8a022a4d677afb2fb06858420ff8d094f960a70691",
-      "size": 84454
+      "sha256": "ef2b7d6fb2061eb120babc126156e737c8105dae233146bf1945fce760b9fd85",
+      "size": 87376
     },
     "cpl_jlcpcb.csv": {
       "sha256": "aae5fc27c33e43d1e058dab990fddd66a2092c4c9ada334c6f839e16a56cf811",
@@ -115,25 +115,33 @@
       "size": 12096
     },
     "report.md": {
-      "sha256": "b68c7b3b969d0d60019ace9bf792c3eed60a4c519c026710af9713eb2787ca03",
+      "sha256": "1a0ea3725e94898779360154c12b4e2cf6bf67fd041e91133664c83ebfe835e4",
       "size": 2528
     },
     "report.pdf": {
-      "sha256": "72ea7274413eeb13df3354fc708f31baa6816c45defd0cbe6c0e58ef35429590",
-      "size": 947902
+      "sha256": "6b7851a489eca30d14827fed90963eb40b233df583567aa01d1d6063fb2bc78d",
+      "size": 947903
     },
     "schematic.pdf": {
-      "sha256": "7ae2eb1fa49771bad312da659b03b98b63c8dc2d358d9f05356bf2b72e99e0a3",
+      "sha256": "97eaed4a7f4dc26caa27bb97a299188bf3cc21b6a8be18ba522a2e818d3647fd",
       "size": 47252
     }
   },
   "generated_at": "2026-11-30T09:25:00Z",
-  "kicad_tools_version": "0.29.0",
+  "kicad_tools_version": "0.32.0",
   "manufacturer": "jlcpcb",
   "mode": "assembly",
   "native_rule_source": "existing_project_files",
   "ordered_copper": {
     "board_thickness_mm": 1.6,
+    "construction": null,
+    "dfm_table": {
+      "construction": null,
+      "entry": "2layer_1oz",
+      "resolved_by": "weight",
+      "unsourced": [],
+      "version": 5
+    },
     "layers": 2,
     "ordered_inner_oz": 0.0,
     "ordered_outer_oz": 1.0,
@@ -190,65 +198,160 @@
     },
     {
       "data": {
+        "no_lead_pads_not_applied": [],
         "pads": [
           {
+            "bore_sweep": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "hole": {
               "diameter_mm": 0.9,
               "shape": "round"
             },
             "lead": null,
             "mpn": "333-2SURD/S530-A3",
+            "no_lead": null,
             "pad": "1",
+            "reach": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "reason": "no verified lead dimensions declared for pad 1 of 333-2SURD/S530-A3",
             "reference": "D1",
             "status": "unassessed",
+            "transverse_status": "unassessed",
             "wire": null
           },
           {
+            "bore_sweep": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "hole": {
               "diameter_mm": 0.9,
               "shape": "round"
             },
             "lead": null,
             "mpn": "333-2SURD/S530-A3",
+            "no_lead": null,
             "pad": "2",
+            "reach": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "reason": "no verified lead dimensions declared for pad 2 of 333-2SURD/S530-A3",
             "reference": "D1",
             "status": "unassessed",
+            "transverse_status": "unassessed",
             "wire": null
           },
           {
+            "bore_sweep": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "hole": {
               "diameter_mm": 1.0,
               "shape": "round"
             },
             "lead": null,
             "mpn": "ZX-PZ2.54-1-2PZZ",
+            "no_lead": null,
             "pad": "1",
+            "reach": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ",
             "reference": "J1",
             "status": "unassessed",
+            "transverse_status": "unassessed",
             "wire": null
           },
           {
+            "bore_sweep": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "hole": {
               "diameter_mm": 1.0,
               "shape": "round"
             },
             "lead": null,
             "mpn": "ZX-PZ2.54-1-2PZZ",
+            "no_lead": null,
             "pad": "2",
+            "reach": {
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared",
+              "status": "unassessed"
+            },
             "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ",
             "reference": "J1",
             "status": "unassessed",
+            "transverse_status": "unassessed",
             "wire": null
           }
         ],
         "summary": {
+          "bore_sweep_failed": 0,
+          "bore_sweep_unassessed": 0,
           "failed": 0,
           "finished_hole_tolerance_mm": null,
           "finished_hole_tolerance_source": null,
+          "no_lead": 0,
           "pads": 4,
+          "reach_failed": 0,
+          "reach_tolerance_unassessed": 0,
+          "reach_unassessed": 0,
           "tolerance_unassessed": 0,
           "unassessed": 4
         },
@@ -359,9 +462,10 @@
       "status": "OK"
     },
     {
-      "message": "3 of 3 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches",
+      "details": "unverified: R1 -> C17630, D1 -> C87271",
+      "message": "1 of 3 assigned item(s) verified (offline catalog); 2 unverifiable (not in parts cache or offline catalog)",
       "name": "bom_lcsc_values",
-      "status": "OK"
+      "status": "WARN"
     },
     {
       "data": {
@@ -370,18 +474,8 @@
         "parts": [
           {
             "age_days": null,
-            "lcsc": "C17630",
-            "per_board": 1,
-            "refs": [
-              "R1"
-            ],
-            "source": "offline_catalog",
-            "stock": 1874003,
-            "verified": false
-          },
-          {
-            "age_days": null,
             "lcsc": "C7501260",
+            "min_order": 1,
             "per_board": 1,
             "refs": [
               "J1"
@@ -389,29 +483,22 @@
             "source": "offline_catalog",
             "stock": 27339,
             "verified": false
-          },
-          {
-            "age_days": null,
-            "lcsc": "C87271",
-            "per_board": 1,
-            "refs": [
-              "D1"
-            ],
-            "source": "offline_catalog",
-            "stock": 19774,
-            "verified": false
           }
         ],
         "sources": {
           "offline_catalog": "hit",
-          "parts_cache": "hit"
+          "parts_cache": "miss"
         },
         "strict": false,
-        "unresolved": []
+        "unresolved": [
+          "C17630",
+          "C87271"
+        ]
       },
-      "message": "3 LCSC part(s) have recorded stock for 5 board(s)",
+      "details": "C17630, C87271",
+      "message": "Stock not verified: 2 assigned LCSC number(s) found in neither the parts cache nor the offline catalog; 1 other part(s) have recorded stock; parts cache searched, no matching row; offline catalog searched, match found",
       "name": "bom_lcsc_stock",
-      "status": "OK"
+      "status": "WARN"
     },
     {
       "message": "BOM and PCB references match (3 components)",
