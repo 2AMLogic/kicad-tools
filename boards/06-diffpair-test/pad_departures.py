@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -1624,6 +1625,21 @@ def _usb2_electrical_limits_ok(pcb: PCB, path: Path) -> bool:
     )
 
 
+def _stage_data_pair(
+    pcb: PCB,
+    exits: tuple[_DataExit, ...],
+    width: float,
+) -> list[Segment] | None:
+    protected = _protected_ids(pcb)
+    tracks: list[Segment] = []
+    for ex in exits:
+        staged = _stage_data_exit(pcb, ex, protected, width)
+        if staged is None:
+            return None
+        tracks.extend(staged)
+    return tracks
+
+
 def _clear_data_pair(
     path: Path,
     rules: DesignRules,
@@ -1634,13 +1650,9 @@ def _clear_data_pair(
 ) -> int:
     """Stage all the exits, verify their contacts, clearances and timing, then save once."""
     pcb = PCB.load(path)
-    protected = _protected_ids(pcb)
-    tracks: list[Segment] = []
-    for ex in exits:
-        staged = _stage_data_exit(pcb, ex, protected, width)
-        if staged is None:
-            return 0
-        tracks.extend(staged)
+    tracks = _stage_data_pair(pcb, exits, width)
+    if tracks is None:
+        return 0
     if not _within_project_skew_budget(pcb, path, nets):
         return 0
     if nets == _USB2_NETS and not _usb2_electrical_limits_ok(pcb, path):
@@ -2193,9 +2205,15 @@ def _stage_j1_usb_escape(
     return added, via
 
 
-def _clear_j1_usb_pair(path: Path, rules: DesignRules, policy: MaskCopperPolicy) -> int:
-    """Publish the measured connector fanout atomically, upstream of the normal refill."""
-    pcb = PCB.load(path)
+def _clear_j1_usb_pair(
+    pcb: PCB,
+    path: Path,
+    rules: DesignRules,
+    policy: MaskCopperPolicy,
+    *,
+    transceiver_tracks: Sequence[Segment] = (),
+) -> int:
+    """Validate and publish the staged USB2 fanout before the normal refill."""
     protected = _protected_ids(pcb)
     tracks: list[Segment] = []
     vias: list[Via] = []
@@ -2216,6 +2234,10 @@ def _clear_j1_usb_pair(path: Path, rules: DesignRules, policy: MaskCopperPolicy)
         pcb, path
     ):
         return 0
+    # The connector reroute replaces the shared trunk staged by the U1 repair.
+    if transceiver_tracks:
+        live_ids = {segment.uuid for segment in pcb.segments}
+        tracks.extend(segment for segment in transceiver_tracks if segment.uuid in live_ids)
     if not _copper_gap_ok(pcb, path, tracks, vias, rules) or not _authored_rules_ok(
         pcb, path, tracks, vias, "J1 USB2 escapes"
     ):
@@ -2235,8 +2257,28 @@ def _clear_j1_usb_pair(path: Path, rules: DesignRules, policy: MaskCopperPolicy)
     ):
         return 0
     pcb.save(path)
+    if transceiver_tracks:
+        print(f"   pad departure USB2 pair: {len(_USB2_EXITS)} exits rebuilt at 0.25 mm")
     print("   J1 USB2: connected both A barrels and mirrored pads to measured escapes")
-    return 2
+    return len(_J1_USB_EXITS) + (len(_USB2_EXITS) if transceiver_tracks else 0)
+
+
+def _clear_usb2_departures(path: Path, rules: DesignRules, policy: MaskCopperPolicy) -> int:
+    # On the full board the J1 escapes extend the coupled run of the U1
+    # repair. Check continuity on the finished route and publish both ends
+    # together so a temporarily under-coupled U1 edit cannot block the repair.
+    pcb = PCB.load(path)
+    tracks = _stage_data_pair(pcb, _USB2_EXITS, 0.25)
+    if tracks is not None:
+        edits = _clear_j1_usb_pair(pcb, path, rules, policy, transceiver_tracks=tracks)
+        if edits:
+            return edits
+        # Discard the joint candidate. A standalone U1 repair must pass its
+        # own checks against the original board.
+        edits = _clear_data_pair(path, rules, _USB2_EXITS, _USB2_NETS, 0.25, "USB2")
+        if edits:
+            return edits
+    return _clear_j1_usb_pair(PCB.load(path), path, rules, policy)
 
 
 def _center_u1_ground_entry(path: Path, rules: DesignRules, mask_clearance: float) -> int:
@@ -2603,8 +2645,7 @@ def clear_pad_departures(path: Path, rules: DesignRules) -> int:
     )
     edits += _clear_clock_pair(path, rules)
     edits += _clear_data_pair(path, rules, _DATA_EXITS, _DATA_NETS, _DATA_WIDTH, "MIPI data")
-    edits += _clear_data_pair(path, rules, _USB2_EXITS, _USB2_NETS, 0.25, "USB2")
-    edits += _clear_j1_usb_pair(path, rules, request.policy)
+    edits += _clear_usb2_departures(path, rules, request.policy)
     edits += _clear_tx2_exit(path, rules, request.policy)
     edits += _center_u1_ground_entry(path, rules, request.policy.warning_clearance_mm)
     return edits + sum(
