@@ -9053,7 +9053,10 @@ def _fill_zones_after_route(
 
         write_native_zone_clearance_rules(output_path)
 
+    from kicad_tools import native_concurrency
+
     _fill_started = time.monotonic()
+    _fill_wait_before = native_concurrency.total_waited_seconds()
     # Issue #6273: on a --timeout run the fill (and its starved-thermal
     # remediation passes) never starts kicad-cli work the hard deadline
     # cannot finish -- a killed run would lose the board saved above.
@@ -9075,10 +9078,15 @@ def _fill_zones_after_route(
     else:
         result = run_fill_zones(output_path, kicad_cli=kicad_cli, **_fill_kwargs)
     if args is not None:
-        # Issue #6273: the measured KiCad load + fill time of THIS board is
-        # the cost estimate the later kicad-cli stages (oracle DRC rounds,
-        # post-route DRC) budget against the hard --timeout.
-        args._zone_fill_seconds = time.monotonic() - _fill_started
+        # Issue #6273 / #11628: the measured KiCad load + fill time of THIS
+        # board is the cost estimate the later kicad-cli stages (oracle DRC
+        # rounds, post-route DRC) budget against the hard --timeout.  Subtract
+        # cross-process native-permit queue wait (KCT_NATIVE_MAX_CONCURRENCY)
+        # so waiting behind sibling workers does not inflate the board's own
+        # DRC cost estimate and skip verification when time still remains.
+        _fill_elapsed = time.monotonic() - _fill_started
+        _fill_waited = max(0.0, native_concurrency.total_waited_seconds() - _fill_wait_before)
+        args._zone_fill_seconds = max(0.0, _fill_elapsed - _fill_waited)
 
     if not result.success:
         # Non-fatal: log warning and continue.  The board may still be

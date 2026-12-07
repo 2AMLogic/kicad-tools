@@ -1121,3 +1121,43 @@ def test_analyzer_tolerance_equal_to_the_true_excess_passes():
     group = _subms_overshoot_group()
     excess = analyzer.excess_seconds(group, 2)
     assert analyzer.verdict([group], 2, tolerance_seconds=excess) == []
+
+
+@pytest.mark.skipif(native_concurrency.fcntl is None, reason="POSIX flock gate")
+def test_total_waited_seconds_tracks_permit_queue_wait(tmp_path):
+    """Issue #11628: cumulative permit-queue wait is exposed separately from own work."""
+    slots = tmp_path / "slots"
+    env = {
+        native_concurrency.ENV_LIMIT: "1",
+        native_concurrency.ENV_SLOT_DIR: str(slots),
+    }
+
+    # Uncontended acquisition adds negligible queue wait.
+    before_free = native_concurrency.total_waited_seconds()
+    with native_concurrency.native_slot(env) as permit:
+        assert permit.bounded
+        assert permit.waited_s < 0.05
+    assert 0.0 <= native_concurrency.total_waited_seconds() - before_free < 0.05
+
+    # Contended acquisition records the queue wait in total_waited_seconds().
+    acquired = threading.Event()
+
+    def hold_slot() -> None:
+        with native_concurrency.native_slot(env):
+            acquired.set()
+            time.sleep(0.25)
+
+    holder = threading.Thread(target=hold_slot)
+    holder.start()
+    try:
+        assert acquired.wait(timeout=5.0)
+        before_contended = native_concurrency.total_waited_seconds()
+        started = time.monotonic()
+        with native_concurrency.native_slot(env) as waited_permit:
+            elapsed = time.monotonic() - started
+        delta = native_concurrency.total_waited_seconds() - before_contended
+        assert waited_permit.waited_s >= 0.15
+        assert delta == pytest.approx(waited_permit.waited_s, abs=1e-6)
+        assert 0.15 <= delta <= elapsed + 0.01
+    finally:
+        holder.join(timeout=5.0)

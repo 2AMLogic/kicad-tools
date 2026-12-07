@@ -209,6 +209,38 @@ class TestOracleDeadline:
         assert board.closer_calls == 1
         assert board.path.read_text() == "2"
 
+    def test_permit_queue_wait_does_not_inflate_drc_cost_estimate(self, monkeypatch, tmp_path):
+        """Issue #11628: KCT_NATIVE_MAX_CONCURRENCY queue wait is not board DRC cost."""
+        from kicad_tools import native_concurrency
+
+        board = _Board(tmp_path, 2)
+        clock = [100.0]
+        waited = [0.0]
+        monkeypatch.setattr("kicad_tools.router.oracle_completion.time.monotonic", lambda: clock[0])
+        monkeypatch.setattr(native_concurrency, "total_waited_seconds", lambda: waited[0])
+
+        def contended_oracle(path: Path):
+            # 23.0 s waiting on a sibling worker's native slot + 2.3 s own DRC.
+            waited[0] += 23.0
+            clock[0] += 25.3
+            return board.oracle(path)
+
+        # 33 s left easily covers an attempt (~2 x 2.3 s x 1.5 = 6.9 s),
+        # whereas counting the 23 s queue wait (~2 x 25.3 s x 1.5 = 75.9 s)
+        # falsely refuses the round with STOP_DEADLINE.
+        result = run_oracle_completion(
+            board.path,
+            oracle=contended_oracle,
+            closer=board.closer,
+            nets={"GND"},
+            max_rounds=1,
+            time_left=lambda: 33.0,
+            call_cost_estimate=2.3,
+        )
+        assert result.ran
+        assert board.closer_calls == 1
+        assert result.stop_reason != STOP_DEADLINE
+
 
 # =============================================================================
 # The post-route DRC writes its sidecars but skips an unaffordable verification
@@ -321,3 +353,57 @@ class TestPostRouteDrcBudget:
             "time_left": None,
             "drc_cost_estimate": 0.0,
         }
+
+    def test_zone_fill_cost_estimate_excludes_native_permit_wait(self, monkeypatch, tmp_path):
+        """Issue #11628: run 47705235130 regression -- 23 s slot wait + 2.3 s fill != 38 s DRC."""
+        import kicad_tools.cli.runner as runner_mod
+        import kicad_tools.schema.pcb as pcb_mod
+        from kicad_tools import native_concurrency
+
+        pcb = tmp_path / "board00.kicad_pcb"
+        pcb.write_text('(kicad_pcb\n  (zone (net 1) (net_name "GND"))\n)\n')
+
+        clock = [1000.0]
+        waited = [5.0]
+        monkeypatch.setattr(route_cmd.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(native_concurrency, "total_waited_seconds", lambda: waited[0])
+        monkeypatch.setattr(runner_mod, "find_kicad_cli", lambda: Path("/usr/bin/kicad-cli"))
+        monkeypatch.setattr(
+            runner_mod,
+            "validate_net_format",
+            lambda _p: SimpleNamespace(valid=True, errors=[]),
+        )
+
+        def contended_fill(*_a, **_k):
+            waited[0] += 23.0
+            clock[0] += 25.3
+            return SimpleNamespace(success=True, refill_saved=True, stderr="")
+
+        monkeypatch.setattr(runner_mod, "run_fill_zones", contended_fill)
+
+        args = SimpleNamespace(timeout=90.0, _wall_clock_deadline=1090.0)
+        route_cmd._fill_zones_after_route(pcb, quiet=True, args=args)
+
+        # Own KiCad fill cost is 2.3 s, NOT 25.3 s (which inflated _verify_need to 38 s).
+        assert args._zone_fill_seconds == pytest.approx(2.3, abs=1e-6)
+
+        # With 33 s of finishing budget left (43 s total - 10 s margin), DRC must
+        # proceed rather than returning DRC_SKIPPED_FOR_TIME ("33s < ~38s").
+        monkeypatch.setattr(route_cmd, "_write_drc_constraint_sidecars", lambda *a, **k: None)
+        started_drc: list[bool] = []
+
+        def _reach_pcb_load(_cls, _p):
+            started_drc.append(True)
+            raise RuntimeError("reached DRC verification")
+
+        monkeypatch.setattr(pcb_mod.PCB, "load", classmethod(_reach_pcb_load))
+        verdict = route_cmd.run_post_route_drc(
+            output_path=pcb,
+            manufacturer="jlcpcb",
+            layers=2,
+            quiet=True,
+            time_left=33.0,
+            drc_cost_estimate=args._zone_fill_seconds,
+        )
+        assert verdict != route_cmd.DRC_SKIPPED_FOR_TIME
+        assert started_drc == [True]
