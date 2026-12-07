@@ -144,6 +144,50 @@ its development set (issues #5942, #6331-#6333). Its portfolio-under-budget \
 and escape/negotiation ideas are tracked in #5947.\
 """
 
+[projects.pcb-router]
+name = "pcb-router"
+slug = "embeddedci-com/pcb-router"
+repo_url = "https://github.com/embeddedci-com/pcb-router"
+vcs = "github"
+category = "autorouter"
+relation = "peer"
+verdict = "benchmarked"
+license = "Apache-2.0"
+# Apache-2.0 is permissive, not copyleft -- but docs/research/copperhead-
+# workflow-ideas.md records the standing decision that Apache-2.0 -> MIT is
+# not a clean copy direction for this tree, so engagement is ideas-only
+# (restated for this project in docs/research/pcb-router-evaluation.md).
+license_compat = "permissive-ideas-only"
+language = "Python + numba (optional Rust kernels)"
+stars = 11
+last_push = "2026-12-07"
+last_verified = "2026-12-07"
+# HEAD at our source read and head-to-head for issue #11649 (pyproject version
+# 0.1.0a1, four commits after tag v0.1.0a1), run from a throwaway venv.
+pinned_commit = "32920a4c600458a4b2d858a7d3d7abead222e152"
+research_docs = ["docs/research/pcb-router-evaluation.md"]
+summary = """
+an Apache-2.0 alpha (0.1.0a1, published 2026-12-07) that routes a KiCad 10 \
+board from one JSON intent file: BGA escapes, a bus between two BGAs on the \
+inner layers with FPGA pin swaps, BGA power balls to their planes, then \
+finish rounds kept only when KiCad's own DRC accepts them. The router \
+underneath is a PathFinder grid search like ours; what we lack is around it \
+-- pin swaps inside a flexible bank, a never-worse DRC gate on every round, \
+a per-net diagnosis by re-routing, background runs over MCP, and a JSONL \
+change log for board edits. Measured once, under load and at two workers: on \
+its own BGA example it left 1 of 158 unconnected items and no \
+copper violation of its own, where `kct route` saved a board with 13 shorts \
+(#11656); on our board 04 it left every pour net open and wrote vias that \
+fail the project's rules, where `kct route` finishes clean. Reads and writes \
+boards with KiCad's own Python and ships as a CLI, an MCP server and a Claude \
+Code plugin.\
+"""
+reeval_trigger = """
+A release past alpha, or a BGA board joining our fleet: re-run the \
+head-to-head of docs/research/pcb-router-evaluation.md, whose only BGA data \
+point is their example board.\
+"""
+
 [projects.freerouting]
 name = "freerouting"
 slug = "freerouting/freerouting"
