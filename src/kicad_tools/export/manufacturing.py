@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from .harness import HarnessResolution
     from .pad_pair_gap import PadPair
     from .plated_hole_inspection import Declarations
+    from .project_models import ModelBundle
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +305,11 @@ class ManufacturingResult:
     # (``kct export --plated-hole-inspection``), or ``None`` when the export
     # did not write one. Appended last, like the fields above it.
     plated_hole_inspection_path: Path | None = None
+    # Issue #7688: the ``models`` section of ``manifest.json`` -- the 3D bodies
+    # bundled into ``kicad_project.zip`` under ``3dmodels/``, the refs left
+    # dangling or excluded, and the size the bundle adds -- or ``None`` when
+    # no project ZIP was produced.  Appended last, like the fields above it.
+    models: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -1008,6 +1014,7 @@ def _create_project_zip(
     cpl_sidecar: bytes | None = None,
     current_paths: bytes | None = None,
     power_sidecars: dict[str, bytes] | None = None,
+    models: ModelBundle | None = None,
 ) -> Path:
     """Create a ZIP containing the KiCad project files.
 
@@ -1028,11 +1035,23 @@ def _create_project_zip(
     picks -- so KiCad opens them as one project (Issue #10108). The ``VERSION.md``
     kept beside the board travels too, and one describing any renaming is
     written when the checked names differ.
+
+    The board's 3D bodies ship beside it under ``3dmodels/``, and the packaged
+    board's model refs point there (Issue #7688). *models* is that plan, in
+    case the caller already derived it; otherwise it is derived from the
+    archived board. The checked board is never modified.
     """
     from kicad_tools.export.project_identity import (
         ProjectIdentityError,
         archive_layout,
         project_identity,
+    )
+    from kicad_tools.export.project_models import (
+        MODELS_DIR,
+        bundle_project_models,
+        drop_excluded_bodies,
+        packed_model_bytes,
+        place_models,
     )
 
     # Resolve once: table-derived members are built from the resolved root, so
@@ -1108,6 +1127,8 @@ def _create_project_zip(
         raise FileNotFoundError(f"No KiCad project files found in {project_dir}")
 
     library_files = [*_project_symbol_files(project_dir), *_project_footprint_files(project_dir)]
+    # An EasyEDA/LCSC body is never packaged, whichever inventory carried it (#7686).
+    library_files = drop_excluded_bodies(library_files)
     # In-project symlinked library members keep the library path they were found
     # under; the archive layout is keyed by real path for everything else.
     aliases = sorted({f for f in library_files if f != f.resolve()})
@@ -1139,12 +1160,22 @@ def _create_project_zip(
     if current_paths is not None:
         power_sidecars = {**power_sidecars, ".current_paths.json": current_paths}
     delivered_board = Path(layout.names[identity.pcb])
+    if models is None and pcb_path.is_file():
+        try:
+            models = bundle_project_models(
+                pcb_path.read_bytes(), pcb_path=pcb_path, boundary=boundary
+            )
+        except Exception as e:  # bodies are render metadata; never fail the export for them
+            logger.warning("3D models were not bundled into the project ZIP: %s", e)
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for source in project_files:
             real = source.resolve()
             member = layout.names[real]
             if real == identity.project:
                 zf.writestr(member, layout.member_bytes(real, real.read_bytes()))
+            elif models is not None and real == identity.pcb:
+                # The packaged copy alone carries the bundled refs (#7688).
+                zf.writestr(member, models.pcb)
             else:
                 zf.write(source, member)
         for alias in aliases:
@@ -1160,7 +1191,21 @@ def _create_project_zip(
             zf.writestr(layout.net_class_map_member, net_class_map)
         if layout.record is not None:
             zf.writestr(layout.record_name, layout.record)
+        if models is not None:
+            for name, data in sorted(
+                place_models(models.members, delivered_board.as_posix()).items()
+            ):
+                zf.writestr(name, data)
 
+    if models is not None:
+        models.growth_bytes = packed_model_bytes(zip_path, delivered_board.as_posix())
+        if models.members:
+            logger.info(
+                "Bundled %d 3D model file(s) under %s/ in the project ZIP (+%d bytes)",
+                len(models.origins),
+                delivered_board.parent / MODELS_DIR,
+                models.growth_bytes or 0,
+            )
     logger.info(f"Created project ZIP: {zip_path} ({len(project_files) + len(aliases)} files)")
     return zip_path
 
@@ -1242,6 +1287,11 @@ def _build_manifest(
     # ``preflight``; the evidence files are hashed in ``files`` above.
     if result.simulation is not None:
         manifest["simulation"] = result.simulation
+
+    # Issue #7688: the 3D bodies the project ZIP bundles, the refs it could
+    # not bundle, and the size the bundle adds to the package.
+    if result.models is not None:
+        manifest["models"] = result.models
 
     return manifest
 
@@ -5459,6 +5509,37 @@ class ManufacturingPackage:
                 )
             lines.append("")
 
+        # Issue #7688: what the editable project carries in 3D bodies, and
+        # which refs it could not resolve.  Only written for a board that has
+        # a model ref to bundle, to miss or to exclude; any other board's
+        # README stays byte-identical.
+        if result.models and any(
+            result.models["counts"][key] for key in ("bundled", "dangling", "excluded")
+        ):
+            counts = result.models["counts"]
+            archive = (
+                result.project_zip_path.name if result.project_zip_path else "kicad_project.zip"
+            )
+            lines.append("3D models in the editable project:")
+            lines.append("-" * 31)
+            if counts["bundled"]:
+                lines.append(
+                    f"  {counts['bundled']} body file(s) ship under 3dmodels/ in {archive}, and the "
+                    "packaged board's refs point there: the project opens with its bodies on a "
+                    "KiCad that has no 3D model library."
+                )
+            if counts["dangling"]:
+                lines.append(
+                    f"  {counts['dangling']} model ref(s) name a file that exists nowhere. They are "
+                    "left as written and listed in manifest.json (models.dangling)."
+                )
+            if counts["excluded"]:
+                lines.append(
+                    f"  {counts['excluded']} model ref(s) were not bundled; manifest.json "
+                    "(models.excluded) says why. EasyEDA/LCSC bodies are never redistributed."
+                )
+            lines.append("")
+
         if result.simulation_evidence is not None:
             from .simulation_evidence import readme_lines
 
@@ -5554,6 +5635,7 @@ class ManufacturingPackage:
                     )
             paths = self._current_paths_input if self.config.archive_current_paths else None
             config = self._reviewed.live_config if self._reviewed is not None else self.config
+            models = self._model_bundle(result, config)
             result.project_zip_path = _create_project_zip(
                 self.pcb_path,
                 out_dir,
@@ -5568,7 +5650,10 @@ class ManufacturingPackage:
                 power_sidecars=_power_sidecars(
                     self._lookup_pcb_path, config.project_root, include_current_paths=False
                 ),
+                models=models,
             )
+            if models is not None:
+                result.models = models.to_dict()
         except Exception as e:
             result.errors.append(f"Project ZIP creation failed: {e}")
             logger.error(f"Project ZIP creation failed: {e}")
@@ -5579,6 +5664,31 @@ class ManufacturingPackage:
         # user returning to the editors knows whether cross-probing and
         # "update footprints from schematic" will work (Issue #10109).
         self._check_symbol_links(result)
+
+    def _model_bundle(
+        self, result: ManufacturingResult, config: ManufacturingConfig
+    ) -> ModelBundle | None:
+        """The board's 3D bodies for the project ZIP (Issue #7688).
+
+        Resolved against the live project, so ``${KIPRJMOD}``-relative bodies
+        still resolve while a reviewed-copper export stages the board
+        elsewhere.  Bodies are packaging metadata for renders: a plan that
+        cannot be made leaves the ZIP exactly as it was and warns, rather than
+        failing an export whose fabrication data is complete.
+        """
+        from kicad_tools.export.project_models import bundle_project_models
+
+        try:
+            return bundle_project_models(
+                self.pcb_path.read_bytes(),
+                pcb_path=self._lookup_pcb_path,
+                boundary=config.project_root,
+            )
+        except Exception as e:
+            message = f"3D models were not bundled into the project ZIP: {e}"
+            logger.warning(message)
+            result.warnings.append(message)
+            return None
 
     def _check_symbol_links(self, result: ManufacturingResult) -> None:
         """Run the instance-link check for the packaged board (Issue #10109).

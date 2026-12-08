@@ -24,8 +24,9 @@ library, or nonportable table entry (absolute paths, parent traversal,
 host environment variables, non-KiCad libraries, or symlinks outside the
 project). Move those dependencies under the project and use project-relative
 URIs before exporting. Libraries supplied by KiCad's global installation
-are not copied; footprint libraries and 3D models are outside this symbol
-packaging support.
+are not copied as libraries, and neither are footprint libraries. The 3D
+bodies the board references are copied one file at a time instead: see
+[3D models beside the packaged board](#3d-models-beside-the-packaged-board).
 
 For a board under `kicad/`, select the assembly directory as the root when
 the export needs project-relative inputs elsewhere in that assembly.
@@ -304,6 +305,43 @@ directory, pass its root with `kct readiness --sch` and select their common
 directory with `--project-root`. If a child cannot travel with the root sheet,
 put the root beside the checked board and update its sheet references before
 exporting.
+
+### 3D models beside the packaged board
+
+The packaged board opens with its 3D bodies on a KiCad that has no 3D model
+library. Both packagers copy every body the board's `(model …)` refs resolve
+to on the exporting host into a `3dmodels/` folder beside the `.kicad_pcb`,
+and rewrite the packaged refs to `${KIPRJMOD}/3dmodels/…`. The checked board
+keeps its own refs. A KiCad library body keeps its library-relative name
+(`3dmodels/Resistor_SMD.3dshapes/R_0805_2012Metric.step`), so bodies from
+different libraries never share a file, and two footprints that use one body
+ship one copy; a body that a project ref and a KiCad library ref both supply
+keeps the attribution.
+
+| Where the body comes from | What the package does |
+| --- | --- |
+| A KiCad library (`${KICADn_3DMODEL_DIR}/…`) | Bundled (a host with no `KICADn_3DMODEL_DIR` set resolves against the synced subset). `3dmodels/ATTRIBUTION.md` travels with it: the CC-BY-SA 4.0 licence, the KiCad Libraries exception and a sha256 per file. |
+| The exporting project (`${KIPRJMOD}/…` or a relative path) | Bundled, with the `LICENSE` or `ATTRIBUTION` notice kept beside the body in the project. A ref that leaves the project through a symlink is not followed. |
+| An absolute path or another variable | Bundled, and listed as `other` in the manifest, since who may ship it is yours to know. |
+| An EasyEDA/LCSC body (`${KCT_LCSC_3D_DIR}/C….step`, a `C<digits>` file name, an `lcsc`/`easyeda` folder, a sibling `.meta.json` recording `source=lcsc`, or bytes equal to the LCSC cache) | Never bundled and never shipped by any route: the exclusion applies to the finished ZIP, so a body that a project library folder or a `${KIPRJMOD}` dependency would carry is dropped too. Reported as excluded. |
+| A file that is not a STEP or VRML body, or a `${KICADn_3DMODEL_DIR}` ref that leaves the library | Not copied; reported as excluded. |
+| A file that exists nowhere | Left as written and reported as dangling. |
+
+`manifest.json` lists all of it under `models`: each bundled file with the
+refs that use it, its source and its sha256; every dangling and excluded ref;
+and how much the bodies add to the package (`size_bytes` as written,
+`growth_bytes` as compressed in the ZIP). The README summarises the same
+counts.
+
+Bodies are taken from whatever the exporting host resolves, so a host without
+a model library bundles none and says so: run `kct models sync` first to
+resolve against the pinned subset. `kct readiness --verify` and `kct check`
+do not need a model library: they compare the packaged board with the checked
+one with the bundled refs put back from the export's own record
+(`models.bindings` in `manifest.json`: the original ref of each rewritten
+node), so a checked board whose model ref was edited after packaging fails.
+They also fail a package whose board references a `3dmodels/` file the archive
+does not carry.
 
 ## Prerequisites
 

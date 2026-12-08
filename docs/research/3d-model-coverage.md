@@ -1,6 +1,8 @@
 # 3D model coverage: demo boards today, the JLCPCB catalog next
 
 **Date**: 2026-10-21
+**Updated**: 2026-12-07 (#7688: packages ship 3D models under `3dmodels/`;
+embedding is a non-goal)
 **Trigger**: the October site publish rendered no body for board 03 J2 (JST PH),
 or for board 09 J1 (USB-C) and RSH1 (shunt), under stock KiCad 10.0.7
 libraries.
@@ -42,15 +44,17 @@ symlink), and the pinned CI image
      cache-only and never committed. Even our existing opt-in fetch tier
      (#4072) is in tension with the automated-access clause. That is an
      operator decision.
-6. **Embedding works, but one piece is undocumented.** kicad-cli 10.0.7
-   renders `kicad-embed://` bodies from a board-level `(embedded_files …)`
-   block, which makes a board self-contained. But **kicad-cli has no embed
-   command, and the 128-bit `checksum` is undocumented**: it is not MD5,
-   SHA-256/16, BLAKE2b-128, XXH128 or MurmurHash3. A wrong checksum
-   silently drops the body (one file) or fails the board load (two or more
-   files). Embedding was therefore blocked on a clean-room spike; the
-   question re-opened on 2026-11-19 under the two-party clean-room protocol
-   ([../clean-room.md](../clean-room.md)), pending a reader task.
+6. **Embedding is a documented non-goal.** kicad-cli 10.0.7 renders
+   `kicad-embed://` bodies from a board-level `(embedded_files …)` block, but
+   **kicad-cli has no embed command, and the 128-bit `checksum` is
+   undocumented**: it is not MD5, SHA-256/16, BLAKE2b-128, XXH128 or
+   MurmurHash3. A wrong checksum silently drops the body (one file) or fails
+   the board load (two or more files). The clean-room spike (#7826) found no
+   way to produce it, and the operator ruled on 2026-12-06 that no upstream
+   request is filed. Packages are made self-contained **without embedding**
+   instead: `kicad_project.zip` ships the bodies under `3dmodels/` and the
+   packaged refs point there (#7688, section 4). No `kicad-embed://` ref is
+   written; the spike's findings stay on record below as background.
 7. **DRC is unaffected.** Black-box probes on both 10.0.7 and the pinned
    10.0.6 show that removing or re-pathing a `(model …)` node does **not**
    raise `lib_footprint_mismatch`, while a pad change does. Model work cannot
@@ -567,6 +571,63 @@ guards (cache metadata with `source=lcsc`, content pinning, terms notice,
 fetch cap and rate limit, the no-commit guard test) are described in
 [`docs/guides/lcsc-3d-models.md`](../guides/lcsc-3d-models.md).
 
+### Licence check: bundling KiCad library models in a project package (#7688)
+
+Operator ruling (2026-12-06, round 20261206-r27, Q16): packages are made
+self-contained **without embedding**. `kct export` and `kct readiness` copy
+each body the board's `(model …)` refs resolve to into `3dmodels/` beside the
+packaged `.kicad_pcb`, and rewrite the packaged refs to
+`${KIPRJMOD}/3dmodels/…`. That redistributes KiCad library model files, so the
+licence text was checked before shipping (retrieved 2026-12-07 from
+<https://www.kicad.org/libraries/license/> and
+<https://gitlab.com/kicad/libraries/kicad-packages3D/-/raw/master/LICENSE.md>,
+2101 bytes, sha256 `45d2bce75e5a4208f5afb01b8fb2c406e700371c4fe2b5f5cd5c443d46db4d8f`;
+kept verbatim as
+`src/kicad_tools/data/kicad-3dmodels/KICAD_LIBRARIES_LICENSE.md`):
+
+> The KiCad libraries are licensed under the Creative Commons CC-BY-SA 4.0
+> License, with the following exception:
+>
+> _To the extent that the creation of electronic designs that use 'Licensed
+> Material' can be considered to be 'Adapted Material', then the copyright
+> holder waives article 3 of the license with respect to these designs and any
+> generated files which use data provided as part of the 'Licensed Material'._
+>
+> Use of the library data in a project does not (by itself) require that the
+> design or any files generated from the design are licensed under the
+> CC-BY-SA 4.0 License. You are free to use the library data in your own
+> projects without the obligation to share your project files under this or any
+> other license agreement.
+>
+> However, if you wish to redistribute the KiCad libraries, or parts thereof
+> (including in modified form) as a collection then the exception above does
+> not apply. Redistributed library collections must be shared under the same
+> license agreement. Under these circumstances, the libraries must also retain
+> attribution information, including the license documents which are
+> distributed with the library files.
+
+**Conclusion (not legal advice): the text covers it.** Copying a subset of
+library model files into a project package is redistributing "parts thereof".
+That is allowed, on two conditions the text names:
+
+1. "Redistributed library collections must be shared under the same license
+   agreement." The copies are unmodified and stay CC-BY-SA 4.0. ShareAlike
+   attaches to those files, not to the package: the exception, and the sentence
+   after it, keep the licence from reaching "the design or any files generated
+   from the design". The board, schematics and fabrication data are not
+   CC-BY-SA.
+2. "The libraries must also retain attribution information, including the
+   license documents". Every bundle that carries a KiCad library body therefore
+   ships `3dmodels/ATTRIBUTION.md`: the upstream project, the copyright line,
+   the CC-BY-SA 4.0 URI, one sha256 row per bundled file, and the KiCad
+   Libraries License verbatim.
+
+No operator decision was needed on the KiCad-library half. The boundaries that
+already held stay in force: an EasyEDA/LCSC body is never bundled (it is
+reported as excluded in the manifest's `models` section), and a body reached by
+an absolute path or another variable is bundled but listed as `source: other`,
+which leaves its licence with the publisher.
+
 ### Catalogue measurement: method and status
 
 `scripts/research/measure_3d_catalog_coverage.py` maps each in-stock
@@ -640,9 +701,55 @@ hashes.
 
 - `kct export` produces no STEP or GLB. Bodies matter for:
   - the `assembly-*.pdf` and `images/` renders;
-  - `kicad_project.zip`, whose `.kicad_pcb` carries `${KICAD10_3DMODEL_DIR}`
-    refs. A recipient sees bodies only if their KiCad has the same files,
-    and never sees the 7,337-class dangling ones.
+  - `kicad_project.zip`, the editable project a recipient opens.
+- **`kicad_project.zip` is self-contained since #7688.** Both packagers
+  (`export.manufacturing._create_project_zip` and readiness'
+  `_normalize_project_archive`) copy every body the packaged board's
+  `(model …)` refs resolve to on the exporting host into `3dmodels/` beside the
+  `.kicad_pcb`, and rewrite the packaged refs to `${KIPRJMOD}/3dmodels/…`. The
+  checked board is not modified. Source tiers (`model_audit.model_source`):
+  - **`kicad`** (stock library): bundled, with `3dmodels/ATTRIBUTION.md`
+    (the licence check in section 3).
+  - **`project`** (the exporting project's own body): bundled; a `LICENSE` /
+    `ATTRIBUTION` notice beside the body in the project travels beside it in the
+    bundle. A project-relative ref that reaches outside the project through a
+    symlink is excluded.
+  - **`other`** (absolute path, another variable): bundled and listed as such.
+  - **`lcsc`** (EasyEDA/LCSC): never bundled; reported as excluded.
+  - A ref that resolves to no file stays as written and is reported as
+    `dangling`. `kicad-embed://` refs are left alone.
+
+  `manifest.json` carries all of it in a `models` section: each bundled file
+  with its origin refs, source tier, sha256 and size; every `dangling` and
+  `excluded` ref with the footprints that use it; and the per-board growth
+  (`size_bytes` raw, `growth_bytes` as compressed in the ZIP). Provenance stays
+  environment-free: readiness and `kct check` map the packaged board back onto
+  the checked bytes by restoring the bundled refs
+  (`project_models.restore_bundled_model_refs`), so a bundle verifies on a host
+  that has no model library.
+- **Evidence: a render pair on the pinned image.**
+  [`scripts/research/render_bundled_models_pair.py`](../../scripts/research/render_bundled_models_pair.py)
+  builds board 01's package from the synced pinned subset, unzips it into an
+  empty directory, and renders four PNGs with kicad-cli 10.0.6 from
+  `kicad/kicad@sha256:18693567…dd3ec`: the source board with
+  `KICADn_3DMODEL_DIR` set, the same board again, the packaged board with no
+  model-library variable at all, and the source board with none (control). The
+  committed pair and its record are in
+  [`evidence/3d-model-bundle/`](evidence/3d-model-bundle/) (2026-12-07):
+
+  | Comparison | Pixels changed | Beyond 16 levels |
+  |---|---:|---:|
+  | source against a repeat render (renderer noise) | 1.13 % | 0.117 % |
+  | **package against source** | **1.119 %** | **0.116 %** |
+  | bare board against source (bodies missing) | 4.129 % | 3.146 % |
+
+  kicad-cli's render is not bit-deterministic, so the acceptance is a
+  documented tolerance rather than pixel equality: the package differs from the
+  source by no more than twice the repeat-render noise (limit 0.334 %), while
+  the bare board differs by 3.146 %. The difference map source-against-bare
+  holds three regions, the two pin headers and the two resistors; the
+  package-against-source map holds none. The run bundled 2 bodies (119,592
+  bytes raw, +27,157 bytes in the ZIP) and the verdict passed.
 - `kicad-cli pcb export step` (10.0.7) has `--subst-models`,
   `--no-unspecified`, `--no-dnp`, `--no-components` and
   `--component-filter`, but **no option to embed, and none to fail on a
@@ -690,6 +797,13 @@ source; superseded on 2026-11-19 by the two-party protocol in
    accept or reject behaviour.
 
 ### Checksum spike outcome (#7688, 2026-10-22): blocked
+
+**Status (2026-12-06): closed as a non-goal.** The operator ruled that no
+upstream request is filed and no further checksum work is done; self-contained
+packages ship model files under `3dmodels/` instead (section 4). What follows
+is the spike's record, kept as background: it is why `kicad-embed://` is not
+the route, and it is what a future reader would need if upstream ever
+documents the checksum or adds a `kicad-cli pcb embed-models`.
 
 The spike tried all three options, timeboxed to one session. It read KiCad
 docs, issue titles and data files only, and ran the `kicad-cli` and `pcbnew`
@@ -771,8 +885,9 @@ unblock it:
 - a `kicad-cli pcb embed-models` (or an `--embed-models` flag on
   `pcb upgrade`). With that, kct shells out and never needs the algorithm.
 
-Filing the request is operator decision D4 (#7690). Suggested text for the
-KiCad issue tracker:
+Filing the request was operator decision D4 (#7690). **It was declined on
+2026-12-06**, so the request was not filed. Suggested text, kept for reference
+only:
 
 > **kicad-cli: embed 3D models, or document the `embedded_files` checksum**
 >
@@ -824,6 +939,13 @@ implementation passes the probes, embedding stays deferred as concluded
 above, and upstream answers (a documented checksum or a `kicad-cli pcb
 embed-models`) remain preferable because they need no protocol at all.
 
+**Superseded (2026-12-06).** The operator's ruling of 2026-12-06 chose a fourth
+route to the goal behind embedding, self-contained packages: ship the model
+files beside the board under `3dmodels/` (#7688, section 4). The reader task
+was not filed, embedding stays a non-goal, and this addendum remains only as
+the record of how the question would re-open if a board ever had to be a
+single file.
+
 ## 5. Recommendations
 
 The issues are drafted in the session scratchpad, not filed.
@@ -861,16 +983,19 @@ The issues are drafted in the session scratchpad, not filed.
 7. **Parametric generation** for standard-family gaps, through an optional
    `[models]` extra on CadQuery. It may invoke kicad-library-tools only as
    an external process, because of the GPL.
-8. **Embed for self-contained packages and stable renders**, once the
-   checksum spike is resolved. Only KiCad and self-generated bodies; never
-   EasyEDA bodies in published artifacts.
-   *Status:* the spike (#7688, 2026-10-22) is **blocked**. The checksum
-   covers the raw bytes, but no clean-room route produces it (see
-   "Checksum spike outcome"). Embedding waits on an upstream answer, and
-   filing that request is operator decision D4.
-   *Update (2026-11-19):* re-opened under the two-party clean-room protocol
-   (addendum in section 4); a reader task is to be filed before any
-   implementation.
+8. **Make packages self-contained**, with bodies a stock KiCad resolves.
+   Only KiCad and self-generated bodies; never EasyEDA bodies in published
+   artifacts.
+   *Status:* done without embedding (#7688, 2026-12-07). `kicad_project.zip`
+   ships the board's bodies under `3dmodels/` and rewrites the packaged refs
+   to `${KIPRJMOD}/3dmodels/…`; a render pair on the pinned image is the
+   evidence (section 4). Stable *fleet* renders still need the pinned model
+   set mounted into the renderer (#7683), which is unchanged.
+   *History:* the first plan was embedding (`kicad-embed://`). The checksum
+   spike (#7688, 2026-10-22) found no clean-room way to produce the
+   undocumented `embedded_files` checksum (see "Checksum spike outcome"), the
+   question re-opened on 2026-11-19 under the two-party protocol, and the
+   operator closed embedding as a non-goal on 2026-12-06.
 9. **Registry hygiene.** Add entries for easyeda2kicad (AGPL, ideas only),
    JLC2KiCadLib (MIT), kicad-library-tools (GPL, run only), kicadStepUpMod
    (AGPL) and cq-electronics (MIT), with this note as "our notes".

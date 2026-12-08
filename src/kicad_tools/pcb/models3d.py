@@ -101,6 +101,7 @@ __all__ = [
     "iter_footprint_blocks",
     "make_library_resolver",
     "model_coverage",
+    "model_ref_token",
 ]
 
 
@@ -185,11 +186,14 @@ class FootprintBlock:
     """Leading whitespace of the line containing the opening paren."""
 
 
-def iter_footprint_blocks(pcb_text: str) -> list[FootprintBlock]:
+def iter_footprint_blocks(pcb_text: str, *, line_start_only: bool = True) -> list[FootprintBlock]:
     """Locate every top-level footprint block in *pcb_text*.
 
     Blocks are found with a string-aware scanner, so ``(footprint`` inside a
-    quoted string is never mis-detected.
+    quoted string is never mis-detected.  By default a block must open a line
+    (the KiCad writer layout); ``line_start_only=False`` finds a block wherever
+    it opens, for a board whose line breaks were collapsed (#7688): the
+    s-expression is the same, and so is the board KiCad loads.
     """
     blocks: list[FootprintBlock] = []
     i = 0
@@ -211,7 +215,7 @@ def iter_footprint_blocks(pcb_text: str) -> list[FootprintBlock]:
                     lib_id = pcb_text[q + 1 : q_end - 1]
                 line_start = pcb_text.rfind("\n", 0, i) + 1
                 indent = pcb_text[line_start:i]
-                if indent.strip() == "":
+                if not line_start_only or indent.strip() == "":
                     blocks.append(FootprintBlock(lib_id=lib_id, start=i, end=end, indent=indent))
                 i = end + 1
                 continue
@@ -643,10 +647,25 @@ _KICAD_MODEL_VAR_RE = re.compile(r"\$\{(KICAD\d*_3DMODEL_DIR)\}")
 
 def _model_ref_path(model_block: str) -> str | None:
     """The file reference of a ``(model "ref" ...)`` node, or None."""
-    m = _MODEL_REF_RE.match(model_block.lstrip())
-    if m is None:
+    token = model_ref_token(model_block)
+    return token[0] if token is not None else None
+
+
+def model_ref_token(model_block: str) -> tuple[str, int, int] | None:
+    """The file reference of a ``(model ...)`` node and the span it occupies in *model_block*.
+
+    The span covers the quoted string when the ref is quoted, so a replacement
+    chooses its own quoting, and the bare token otherwise. ``None`` when the
+    node carries no recognizable ref.
+    """
+    stripped = model_block.lstrip()
+    match = _MODEL_REF_RE.match(stripped)
+    if match is None:
         return None
-    return m.group(1) if m.group(1) is not None else m.group(2)
+    lead = len(model_block) - len(stripped)
+    if match.group(1) is not None:
+        return match.group(1), lead + match.start(1) - 1, lead + match.end(1) + 1
+    return match.group(2) or "", lead + match.start(2), lead + match.end(2)
 
 
 def _model_ref_missing(model_block: str, model_dir: Path | None) -> bool:

@@ -1033,7 +1033,6 @@ def _manifest_subcheck(pcb_path: Path) -> SubCheckResult:
     establish freshness. Broader check-input provenance (rules, sidecars,
     schematic and results) remains the independent readiness.json contract.
     """
-    import hashlib
     import lzma
     import re
     import zipfile
@@ -1041,6 +1040,7 @@ def _manifest_subcheck(pcb_path: Path) -> SubCheckResult:
 
     from kicad_tools.export import verify_manifest
     from kicad_tools.export.project_identity import archived_pcb_member
+    from kicad_tools.export.project_models import packaged_board_matches
 
     candidates = [
         pcb_path.parent / "manufacturing" / "manifest.json",
@@ -1089,9 +1089,16 @@ def _manifest_subcheck(pcb_path: Path) -> SubCheckResult:
             member = archived_pcb_member(archive.namelist(), pcb_path)
             if member is None:
                 raise ValueError("project archive must contain one exact source PCB member")
-            archived_digest = hashlib.sha256(archive.read(member)).hexdigest()
-        if archived_digest != hashlib.sha256(pcb_path.read_bytes()).hexdigest():
-            raise ValueError("routed PCB content differs from the manifest-bound project archive")
+            # The archived board is the routed PCB, its 3D model refs bundled
+            # into ``3dmodels/`` or not (#7688).
+            if not packaged_board_matches(
+                archive.read(member),
+                pcb_path.read_bytes(),
+                (manifest.get("models") or {}).get("bindings"),
+            ):
+                raise ValueError(
+                    "routed PCB content differs from the manifest-bound project archive"
+                )
     except (
         OSError,
         ValueError,
