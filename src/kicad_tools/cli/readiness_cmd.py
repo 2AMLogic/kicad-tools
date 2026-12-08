@@ -53,7 +53,7 @@ import sys
 import tempfile
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -3292,10 +3292,16 @@ def _kiprjmod_model_bodies(
     bundled board opens with its bodies (Issue #7685).  A target that is absent
     is not an inventory error: ``model_coverage`` already reports it.
     """
+    from kicad_tools.pcb.lcsc_guard import MODEL_SUFFIXES
+
     bodies: set[Path] = set()
     for uri in re.findall(r'\(model\s+"(\$\{KIPRJMOD\}[^"\n]*)"', pcb.read_text(errors="replace")):
         body = Path(os.path.normpath(uri.replace("${KIPRJMOD}", str(real_root))))
         if not body.is_file():
+            continue
+        if body.suffix.lower() not in MODEL_SUFFIXES:
+            # Not a supported 3D body: the exporter leaves it out of the
+            # package and records it as excluded, so the inventory must too.
             continue
         if not body.resolve().is_relative_to(boundary):
             raise ValueError(_outside_root_message(uri, "dependency", explicit_root))
@@ -3689,8 +3695,13 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
 
             # The export's own record of the refs it rewrote: the checked board
             # is only compared against, never trusted to say what they were.
-            bindings = (_read_json(options.output_dir / "manifest.json").get("models") or {}).get(
-                "bindings"
+            recorded_models = _read_json(options.output_dir / "manifest.json").get("models") or {}
+            bindings = recorded_models.get("bindings")
+            left_as_written = frozenset(
+                str(entry.get("path"))
+                for kind in ("dangling", "excluded")
+                for entry in recorded_models.get(kind) or ()
+                if isinstance(entry, dict)
             )
 
             def matches(source: Path, archived: bytes, expected: bytes) -> bool:
@@ -3717,6 +3728,12 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
                     problems.append(
                         f"{delivered} inside kicad_project.zip differs from the checked source"
                     )
+                elif _folded_into_shipped_model(
+                    delivered, raw, board_member, names, zf, layout.member_bytes(source, raw)
+                ):
+                    # Identical bytes under two project paths ship once under
+                    # ``3dmodels/``; both refs resolve to that single body (#7688).
+                    delivered_layout = delivered_layout or delivered != checked
                 else:
                     problems.append(f"{delivered} is absent from kicad_project.zip")
                     missing_members.append(delivered)
@@ -3726,6 +3743,7 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
                     board_member,
                     zf.read(board_member) if board_member in names else None,
                     bindings,
+                    left_as_written,
                 )
             )
             bodies = {
@@ -3777,11 +3795,34 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     return problems
 
 
+def _folded_into_shipped_model(
+    delivered: str,
+    raw: bytes,
+    board_member: str,
+    names: Sequence[str],
+    zf: zipfile.ZipFile,
+    expected: bytes,
+) -> bool:
+    """Whether a missing ``3dmodels/`` member's bytes ship under another model name (#7688).
+
+    The bundle ships identical bodies once, so a second project path holding
+    the same bytes has no member of its own. Only a member under the delivered
+    board's ``3dmodels/`` folder is folded, and only into one with equal bytes.
+    """
+    from kicad_tools.export.project_models import MODELS_DIR
+
+    prefix = (PurePosixPath(board_member).parent / MODELS_DIR).as_posix() + "/"
+    if not delivered.startswith(prefix):
+        return False
+    return any(name.startswith(prefix) and zf.read(name) in (raw, expected) for name in names)
+
+
 def _bundled_model_problems(
     names: Sequence[str],
     board_member: str,
     archived: bytes | None,
     bindings: Sequence[Mapping[str, Any]] | None,
+    left_as_written: Collection[str] = frozenset(),
 ) -> list[str]:
     """The packaged board and its ``3dmodels/`` members must agree (Issue #7688).
 
@@ -3789,8 +3830,14 @@ def _bundled_model_problems(
     body in the archive that no model references was not shipped by the
     packaging.  Checked without resolving a model library, so it holds on any
     host.  A board that bundles nothing, and ships none, adds no check.
+
+    A ref the export left as written (*left_as_written*: the original spellings
+    its manifest records as dangling or excluded) may sit at a ``3dmodels/``
+    location without a body; only a member some recorded binding promises must
+    exist.
     """
     from kicad_tools.export.project_models import (
+        BUNDLED_PREFIX,
         MODELS_DIR,
         is_model_notice,
         restore_bundled_model_refs,
@@ -3803,9 +3850,19 @@ def _bundled_model_problems(
     shipped = {name[len(prefix) + 1 :] for name in names if name.startswith(prefix + "/")}
     if not shipped and not restored.referenced:
         return []
+    promised = {
+        str(b.get("member", "")).removeprefix(MODELS_DIR + "/")
+        for b in bindings or ()
+        if isinstance(b, Mapping)
+    }
+    unshipped = {
+        name
+        for name in restored.referenced - shipped
+        if name in promised or BUNDLED_PREFIX + name not in left_as_written
+    }
     problems = [
         f"{board_member} references {prefix}/{name}, which is absent from kicad_project.zip"
-        for name in sorted(restored.referenced - shipped)
+        for name in sorted(unshipped)
     ]
     problems += [
         f"{prefix}/{member} inside kicad_project.zip is referenced by no model in {board_member}"

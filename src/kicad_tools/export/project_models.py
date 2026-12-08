@@ -337,7 +337,7 @@ def bundle_project_models(
         if raw.startswith("kicad-embed://"):
             continue
         klass, path, reason = model_audit.classify_ref(raw, variables, pcb_dir, set())
-        tier = model_audit.model_source(raw, path, pcb_dir, digests)
+        tier = model_audit.model_source(raw, path, pcb_dir, digests, roots)
         if klass not in _READABLE_CLASSES:
             excluded = tier == "lcsc"
             ref.report = "excluded" if excluded else "dangling"
@@ -363,7 +363,7 @@ def bundle_project_models(
                     ref.report, ref.reason = "dangling", f"model file could not be read: {detail}"
                 else:
                     copies[index] = (
-                        _proposed_member(raw, tier, body, pcb_dir, boundary),
+                        _proposed_member(raw, tier, body, pcb_dir, boundary, roots),
                         tier,
                         body,
                     )
@@ -635,7 +635,9 @@ def _relative(name: str) -> str | None:
     return pure.as_posix()
 
 
-def _proposed_member(raw: str, tier: str, path: Path, pcb_dir: Path, boundary: Path) -> str:
+def _proposed_member(
+    raw: str, tier: str, path: Path, pcb_dir: Path, boundary: Path, roots: Iterable[Path] = ()
+) -> str:
     """The stable name of a body: its path under the root its ref names.
 
     A KiCad library body keeps its library-relative path
@@ -647,6 +649,13 @@ def _proposed_member(raw: str, tier: str, path: Path, pcb_dir: Path, boundary: P
         for match in _VARIABLE.finditer(raw):
             if _KICAD_MODEL_VAR.fullmatch(match.group(1) or match.group(2)):
                 relative = _relative(raw[match.end() :].lstrip("/"))
+                if relative:
+                    return f"{MODELS_DIR}/{relative}"
+    if tier == "kicad":
+        resolved = path.resolve()
+        for library in roots:
+            if resolved.is_relative_to(library):
+                relative = _relative(resolved.relative_to(library).as_posix())
                 if relative:
                     return f"{MODELS_DIR}/{relative}"
     if tier == "project":

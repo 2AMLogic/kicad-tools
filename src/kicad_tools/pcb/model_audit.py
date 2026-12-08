@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -115,7 +115,9 @@ _PINNED_SENTINEL = "/nonexistent/kct-pinned-3dmodels"
 
 _VARIABLE = re.compile(r"\$\{([^}]+)\}|\$\(([^)]+)\)")
 _EMBED_PREFIX = "kicad-embed://"
-_LCSC_FILE = re.compile(r"^C\d+\.(step|stp|wrl)$", re.IGNORECASE)
+# Every supported body suffix (``lcsc_guard.MODEL_SUFFIXES``): STEP and both
+# VRML spellings, so ``C2286.vrml`` is a supplier body like ``C2286.wrl``.
+_LCSC_FILE = re.compile(r"^C\d+\.(step|stp|wrl|vrml)$", re.IGNORECASE)
 # ``PinHeader_1x05_P2.54mm`` -> 1 row x 5 pins.  Anchored on a following
 # ``_P<pitch>`` so ``SOIC-8_3.9x4.9mm_P1.27mm`` (a body size) never matches.
 _PIN_GRID = re.compile(r"(?<![\d.])(\d{1,2})x(\d{1,3})(?=_P\d)")
@@ -399,11 +401,14 @@ def model_source(
     path: Path | str | None = None,
     pcb_dir: Path | None = None,
     digests: Mapping[str, str] | None = None,
+    library_roots: Iterable[Path] = (),
 ) -> str | None:
     """Redistribution tier of a model ref (issue #7688).
 
     ``kicad``   a stock KiCad library body: rooted at ``${KICADn_3DMODEL_DIR}``,
-               or a file inside the synced pinned subset.
+               or a resolved file inside the synced pinned subset or one of
+               *library_roots* (the active KiCad library directories), however
+               the ref spells it: an absolute path or another variable.
     ``project`` a body of the board's own project: rooted at ``${KIPRJMOD}``,
                a relative path, or a file inside *pcb_dir*.
     ``lcsc``    an EasyEDA/LCSC body: rooted at ``${KCT_LCSC_3D_DIR}``, named
@@ -443,6 +448,8 @@ def model_source(
     if resolved is not None:
         pinned = resolve_pinned_model_dir()
         if pinned is not None and resolved.is_relative_to(pinned):
+            return "kicad"
+        if any(resolved.is_relative_to(Path(root).resolve()) for root in library_roots):
             return "kicad"
     rooted_in_project = all(name == "KIPRJMOD" for name in names)
     if not rooted_in_project:

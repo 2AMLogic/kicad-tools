@@ -39,6 +39,7 @@ from kicad_tools.export.project_models import (
     BUNDLED_PREFIX,
     MODELS_DIR,
     bundle_project_models,
+    excluded_archive_members,
     model_variables,
     packaged_board_matches,
     restore_bundled_model_refs,
@@ -879,3 +880,111 @@ def test_native_drc_of_the_packaged_board_equals_the_checked_board(library, tmp_
     packaged = extracted / "board.kicad_pcb"
     assert packaged.read_bytes() != (output / CHECKED[0]).read_bytes()
     assert violations(packaged) == violations(output / CHECKED[0])
+
+
+# ---------------------------------------------------------------------------
+# Review round: supplier VRML, absolute library refs, readiness inventory
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", [".step", ".stp", ".wrl", ".vrml"])
+def test_a_supplier_numbered_body_is_excluded_in_every_supported_suffix(library, tmp_path, suffix):
+    name = f"C2286{suffix}"
+    pcb = project(tmp_path, board(("U1", f"${{KIPRJMOD}}/models/{name}")))
+    (pcb.parent / "models").mkdir()
+    (pcb.parent / "models" / name).write_bytes(b"#VRML V2.0 utf8 supplier body")
+
+    bundle = bundle_project_models(pcb.read_bytes(), pcb_path=pcb)
+
+    assert [ref.report for ref in bundle.refs] == ["excluded"]
+    assert not bodies_of(bundle.members)
+    assert model_audit.model_source(f"${{KIPRJMOD}}/models/{name}") == "lcsc"
+    # The final archive inspection applies the same test to every body suffix.
+    assert excluded_archive_members({f"3dmodels/models/{name}": b"x"})
+
+
+def test_a_supplier_vrml_never_ships_from_readiness(library, tmp_path):
+    board_dir = model_design(tmp_path, "${KIPRJMOD}/models/C2286.vrml", RESISTOR)
+    output = board_dir / "output"
+    (output / "models").mkdir()
+    (output / "models" / "C2286.vrml").write_bytes(b"#VRML V2.0 utf8 supplier body")
+    generate(board_dir, "--sch", str(output / ROOT))
+
+    shipped = members(output / "manufacturing" / "kicad_project.zip")
+    assert not [name for name in shipped if name.endswith(".vrml")], list(shipped)
+    models = json.loads((output / "manufacturing" / "manifest.json").read_text())["models"]
+    assert (models["counts"]["bundled"], models["counts"]["excluded"]) == (1, 1)
+    assert verify(board_dir, "--sch", str(output / ROOT)) == 0
+
+
+def test_a_stock_body_reached_by_an_absolute_path_or_another_variable_keeps_attribution(
+    library, tmp_path
+):
+    body = library / "Resistor_SMD.3dshapes" / "R_0805_2012Metric.step"
+    refs = {
+        "absolute": str(body),
+        "variable": "${MY_MODELS}/Resistor_SMD.3dshapes/R_0805_2012Metric.step",
+    }
+    for name, ref in refs.items():
+        pcb = project(tmp_path, board(("U1", ref)), name=name)
+        variables = {**model_variables(pcb), "MY_MODELS": str(library)}
+
+        bundle = bundle_project_models(pcb.read_bytes(), pcb_path=pcb, variables=variables)
+
+        assert bundle.origins == {
+            f"{MODELS_DIR}/Resistor_SMD.3dshapes/R_0805_2012Metric.step": "kicad"
+        }, name
+        assert ATTRIBUTION_MEMBER in bundle.members, name
+    # A body outside every library root stays "other".
+    stray = tmp_path / "stray.step"
+    stray.write_bytes(b"ISO-10303-21 stray")
+    assert model_audit.model_source(str(stray), stray, None, None, [library]) == "other"
+
+
+@pytest.mark.parametrize("ref", ["missing.step", "C2286.step"])
+def test_readiness_publishes_a_ref_left_dangling_or_excluded_under_3dmodels(library, tmp_path, ref):
+    board_dir = model_design(tmp_path, f"${{KIPRJMOD}}/3dmodels/{ref}", RESISTOR)
+    output = board_dir / "output"
+    if ref == "C2286.step":
+        (output / "3dmodels").mkdir()
+        (output / "3dmodels" / ref).write_bytes(LCSC_BODY)
+    generate(board_dir, "--sch", str(output / ROOT))
+    assert verify(board_dir, "--sch", str(output / ROOT)) == 0
+
+    # A body the package says it bundled must still be there.
+    options = options_for(board_dir, "--sch", str(output / ROOT))
+    reseal(
+        options,
+        lambda shipped: shipped.pop("3dmodels/Resistor_SMD.3dshapes/R_0805_2012Metric.step"),
+    )
+    assert any(
+        "absent from kicad_project.zip" in p
+        for p in readiness_cmd._verify_project_provenance(options)
+    )
+
+
+def test_two_project_bodies_with_the_same_bytes_publish_and_ship_once(library, tmp_path):
+    board_dir = model_design(tmp_path, "${KIPRJMOD}/3dmodels/a.step", "${KIPRJMOD}/3dmodels/b.step")
+    output = board_dir / "output"
+    (output / "3dmodels").mkdir()
+    for name in ("a.step", "b.step"):
+        (output / "3dmodels" / name).write_bytes(b"ISO-10303-21 same bytes")
+    generate(board_dir, "--sch", str(output / ROOT))
+
+    shipped = members(output / "manufacturing" / "kicad_project.zip")
+    assert list(bodies_of(shipped)) == ["a.step"]
+    assert verify(board_dir, "--sch", str(output / ROOT)) == 0
+
+
+def test_readiness_does_not_ship_a_file_its_manifest_lists_as_excluded(library, tmp_path):
+    board_dir = model_design(tmp_path, "${KIPRJMOD}/models/housing.obj", RESISTOR)
+    output = board_dir / "output"
+    (output / "models").mkdir()
+    (output / "models" / "housing.obj").write_bytes(b"o housing")
+    generate(board_dir, "--sch", str(output / ROOT))
+
+    shipped = members(output / "manufacturing" / "kicad_project.zip")
+    assert not [name for name in shipped if name.endswith(".obj")], list(shipped)
+    models = json.loads((output / "manufacturing" / "manifest.json").read_text())["models"]
+    assert (models["counts"]["bundled"], models["counts"]["excluded"]) == (1, 1)
+    assert verify(board_dir, "--sch", str(output / ROOT)) == 0
