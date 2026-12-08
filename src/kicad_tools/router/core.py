@@ -24250,6 +24250,13 @@ class Autorouter:
 
                 pair_ledger = build_skew_ledger(ledger_p, ledger_n)
 
+            from .pairplan.outcome import FALLBACK_PREFIX
+
+            pair_key = dp.pair.name or p_name
+            is_uncoupled_fallback = engage == "checker_skew_limit" and getattr(
+                self, "_lattice_pair_outcomes", {}
+            ).get(pair_key, "").startswith(FALLBACK_PREFIX)
+
             p_route, n_route, result = tune_diff_pair_skew(
                 dp,
                 routes_by_net,
@@ -24284,6 +24291,7 @@ class Autorouter:
                 max_uncoupled_mm=max_uncoupled_mm,
                 skew_target=skew_target,
                 route_parts=route_parts,
+                rollback_on_failure=is_uncoupled_fallback,
             )
             if (
                 engage == "checker_skew_limit"

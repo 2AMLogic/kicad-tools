@@ -834,3 +834,90 @@ class TestDRCCheckerProducerWiring:
         results = checker.check_diffpair_routing_continuity()
         assert results.rules_checked == 0
         assert len(results.violations) == 0
+
+
+# ---------------------------------------------------------------------------
+# Issue #11636: 1-D coupled interval intersection & subdivision invariance
+# ---------------------------------------------------------------------------
+
+
+class TestSubdivisionInvarianceAndIntervalOverlap11636:
+    """Tests for projected/capsule interval overlap and subdivision invariance (#11636)."""
+
+    @staticmethod
+    def _elem(
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        width: float = 0.225,
+        layer: str = "F.Cu",
+        net: int = 1,
+    ):
+        from kicad_tools.validate.rules.clearance import CopperElement
+
+        return CopperElement(
+            element_type="segment",
+            layer=layer,
+            net_number=net,
+            geometry=(x1, y1, x2, y2, width),
+            reference="",
+        )
+
+    def test_usb3_rx2_brief_proximity_does_not_credit_full_segment_and_is_subdivision_invariant(
+        self,
+    ):
+        """Reproduces 06rf USB3_RX2 geometry: (24.0, 9.6)->(35.2, 9.6) vs (22.0, 10.0)->(23.6, 10.0)."""
+        p_whole = [self._elem(24.0, 9.6, 35.2, 9.6, width=0.225, net=1)]
+        p_split_tuner = [
+            self._elem(24.0, 9.6, 24.825, 9.6, width=0.225, net=1),
+            self._elem(24.825, 9.6, 32.194, 9.6, width=0.225, net=1),
+            self._elem(32.194, 9.6, 35.2, 9.6, width=0.225, net=1),
+        ]
+        p_split_fine_reversed = [
+            self._elem(24.1, 9.6, 24.0, 9.6, width=0.225, net=1),
+            self._elem(24.1, 9.6, 24.5, 9.6, width=0.225, net=1),
+            self._elem(30.0, 9.6, 24.5, 9.6, width=0.225, net=1),
+            self._elem(30.0, 9.6, 35.2, 9.6, width=0.225, net=1),
+        ]
+        n_segs = [self._elem(22.0, 10.0, 23.6, 10.0, width=0.225, net=2)]
+
+        rule = DiffPairRoutingContinuityRule(coupling_window_mm=0.5)
+        whole_mm = rule._coupled_length(p_whole, n_segs)
+        split_tuner_mm = rule._coupled_length(p_split_tuner, n_segs)
+        split_fine_mm = rule._coupled_length(p_split_fine_reversed, n_segs)
+
+        # Uncoupled tail past x ~= 24.205 mm must NOT receive the old 11.200 mm credit.
+        assert whole_mm < 0.5
+        assert abs(whole_mm - split_tuner_mm) <= 0.001
+        assert abs(whole_mm - split_fine_mm) <= 0.001
+
+    def test_partner_subdivision_and_overlapping_partners_union_not_sum(self):
+        """Splitting partner segments or overlapping partner spans unions intervals on own."""
+        p_whole = [self._elem(0.0, 0.0, 10.0, 0.0, width=0.2, net=1)]
+        n_split = [
+            self._elem(0.0, 0.275, 4.0, 0.275, width=0.2, net=2),
+            self._elem(4.0, 0.275, 10.0, 0.275, width=0.2, net=2),
+        ]
+        rule = DiffPairRoutingContinuityRule(coupling_window_mm=0.3)
+        assert rule._coupled_length(p_whole, n_split) == 10.0
+
+        # Two overlapping partner segments over [2, 6] and [4, 8] must union, never sum (> 10),
+        # and must not falsely credit the uncoupled [0, ~1.56] and [~8.44, 10] ends.
+        n_overlapping = [
+            self._elem(2.0, 0.275, 6.0, 0.275, width=0.2, net=2),
+            self._elem(8.0, 0.275, 4.0, 0.275, width=0.2, net=2),
+        ]
+        coupled_overlap = rule._coupled_length(p_whole, n_overlapping)
+        n_single_span = [self._elem(2.0, 0.275, 8.0, 0.275, width=0.2, net=2)]
+        assert coupled_overlap < 7.5
+        assert abs(coupled_overlap - rule._coupled_length(p_whole, n_single_span)) <= 1e-6
+
+    def test_exact_window_spacing_preserves_1nm_tolerance(self):
+        """0.5 mm window with 0.5 mm edge-to-edge gap stays coupled under float shift (#3714)."""
+        import pytest
+
+        ox, oy = 123.456789, 89.012345
+        p = self._elem(ox, oy, ox + 10.0, oy, width=0.2, net=1)
+        n = self._elem(ox, oy + 0.7, ox + 10.0, oy + 0.7, width=0.2, net=2)
+        assert _segment_coupled_overlap(p, n, coupling_window_mm=0.5) == pytest.approx(10.0)

@@ -19,6 +19,9 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-07
 
+- **PR #11645**: chore(deps): bump the github-actions group across 1 directory with 2 updates
+- **PR #11652**: fix: do not memoise an undetectable kicad-cli version (double keepout findings on 10.0.6+)
+- **Issue #11651** (closed): Intermittent duplicate /OLD track finding in the native DRC keepout test on bulk shard 1/2
 - **PR #11648**: ci: expand bulk test shards from 2 to 4
 - **PR #11646**: chore(deps): bump the uv-minor-patch group across 1 directory with 3 updates
 - **PR #11643**: chore(deps-dev): bump vitest from 5.1.0 to 5.1.1 in /site in the npm-minor-patch group across 1 directory

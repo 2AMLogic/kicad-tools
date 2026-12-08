@@ -68,7 +68,7 @@ from typing import TYPE_CHECKING
 
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
-from .clearance import CopperElement, _segment_segment_clearance
+from .clearance import CopperElement
 
 if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
@@ -129,6 +129,95 @@ def _angle_difference_deg(a: float, b: float) -> float:
     return raw
 
 
+def _segment_coupled_interval(
+    p_seg: CopperElement,
+    n_seg: CopperElement,
+    coupling_window_mm: float,
+    parallel_tolerance_deg: float = DEFAULT_PARALLEL_TOLERANCE_DEG,
+) -> tuple[float, float] | None:
+    """Return the 1-D coupled interval ``(t0, t1)`` (mm from ``p_seg`` start), or ``None``.
+
+    Computes the exact sub-interval along ``p_seg``'s centerline whose
+    edge-to-edge clearance to ``n_seg`` is within ``coupling_window_mm`` (plus
+    a 1 nm coordinate-quantum tolerance, Issue #3714) while ``p_seg`` and
+    ``n_seg`` lie on the same layer and are parallel within
+    ``parallel_tolerance_deg`` (Issue #11636).
+
+    Because the coupled locus on ``p_seg``'s line is the intersection of that
+    line with ``n_seg``'s convex clearance capsule, subdividing or reversing a
+    collinear ``p_seg`` leaves the unioned coupled length invariant.
+    """
+    if p_seg.layer != n_seg.layer:
+        return None
+    p_angle = _segment_angle_deg(p_seg)
+    n_angle = _segment_angle_deg(n_seg)
+    if _angle_difference_deg(p_angle, n_angle) > parallel_tolerance_deg:
+        return None
+
+    px1, py1, px2, py2, pw = p_seg.geometry
+    nx1, ny1, nx2, ny2, nw = n_seg.geometry
+    lp = math.hypot(px2 - px1, py2 - py1)
+    ln = math.hypot(nx2 - nx1, ny2 - ny1)
+    if lp <= 0.0 or ln <= 0.0:
+        return None
+
+    # Maximum centerline-to-centerline distance that satisfies the edge-to-edge
+    # coupling window, with a 1 nm tolerance for boundary-exact pairs (#3714).
+    radius = coupling_window_mm + 0.5 * (pw + nw) + 1e-6
+    if radius < 0.0:
+        return None
+
+    ux, uy = (px2 - px1) / lp, (py2 - py1) / lp
+    vx, vy = (nx2 - nx1) / ln, (ny2 - ny1) / ln
+
+    intervals: list[tuple[float, float]] = []
+    # Endpoint disks of n_seg's clearance capsule.
+    for cx, cy in ((nx1, ny1), (nx2, ny2)):
+        dx, dy = px1 - cx, py1 - cy
+        b_coef = dx * ux + dy * uy
+        c_coef = dx * dx + dy * dy - radius * radius
+        disc = b_coef * b_coef - c_coef
+        if disc > 0.0:
+            sq = math.sqrt(disc)
+            lo = max(0.0, -b_coef - sq)
+            hi = min(lp, -b_coef + sq)
+            if hi > lo:
+                intervals.append((lo, hi))
+
+    # Lateral strip along n_seg: |perp_dist| <= radius AND 0 <= proj_on_n <= ln.
+    nxp, nyp = -vy, vx
+    d0 = (px1 - nx1) * nxp + (py1 - ny1) * nyp
+    k = ux * nxp + uy * nyp
+    s0 = (px1 - nx1) * vx + (py1 - ny1) * vy
+    uv = ux * vx + uy * vy
+    if abs(uv) > 1e-12:
+        s_c1, s_c2 = -s0 / uv, (ln - s0) / uv
+        t_lo = max(0.0, min(s_c1, s_c2))
+        t_hi = min(lp, max(s_c1, s_c2))
+    elif 0.0 <= s0 <= ln:
+        t_lo, t_hi = 0.0, lp
+    else:
+        t_lo, t_hi = 1.0, 0.0
+
+    if t_hi > t_lo:
+        if abs(k) <= 1e-12:
+            if abs(d0) <= radius:
+                intervals.append((t_lo, t_hi))
+        else:
+            c1, c2 = (-radius - d0) / k, (radius - d0) / k
+            t_lo = max(t_lo, min(c1, c2))
+            t_hi = min(t_hi, max(c1, c2))
+            if t_hi > t_lo:
+                intervals.append((t_lo, t_hi))
+
+    if not intervals:
+        return None
+    # Capsule convexity guarantees the union of the pieces is one interval.
+    lo = min(a for a, _ in intervals)
+    hi = max(b for _, b in intervals)
+    return (lo, hi) if hi > lo else None
+
+
 def _segment_coupled_overlap(
     p_seg: CopperElement,
     n_seg: CopperElement,
@@ -137,64 +226,26 @@ def _segment_coupled_overlap(
 ) -> float:
     """Return the length (mm) of ``p_seg`` that is coupled to ``n_seg``.
 
-    "Coupled" means the centerline-to-centerline edge-to-edge clearance
-    is within ``coupling_window_mm`` AND the two segments are parallel
-    within ``parallel_tolerance_deg``.
+    "Coupled" means the edge-to-edge clearance from a point on ``p_seg``
+    to ``n_seg`` is within ``coupling_window_mm`` (plus 1 nm float tolerance,
+    Issue #3714) AND the two segments are parallel within
+    ``parallel_tolerance_deg``.
 
     Returns 0.0 when:
       - the segments are not parallel within tolerance, OR
-      - the edge-to-edge clearance exceeds ``coupling_window_mm``, OR
-      - either segment is on a different layer (caller should pre-filter
-        on layer).
+      - no portion of ``p_seg`` lies within ``coupling_window_mm`` of
+        ``n_seg``, OR
+      - either segment is on a different layer.
 
-    NOTE: this is an approximation.  The exact projected-overlap window
-    on two coplanar parallel segments would require projecting each
-    endpoint onto the partner's centerline and intersecting the two
-    parametric intervals.  For the use cases here (validating that a
-    coupled-routed pair stays parallel for most of its length), a
-    simpler all-or-nothing heuristic suffices: when the two segments
-    pass the parallel-and-close test, the coupled length is the length
-    of ``p_seg`` itself; otherwise zero.  This conservatively
-    over-credits coupling on short overlap windows where P is much
-    longer than N, but those configurations are exactly the ones a
-    legitimately coupled pair avoids by construction (the router emits
-    P and N as parallel mirror segments).
-
-    Args:
-        p_seg: The P-side ``CopperElement`` (must be a segment).
-        n_seg: The N-side ``CopperElement`` (must be a segment).
-        coupling_window_mm: Maximum edge-to-edge clearance (mm) for the
-            pair to count as coupled.
-        parallel_tolerance_deg: Maximum angular difference (deg) for the
-            pair to count as parallel.  Defaults to 15.
-
-    Returns:
-        ``length_of_p_seg`` when the pair qualifies as coupled, else
-        ``0.0``.
+    Issue #11636: returns the exact 1-D coupled interval length on ``p_seg``
+    (:func:`_segment_coupled_interval`) rather than crediting the full length
+    of ``p_seg`` whenever any single point cleared the window, so subdividing
+    collinear segments cannot alter coupled length and uncoupled traces that
+    briefly pass near each other are not credited for their non-overlapping
+    tails.
     """
-    if p_seg.layer != n_seg.layer:
-        return 0.0
-    p_angle = _segment_angle_deg(p_seg)
-    n_angle = _segment_angle_deg(n_seg)
-    if _angle_difference_deg(p_angle, n_angle) > parallel_tolerance_deg:
-        return 0.0
-    clearance, _x, _y = _segment_segment_clearance(p_seg, n_seg)
-    # Edge-to-edge clearance can be negative when traces overlap; treat
-    # negative as "very close" (coupled).
-    #
-    # Use a 1 nm grid-scale tolerance on the window comparison so a pair
-    # spaced *exactly* at the coupling window (a common router output -- a
-    # 0.5 mm window with traces laid at 0.5 mm edge-to-edge) counts as
-    # coupled regardless of sub-nm floating-point rounding.  Without this,
-    # the closest-point distance for a boundary-exact pair lands at
-    # 0.5 +/- 1 ULP depending on the board's absolute position, so a pure
-    # distance-preserving translation (PCB.page_fit, issue #3714) could flip
-    # the coupled/uncoupled verdict and tip the continuity fraction over its
-    # threshold.  1 nm is the KiCad coordinate quantum -- far below any real
-    # geometric difference -- so this only absorbs float noise.
-    if clearance > coupling_window_mm + 1e-6:
-        return 0.0
-    return _segment_length(p_seg)
+    span = _segment_coupled_interval(p_seg, n_seg, coupling_window_mm, parallel_tolerance_deg)
+    return 0.0 if span is None else span[1] - span[0]
 
 
 class DiffPairRoutingContinuityRule(DRCRule):
@@ -414,29 +465,41 @@ class DiffPairRoutingContinuityRule(DRCRule):
         own_segs: list[CopperElement],
         partner_segs: list[CopperElement],
     ) -> float:
-        """Sum of own-segment lengths counted as coupled to *any* partner.
+        """Sum of 1-D coupled interval unions on ``own_segs`` across ``partner_segs``.
 
-        For each segment in ``own_segs``, we take the maximum coupled
-        length across all partner segments -- once a segment is found
-        to be coupled, we attribute its full length once (not
-        double-counted across multiple partners).
+        For each segment in ``own_segs``, we collect the 1-D coupled intervals
+        against all ``partner_segs`` and sum the measure of their union so
+        multiple partner segments covering disjoint stretches of one ``own``
+        segment all contribute while overlapping partner segments are never
+        double-counted (Issue #11636).
         """
         total = 0.0
         for own in own_segs:
-            best = 0.0
-            for partner in partner_segs:
-                overlap = _segment_coupled_overlap(
-                    own,
-                    partner,
-                    self._coupling_window_mm,
-                    self._parallel_tolerance_deg,
+            spans = [
+                span
+                for partner in partner_segs
+                if (
+                    span := _segment_coupled_interval(
+                        own,
+                        partner,
+                        self._coupling_window_mm,
+                        self._parallel_tolerance_deg,
+                    )
                 )
-                if overlap > best:
-                    best = overlap
-                    if best >= _segment_length(own):
-                        # Already maximally coupled; no need to keep scanning.
-                        break
-            total += best
+                is not None
+            ]
+            if not spans:
+                continue
+            spans.sort()
+            cur_s, cur_e = spans[0]
+            for s, e in spans[1:]:
+                if s <= cur_e:
+                    if e > cur_e:
+                        cur_e = e
+                else:
+                    total += cur_e - cur_s
+                    cur_s, cur_e = s, e
+            total += cur_e - cur_s
         return total
 
     def _make_violation(
