@@ -1,18 +1,22 @@
 ---
-// Homepage for kicad-tools.org: quick start, capabilities, agent skills and
-// the board gallery (issues #3680, #8101). Facts that change with the package
-// (version, Python floor, extras, harnesses, MCP tools, skills) are read at
-// build time from the repository; see src/data/projectFacts.ts.
+// Homepage for kicad-tools.org — 2AM Logic Nocturnal-Neon edition.
 //
-// Renders one card per board discovered by the build-time loader. Cards link to
-// the per-board detail route `/<slug>` (issue #3681; a 404 there is expected
-// until that page lands). Thumbnails, status chips, and metric badges all
-// degrade gracefully when board.json / renders are absent.
+// Structure:
+//   1. Instrument hero + `pip install kicad-tools`
+//   2. Featured Worked Hardware (`#demos`) ABOVE Quick Start so visitors see
+//      real engineered 6L/4L copper + deep-links into the 4-tab Tapeout Dossier
+//      within the first 3 seconds
+//   3. Quick Start (`#quick-start`)
+//   4. 2AM Logic 3-Repo PCB Stack (`#ecosystem`: kicad-tools · openkonnect · pcba-bench)
+//   5. Capabilities & Agent Skills (`#agent-skills`)
+//   6. Full Worked Demo Boards (`#demo-boards`) & Project Gallery
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { projectVersion } from "../data/siteMetadata.ts";
 import { harnesses, harnessLabel, mcpTools, pythonMinimum, skills } from "../data/projectFacts.ts";
 import { loadBoards } from "../data/loadBoards.ts";
+import { displayStatus, displayStatusLabel, boardDisplayName } from "../data/boardStatus.ts";
+import type { Board } from "../data/types.ts";
 import BoardCard from "../components/BoardCard.astro";
 import SiteHeader from "../components/Header.astro";
 import SiteFooter from "../components/Footer.astro";
@@ -20,18 +24,9 @@ import SiteFooter from "../components/Footer.astro";
 const boards = loadBoards();
 const withData = boards.filter((b) => b.status !== "no_artifacts").length;
 
-// Two gallery sections (issue #3696): the numbered tutorial boards ("Demo
-// boards") and real designs under boards/external/ ("Project gallery").
 const demoBoards = boards.filter((b) => b.category === "demo");
 const projectBoards = boards.filter((b) => b.category === "project");
 
-// Build-time interactive-viewer signal for the gallery affordance (#3691).
-// The prebuild `copy-renders` step stages each board's `.kicad_pcb` (routed
-// preferred) at `site/public/boards/<slug>/board.kicad_pcb`. We probe that same
-// staged path here so the card's "Interactive view" badge matches exactly which
-// boards `[slug].astro` embeds KiCanvas for — using the identical `existsSync`
-// check and `resolve(process.cwd(), "public", "boards")` root resolution. Runs
-// in Node at build time (cwd = `site/`), so `existsSync` is available.
 const stagedBoardsRoot = resolve(process.cwd(), "public", "boards");
 const REPO = "https://github.com/2AMLogic/kicad-tools";
 const DOCS = `${REPO}/blob/main/docs`;
@@ -43,6 +38,55 @@ const harnessList =
 
 const hasPcbFor = (slug: string): boolean =>
   existsSync(join(stagedBoardsRoot, slug, "board.kicad_pcb"));
+const hasSchematicFor = (slug: string): boolean =>
+  existsSync(join(stagedBoardsRoot, slug, "schematic.kicad_sch"));
+const fallbackPlateFor = (slug: string): string | null =>
+  existsSync(join(stagedBoardsRoot, slug, "plates", "pcb_front.png"))
+    ? `/boards/${slug}/plates/pcb_front.png`
+    : null;
+
+function heroThumbFor(b: Board): { src: string; isPlaceholder: boolean } {
+  const rel = b.renders?.["3d_front"] ?? b.renders?.["pcb_front"];
+  if (rel) {
+    return { src: `/boards/${b.slug}/${rel.replace(/^\.?\//, "")}`, isPlaceholder: false };
+  }
+  const plate = fallbackPlateFor(b.slug);
+  if (plate) return { src: plate, isPlaceholder: false };
+  return { src: "/placeholder-board.svg", isPlaceholder: true };
+}
+
+interface FeaturedMeta {
+  slug: string;
+  kicker: string;
+  headline: string;
+  specs: string[];
+}
+
+const FEATURED_SPECS: FeaturedMeta[] = [
+  {
+    slug: "07-matchgroup-test",
+    kicker: "FLAGSHIP // 6-LAYER CONTROLLED IMPEDANCE",
+    headline: "48 MHz SDRAM Bus (STM32F429 + IS42S16400J)",
+    specs: ["JLC06161H-2116A 50 Ω ±10%", "38 length-matched nets", "216 LVS pads · 43 LCSC parts"],
+  },
+  {
+    slug: "05-bldc-motor-controller",
+    kicker: "POWER & FIRMWARE // 4-LAYER MIXED-SIGNAL",
+    headline: "Sensored BLDC Controller (ATmega328P + DRV8313)",
+    specs: ["1 oz outer & inner Cu", "149 LVS pads · 42 LCSC parts", "AVR commutation firmware"],
+  },
+  {
+    slug: "06-diffpair-test",
+    kicker: "HIGH-SPEED // 4-LAYER DIFFERENTIAL PAIRS",
+    headline: "4-Channel Coupled LVDS Link (SN65LVDS1 / LVDS2)",
+    specs: ["JLC04161H-7628 ~100 Ω diff", "0.26 mm / 0.15 mm coupled pairs", "0 via-in-pad · 36 LCSC parts"],
+  },
+];
+
+const featuredCards = FEATURED_SPECS.map((spec) => {
+  const board = demoBoards.find((b) => b.slug === spec.slug);
+  return board ? { spec, board, thumb: heroThumbFor(board) } : null;
+}).filter((x): x is NonNullable<typeof x> => x !== null);
 ---
 
 <!doctype html>
@@ -50,104 +94,260 @@ const hasPcbFor = (slug: string): boolean =>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>kicad-tools — tools for KiCad projects and AI agents</title>
+    <title>kicad-tools — agent-native EDA tools for KiCad projects</title>
     <meta
       name="description"
-      content={`Inspect, generate, route, check and export KiCad projects from Python, the command line and AI agents. Install with pip; explore demo boards and their recorded validation. kicad-tools v${projectVersion}.`}
+      content={`Inspect, generate, route, verify and export KiCad 8/9/10 projects from Python, the CLI and AI agents. Explore worked multi-layer boards and in-browser tapeout dossiers. kicad-tools v${projectVersion}.`}
     />
   </head>
   <body>
     <SiteHeader />
     <main id="main-content" tabindex="-1">
       <header class="page-header">
-        <p class="eyebrow">Python · Command line · AI agents</p>
-        <h1>Build and understand<br />your KiCad projects.</h1>
-        <p class="tagline">
-          kicad-tools gives developers and AI agents headless tools to inspect
-          schematics, generate PCB designs, route connections, check the results
-          and export manufacturing files. No running KiCad needed; commands
-          answer in JSON. Explore the examples below to see the work and the
-          evidence behind it.
+        <p class="eyebrow">
+          <span class="neon-orange">2AM LOGIC</span>
+          <span class="sep" aria-hidden="true">//</span>
+          PYTHON · CLI · MCP ({mcpTools.length} TOOLS) · C++ ROUTER
         </p>
-        <div class="hero-links">
-          <a class="primary-link" href="#quick-start">Quick start</a>
-          {demoBoards.length > 0 && <a href="#demo-boards">Explore demo boards ↓</a>}
-          <a href={`${DOCS}/README.md`}>Documentation</a>
+        <h1>Agent-native instruments<br />for KiCad hardware design.</h1>
+        <p class="tagline">
+          <code>kicad-tools</code> gives engineers and AI agents headless tools to
+          parse schematics, synthesize and place PCBs, route controlled-impedance
+          copper, audit JLCPCB manufacturing rules and export signed-off fabrication
+          bundles. No running KiCad instance required; every command speaks JSON.
+        </p>
+
+        <div class="hero-bar">
+          <div class="install-box">
+            <span class="install-prompt" aria-hidden="true">$</span>
+            <code>pip install kicad-tools</code>
+          </div>
+          <div class="hero-links">
+            <a class="primary-link" href="#demos">Inspect worked copper ↓</a>
+            <a class="secondary-link" href="#quick-start">Quick start</a>
+            <a class="secondary-link" href="/benchmarks">Router referee</a>
+            <a class="secondary-link" href={`${DOCS}/README.md`}>Documentation</a>
+          </div>
         </div>
-        <p class="install-line"><code>pip install kicad-tools</code></p>
+
         <p class="count">
-          {boards.length} board{boards.length === 1 ? "" : "s"}
-          {withData > 0 && ` · ${withData} with generated artifacts`}
+          <code>v{projectVersion}</code> on <a href="https://pypi.org/project/kicad-tools/">PyPI</a>
           {" · "}
-          <a href="https://pypi.org/project/kicad-tools/">PyPI</a> v{projectVersion}
+          {boards.length} gallery board{boards.length === 1 ? "" : "s"}
+          {withData > 0 && ` (${withData} with board.json summaries)`}
+          {" · "}
+          MIT License
         </p>
       </header>
 
-      {boards.length === 0 && (
-        <p class="empty">
-          No boards discovered. Add boards under <code>boards/</code> and run
-          <code>uv run kct board-metrics --all</code> to populate data.
-        </p>
-      )}
+      <!-- ===================================================================
+           FEATURED WORKED HARDWARE (#demos) — ABOVE QUICK START
+           Always present so /#demos resolves in every build configuration.
+           =================================================================== -->
+      <section class="featured-hardware" id="demos" aria-labelledby="featured-heading">
+        <div class="section-head-row">
+          <div>
+            <p class="instrument-label">WORKED HARDWARE // TAPEOUT DOSSIERS</p>
+            <h2 id="featured-heading">Inspect real routed copper in the browser</h2>
+          </div>
+          {demoBoards.length > 0 && (
+            <a class="jump-all" href="#demo-boards">
+              All {demoBoards.length} demo boards ↓
+            </a>
+          )}
+        </div>
 
+        {featuredCards.length > 0 ? (
+          <ul class="featured-grid" role="list">
+            {featuredCards.map(({ spec, board, thumb }) => {
+              const variant = displayStatus(board);
+              const label = displayStatusLabel(board);
+              return (
+                <li class="featured-item">
+                  <div class="featured-thumb-wrap">
+                    <a href={`/${board.slug}`} class="featured-thumb-link">
+                      <img
+                        src={thumb.src}
+                        alt={`Render of ${boardDisplayName(board)}`}
+                        loading="eager"
+                        decoding="async"
+                        class:list={["featured-img", { "is-placeholder": thumb.isPlaceholder }]}
+                      />
+                    </a>
+                    <span class="featured-slug">{board.slug}</span>
+                    <span class:list={["f-chip", `f-chip-${variant}`]}>{label}</span>
+                  </div>
+
+                  <div class="featured-body">
+                    <p class="featured-kicker">{spec.kicker}</p>
+                    <h3 class="featured-title">
+                      <a href={`/${board.slug}`}>{spec.headline}</a>
+                    </h3>
+                    <ul class="featured-specs" role="list">
+                      {spec.specs.map((item) => (
+                        <li>{item}</li>
+                      ))}
+                    </ul>
+                    <div class="dossier-deeplinks" aria-label={`Dossier tabs for ${board.slug}`}>
+                      <a href={`/${board.slug}#tab-copper`}>01 Copper ⇄ Sch</a>
+                      <a href={`/${board.slug}#tab-stackup`}>02 Stackup &amp; Skew</a>
+                      <a href={`/${board.slug}#tab-bom`}>03 BOM/CPL</a>
+                      <a href={`/${board.slug}#tab-signoff`}>04 Sign-Off</a>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        ) : demoBoards.length > 0 ? (
+          <p class="section-copy">
+            Open any board in the <a href="#demo-boards">demo boards gallery below</a> to launch its 4-tab Tapeout Dossier console.
+          </p>
+        ) : (
+          <p class="empty">
+            No boards discovered. Add boards under <code>boards/</code> and run{" "}
+            <code>uv run kct board-metrics --all</code> to populate data.
+          </p>
+        )}
+      </section>
+
+      <!-- ===================================================================
+           QUICK START (#quick-start)
+           =================================================================== -->
       <section class="quick-start" id="quick-start" aria-labelledby="quick-start-heading">
+        <p class="instrument-label">01 // CLI &amp; HARNESS ONBOARDING</p>
         <h2 id="quick-start-heading">Quick start</h2>
         <p class="section-copy">
           Requires Python {pythonMinimum} or newer. KiCad's <code>kicad-cli</code>
-          is optional; only the commands that wrap it (such as <code>kct erc</code>,
-          <code>kct drc</code> and <code>kct export-formats</code>) need it.
+          is optional; only the commands that wrap native checks or plots (such as{" "}
+          <code>kct erc</code>, <code>kct drc</code> and <code>kct export-formats</code>) need it.
         </p>
         <ol class="steps" role="list">
           <li>
-            <h3><span class="step-n" aria-hidden="true">1</span>Install</h3>
+            <h3><span class="step-n" aria-hidden="true">01</span>Install</h3>
             <pre><code>pip install kicad-tools
 kct --version</code></pre>
-            <p>Optional extras: <code>[mcp]</code> for the agent server,
-              <code>[native]</code> for the C++ router backend
-              (<code>kct build-native</code>), <code>[all]</code> for everything.</p>
-            <a href={`${DOCS}/getting-started.md`}>Installation guide</a>
+            <p>
+              Optional extras: <code>[mcp]</code> for the agent server,{" "}
+              <code>[native]</code> for the C++ router backend (<code>kct build-native</code>),{" "}
+              <code>[all]</code> for everything.
+            </p>
+            <a href={`${DOCS}/getting-started.md`}>Installation guide →</a>
           </li>
           <li>
-            <h3><span class="step-n" aria-hidden="true">2</span>Inspect and check</h3>
+            <h3><span class="step-n" aria-hidden="true">02</span>Inspect &amp; check</h3>
             <pre><code>kct symbols project.kicad_sch
 kct nets project.kicad_sch --format json
 kct bom project.kicad_sch --format csv
 kct check board.kicad_pcb --mfr jlcpcb</code></pre>
-            <p><code>kct check</code> is a pure-Python design-rule check against a
-              manufacturer profile; add <code>--format json</code> for a
-              machine-readable report.</p>
-            <a href={`${DOCS}/reference/cli.md`}>CLI reference</a>
+            <p>
+              <code>kct check</code> audits clearances, connectivity, silkscreen and{" "}
+              <code>via_in_pad</code> rules against a manufacturer profile; add{" "}
+              <code>--format json</code> for structured output.
+            </p>
+            <a href={`${DOCS}/reference/cli.md`}>CLI reference →</a>
           </li>
           <li>
-            <h3><span class="step-n" aria-hidden="true">3</span>Connect an agent</h3>
+            <h3><span class="step-n" aria-hidden="true">03</span>Connect an agent</h3>
             <pre><code>pip install "kicad-tools[mcp]"
 kct mcp setup --client claude-code
 kct skills install
 kct agent-guide</code></pre>
-            <p>Registers the MCP server, installs the <code>kct</code> skills and
-              prints the agent primer. Use <code>--client</code> /
-              <code>--harness</code> <code>codex</code> or <code>opencode</code> for
-              other harnesses.</p>
-            <a href={`${REPO}#using-kicad-tools-from-claude-code-codex-and-opencode`}>Harness setup</a>
+            <p>
+              Registers the MCP server, installs the <code>kct</code> skills and
+              prints the agent primer. Supports <code>codex</code> and{" "}
+              <code>opencode</code> as well.
+            </p>
+            <a href={`${REPO}#using-kicad-tools-from-claude-code-codex-and-opencode`}>Harness setup →</a>
           </li>
         </ol>
       </section>
 
+      <!-- ===================================================================
+           2AM LOGIC 3-REPO HARDWARE STACK (#ecosystem)
+           =================================================================== -->
+      <section class="ecosystem-stack" id="ecosystem" aria-labelledby="ecosystem-heading">
+        <p class="instrument-label">02 // 2AM LOGIC OPEN PCB STACK</p>
+        <h2 id="ecosystem-heading">Headless engine · live KiCad 10 IPC · unattended benchmark</h2>
+        <p class="section-copy">
+          Three focused MIT repositories cover batch design automation, live interactive
+          editor control, and blind end-to-end evaluation.
+        </p>
+        <div class="triad-grid">
+          <article class="triad-card is-current">
+            <div class="triad-top">
+              <span class="triad-role">HEADLESS ENGINE &amp; SIGN-OFF</span>
+              <span class="triad-badge">THIS REPO</span>
+            </div>
+            <h3><code>kicad-tools</code></h3>
+            <p>
+              Pure-Python schematic/PCB manipulation, C++ A* &amp; negotiated autorouter
+              (10–100× speedup), LCSC parts catalog, JLCPCB DFM/LVS verification, and{" "}
+              {mcpTools.length} file-level MCP tools.
+            </p>
+            <a href={REPO} target="_blank" rel="noopener noreferrer">
+              2AMLogic/kicad-tools ↗
+            </a>
+          </article>
+
+          <article class="triad-card">
+            <div class="triad-top">
+              <span class="triad-role">LIVE KICAD 10 IPC MCP SERVER</span>
+              <span class="triad-badge">MIT CLEAN-ROOM</span>
+            </div>
+            <h3><code>openkonnect</code></h3>
+            <p>
+              Clean-room MCP server that lets LLM agents drive a <strong>running KiCad 10</strong>{" "}
+              session over IPC. Built thin on <code>kicad-tools</code>: pushes{" "}
+              <code>kct check --format json</code> findings straight into live editor selection
+              (<code>show_findings</code>) with single-step undo.
+            </p>
+            <a href="https://github.com/2AMLogic/openkonnect" target="_blank" rel="noopener noreferrer">
+              2AMLogic/openkonnect ↗
+            </a>
+          </article>
+
+          <article class="triad-card">
+            <div class="triad-top">
+              <span class="triad-role">10-BOARD AGENTIC PCBA BENCHMARK</span>
+              <span class="triad-badge">PARETO LEADERBOARD</span>
+            </div>
+            <h3><code>pcba-bench</code></h3>
+            <p>
+              Measures how well, how fast, and at what cost an AI model + harness + toolkit
+              designs 10 manufacturable PCBAs from written customer briefs unattended — graded
+              blind from deterministic ERC/DRC/LVS/BOM evidence packs by a 3-vendor judge panel.
+            </p>
+            <a href="https://github.com/2AMLogic/pcba-bench" target="_blank" rel="noopener noreferrer">
+              2AMLogic/pcba-bench ↗
+            </a>
+          </article>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           CAPABILITIES
+           =================================================================== -->
       <section class="capabilities" aria-labelledby="capabilities-heading">
         <div class="capabilities-head">
-          <h2 id="capabilities-heading">From design data to checked copper</h2>
+          <div>
+            <p class="instrument-label">03 // CAPABILITY MATRIX</p>
+            <h2 id="capabilities-heading">From design data to checked copper</h2>
+          </div>
           <span class="version-badge">v{projectVersion}</span>
         </div>
         <p class="section-copy">
-          Use the CLI for a single check, the Python API for a repeatable workflow,
-          or the MCP server to give an agent access to your design tools.
+          Use the CLI for a single check, the Python API for a repeatable build recipe,
+          or the MCP server to give an agent structured access to your board.
         </p>
         <ul class="capability-list" role="list">
           <li>
             <h3>Inspect and automate</h3>
-            <p>Parse and edit KiCad 8+ schematics and PCBs in pure Python, with no
+            <p>
+              Parse and edit KiCad 8+ schematics and PCBs in pure Python, with no
               running KiCad. Query symbols, nets, footprints and hierarchy;
-              commands that produce a result accept <code>--format json</code>.</p>
+              commands that produce a result accept <code>--format json</code>.
+            </p>
             <code>kct nets project.kicad_sch --net VCC</code>
             <a href={`${REPO}#python-api`}>Python examples</a>
             <a href={`${DOCS}/reference/machine-output.md`}>JSON output contract</a>
@@ -155,64 +355,68 @@ kct agent-guide</code></pre>
           </li>
           <li>
             <h3>Build from a spec</h3>
-            <p><code>kct build</code> runs a <code>.kct</code> project spec through
+            <p>
+              <code>kct build</code> runs a <code>.kct</code> project spec through
               schematic generation, ERC, PCB generation, placement, routing,
               verification and export, one step at a time or all at once.
-              Circuit blocks add MCU, power, USB and debug-header sections in code.
               Each demo board below has a <code>project.kct</code> spec and a
-              generation recipe in the repository.</p>
+              generation recipe in the repository.
+            </p>
             <code>kct build project.kct --step all</code>
             <a href={`${DOCS}/guides/schematic-to-pcb-workflow.md`}>Schematic-to-PCB workflow</a>
             <a href={`${DOCS}/reference/circuit-blocks.md`}>Circuit blocks</a>
           </li>
           <li>
             <h3>Place and route</h3>
-            <p>Generate layouts and route connections with configurable design
+            <p>
+              Generate layouts and route connections with configurable design
               rules. Automated routing is experimental; inspect connectivity and
               clearance results for each design. Differential-pair skew and
-              match-group length tuning are available, and
+              match-group length tuning are available, and{" "}
               <code>kct retune-lengths</code> re-tunes an already routed board.
-              The C++ backend speeds up the router 10–100x.</p>
+              The C++ backend speeds up the router 10–100×.
+            </p>
             <code>kct route board.kicad_pcb</code>
             <a href={`${DOCS}/guides/routing.md`}>Routing guide</a>
             <a href={`${DOCS}/guides/diff-pairs/README.md`}>Differential pairs</a>
             <a href={`${DOCS}/guides/match-groups/README.md`}>Match groups</a>
-            <a href="/benchmarks">Recorded external-board attempts</a>
+            <a href="/benchmarks">Fleet-router referee &amp; external attempts</a>
           </li>
           <li>
             <h3>Check the design</h3>
-            <p>Run geometric checks, electrical-rating analysis, 3D model coverage
-              and high-voltage creepage audits, and scope findings to a region,
-              references or nets. These checks support design review; they do not
-              certify hardware. <code>kct readiness</code> records sign-off
-              evidence (with known issues) per board, and sign-off commands
-              report <code>verdict</code> and <code>exit_code</code> in JSON.
-              The gallery shows each board's own evidence; a passing check is
-              not a fabrication guarantee.</p>
+            <p>
+              Run geometric checks, electrical-rating analysis, 3D model coverage
+              and high-voltage creepage audits, scoped to a region, references or
+              nets. <code>kct readiness</code> records content-hashed sign-off
+              evidence per board; passing software checks support review and are
+              not a fabrication guarantee.
+            </p>
             <code>kct check board.kicad_pcb --mfr jlcpcb --refs U1,U2</code>
             <a href={`${DOCS}/guides/drc-and-validation.md`}>DRC and validation guide</a>
             <a href={`${REPO}#pure-python-drc`}>Design-check examples</a>
             <a href="#demo-boards">Board evidence in the gallery</a>
           </li>
           <li>
-            <h3>JLCPCB assembly and manufacturing export</h3>
-            <p>Check the board against JLCPCB rules, find LCSC parts and export
-              Gerbers, a bill of materials and component placements. Once a reviewer
-              signs off the bundle, <code>kct submit-jlcpcb --dry-run</code> checks
-              stock for your build quantity and writes a local review page.
-              For other deliverables, <code>kct export-formats</code> writes
-              PDF, SVG, STEP, IPC-2581 and ODB++ through <code>kicad-cli</code>.</p>
+            <h3>JLCPCB assembly &amp; fab export</h3>
+            <p>
+              Check the board against JLCPCB rules, find LCSC parts and export
+              Gerbers, a bill of materials and component placements. Once signed off,{" "}
+              <code>kct submit-jlcpcb --dry-run</code> checks stock for your build
+              quantity and writes a local review page.
+            </p>
             <code>kct export board.kicad_pcb --mfr jlcpcb</code>
             <a href={`${DOCS}/guides/submission-preparation.md`}>JLCPCB assembly walkthrough</a>
             <a href={`${DOCS}/guides/manufacturing-export.md`}>Manufacturing export guide</a>
-            <a href={`${REPO}#parts-lookup-lcsc--jlcpcb`}>LCSC parts lookup and offline catalog</a>
+            <a href={`${REPO}#parts-lookup-lcsc--jlcpcb`}>LCSC parts lookup &amp; offline catalog</a>
           </li>
           <li>
             <h3>Work with an agent</h3>
-            <p>The MCP server exposes {mcpTools.length} tools for board inspection,
+            <p>
+              The MCP server exposes {mcpTools.length} tools for board inspection,
               placement sessions, routing, checks, parts and export.{" "}
-              {skills.length} packaged <code>kct</code> skills install for {harnessList}; the skill
-              text is shared, so every harness gets the same workflows.</p>
+              {skills.length} packaged <code>kct</code> skills install for {harnessList};
+              the skill text is shared across every harness.
+            </p>
             <code>kct mcp setup --client codex</code>
             <a href={`${DOCS}/mcp/README.md`}>MCP server</a>
             <a href={`${DOCS}/agent-surfaces.md`}>What each harness needs</a>
@@ -221,7 +425,11 @@ kct agent-guide</code></pre>
         </ul>
       </section>
 
+      <!-- ===================================================================
+           AGENT SKILLS (#agent-skills)
+           =================================================================== -->
       <section class="skills" id="agent-skills" aria-labelledby="skills-heading">
+        <p class="instrument-label">04 // PACKAGED WORKFLOWS</p>
         <h2 id="skills-heading">Agent skills</h2>
         <p class="section-copy">
           Shipped in the wheel and installed with <code>kct skills install</code>.
@@ -235,37 +443,58 @@ kct agent-guide</code></pre>
             </li>
           ))}
         </ul>
-        <a class="section-link" href={`${REPO}#agent-skills-kct-namespace`}>Skill contracts and install options</a>
+        <a class="section-link" href={`${REPO}#agent-skills-kct-namespace`}>
+          Skill contracts and install options →
+        </a>
       </section>
 
-      {demoBoards.length > 0 && (
-        <section class="board-section" id="demo-boards">
-          <h2>Demo boards</h2>
-          <p class="section-copy">
-            Reference designs that exercise the workflow. Each board reports its own
-            available artifacts and validation; inclusion here is not a readiness claim.
-          </p>
+      <!-- ===================================================================
+           FULL DEMO BOARDS GALLERY (#demo-boards)
+           Always emits id="demo-boards" so fragment links resolve in 0-board fixtures.
+           =================================================================== -->
+      <section class="board-section" id="demo-boards" aria-labelledby="demo-boards-heading">
+        <p class="instrument-label">05 // COMPLETE REFERENCE FLEET</p>
+        <h2 id="demo-boards-heading">Demo boards</h2>
+        <p class="section-copy">
+          Reference designs exercising schematic synthesis through manufacturing sign-off.
+          Click any board to open its 4-tab Tapeout Dossier console; each board reports its
+          own verified evidence and limitations.
+        </p>
+        {demoBoards.length > 0 ? (
           <ul class="grid" role="list">
             {demoBoards.map((board) => (
               <li>
-                <BoardCard board={board} hasPcb={hasPcbFor(board.slug)} />
+                <BoardCard
+                  board={board}
+                  hasPcb={hasPcbFor(board.slug)}
+                  hasSchematic={hasSchematicFor(board.slug)}
+                  fallbackPlateSrc={fallbackPlateFor(board.slug)}
+                />
               </li>
             ))}
           </ul>
-        </section>
-      )}
+        ) : (
+          <p class="empty">No demo boards staged in this build.</p>
+        )}
+      </section>
 
       {projectBoards.length > 0 && (
         <section class="board-section">
+          <p class="instrument-label">06 // EXTERNAL PROJECTS</p>
           <h2>Project gallery</h2>
           <p class="section-copy">
-            Additional projects used with kicad-tools. Open a board to inspect its
+            Additional projects used with <code>kicad-tools</code>. Open a board to inspect its
             available design files, measurements and recorded checks.
           </p>
           <ul class="grid" role="list">
             {projectBoards.map((board) => (
               <li>
-                <BoardCard board={board} hasPcb={hasPcbFor(board.slug)} />
+                <BoardCard
+                  board={board}
+                  hasPcb={hasPcbFor(board.slug)}
+                  hasSchematic={hasSchematicFor(board.slug)}
+                  fallbackPlateSrc={fallbackPlateFor(board.slug)}
+                />
               </li>
             ))}
           </ul>
@@ -276,70 +505,542 @@ kct agent-guide</code></pre>
   </body>
 </html>
 
-
-
 <style>
   main {
-    max-width: 1200px;
+    max-width: 1240px;
     margin: 0 auto;
-    padding: 2rem 1.25rem 4rem;
+    padding: 2.25rem 1.25rem 4.5rem;
   }
 
   .page-header {
-    margin-bottom: 2rem;
+    padding-bottom: 2rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    letter-spacing: 0.1em;
+    color: var(--muted);
+    margin: 0 0 0.9rem;
+  }
+
+  .eyebrow .sep {
+    margin: 0 0.45rem;
+    color: var(--border);
   }
 
   h1 {
-    margin: 0 0 0.4rem;
-    font-size: clamp(2rem, 5vw, 3.8rem);
-    line-height: 1.12;
-    letter-spacing: -0.035em;
-    margin-bottom: 1.25rem;
+    margin: 0 0 1rem;
+    font-size: clamp(2rem, 4.8vw, 3.55rem);
+    line-height: 1.09;
+    letter-spacing: -0.03em;
   }
 
   .tagline {
     margin: 0;
-    color: var(--muted);
-    font-size: 1.1rem;
-    max-width: 65ch;
+    color: var(--text);
+    font-size: 1.05rem;
+    max-width: 68ch;
+  }
+
+  .tagline code {
+    color: var(--neon-cyan);
+    font-size: 0.95em;
+  }
+
+  .hero-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.9rem 1.25rem;
+    margin: 1.5rem 0 1rem;
+  }
+
+  .install-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.55rem 0.9rem;
+    background: var(--night-900);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--neon-orange);
+    border-radius: 3px;
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    color: var(--text-strong);
+  }
+
+  .install-prompt {
+    color: var(--neon-orange);
+    user-select: none;
+  }
+
+  .hero-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem 1.1rem;
+  }
+
+  .primary-link {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    background: var(--neon-orange);
+    color: var(--night-950);
+    padding: 0.62rem 1rem;
+    border-radius: 3px;
+    text-decoration: none;
+  }
+
+  .primary-link:hover,
+  .primary-link:focus-visible {
+    background: var(--text-strong);
+    color: var(--night-950);
+  }
+
+  .secondary-link {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    color: var(--neon-cyan);
+    text-decoration: none;
+  }
+
+  .secondary-link:hover,
+  .secondary-link:focus-visible {
+    text-decoration: underline;
+    text-underline-offset: 0.28em;
   }
 
   .count {
-    margin: 0.5rem 0 0;
+    margin: 0.4rem 0 0;
+    font-family: var(--font-mono);
     color: var(--muted);
-    font-size: 0.85rem;
+    font-size: 0.78rem;
+  }
+
+  .count a {
+    color: var(--neon-cyan);
+    text-underline-offset: 0.25em;
+  }
+
+  /* --- Featured Worked Hardware Strip (#demos) --- */
+  .featured-hardware {
+    margin-top: 2.25rem;
+  }
+
+  .section-head-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 1.1rem;
+  }
+
+  .section-head-row h2,
+  .quick-start h2,
+  .ecosystem-stack h2,
+  .capabilities-head h2,
+  .skills h2,
+  .board-section h2 {
+    margin: 0.2rem 0 0.35rem;
+    font-size: 1.35rem;
+  }
+
+  .jump-all {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--neon-cyan);
+    text-decoration: none;
+  }
+
+  .jump-all:hover {
+    text-decoration: underline;
+  }
+
+  .featured-grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .featured-item {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--card-bg);
+    overflow: hidden;
+  }
+
+  .featured-item:hover {
+    border-color: var(--neon-orange-dim);
+  }
+
+  .featured-thumb-wrap {
+    position: relative;
+    aspect-ratio: 16 / 10;
+    background: var(--night-950);
+    border-bottom: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .featured-thumb-link {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .featured-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    padding: 0.45rem;
+  }
+
+  .featured-img.is-placeholder {
+    object-fit: cover;
+    padding: 0;
+  }
+
+  .featured-slug {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 2px 7px;
+    border-radius: 2px;
+    background: rgb(11 14 19 / 0.9);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    color: var(--muted);
+  }
+
+  .f-chip {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    padding: 2px 8px;
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    background: rgb(11 14 19 / 0.92);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+
+  .f-chip-ready {
+    border-color: var(--neon-cyan);
+    color: var(--neon-cyan);
+  }
+
+  .f-chip-drc,
+  .f-chip-lvs {
+    border-color: var(--neon-red);
+    color: var(--neon-red);
+  }
+
+  .f-chip-partial,
+  .f-chip-blocked {
+    border-color: var(--neon-orange);
+    color: var(--neon-orange);
+  }
+
+  .featured-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.95rem 1rem 1.05rem;
+    flex: 1;
+  }
+
+  .featured-kicker {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    letter-spacing: 0.07em;
+    color: var(--neon-orange);
+  }
+
+  .featured-title {
+    margin: 0;
+    font-size: 1rem;
+    line-height: 1.3;
+  }
+
+  .featured-title a {
+    color: var(--text-strong);
+    text-decoration: none;
+  }
+
+  .featured-title a:hover {
+    color: var(--neon-orange);
+  }
+
+  .featured-specs {
+    list-style: none;
+    margin: 0.15rem 0 0.35rem;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .featured-specs li {
+    padding: 0.15rem 0.45rem;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--badge-bg);
+    font-family: var(--font-mono);
+    font-size: 0.69rem;
+    color: var(--text);
+  }
+
+  .dossier-deeplinks {
+    margin-top: auto;
+    padding-top: 0.6rem;
+    border-top: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.35rem;
+  }
+
+  .dossier-deeplinks a {
+    padding: 0.26rem 0.45rem;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--night-950);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--neon-cyan);
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dossier-deeplinks a:hover,
+  .dossier-deeplinks a:focus-visible {
+    border-color: var(--neon-cyan);
+    background: rgb(62 224 232 / 0.1);
+  }
+
+  /* --- 3-Repo Ecosystem Stack (#ecosystem) --- */
+  .ecosystem-stack,
+  .quick-start,
+  .skills,
+  .board-section {
+    margin-top: 3rem;
+  }
+
+  .triad-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.9rem;
+  }
+
+  .triad-card {
+    display: flex;
+    flex-direction: column;
+    padding: 1.15rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--card-bg);
+  }
+
+  .triad-card.is-current {
+    border-color: var(--neon-orange-dim);
+  }
+
+  .triad-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.55rem;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    letter-spacing: 0.06em;
+  }
+
+  .triad-role {
+    color: var(--muted);
+  }
+
+  .triad-badge {
+    padding: 0.08rem 0.4rem;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--night-950);
+    color: var(--neon-orange);
+  }
+
+  .triad-card h3 {
+    margin: 0 0 0.5rem;
+    font-size: 1.1rem;
+  }
+
+  .triad-card h3 code {
+    color: var(--text-strong);
+  }
+
+  .triad-card p {
+    margin: 0 0 0.9rem;
+    font-size: 0.88rem;
+    color: var(--muted);
+  }
+
+  .triad-card p code {
+    color: var(--text-strong);
+    background: var(--badge-bg);
+    padding: 0.05rem 0.28rem;
+    border-radius: 2px;
+    font-size: 0.85em;
+  }
+
+  .triad-card a {
+    margin-top: auto;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--neon-cyan);
+    text-decoration: none;
+  }
+
+  .triad-card a:hover {
+    text-decoration: underline;
+  }
+
+  /* --- Quick Start & Capabilities --- */
+  .section-copy {
+    margin: 0 0 1.2rem;
+    color: var(--muted);
+    font-size: 0.92rem;
+    max-width: 68ch;
+  }
+
+  .section-copy a {
+    color: var(--neon-cyan);
+  }
+
+  .steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.85rem;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .steps li {
+    display: flex;
+    flex-direction: column;
+    padding: 1.15rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--card-bg);
+    color: var(--muted);
+    font-size: 0.88rem;
+    min-width: 0;
+  }
+
+  .steps h3 {
+    color: var(--text-strong);
+    font-size: 1rem;
+    margin: 0 0 0.75rem;
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+  }
+
+  .step-n {
+    display: inline-grid;
+    place-items: center;
+    padding: 0.1rem 0.42rem;
+    border: 1px solid var(--neon-orange-dim);
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    color: var(--neon-orange);
+    font-size: 0.74rem;
+  }
+
+  .steps pre {
+    margin: 0;
+    padding: 0.75rem;
+    overflow-x: auto;
+    background: var(--night-950);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    color: var(--text-strong);
+    font-size: 0.8rem;
+    line-height: 1.55;
+  }
+
+  .steps p {
+    margin: 0.75rem 0 0;
+  }
+
+  .steps p code,
+  .skills .section-copy code,
+  .quick-start .section-copy code,
+  .board-section .section-copy code {
+    background: var(--badge-bg);
+    padding: 0.05rem 0.3rem;
+    border-radius: 2px;
+    font-size: 0.85em;
+    color: var(--text-strong);
+  }
+
+  .steps a,
+  .section-link {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--neon-cyan);
+    text-decoration: none;
+    margin-top: auto;
+    padding-top: 0.75rem;
+  }
+
+  .steps a:hover,
+  .section-link:hover {
+    text-decoration: underline;
   }
 
   .capabilities {
-    margin-top: 2.5rem;
-    padding: 1.5rem;
+    margin-top: 3rem;
+    padding: 1.4rem;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 4px;
     background: var(--card-bg);
   }
 
   .capabilities-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
+    justify-content: space-between;
     flex-wrap: wrap;
     gap: 0.6rem;
-    margin: 0 0 0.3rem;
-  }
-
-  .capabilities-head h2 {
-    margin: 0;
-    font-size: 1.3rem;
+    margin: 0 0 0.4rem;
   }
 
   .version-badge {
     display: inline-block;
-    padding: 0.1rem 0.5rem;
-    border: 1px solid var(--accent);
-    border-radius: 999px;
-    color: var(--accent);
-    font-size: 0.75rem;
+    padding: 0.15rem 0.55rem;
+    border: 1px solid var(--neon-orange-dim);
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    color: var(--neon-orange);
+    font-size: 0.74rem;
     font-weight: 600;
-    letter-spacing: 0.02em;
   }
 
   .capability-list {
@@ -347,45 +1048,78 @@ kct agent-guide</code></pre>
     margin: 1rem 0 0;
     padding: 0;
     display: grid;
-    gap: 0.75rem;
+    gap: 0.8rem;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .capability-list li {
     color: var(--muted);
-    font-size: 0.92rem;
-    padding: 1.1rem;
+    font-size: 0.88rem;
+    padding: 1.05rem;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 3px;
+    background: var(--night-950);
   }
 
-  .capability-list strong {
-    color: var(--text);
-    font-weight: 600;
+  .capability-list h3 {
+    color: var(--text-strong);
+    font-size: 1rem;
+    margin: 0;
+  }
+
+  .capability-list p {
+    margin: 0.65rem 0;
   }
 
   .capability-list code {
-    background: var(--badge-bg);
-    padding: 0.05rem 0.3rem;
-    border-radius: 4px;
-    font-size: 0.85em;
-    color: var(--text);
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    padding: 0.1rem 0.35rem;
+    border-radius: 2px;
+    font-size: 0.82em;
+    color: var(--text-strong);
   }
 
-  .board-section {
-    margin-top: 2.5rem;
+  .capability-list a {
+    display: block;
+    margin-top: 0.55rem;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    color: var(--neon-cyan);
+    text-decoration: none;
   }
 
-  .board-section h2 {
-    margin: 0 0 0.3rem;
-    font-size: 1.3rem;
+  .capability-list a:hover {
+    text-decoration: underline;
   }
 
-  .section-copy {
-    margin: 0 0 1.25rem;
+  .skill-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.35rem;
+  }
+
+  .skill-list li {
+    display: grid;
+    grid-template-columns: minmax(15rem, max-content) 1fr;
+    gap: 0.4rem 1rem;
+    padding: 0.55rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--card-bg);
     color: var(--muted);
-    font-size: 0.9rem;
-    max-width: 60ch;
+    font-size: 0.86rem;
+  }
+
+  .skill-list code {
+    color: var(--neon-orange);
+    font-size: 0.84rem;
+  }
+
+  .section-link {
+    display: inline-block;
   }
 
   .grid {
@@ -393,8 +1127,8 @@ kct agent-guide</code></pre>
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 1.25rem;
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    gap: 1.1rem;
   }
 
   .grid > li {
@@ -407,88 +1141,39 @@ kct agent-guide</code></pre>
 
   .empty {
     color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
   }
 
   .empty code {
     background: var(--badge-bg);
     padding: 0.1rem 0.35rem;
-    border-radius: 4px;
-    font-size: 0.85em;
+    border-radius: 2px;
   }
 
-  .eyebrow { color: var(--accent); font-size: 0.85rem; margin: 0 0 1rem; }
-  .hero-links { display: flex; flex-wrap: wrap; align-items: center; gap: 1.25rem; margin: 1.5rem 0; }
-  .hero-links a, .capability-list a { color: var(--accent); text-underline-offset: 0.2em; }
-  .hero-links .primary-link { background: var(--accent); color: var(--bg); padding: 0.7rem 1rem; border-radius: 5px; font-weight: 600; text-decoration: none; }
-  .capability-list h3 { color: var(--text); font-size: 1.05rem; margin: 0; }
-  .capability-list p { margin: 0.75rem 0; }
-  .capability-list a { display: block; margin-top: 0.7rem; }
-  .install-line { margin: 0 0 0.75rem; }
-  .install-line code, .steps pre {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    background: var(--badge-bg);
-    border: 1px solid var(--border);
-    border-radius: 5px;
+  @media (max-width: 1024px) {
+    .featured-grid,
+    .triad-grid {
+      grid-template-columns: 1fr;
+    }
+    .capability-list {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
-  .install-line code { display: inline-block; padding: 0.45rem 0.75rem; font-size: 0.95rem; }
-  .count a { color: var(--accent); text-underline-offset: 0.2em; }
-  .quick-start, .skills { margin-top: 2.5rem; }
-  .quick-start h2, .skills h2 { margin: 0 0 0.3rem; font-size: 1.3rem; }
-  .steps {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 0.75rem;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+
+  @media (max-width: 820px) {
+    .steps,
+    .capability-list {
+      grid-template-columns: 1fr;
+    }
   }
-  .steps li {
-    display: flex;
-    flex-direction: column;
-    padding: 1.1rem;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    color: var(--muted);
-    font-size: 0.92rem;
-    min-width: 0;
+
+  @media (max-width: 600px) {
+    .skill-list li {
+      grid-template-columns: 1fr;
+    }
   }
-  .steps h3 { color: var(--text); font-size: 1.05rem; margin: 0 0 0.75rem; display: flex; align-items: center; gap: 0.55rem; }
-  .step-n {
-    display: inline-grid;
-    place-items: center;
-    width: 1.5rem;
-    height: 1.5rem;
-    border: 1px solid var(--accent);
-    border-radius: 999px;
-    color: var(--accent);
-    font-size: 0.8rem;
-  }
-  .steps pre { margin: 0; padding: 0.75rem; overflow-x: auto; color: var(--text); font-size: 0.82rem; line-height: 1.55; }
-  .steps p { margin: 0.75rem 0 0; }
-  .steps p code, .skills .section-copy code, .quick-start .section-copy code {
-    background: var(--badge-bg);
-    padding: 0.05rem 0.3rem;
-    border-radius: 4px;
-    font-size: 0.85em;
-    color: var(--text);
-  }
-  .steps a, .section-link { color: var(--accent); text-underline-offset: 0.2em; margin-top: auto; padding-top: 0.7rem; }
-  .skill-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
-  .skill-list li {
-    display: grid;
-    grid-template-columns: minmax(14rem, max-content) 1fr;
-    gap: 0.4rem 1rem;
-    padding: 0.6rem 0;
-    border-bottom: 1px solid var(--border);
-    color: var(--muted);
-    font-size: 0.9rem;
-  }
-  .skill-list code { color: var(--accent); font-size: 0.88rem; }
-  .section-link { display: inline-block; }
-  @media (max-width: 1000px) { .capability-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @media (max-width: 800px) { .steps { grid-template-columns: 1fr; } }
-  @media (max-width: 600px) { .skill-list li { grid-template-columns: 1fr; } }
-  @media (max-width: 800px) { .capability-list { grid-template-columns: 1fr; } }
+
   @media (max-width: 480px) {
     .grid {
       grid-template-columns: 1fr;

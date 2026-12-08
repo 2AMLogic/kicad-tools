@@ -2,25 +2,19 @@
 /**
  * RenderGallery — the four-render 2×2 grid for a board detail page (issue #3681).
  *
- * Renders exactly four labelled cells in a fixed order (2D front/back, then 3D
- * front/back). Each cell shows the staged render PNG when present, otherwise the
- * static placeholder SVG — the grid never collapses to fewer cells, so the
- * layout reads the same whether a board has all, some, or no renders.
- *
- * Render-path resolution mirrors `BoardCard.astro`: `board.renders` values are
- * paths relative to `board.json` (e.g. `renders/pcb-front.svg`); the prebuild
- * `copy-renders` step stages them at `site/public/boards/<slug>/renders/<file>`
- * so they are served from `/boards/<slug>/renders/<file>`.
+ * Renders four labelled cells in fixed order (2D front/back, then 3D front/back),
+ * falling back to staged copper plates (`plates/pcb_front.png` / `pcb_back.png`)
+ * when available before falling back to `/placeholder-board.svg`.
  */
 import type { Board } from "../data/types.ts";
 
 interface Props {
   board: Board;
+  plateFallbacks?: Partial<Record<"pcb_front" | "pcb_back", string>>;
 }
 
-const { board } = Astro.props;
+const { board, plateFallbacks = {} } = Astro.props;
 
-/** Fixed cell order + display labels (see issue #3681 / board-json-schema). */
 const RENDER_CELLS: ReadonlyArray<{ key: string; label: string }> = [
   { key: "pcb_front", label: "2D Front" },
   { key: "pcb_back", label: "2D Back" },
@@ -28,16 +22,15 @@ const RENDER_CELLS: ReadonlyArray<{ key: string; label: string }> = [
   { key: "3d_back", label: "3D Back" },
 ];
 
-/**
- * Resolve the served URL for a render key, or `null` when the board has no
- * render registered for it. The returned path points at the prebuild-staged
- * `public/boards/<slug>/...` copy.
- */
 function renderUrl(b: Board, key: string): string | null {
   const rel = b.renders?.[key];
-  if (!rel) return null;
-  const file = rel.replace(/^\.?\//, "");
-  return `/boards/${b.slug}/${file}`;
+  if (rel) {
+    const file = rel.replace(/^\.?\//, "");
+    return `/boards/${b.slug}/${file}`;
+  }
+  if (key === "pcb_front" && plateFallbacks.pcb_front) return plateFallbacks.pcb_front;
+  if (key === "pcb_back" && plateFallbacks.pcb_back) return plateFallbacks.pcb_back;
+  return null;
 }
 
 const cells = RENDER_CELLS.map((cell) => ({
@@ -47,7 +40,7 @@ const cells = RENDER_CELLS.map((cell) => ({
 ---
 
 <section class="render-gallery" aria-label="Board renders">
-  <h2>Renders</h2>
+  <h2>00 // Reference Plates</h2>
   <div class="grid">
     {
       cells.map((cell) => (
@@ -76,7 +69,10 @@ const cells = RENDER_CELLS.map((cell) => ({
 <style>
   .render-gallery h2 {
     margin: 0 0 1rem;
-    font-size: 1.2rem;
+    font-family: var(--font-mono);
+    font-size: 0.95rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
 
   .grid {
@@ -87,10 +83,10 @@ const cells = RENDER_CELLS.map((cell) => ({
 
   .cell {
     margin: 0;
-    border: 1px solid var(--border, #25303a);
-    border-radius: 10px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
     overflow: hidden;
-    background: #0d1b14;
+    background: var(--night-950);
   }
 
   .cell img {
@@ -98,22 +94,26 @@ const cells = RENDER_CELLS.map((cell) => ({
     aspect-ratio: 4 / 3;
     object-fit: contain;
     display: block;
-    background: #0d1b14;
+    background: var(--night-950);
+    padding: 0.35rem;
   }
 
   .cell.is-placeholder img.placeholder-img {
     object-fit: cover;
-    opacity: 0.85;
+    padding: 0;
+    opacity: 0.9;
   }
 
   figcaption {
-    padding: 0.5rem 0.75rem;
-    font-size: 0.8rem;
-    color: var(--muted, #9aa7b2);
+    padding: 0.45rem 0.75rem;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    color: var(--muted);
     text-align: center;
-    border-top: 1px solid var(--border, #25303a);
+    border-top: 1px solid var(--border);
+    background: var(--card-bg);
     text-transform: uppercase;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
   }
 
   @media (max-width: 540px) {

@@ -1,7 +1,6 @@
 ---
 // Not-found page (issue #7667). Astro emits `dist/404.html`, which Cloudflare
-// Pages serves with HTTP 404 for any unknown path instead of falling back to
-// the homepage with status 200.
+// Pages serves with HTTP 404 for any unknown path.
 import SiteHeader from "../components/Header.astro";
 import SiteFooter from "../components/Footer.astro";
 ---
@@ -18,17 +17,72 @@ import SiteFooter from "../components/Footer.astro";
     <SiteHeader />
     <main id="main-content" tabindex="-1">
       <header class="page-header">
-        <p class="eyebrow">404</p>
+        <p class="eyebrow">ERR // 404</p>
         <h1>Page not found</h1>
         <p class="tagline">
-          That page or file does not exist, or it has moved. Try one of these instead.
+          That page or artifact does not exist at this route, or it has moved.
         </p>
         <div class="hero-links">
           <a class="primary-link" href="/">Browse the gallery</a>
-          <a href="/benchmarks">Routing status</a>
+          <a class="secondary-link" href="/benchmarks">Routing status</a>
         </div>
       </header>
     </main>
     <SiteFooter />
   </body>
 </html>
+
+<style>
+  main {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 4rem 1.25rem 5rem;
+  }
+  .page-header {
+    padding: 2rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--card-bg);
+  }
+  .eyebrow {
+    margin: 0 0 0.6rem;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    letter-spacing: 0.1em;
+    color: var(--neon-orange);
+  }
+  h1 {
+    margin: 0 0 0.65rem;
+    font-size: clamp(1.75rem, 4vw, 2.5rem);
+  }
+  .tagline {
+    margin: 0 0 1.5rem;
+    color: var(--muted);
+  }
+  .hero-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.85rem;
+    align-items: center;
+  }
+  .primary-link {
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    font-weight: 700;
+    background: var(--neon-orange);
+    color: var(--night-950);
+    padding: 0.6rem 1rem;
+    border-radius: 3px;
+    text-decoration: none;
+  }
+  .secondary-link {
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    color: var(--neon-cyan);
+    text-decoration: none;
+  }
+  .secondary-link:hover,
+  .secondary-link:focus-visible {
+    text-decoration: underline;
+  }
+</style>

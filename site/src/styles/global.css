@@ -1,38 +1,132 @@
+/* 2AM Logic Nocturnal-Neon brand tokens — Twin Peaks meets Teenage Engineering
+   Source of truth: marketing/brand/AESTHETIC.md & marketing/website/src/index.css */
 :root {
-    color-scheme: dark;
-    --bg: #0a0e12;
-    --text: #e6edf3;
-    --muted: #9aa7b2;
-    --accent: #3fae7a;
-    --border: #25303a;
-    --card-bg: #11171d;
-    --badge-bg: #1b2530;
-  }
+  color-scheme: dark;
 
-  * {
-    box-sizing: border-box;
-  }
+  /* Nocturnal ground & surface tokens */
+  --night-950: #0b0e13;
+  --night-900: #10141b;
+  --night-800: #161b24;
+  --night-700: #232a36;
+  --fog-400: #8d97a5;
+  --fog-200: #c6cdd6;
+  --fog-100: #e6ecf2;
 
-  html,
-  body {
-    margin: 0;
-    padding: 0;
-  }
+  /* Neon tube tokens */
+  --neon-orange: #ffa028;
+  --neon-orange-dim: #cc7d1a;
+  --neon-cyan: #3ee0e8;
+  --neon-cyan-dim: #2aa8b0;
+  /* STRICTLY reserved for real DRC/DFM violations and genuine alerts */
+  --neon-red: #ff4d4d;
 
-  body {
-    background: var(--bg);
-    color: var(--text);
-    font-family:
-      system-ui,
-      -apple-system,
-      "Segoe UI",
-      Roboto,
-      Helvetica,
-      Arial,
-      sans-serif;
-    line-height: 1.5;
-  }
+  /* Semantic aliases consumed across Astro components */
+  --bg: var(--night-950);
+  --surface-alt: var(--night-900);
+  --card-bg: var(--night-800);
+  --badge-bg: #11161f;
+  --border: var(--night-700);
+  --text: var(--fog-200);
+  --text-strong: var(--fog-100);
+  --muted: var(--fog-400);
+  --accent: var(--neon-cyan);
+  --accent-dim: var(--neon-cyan-dim);
+  --primary: var(--neon-orange);
+  --primary-dim: var(--neon-orange-dim);
+  --alert: var(--neon-red);
 
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-html { scroll-padding-top: 1rem; }
-main { overflow-wrap: anywhere; }
+  --font-sans:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    Helvetica,
+    Arial,
+    sans-serif;
+  --font-mono:
+    ui-monospace,
+    SFMono-Regular,
+    "SF Mono",
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  background-color: var(--bg);
+  color: var(--text);
+  scroll-padding-top: 1.25rem;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background:
+    radial-gradient(960px 380px at 14% -6%, rgb(255 160 40 / 0.055), transparent 65%),
+    radial-gradient(860px 360px at 88% -4%, rgb(62 224 232 / 0.045), transparent 62%),
+    var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  line-height: 1.55;
+  min-height: 100vh;
+}
+
+h1,
+h2,
+h3,
+h4,
+strong {
+  color: var(--text-strong);
+}
+
+code,
+pre,
+kbd,
+.mono {
+  font-family: var(--font-mono);
+}
+
+/* Neon tube glow — strictly for brand marks and lit instrument indicators */
+.neon-orange {
+  color: var(--neon-orange);
+  text-shadow:
+    0 0 6px rgb(255 160 40 / 0.9),
+    0 0 24px rgb(255 160 40 / 0.45),
+    0 0 60px rgb(255 160 40 / 0.2);
+}
+
+.neon-cyan {
+  color: var(--neon-cyan);
+  text-shadow:
+    0 0 6px rgb(62 224 232 / 0.9),
+    0 0 24px rgb(62 224 232 / 0.4),
+    0 0 56px rgb(62 224 232 / 0.18);
+}
+
+.instrument-label {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+:focus-visible {
+  outline: 2px solid var(--neon-cyan);
+  outline-offset: 3px;
+}
+
+main {
+  overflow-wrap: anywhere;
+}

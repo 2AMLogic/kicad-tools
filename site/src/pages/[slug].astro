@@ -1,50 +1,30 @@
 ---
 /**
- * Per-board detail page (issue #3681, Epic #3674 Phase 2).
+ * Per-board detail page — Nocturnal-Neon Tapeout Dossier edition.
  *
- * One static route `/<slug>` per board discovered by the build-time loader
- * (including `no_artifacts` stubs, so index cards never 404). Each page shows:
- *   - a four-render 2×2 gallery (real images or labelled placeholders),
- *   - a metrics table mapping every present `board.json` field (omit-absent),
- *   - a downloads section linking the manufacturing package + optional extras,
- *   - a clearly-commented placeholder for the Phase 4 interactive viewer,
- *   - back-links to the gallery index.
- *
- * Image / download serving mirrors the gallery index (#3680): the prebuild
- * `copy-renders` step stages renders and the allow-listed manufacturing files
- * into `site/public/boards/<slug>/...`, served at `/boards/<slug>/...`.
+ * IMPORTANT invariants enforced by CI & `scripts/ci/site_drift.py`:
+ *   - Keep `Checked <time datetime={board.readiness.checked_at}>` in the
+ *     Manufacturing readiness section.
+ *   - Keep `class="download-list"` and exact download labels (`KiCad project (ZIP)`,
+ *     `Gerber fabrication files (ZIP)`, etc.) enforced by
+ *     `tests/manufacturing-downloads.test.ts`.
  */
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { loadBoards, boardsDir, discoverBoardDirs } from "../data/loadBoards.ts";
+import { loadBoardDossier, type BoardDossier } from "../data/loadBoardDossier.ts";
 import { displayStatus, displayStatusLabel, knownIssueHref, boardDisplayName } from "../data/boardStatus.ts";
 import type { Board } from "../data/types.ts";
+import TapeoutDossier from "../components/TapeoutDossier.astro";
 import RenderGallery from "../components/RenderGallery.astro";
 import ReadinessProgress from "../components/ReadinessProgress.astro";
 import SiteHeader from "../components/Header.astro";
 import SiteFooter from "../components/Footer.astro";
 
-/**
- * The primary manufacturing download. It is also referenced by
- * `board.manufacturing_package`. Optional supplementary downloads (report.pdf /
- * BOM / CPL) are detected per-board at build time inside `getStaticPaths` and
- * passed through as the `extras` prop. All are staged by `copy-renders` into
- * `public/boards/<slug>/manufacturing/` when present in the source tree.
- */
 const PRIMARY_MFG = { file: "kicad_project.zip", label: "KiCad project (ZIP)" };
 
 export async function getStaticPaths() {
   const boards = loadBoards();
-
-  // Map slug → absolute board source directory so we can do build-time
-  // existence checks of manufacturing files. Discovery rules match the loader
-  // exactly. (Defined inline because Astro bundles `getStaticPaths` separately
-  // from the rest of the frontmatter — module-top helpers are not in scope.)
-  // Absolute path to the `site/public/boards` staging root, used to probe each
-  // board's staged `.kicad_pcb`. `astro build`/`dev` run with cwd = `site/`, so
-  // `<cwd>/public/boards` is stable even after Vite bundles `getStaticPaths`
-  // (bundling rewrites `import.meta.url`, so we can't rely on this file's own
-  // location). This mirrors the resolution strategy in `loadBoards.ts`.
   const stagedBoardsRoot = resolve(process.cwd(), "public", "boards");
 
   const dirs = new Map<string, string>();
@@ -57,10 +37,6 @@ export async function getStaticPaths() {
     const dir = dirs.get(board.slug);
     const mfgDir = dir ? join(dir, "output", "manufacturing") : null;
 
-    // Build-time existence check: only link download files that actually exist
-    // in the source tree (and were therefore staged by copy-renders). The
-    // file/label lists are duplicated as locals here (not the module-top
-    // consts) because Astro bundles `getStaticPaths` separately.
     const primaryFile = "kicad_project.zip";
     const extraFiles = [
       { file: "gerbers/gerbers.zip", label: "Gerber fabrication files (ZIP)" },
@@ -88,19 +64,19 @@ export async function getStaticPaths() {
       : [];
     const hasFullPackage = dir !== undefined && existsSync(join(dir, "output", "manufacturing.zip"));
 
-    // Build-time signal for the interactive viewer: the prebuild `copy-renders`
-    // step stages each board's `.kicad_pcb` (routed preferred) as
-    // `site/public/boards/<slug>/board.kicad_pcb`. Because that step runs before
-    // Astro, we can check the staged file directly here and only emit the
-    // KiCanvas embed (and its module script) for boards that actually have one.
-    // Boards without a PCB (e.g. `00-simple-led`, `no_artifacts`) fall back to
-    // the static render gallery with an "interactive view unavailable" note.
-    const stagedPcb = join(stagedBoardsRoot, board.slug, "board.kicad_pcb");
-    const hasPcb = existsSync(stagedPcb);
+    const dossier = loadBoardDossier(board.slug, dir, stagedBoardsRoot, board.layer_count);
+
+    const plateFallbacks: Partial<Record<"pcb_front" | "pcb_back", string>> = {};
+    if (existsSync(join(stagedBoardsRoot, board.slug, "plates", "pcb_front.png"))) {
+      plateFallbacks.pcb_front = `/boards/${board.slug}/plates/pcb_front.png`;
+    }
+    if (existsSync(join(stagedBoardsRoot, board.slug, "plates", "pcb_back.png"))) {
+      plateFallbacks.pcb_back = `/boards/${board.slug}/plates/pcb_back.png`;
+    }
 
     return {
       params: { slug: board.slug },
-      props: { board, hasPrimary, hasFullPackage, extras, hasPcb },
+      props: { board, hasPrimary, hasFullPackage, extras, dossier, plateFallbacks },
     };
   });
 }
@@ -110,47 +86,43 @@ interface DetailProps {
   hasPrimary: boolean;
   hasFullPackage: boolean;
   extras: Array<{ file: string; label: string }>;
-  hasPcb: boolean;
+  dossier: BoardDossier;
+  plateFallbacks: Partial<Record<"pcb_front" | "pcb_back", string>>;
 }
 
-const { board, hasPrimary, hasFullPackage, extras, hasPcb } = Astro.props as DetailProps;
-
-// Same-origin URL of the staged PCB (see `copy-renders.mjs`). KiCanvas fetches
-// this at runtime; served from `public/`, there are no CORS concerns on the
-// deployed static site. Only set when `hasPcb` so we never emit a broken embed.
-const pcbHref = `/boards/${board.slug}/board.kicad_pcb`;
+const { board, hasPrimary, hasFullPackage, extras, dossier, plateFallbacks } =
+  Astro.props as DetailProps;
 
 const displayName = boardDisplayName(board);
 const isBuilt = board.status !== "no_artifacts";
+const needsKiCanvas = dossier.hasPcb || dossier.hasSchematic;
 
-// Displayed badge derived from BOTH status and drc_violations so a board with
-// DRC violations never reads "Ready", regardless of a stale `status` (#3717).
 const statusVariant = displayStatus(board);
 const statusLabel = displayStatusLabel(board);
 
 const mfgBase = `/boards/${board.slug}/manufacturing`;
 const hasDownloads = hasFullPackage || hasPrimary || extras.length > 0;
 
-/**
- * Metrics rows, built in display order. Each entry is pushed only when its
- * backing field is present — this enforces the omit-absent rule (no row ever
- * shows "null" / "undefined" / "—"). `status` is always present.
- */
-type Row = { label: string; value: string; warn?: boolean };
+type Row = { label: string; value: string; alert?: boolean };
 const rows: Row[] = [];
-rows.push({ label: "Build Status", value: statusLabel, warn: statusVariant === "drc" });
+rows.push({ label: "Build Status", value: statusLabel, alert: statusVariant === "drc" || statusVariant === "lvs" });
 if (board.nets_routed_pct !== undefined) {
-  rows.push({ label: board.readiness?.metrics?.nets_routed_pct !== undefined ? "Nets routed" : "Export report nets routed", value: `${board.nets_routed_pct.toFixed(1)}%` });
+  rows.push({
+    label: board.readiness?.metrics?.nets_routed_pct !== undefined ? "Nets routed" : "Export report nets routed",
+    value: `${board.nets_routed_pct.toFixed(1)}%`,
+  });
 }
 if (board.drc_violations !== undefined) {
   rows.push({
     label: board.readiness?.metrics?.drc_violations !== undefined ? "DRC violations" : "Export report DRC violations",
     value: `${board.drc_violations}`,
-    warn: board.drc_violations > 0,
+    alert: board.drc_violations > 0,
   });
 }
 if (board.layer_count !== undefined) {
   rows.push({ label: "Layers", value: `${board.layer_count}` });
+} else if (dossier.stackupTiming.copperLayers > 0 && dossier.hasPcb) {
+  rows.push({ label: "Layers", value: `${dossier.stackupTiming.copperLayers}` });
 }
 if (board.board_size_mm !== undefined) {
   rows.push({
@@ -164,6 +136,8 @@ if (board.model_coverage && typeof board.model_coverage.percent === "number") {
 }
 if (board.part_count !== undefined) {
   rows.push({ label: "Parts", value: `${board.part_count}` });
+} else if (dossier.bomCpl.totalPlacements > 0) {
+  rows.push({ label: "Parts (CPL placements)", value: `${dossier.bomCpl.totalPlacements}` });
 }
 if (board.cost?.per_board_usd !== undefined) {
   rows.push({ label: "Cost (per board)", value: `$${board.cost.per_board_usd.toFixed(2)}` });
@@ -184,318 +158,161 @@ if (board.manifest_generated_at !== undefined) {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{displayName} · kicad-tools demo gallery</title>
-    {
-      board.description && (
-        <meta name="description" content={board.description} />
-      )
-    }
-    {
-      /*
-       * KiCanvas (https://kicanvas.org, MIT) registers the <kicanvas-embed> /
-       * <kicanvas-source> custom elements on import. Vendored at
-       * `site/public/vendor/kicanvas.js` (served from same origin, no runtime
-       * CDN dependency — see site/public/vendor/README.md). Loaded only when a
-       * PCB was staged so no-artifact boards never download the ~466 KB bundle.
-       */
-      hasPcb && <script type="module" src="/vendor/kicanvas.js" />
-    }
+    <title>{displayName} · kicad-tools tapeout dossier</title>
+    {board.description && <meta name="description" content={board.description} />}
+    {needsKiCanvas && <script type="module" src="/vendor/kicanvas.js" />}
   </head>
   <body>
     <SiteHeader />
     <main id="main-content" tabindex="-1">
       <p class="back-top">
-        <a href="/">← Back to gallery</a>
+        <a href="/#demo-boards">← Back to worked hardware gallery</a>
       </p>
 
       <header class="detail-header">
-        <h1>{displayName}</h1>
-        <span class:list={["chip", `chip-${statusVariant}`]}>
-          {statusLabel}
-        </span>
+        <div class="title-row">
+          <h1>{displayName}</h1>
+          <span class:list={["chip", `chip-${statusVariant}`]}>
+            {statusLabel}
+          </span>
+        </div>
+        {board.slug !== displayName && <p class="slug">BOARD // {board.slug}</p>}
         {board.description && <p class="desc">{board.description}</p>}
-        {board.slug !== displayName && <p class="slug">{board.slug}</p>}
       </header>
 
-      <section aria-label="Manufacturing readiness">
-        <h2>Manufacturing readiness</h2>
-        {board.readiness?.checked_at && <p>Checked <time datetime={board.readiness.checked_at}>{board.readiness.checked_at}</time>.</p>}
-        {board.readiness?.mode === "pcb_only" && <p>Scope: bare PCB fabrication. Component procurement and assembly are not included.</p>}
-        {board.readiness?.mode === "assembly" && <p>Scope: PCB fabrication and assembly files.</p>}
-        {board.readiness?.manufacturer && <p>Fabrication tier: <code>{board.readiness.manufacturer}</code>.</p>}
-        {board.readiness?.blockers.length ? <ul>{board.readiness.blockers.map(reason => <li>{reason}</li>)}</ul> : null}
+      <TapeoutDossier board={board} dossier={dossier} />
+
+      <section class="readiness-summary" aria-label="Manufacturing readiness">
+        <h2>Manufacturing Readiness Receipt</h2>
+        {board.readiness?.checked_at && (
+          <p>
+            Checked <time datetime={board.readiness.checked_at}>{board.readiness.checked_at}</time>.
+          </p>
+        )}
+        {board.readiness?.mode === "pcb_only" && (
+          <p>Scope: bare PCB fabrication. Component procurement and assembly are not included.</p>
+        )}
+        {board.readiness?.mode === "assembly" && (
+          <p>Scope: PCB fabrication and assembly files.</p>
+        )}
+        {board.readiness?.manufacturer && (
+          <p>Fabrication tier: <code>{board.readiness.manufacturer}</code>.</p>
+        )}
+        {board.readiness?.blockers.length ? (
+          <ul>{board.readiness.blockers.map((reason) => <li>{reason}</li>)}</ul>
+        ) : null}
         {board.readiness?.known_issues?.length ? (
           <>
             <h3>Known issues</h3>
-            <p>Open issues recorded with this evidence. A defect keeps the board from ready; exceptions and advisories are disclosed but do not.</p>
+            <p>
+              Open issues recorded with this evidence. A defect keeps the board from ready;
+              exceptions and advisories are disclosed but do not.
+            </p>
             <ul aria-label="Known issues">
-              {board.readiness.known_issues.map(entry => (
-                <li><a href={knownIssueHref(entry.issue)}>#{entry.issue}</a> <strong>{entry.kind}</strong>: {entry.summary} (recorded {entry.recorded})</li>
+              {board.readiness.known_issues.map((entry) => (
+                <li>
+                  <a href={knownIssueHref(entry.issue)}>#{entry.issue}</a>{" "}
+                  <strong>{entry.kind}</strong>: {entry.summary} (recorded {entry.recorded})
+                </li>
               ))}
             </ul>
           </>
         ) : null}
         <ReadinessProgress board={board} />
-        {statusVariant !== "ready" && <p>Downloads are design artifacts and are not verified for ordering.</p>}
+        {statusVariant !== "ready" && (
+          <p>Downloads are design artifacts and are not verified for ordering.</p>
+        )}
       </section>
 
-      {
-        !isBuilt && (
-          <p class="not-built">
-            Complete design artifacts are not published here. Any verified
-            development checks are listed above; they do not establish a
-            manufacturing package or tested hardware.
-          </p>
-        )
-      }
+      {!isBuilt && (
+        <p class="not-built">
+          Complete <code>board.json</code> summary metrics were not emitted in this build environment.
+          Any verified development checks and committed board artifacts are displayed above; they do
+          not establish an ordering-ready package or tested hardware.
+        </p>
+      )}
 
-      <RenderGallery board={board} />
-
-      <!--
-        Phase 4 (#3690): interactive PCB viewer.
-
-        When a routed/non-routed `.kicad_pcb` was staged for this board (see
-        copy-renders.mjs → `/boards/<slug>/board.kicad_pcb`), embed KiCanvas
-        pointed at it; pan/zoom + layer controls are built in. The static
-        <RenderGallery> above stays on the page regardless. Boards with no PCB
-        (e.g. 00-simple-led, no_artifacts) render the unavailable note instead
-        of a broken viewer.
-      -->
-      <section class="viewer-section" aria-label="Interactive PCB viewer">
-        <h2>Interactive Viewer</h2>
-        <div id="pcb-viewer-placeholder">
-          {
-            hasPcb ? (
-              <Fragment>
-                <kicanvas-embed src={pcbHref} controls="full" class="pcb-viewer" />
-                {/*
-                  Phase 4 polish (#3691) + viewer-load fix (#3700): loading +
-                  error overlay.
-
-                  KiCanvas signals completion via a JS PROPERTY `embed.loaded`
-                  (set true once the PCB has parsed + rendered). It does NOT
-                  reflect a `loaded` attribute and dispatches NO "load" or error
-                  event on the <kicanvas-embed> host — so the inline script below
-                  POLLS `embed.loaded` and removes the overlay (revealing the
-                  board) as soon as it is true. A hard ~8s timeout is registered
-                  first as a safety net: on timeout it reveals the board if it
-                  loaded, otherwise it swaps to an error note pointing at the
-                  static renders.
-
-                  The overlay starts visible; the static <RenderGallery> stays on
-                  the page the whole time, so a failed viewer never leaves a blank
-                  box and the spinner can never hang indefinitely.
-                */}
-                <div class="viewer-loading" data-viewer-overlay role="status" aria-live="polite">
-                  <span class="viewer-spinner" aria-hidden="true" />
-                  <span class="viewer-loading-text">Loading interactive view…</span>
-                </div>
-              </Fragment>
-            ) : (
-              <p class="viewer-unavailable">
-                Interactive view unavailable — no PCB file for this board. The
-                static renders above show the board layout.
-              </p>
-            )
-          }
-        </div>
-      </section>
-
-      {
-        /*
-         * Drive the loading → ready / error transition for the KiCanvas embed.
-         * Raw inline JS (is:inline emits it verbatim — do NOT wrap in a {`...`}
-         * template literal, which is:inline would ship as inert text). Placed
-         * after the embed/overlay markup, so it runs once those nodes exist.
-         * Emitted only when a PCB is present so no-artifact boards stay JS-free.
-         */
-        hasPcb && (
-          <script is:inline>
-            (() => {
-  // Grab the overlay up front so the hard-timeout fallback can reference it
-  // even if everything below throws. querySelector never throws for a valid
-  // selector, returning null at worst.
-  var overlay = document.querySelector(
-    "#pcb-viewer-placeholder [data-viewer-overlay]"
-  );
-
-  var embed = null;
-  var settled = false;
-  var pollTimer = null;
-  var stopPolling = function () {
-    if (pollTimer) {
-      window.clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  };
-  // KiCanvas signals completion via a JS PROPERTY embed.loaded (set true once
-  // the board has parsed + rendered). It does NOT reflect a "loaded" attribute
-  // and dispatches no "load" event on the <kicanvas-embed> host, so we must
-  // read the property — earlier attribute/event checks never fired, which is
-  // why the spinner hung over an already-rendered board.
-  var isLoaded = function () {
-    return !!(embed && embed.loaded);
-  };
-  // Re-frame the camera on the board outline instead of the drawing sheet.
-  // KiCanvas's load path unconditionally calls zoom_to_page(), which fits the
-  // whole worksheet frame — boards sitting in a corner of the sheet render
-  // tiny and offset (user-visible on every board page). The board viewer
-  // exposes zoom_to_board() (fits Edge.Cuts bbox + 10%) but nothing calls it,
-  // so we do, once, when the viewer reports loaded. Best-effort: any failure
-  // leaves the stock page-fit behavior.
-  var zoomToBoard = function () {
-    try {
-      var root = embed && (embed.renderRoot || embed.shadowRoot);
-      var app = root && root.querySelector("kc-board-app");
-      var viewer = app && app.viewer;
-      if (viewer && typeof viewer.zoom_to_board === "function") {
-        viewer.zoom_to_board();
-        if (typeof viewer.draw === "function") viewer.draw();
-      }
-    } catch (e) {}
-  };
-  var hideOverlay = function () {
-    if (settled) return;
-    settled = true;
-    stopPolling();
-    zoomToBoard();
-    try {
-      if (overlay && overlay.parentNode) overlay.remove();
-    } catch (e) {}
-  };
-  var showError = function () {
-    if (settled) return;
-    settled = true;
-    stopPolling();
-    if (!overlay) return;
-    try {
-      overlay.classList.add("viewer-error");
-      overlay.innerHTML =
-        '<span class="viewer-loading-text">Interactive view unavailable — ' +
-        'see the renders below.</span>';
-    } catch (e) {
-      // CSP or DOM error: just hide the whole overlay so no spinner persists.
-      try {
-        overlay.style.display = "none";
-      } catch (e2) {}
-      if (overlay.parentNode) {
-        try {
-          overlay.remove();
-        } catch (e3) {}
-      }
-    }
-  };
-
-  // STEP 1 — Register the hard timeout FIRST, before any null-guard, early
-  // return, or KiCanvas interaction, so the spinner can never hang. If the
-  // board loaded by then, reveal it; otherwise surface the static-render note.
-  window.setTimeout(function () {
-    if (isLoaded()) hideOverlay();
-    else showError();
-  }, 8000);
-
-  // STEP 2 — Best-effort success path. Poll embed.loaded and reveal the board
-  // as soon as it flips true. Wrapped in try/catch so any failure here cannot
-  // prevent the timeout above from firing.
-  try {
-    var placeholder = document.getElementById("pcb-viewer-placeholder");
-    if (!placeholder) return;
-    embed = placeholder.querySelector("kicanvas-embed");
-    if (!embed || !overlay) return;
-
-    if (isLoaded()) {
-      hideOverlay();
-      return;
-    }
-
-    pollTimer = window.setInterval(function () {
-      if (settled) {
-        stopPolling();
-        return;
-      }
-      if (isLoaded()) hideOverlay();
-    }, 150);
-  } catch (e) {
-    // Setup failed — the timeout registered in STEP 1 will still clean up the
-    // spinner and surface the fallback note.
-  }
-})();
-          </script>
-        )
-      }
+      <RenderGallery board={board} plateFallbacks={plateFallbacks} />
 
       <section class="metrics" aria-label="Board metrics">
         <h2>Metrics</h2>
         <table>
           <tbody>
-            {
-              rows.map((row) => (
-                <tr>
-                  <th scope="row">{row.label}</th>
-                  <td class:list={[{ warn: row.warn }]}>{row.value}</td>
-                </tr>
-              ))
-            }
+            {rows.map((row) => (
+              <tr>
+                <th scope="row">{row.label}</th>
+                <td class:list={[{ alert: row.alert }]}>{row.value}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </section>
 
       <section class="downloads" aria-label="Downloads">
         <h2>Downloads</h2>
-        {
-          hasDownloads ? (
-            <ul class="download-list">
-              {hasFullPackage && (
-                <li><a href={`/boards/${board.slug}/manufacturing.zip`} download>Full manufacturing package (ZIP)</a></li>
-              )}
-              {hasPrimary && (
-                <li>
-                  <a
-                    href={`${mfgBase}/${PRIMARY_MFG.file}`}
-                    download
-                  >
-                    {PRIMARY_MFG.label}
-                  </a>
-                </li>
-              )}
-              {extras.map((extra) => (
-                <li>
-                  <a href={`${mfgBase}/${extra.file}`} download>
-                    {extra.label}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p class="no-downloads">No manufacturing package available.</p>
-          )
-        }
+        {hasDownloads ? (
+          <ul class="download-list">
+            {hasFullPackage && (
+              <li>
+                <a href={`/boards/${board.slug}/manufacturing.zip`} download>
+                  Full manufacturing package (ZIP)
+                </a>
+              </li>
+            )}
+            {hasPrimary && (
+              <li>
+                <a href={`${mfgBase}/${PRIMARY_MFG.file}`} download>
+                  {PRIMARY_MFG.label}
+                </a>
+              </li>
+            )}
+            {extras.map((extra) => (
+              <li>
+                <a href={`${mfgBase}/${extra.file}`} download>
+                  {extra.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p class="no-downloads">No manufacturing package available.</p>
+        )}
       </section>
 
       <footer class="back-bottom">
-        <a href="/">← Back to gallery</a>
+        <a href="/#demo-boards">← Back to worked hardware gallery</a>
       </footer>
     </main>
     <SiteFooter />
   </body>
 </html>
 
-
-
 <style>
   main {
-    max-width: 980px;
+    max-width: 1180px;
     margin: 0 auto;
     padding: 1.5rem 1.25rem 4rem;
   }
 
   a {
-    color: var(--accent);
+    color: var(--neon-cyan);
   }
 
   .back-top,
   .back-bottom {
-    margin: 0 0 1.5rem;
+    margin: 0 0 1.25rem;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+  }
+
+  .back-top a,
+  .back-bottom a {
+    text-decoration: none;
+  }
+
+  .back-top a:hover,
+  .back-bottom a:hover {
+    text-decoration: underline;
   }
 
   .back-bottom {
@@ -505,78 +322,105 @@ if (board.manifest_generated_at !== undefined) {
   }
 
   .detail-header {
-    margin-bottom: 2rem;
+    margin-bottom: 1.5rem;
+  }
+
+  .title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
   }
 
   .detail-header h1 {
-    display: inline;
     margin: 0;
-    font-size: clamp(1.5rem, 4vw, 2.2rem);
+    font-size: clamp(1.55rem, 3.6vw, 2.3rem);
     word-break: break-word;
-  }
-
-  .detail-header .desc {
-    margin: 0.75rem 0 0;
-    color: var(--muted);
   }
 
   .detail-header .slug {
     margin: 0.35rem 0 0;
+    color: var(--neon-orange);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    letter-spacing: 0.06em;
+  }
+
+  .detail-header .desc {
+    margin: 0.65rem 0 0;
     color: var(--muted);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.8rem;
+    max-width: 78ch;
   }
 
   .chip {
     display: inline-block;
-    margin-left: 0.6rem;
-    vertical-align: middle;
     padding: 3px 10px;
-    border-radius: 999px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    letter-spacing: 0.02em;
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
   }
 
   .chip-ready {
-    background: rgba(63, 174, 122, 0.9);
-    color: #04150d;
+    background: rgb(62 224 232 / 0.1);
+    border: 1px solid var(--neon-cyan);
+    color: var(--neon-cyan);
   }
 
-  /* DRC-violation chip (#3717): a distinct red warn tone so a violating board
-     is never confused with the amber "Partial" or green "Ready" states. */
-  .chip-drc, .chip-blocked {
-    background: rgba(214, 84, 79, 0.92);
-    color: #1c0605;
+  .chip-drc,
+  .chip-lvs {
+    background: rgb(255 77 77 / 0.12);
+    border: 1px solid var(--neon-red);
+    color: var(--neon-red);
   }
 
-  .chip-partial {
-    background: rgba(224, 168, 0, 0.9);
-    color: #1a1300;
+  .chip-partial,
+  .chip-blocked {
+    background: rgb(255 160 40 / 0.12);
+    border: 1px solid var(--neon-orange);
+    color: var(--neon-orange);
   }
 
   .chip-development,
-  .chip-blocked,
+  .chip-unverified,
   .chip-no_artifacts {
-    background: rgb(120, 134, 148);
-    color: #0c1116;
-  }
-
-  .not-built {
-    margin: 0 0 2rem;
-    padding: 0.9rem 1.1rem;
-    border: 1px solid var(--border);
-    border-left: 3px solid #788694;
-    border-radius: 8px;
     background: var(--card-bg);
+    border: 1px solid var(--border);
     color: var(--muted);
   }
 
-  .not-built code {
-    background: var(--badge-bg);
-    padding: 0.1rem 0.35rem;
+  .readiness-summary {
+    margin-top: 2.25rem;
+    padding: 1.2rem 1.25rem;
+    border: 1px solid var(--border);
     border-radius: 4px;
-    font-size: 0.85em;
+    background: var(--card-bg);
+  }
+
+  .readiness-summary p {
+    color: var(--muted);
+    font-size: 0.88rem;
+    margin: 0.45rem 0;
+  }
+
+  .readiness-summary code {
+    background: var(--badge-bg);
+    padding: 0.08rem 0.35rem;
+    border-radius: 2px;
+    color: var(--text-strong);
+  }
+
+  .not-built {
+    margin: 1.5rem 0 0;
+    padding: 0.9rem 1.1rem;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--neon-orange-dim);
+    border-radius: 4px;
+    background: var(--card-bg);
+    color: var(--muted);
+    font-size: 0.86rem;
   }
 
   section {
@@ -584,117 +428,28 @@ if (board.manifest_generated_at !== undefined) {
   }
 
   section h2 {
-    margin: 0 0 1rem;
-    font-size: 1.2rem;
-  }
-
-  /* Phase 4 (#3690) interactive viewer container. `position: relative` anchors
-     the absolutely-positioned loading/error overlay added in #3691. */
-  .viewer-section #pcb-viewer-placeholder {
-    position: relative;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    overflow: hidden;
-    background: var(--card-bg);
-  }
-
-  /* KiCanvas <kicanvas-embed> is a block custom element; give it a responsive
-     height so the canvas has room to render (it sizes to its container).
-     `touch-action: none` lets KiCanvas own all touch gestures (pan/zoom) on the
-     viewer surface without the browser hijacking them — and, paired with the
-     responsive height, keeps page scroll usable around the viewer on mobile. */
-  .pcb-viewer {
-    display: block;
-    width: 100%;
-    height: clamp(300px, 45vw, 560px);
-    touch-action: none;
-  }
-
-  @media (max-width: 480px) {
-    .pcb-viewer {
-      /* Cap height on narrow viewports so the canvas never dominates the page. */
-      height: 320px;
-    }
-  }
-
-  /* Loading / error overlay (#3691). Starts visible over the embed and is
-     removed by the inline script on the "load" event, or swapped to an error
-     message after the timeout. Sits above the canvas via z-index. */
-  .viewer-loading {
-    position: absolute;
-    inset: 0;
-    z-index: 2;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.75rem;
-    padding: 1rem;
-    text-align: center;
-    background: var(--card-bg);
-    color: var(--muted);
-    font-size: 0.9rem;
-  }
-
-  .viewer-loading.viewer-error {
-    color: var(--muted);
-  }
-
-  /* Safety net: when the overlay enters the error state, ensure any spinner
-     that survived the innerHTML swap (e.g. blocked by CSP or an extension's
-     MutationObserver) stops spinning and is removed from view. Pure CSS, so it
-     holds even if the script's DOM mutation is intercepted. */
-  .viewer-loading.viewer-error .viewer-spinner {
-    display: none;
-    animation: none;
-  }
-
-  .viewer-spinner {
-    width: 28px;
-    height: 28px;
-    border: 3px solid var(--border);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: viewer-spin 0.8s linear infinite;
-  }
-
-  @keyframes viewer-spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .viewer-spinner {
-      animation-duration: 2s;
-    }
-  }
-
-  /* Fallback note for boards with no staged `.kicad_pcb`. Mirrors the subtle
-     muted styling of the former placeholder so it reads as informational, not
-     as a broken/empty viewer. */
-  .viewer-unavailable {
-    margin: 0;
-    padding: 2.5rem 1rem;
-    text-align: center;
-    color: var(--muted);
-    font-size: 0.9rem;
+    margin: 0 0 0.9rem;
+    font-family: var(--font-mono);
+    font-size: 0.95rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
 
   .metrics table {
     width: 100%;
     border-collapse: collapse;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 4px;
     overflow: hidden;
+    font-family: var(--font-mono);
   }
 
   .metrics th,
   .metrics td {
     text-align: left;
-    padding: 0.6rem 0.9rem;
+    padding: 0.55rem 0.85rem;
     border-bottom: 1px solid var(--border);
-    font-size: 0.9rem;
+    font-size: 0.82rem;
   }
 
   .metrics tr:last-child th,
@@ -703,7 +458,7 @@ if (board.manifest_generated_at !== undefined) {
   }
 
   .metrics th {
-    width: 40%;
+    width: 38%;
     color: var(--muted);
     font-weight: 500;
     background: var(--card-bg);
@@ -711,42 +466,47 @@ if (board.manifest_generated_at !== undefined) {
 
   .metrics td {
     font-weight: 600;
+    background: var(--night-950);
+    color: var(--text-strong);
   }
 
-  .metrics td.warn {
-    color: #e0a800;
+  .metrics td.alert {
+    color: var(--neon-red);
   }
 
   .download-list {
     list-style: none;
     margin: 0;
     padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+    gap: 0.55rem;
   }
 
   .download-list a {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: 0.4rem;
-    padding: 0.55rem 0.9rem;
+    padding: 0.55rem 0.85rem;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 3px;
     background: var(--card-bg);
-    color: var(--text);
+    color: var(--text-strong);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
     text-decoration: none;
-    font-size: 0.9rem;
   }
 
   .download-list a:hover,
   .download-list a:focus-visible {
-    border-color: var(--accent);
+    border-color: var(--neon-orange);
+    color: var(--neon-orange);
     outline: none;
   }
 
   .no-downloads {
     margin: 0;
     color: var(--muted);
+    font-size: 0.88rem;
   }
 </style>
