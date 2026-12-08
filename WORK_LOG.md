@@ -17,8 +17,24 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-08
+
+- **PR #11663**: chore(loom): resync installed Loom to v0.20.112
+- **PR #11662**: chore(release): v0.33.0
+- **PR #11660**: fix(router): gate BGA ring escapes on other-net pads before committing
+- **PR #11659**: fix: accept +* netclass patterns; route warns on unsupported ones
+- **PR #11658**: feat: add pcb-router to the ecosystem registry and evaluate it
+- **PR #11641**: feat(export): ship 3D models in kicad_project.zip under 3dmodels/
+- **Issue #7688** (closed): Ship 3D models in `kicad_project.zip` under `3dmodels/` and rewrite refs to `${KIPRJMOD}` (no embedding)
+- **Issue #11656** (closed): route: BGA escape stubs and vias short neighbouring balls on a 0.8 mm BGA (13 shorting_items, 6/31 nets on the pcb-router example)
+- **Issue #11655** (closed): route: a project netclass pattern +* is rejected as unsupported and the whole route aborts
+- **Issue #11649** (closed): Explore embeddedci-com/pcb-router: compare its BGA escape, FPGA pin-swap and DRC-gated agent loop with kct
+
 ### 2026-12-07
 
+- **PR #11654**: chore(loom): resync installed Loom to v0.20.108
+- **PR #11638**: fix: intersect coupled intervals and roll back failed fallback bumps
+- **Issue #11636** (closed): fix(router,validate): roll back failed partial skew-tuner inserts and intersect projected overlap in _coupled_length
 - **PR #11645**: chore(deps): bump the github-actions group across 1 directory with 2 updates
 - **PR #11652**: fix: do not memoise an undetectable kicad-cli version (double keepout findings on 10.0.6+)
 - **Issue #11651** (closed): Intermittent duplicate /OLD track finding in the native DRC keepout test on bulk shard 1/2
