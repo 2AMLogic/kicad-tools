@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.101",
-  "loom_commit": "bf15e773dfe2bb5d177b7d55343d46e744e0dedd",
+  "loom_version": "0.20.108",
+  "loom_commit": "b9bb7bb21b9d132ca6ef65c34d4537fb60c277f2",
   "install_date": "2026-08-10",
   "installed_files": [
     ".claude/agents/loom-architect.md",
@@ -40,7 +40,6 @@
     ".claude/commands/loom/judge-reference.md",
     ".claude/commands/loom/judge.md",
     ".claude/commands/loom/loom.md",
-    ".claude/commands/loom/probe-protocol.md",
     ".claude/commands/loom/sweep.md",
     ".claude/commands/loom/watch.md",
     ".claude/README.md",
@@ -110,7 +109,6 @@
     ".loom/roles/judge.md",
     ".loom/roles/loom.json",
     ".loom/roles/loom.md",
-    ".loom/roles/probe-protocol.md",
     ".loom/roles/README.md",
     ".loom/runtimes/aider.json",
     ".loom/runtimes/claude.json",
@@ -752,9 +750,21 @@
     ".loom/scripts/tests/fixtures/champion-workflows/ci-reads-workflow-runs-field.yml",
     ".loom/scripts/tests/fixtures/champion-workflows/ci-workflow-run-trigger.yml",
     ".loom/scripts/tests/lib/guide-docs-pr-fixture.sh",
-    ".loom/scripts/tests/test-dco-gate-routing.sh"
+    ".loom/scripts/tests/test-dco-gate-routing.sh",
+    ".loom/hooks/tests/test-guard-cdpath-root-resolution.sh",
+    ".loom/scripts/tests/test-champion-pr-merge-aged-holds.sh",
+    ".loom/scripts/tests/test-spawn-claude-prompt-cache-ttl.sh",
+    ".agents/skills/loom-driver/SKILL.md",
+    ".loom/hooks/guard-codex-bridge.sh",
+    ".loom/hooks/guard-mcp-tools.sh",
+    ".loom/hooks/guard-uncommitted-work.sh",
+    ".loom/hooks/methodology-inject.sh",
+    ".loom/hooks/skill-router.sh",
+    ".loom/scripts/tests/test-champion-pr-merge-digest-dedup.sh",
+    ".loom/scripts/tests/test-loom-tools-lease.sh",
+    ".loom/scripts/tests/test-resync-migrate-project-owned.sh"
   ],
-  "last_resync": "2026-12-06",
+  "last_resync": "2026-12-07",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
-  "requires_daemon": "0.20.99"
+  "requires_daemon": "0.20.107"
 }
