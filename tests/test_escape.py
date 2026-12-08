@@ -688,7 +688,13 @@ class TestEscapeRouter:
         assert info.pin_count == 64
 
     def test_generate_escapes_bga(self, grid_and_rules):
-        """Test escape generation for BGA."""
+        """Test escape generation for BGA.
+
+        Issue #11656: the 12 perimeter balls of a 4x4 escape. The four
+        centre-corner balls form ring 1, whose 0.7 mm dogbone via at
+        ``via_spacing`` 0.9 mm lands on the ball beside it at 0.8 mm pitch,
+        so they are left to the main router instead of being shorted.
+        """
         grid, rules = grid_and_rules
         router = EscapeRouter(grid, rules, component_holes=())
 
@@ -696,8 +702,10 @@ class TestEscapeRouter:
         info = router.analyze_package(pads)
         escapes = router.generate_escapes(info)
 
-        # Should have escape for each pad
-        assert len(escapes) == 16
+        assert len(escapes) == 12
+        assert all(e.ring_index == 0 for e in escapes)
+        escaped = {e.pad.net for e in escapes}
+        assert not escaped & {pads[i].net for i in (5, 6, 9, 10)}
 
     def test_selected_bga_pad_keeps_its_physical_ring(self, grid_and_rules):
         """A single-net reroute still sees the balls surrounding an inner pad."""
@@ -705,7 +713,11 @@ class TestEscapeRouter:
 
         grid, rules = grid_and_rules
         router = EscapeRouter(grid, rules, component_holes=())
-        pads = create_bga_pads(7, 7, pitch=1.27)
+        pads = [
+            replace(pad, x=pad.x + 20, y=pad.y + 20) for pad in create_bga_pads(7, 7, pitch=1.27)
+        ]
+        for pad in pads:
+            grid.add_pad(pad)
         target = pads[9]  # B3, one row in from the perimeter
         complete = router.generate_escapes(router.analyze_package(pads))
         reference = next(escape for escape in complete if escape.pad.net == target.net)
@@ -751,7 +763,12 @@ class TestEscapeRouter:
             assert escapes == []
         else:
             (escape,) = escapes
-            assert escape.via is not None and escape.via_pos != radial.via_pos
+            assert escape.via is not None
+            # Issue #11656: the unrouted reference already avoids the balls
+            # around the target, so the retained copper does not move the via
+            # -- it takes the landing stub away and leaves a bare barrel.
+            assert radial.via_pos != pytest.approx((x, y - router.via_spacing))
+            assert escape.via_pos == radial.via_pos
             assert escape.escape_point == escape.via_pos
             assert len(escape.segments) == 1
             assert grid.validate_segment_clearance(escape.segments[0], target.net)[0]
@@ -783,10 +800,13 @@ class TestEscapeRouter:
         assert info.package_type == PackageType.BGA
         escapes = router.generate_escapes(info)
 
-        # No escape may be generated for a plane-net pad, and all 11
-        # signal pads still escape.
+        # No escape may be generated for a plane-net pad. Of the 11 signal
+        # pads, the two centre-corner ones (ring 1) get no escape: their
+        # 0.7 mm dogbone via would land on the ball beside them at 0.8 mm
+        # pitch, so they are left to the main router (Issue #11656).
         assert all(e.pad.net != 0 for e in escapes)
-        assert len(escapes) == 11
+        assert len(escapes) == 9
+        assert not {e.pad.net for e in escapes} & {pads[6].net, pads[9].net}
 
         # Check escape structure
         for escape in escapes:
@@ -859,17 +879,44 @@ class TestEscapeRouter:
         assert len(directions) > 2
 
     def test_bga_ring_indices(self, grid_and_rules):
-        """Test that BGA escapes have correct ring indices."""
+        """Test that BGA escapes have correct ring indices.
+
+        Issue #11656: at 0.8 mm pitch a 0.7 mm dogbone via cannot be placed
+        on or between the balls, so only ring-0 (perimeter) balls escape and
+        the inner rings are left to the main router. On a 1.27 mm pitch BGA
+        with a 0.45 mm via the inner rings' dogbones are legal again.
+        """
+        from dataclasses import replace
+
         grid, rules = grid_and_rules
         router = EscapeRouter(grid, rules, component_holes=())
 
         pads = create_bga_pads(4, 4, pitch=0.8)
         info = router.analyze_package(pads)
         escapes = router.generate_escapes(info)
+        assert {e.ring_index for e in escapes} == {0}
+
+        fine = DesignRules(
+            trace_width=0.2,
+            trace_clearance=0.2,
+            via_drill=0.2,
+            via_diameter=0.45,
+            via_clearance=0.2,
+            grid_resolution=0.1,
+        )
+        fine_grid = RoutingGrid(50, 50, fine, origin_x=0, origin_y=0)
+        pads = [
+            replace(pad, x=pad.x + 20, y=pad.y + 20) for pad in create_bga_pads(7, 7, pitch=1.27)
+        ]
+        for pad in pads:
+            fine_grid.add_pad(pad)
+        fine_router = EscapeRouter(fine_grid, fine, component_holes=())
+        escapes = fine_router.generate_escapes(fine_router.analyze_package(pads))
 
         # Should have multiple ring indices
         ring_indices = {e.ring_index for e in escapes}
         assert len(ring_indices) >= 2  # At least outer and inner rings
+        assert all(e.via is not None for e in escapes if e.ring_index > 0)
 
     def test_escape_layers_alternate(self, grid_and_rules):
         """Test that BGA escapes alternate layers by ring."""

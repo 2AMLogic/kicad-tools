@@ -3566,45 +3566,103 @@ class EscapeRouter:
         board_pads: list[Pad],
         drills: list[tuple[float, float, float]],
     ) -> EscapeRoute | None:
-        """Choose a dogbone around copper already committed on this board."""
+        """Choose a dogbone that clears the board's pads and committed copper.
+
+        Issue #11656: every candidate is gated on the pads of other nets
+        before it is returned, whether it has a via or not and whether the
+        board already carries routed copper or not. The gate used to run
+        only around committed routes, so on an unrouted board an inner
+        ball's dogbone was laid at a fixed ``via_spacing`` toward the
+        package edge whatever sat there: at 0.8 mm pitch with 0.6 mm vias
+        (``via_spacing`` 0.75 mm) the via and its approach landed on the
+        outward neighbour. A ball whose every candidate collides gets no
+        escape and is left to the main router.
+        """
         from .rule_area_grid import escape_copper_rule_area_hit
 
         radial = self._get_quadrant_direction(pad.x, pad.y, *package.center)
         alternatives = (d for d in EscapeDirection if d not in (radial, EscapeDirection.VIA_DOWN))
         for direction in (radial, *alternatives):
             escape = self._create_ring_escape(pad, direction, ring_idx, package)
-            via = escape.via
-            if via is None or not self.grid.routes:
-                return escape
-
             if self.edge_clearance is not None and self.board_bounds is not None:
                 self._apply_edge_clearance([escape])
-                via = escape.via
-                assert via is not None
-            approach, tail = escape.segments
+            via = escape.via
+            approach, *rest = escape.segments
+            tail = rest[0] if rest else None
             if not (
-                self.grid.validate_segment_clearance(approach, pad.net)[0]
-                and self.grid.validate_via_clearance(via, pad.net)[0]
-                and self.grid.validate_via_to_via_clearance(via, pad.net)[0]
-                and self._can_place_via(
-                    via.x, via.y, net=pad.net, foreign_pads=board_pads, existing_drills=drills
-                )
+                self._ring_copper_clears_pads(approach, via, pad.net, board_pads, drills)
+                and self.grid.validate_segment_clearance(approach, pad.net)[0]
                 and not escape_copper_rule_area_hit(
-                    self.grid, [approach], [via], pad.net, self.rules
+                    self.grid, [approach], [via] if via is not None else [], pad.net, self.rules
                 )
             ):
                 continue
+            if via is None:
+                return escape
+            if not (
+                self.grid.validate_via_clearance(via, pad.net)[0]
+                and self.grid.validate_via_to_via_clearance(via, pad.net)[0]
+            ):
+                continue
+            assert tail is not None
             # The barrel is a real endpoint even when the straight departure
             # across the landing layer is blocked. Let the main search turn
             # there instead of laying a known crossing on the preserved board.
-            if not self.grid.validate_segment_clearance(tail, pad.net)[0] or (
-                escape_copper_rule_area_hit(self.grid, [tail], [], pad.net, self.rules)
+            if not (
+                self._ring_copper_clears_pads(tail, None, pad.net, board_pads, drills)
+                and self.grid.validate_segment_clearance(tail, pad.net)[0]
+                and not escape_copper_rule_area_hit(self.grid, [tail], [], pad.net, self.rules)
             ):
                 escape.segments = [approach]
                 escape.escape_point = (via.x, via.y)
                 escape.requires_main_route = True
             return escape
         return None
+
+    def _ring_copper_clears_pads(
+        self,
+        seg: Segment,
+        via: Via | None,
+        net: int,
+        board_pads: list[Pad],
+        drills: list[tuple[float, float, float]],
+    ) -> bool:
+        """Return True iff a ring-escape stub and its via clear other-net pads.
+
+        Issue #11656: ``board_pads`` spans every footprint, so the gate sees
+        same-package balls, unconnected (net 0) balls and neighbouring
+        components alike; same-net pads are exempt. An SMD ball on another
+        layer than the stub does not count, a through-hole pad does. The
+        stub's clearance is the pad's component clearance, as in
+        :meth:`RoutingGrid.validate_segment_clearance`; the via goes through
+        :meth:`_can_place_via`, which also covers its drill and keepouts.
+        """
+        if via is not None and not self._can_place_via(
+            via.x, via.y, net=net, foreign_pads=board_pads, existing_drills=drills
+        ):
+            return False
+        half_width = seg.width / 2
+        lo_x, hi_x = sorted((seg.x1, seg.x2))
+        lo_y, hi_y = sorted((seg.y1, seg.y2))
+        required_for: dict[str, float] = {}
+        for other in board_pads:
+            if other.net == net or (not other.through_hole and other.layer != seg.layer):
+                continue
+            required = required_for.get(other.ref)
+            if required is None:
+                required = self.rules.get_clearance_for_component(other.ref)
+                required_for[other.ref] = required
+            # A pad whose bounding circle, grown by the trace half-width and
+            # its clearance, is still clear of the stub's bounding box cannot
+            # be inside clearance of the stub: skip the exact distance.
+            reach = 0.5 * math.hypot(other.width, other.height) + half_width + required
+            gap_x = max(lo_x - other.x, other.x - hi_x, 0.0)
+            gap_y = max(lo_y - other.y, other.y - hi_y, 0.0)
+            if gap_x * gap_x + gap_y * gap_y > (reach + 1e-6) ** 2:
+                continue
+            if self._segment_to_pad_edge_gap(seg, other) < required - 1e-6:
+                return False
+        return True
 
     def _group_pads_by_ring(
         self,
