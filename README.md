@@ -4,11 +4,60 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-**Tools for AI agents to work with KiCad projects.**
+**Agent-native instruments for KiCad schematic, layout, routing, verification, and manufacturing sign-off.**
 
-🌐 **Live demo gallery: [kicad-tools.org](https://kicad-tools.org)** — explore example boards built end-to-end by these tools, with 2D/3D renders, routing & manufacturing metrics, downloadable fabrication packages, and an interactive in-browser PCB viewer.
+🌐 **Live hardware gallery & Tapeout Dossiers: [kicad-tools.org](https://kicad-tools.org)** — inspect worked multi-layer boards in the browser (`[COPPER ⇄ SCHEMATIC]` live KiCanvas switcher, physical dielectric stackups & trace-length skew bars, filterable JLCPCB BOM/CPL tables, LVS/DRC sign-off receipts, and the frozen fleet-router manufacturing referee). Built in the open by **[2AM Logic](https://2amlogic.com)**.
 
-This project provides standalone Python tools that enable AI agents (LLMs, autonomous coding assistants, etc.) to parse, analyze, and manipulate KiCad schematic and PCB files programmatically. All tools output machine-readable JSON and require no running KiCad instance.
+### The 2AM Logic Open PCB Stack
+
+| Repository | Scope | Role |
+|---|---|---|
+| **[`kicad-tools`](https://github.com/2AMLogic/kicad-tools)** *(this repo)* | Headless Python CLI (`kct`), Python API, C++ router backend (10–100×), file-level MCP server & packaged `kct` skills | Batch schematic/PCB synthesis, placement, routing, JLCPCB DFM/LVS verification & fab export |
+| **[`openkonnect`](https://github.com/2AMLogic/openkonnect)** | MIT clean-room MCP server over KiCad 10's live IPC API (built thin on `kicad-tools`) | Interactive editor control, live canvas selection (`show_findings`), placement & single-step undo |
+| **[`pcba-bench`](https://github.com/2AMLogic/pcba-bench)** | 10-board unattended agentic PCBA benchmark & 3-vendor blind judge protocol | End-to-end evaluation across quality, wall-clock time, and token cost from written customer briefs |
+
+### Worked Hardware Showcase ([Explore all boards → `kicad-tools.org/#demos`](https://kicad-tools.org/#demos))
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="https://kicad-tools.org/07-matchgroup-test">
+        <img src="boards/07-matchgroup-test/output/renders/3d-front.png" alt="Board 07 — 6-Layer 48 MHz SDRAM Bus" />
+      </a>
+      <br />
+      <strong><a href="https://kicad-tools.org/07-matchgroup-test">07 · 6-Layer 48 MHz SDRAM Bus</a></strong><br />
+      <code>STM32F429ZIT6</code> + <code>IS42S16400J</code> · <code>JLC06161H-2116A</code> 50 Ω ±10% · 38 length-matched SDRAM signals · 216/216 LVS pads · 43 LCSC parts
+    </td>
+    <td width="50%" valign="top">
+      <a href="https://kicad-tools.org/05-bldc-motor-controller">
+        <img src="boards/05-bldc-motor-controller/output/renders/3d-front.png" alt="Board 05 — 4-Layer Sensored BLDC Motor Controller" />
+      </a>
+      <br />
+      <strong><a href="https://kicad-tools.org/05-bldc-motor-controller">05 · 4-Layer Sensored BLDC Controller</a></strong><br />
+      <code>ATmega328P</code> + <code>DRV8313</code> · 1 oz outer/inner Cu · 149/149 LVS pads · 42 LCSC parts · compiled AVR commutation firmware
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="https://kicad-tools.org/06-diffpair-test">
+        <img src="boards/06-diffpair-test/output/renders/3d-front.png" alt="Board 06 — 4-Layer Coupled LVDS Link Demonstrator" />
+      </a>
+      <br />
+      <strong><a href="https://kicad-tools.org/06-diffpair-test">06 · 4-Layer Coupled LVDS Link</a></strong><br />
+      4× <code>SN65LVDS1DR</code> / <code>SN65LVDS2DR</code> · <code>JLC04161H-7628</code> ~100 Ω diff (0.26 mm / 0.15 mm gap) · 0 <code>via_in_pad</code> · 36 LCSC parts
+    </td>
+    <td width="50%" valign="top">
+      <a href="https://kicad-tools.org/04-stm32-devboard">
+        <img src="boards/04-stm32-devboard/output/renders/3d-front.png" alt="Board 04 — STM32 Development Board" />
+      </a>
+      <br />
+      <strong><a href="https://kicad-tools.org/04-stm32-devboard">04 · STM32F103 Development Board</a></strong><br />
+      USB + SWD + 3.3 V LDO + crystal oscillator · 100% routed · 0 DRC violations · complete JLCPCB assembly bundle
+    </td>
+  </tr>
+</table>
+
+This project provides standalone Python tools that enable AI agents and engineers to parse, analyze, and manipulate KiCad schematic and PCB files programmatically. Tools emit machine-readable JSON (`--format json`) and require no running KiCad instance.
 
 **Preparing a board for JLCPCB assembly?** Check the layout against JLCPCB rules, look up LCSC parts, and export Gerbers, a bill of materials and component placements. With a signed-off bundle, `kct submit-jlcpcb --dry-run` checks stock for your board quantity and writes a local submission plan and review page. [JLCPCB assembly walkthrough](docs/guides/submission-preparation.md)
 

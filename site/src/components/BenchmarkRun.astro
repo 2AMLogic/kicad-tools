@@ -9,8 +9,6 @@ const r = run.report;
 const root = "https://github.com/2AMLogic/kicad-tools/blob/main/benchmarks/external/results/";
 const rawUrl = root + run.path.split("/").map(encodeURIComponent).join("/");
 const input = r.pre_route_completion;
-// Vendor figures are already presented separately in the historical reference
-// section. Do not mix the harness's mirrored vendor note into local diagnostics.
 const localNotes = (r.notes ?? []).filter(note => !note.startsWith("DeepPCB published reference:"));
 const measuredLabel = r.route_outcome?.artifact_source === "router_output"
   ? "Measured final connectivity" : r.route_outcome?.artifact_source === "fallback_input"
@@ -50,13 +48,16 @@ const measuredLabel = r.route_outcome?.artifact_source === "router_output"
   <p><a href={rawUrl}>Raw report JSON</a></p>
 </article>
 <style>
-  .run { border: 1px solid var(--border); border-radius: 6px; padding: 1.2rem; margin: 1rem 0; overflow-wrap: anywhere; }
-  h3 { margin: 0; } p { color: var(--muted); }
-  aside { border-left: 3px solid var(--accent); padding: 0.5rem 1rem; margin: 1rem 0; }
-  h4 { margin: 0; } aside ul { padding-left: 1.2rem; }
-  dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem 1.5rem; }
-  dt { color: var(--muted); font-size: 0.9rem; } dd { margin: 0.25rem 0; }
-  a { color: var(--accent); } summary { cursor: pointer; color: var(--accent); }
-  summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .run { border: 1px solid var(--border); border-radius: 4px; background: var(--night-950); padding: 1.2rem; margin: 1rem 0; overflow-wrap: anywhere; }
+  h3 { margin: 0; } p { color: var(--muted); font-size: 0.9rem; }
+  aside { border-left: 3px solid var(--neon-orange); background: rgb(255 160 40 / 0.05); padding: 0.6rem 1rem; margin: 1rem 0; }
+  h4 { margin: 0; font-size: 0.9rem; } aside ul { padding-left: 1.2rem; color: var(--muted); font-size: 0.86rem; }
+  dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 1.5rem; }
+  dt { color: var(--muted); font-family: var(--font-mono); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  dd { margin: 0.2rem 0; font-family: var(--font-mono); font-size: 0.85rem; color: var(--text-strong); }
+  a { color: var(--neon-cyan); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  summary { cursor: pointer; color: var(--neon-cyan); font-family: var(--font-mono); font-size: 0.84rem; }
+  summary:focus-visible { outline: 2px solid var(--neon-cyan); outline-offset: 4px; }
   @media (max-width: 600px) { dl { grid-template-columns: 1fr; } }
 </style>
