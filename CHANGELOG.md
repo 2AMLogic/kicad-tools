@@ -7,6 +7,164 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-08
+
+### Upgrade notes / behaviour changes
+
+- **`kicad_project.zip` is larger, and its board differs from the source in
+  model refs only** (Issue #7688). A bundle made on a host that has a 3D
+  model library now carries the board's bodies under `3dmodels/`, and the
+  `.kicad_pcb` inside the archive points at them instead of at
+  `${KICAD10_3DMODEL_DIR}`. `kct check` and `kct readiness --verify` accept
+  that rewrite by mapping the packaged board back onto the checked one. A
+  bundle whose packaged board references a `3dmodels/` file the archive
+  lacks, or that ships one nothing references, now fails readiness.
+  Re-export to pick the bundle up; a bundle made on a host without a model
+  library is unchanged.
+
+- **`annular_ring` can newly warn on existing boards** (Issue #11608). Under
+  `--mfr jlcpcb`, a via whose ring sits in the stackup's warning band (0.10 to
+  under 0.15 mm on 4-layer 2 oz) now raises a warning, so `kct check --strict`
+  and gates that count warnings can newly fail. A ring below the danger floor
+  was already an error under `dimension_annular_ring` / `pth_annular_ring` and
+  is now also listed under `annular_ring`. Widen the annulus, or waive the
+  finding in `.kct_waivers.json`.
+
+- **`kct check` can newly fail on boards whose silk text sits near a pad**
+  (Issue #11617). `silk_pad_clearance` now measures rendered silk text, so a
+  designator or legend within `silk_to_pad_warning_mm` of a pad on its own
+  side is a new `warning` (an `error` within `silk_to_pad_danger_mm`). Move
+  the text, or waive the finding. The glyphs come from KiCad's Python `pcbnew`
+  module; without it (or `KCT_KICAD_DOCKER=1`), every visible silk text on a
+  pad-bearing side is reported as a `silk_pad_clearance_geometry_unverified`
+  error instead of being assumed clear.
+
+- **`font_thickness` can be `None`; code that compares it must check first**
+  (Issue #11618). On `PCB.texts` and `Footprint.texts`, a text whose file has
+  no positive `(thickness …)` token (absent, `0` or negative) now yields
+  `None` instead of `0.15`, so `text.font_thickness < limit` on such a text
+  raises `TypeError`: test for `None` first. Under a custom
+  `min_silkscreen_width_mm` above 0.15 mm, `silkscreen_text_thickness` no
+  longer reports these texts (the shipped profiles never reported an absent or
+  zero token).
+
+- **An unsupported netclass pattern no longer stops `kct route`** (Issue
+  #11655). Such a project used to fail at load time with "Outside the
+  verified literal/*/? subset" and no board was written; the route now
+  completes, and the nets the pattern would match are routed at
+  `Default`-class clearance and width, which may be below what their class
+  declares. The warning on stderr names the pattern, and `kct check` reports
+  it as `netclass_clearance_unsupported`. Rewrite the pattern in the verified
+  subset, or replace it with explicit net assignments, before relying on the
+  routed board.
+
+### Fixed
+
+- **`kct init` now wraps its `.kicad_dru` fab floors in managed markers, and `kct route` preflights DRC sidecar preservation before routing** (Issue #11597). Previously, `kct init` emitted unmarked rules that `kct route` and `kct export` treated as user-authored, causing `merge_dru_floors()` to fail late with `RuleLooseningError` after routing when zones were added and to report a deleted scratch path. Unmodified historical unmarked `kct init` `.kicad_dru` files are now positively matched and migrated cleanly, hand-edited or appended rules are preserved through the loosening guard, and `kct route` aborts before routing with the real `.kicad_dru` path when authored constraints cannot be preserved.
+
+- **`silk_pad_clearance` measures rendered silk text against pads** (Issue
+  #11617). Visible silk text -- `gr_text`, footprint fields and `fp_text`, and
+  the text of text boxes and tables -- is measured as the glyph ink KiCad
+  plots, against same-side pad apertures and on the same two-tier bands as
+  silk strokes. A designator sitting on a pad used to read as clear while a
+  fab DFM tool flagged it from the gerber. Hidden text and text on the other
+  silk side are not measured.
+
+- **Text with no `(thickness …)` token no longer reports a 0.15 mm stroke**
+  (Issue #11618). `FootprintText.font_thickness` and `GraphicText.font_thickness`
+  used to default to 0.15 mm, so a report of "all texts at 0.15 mm" could be an
+  artefact of the parser rather than a fact about the board. A black-box probe
+  on the pinned KiCad image plots such text at height / 8 (height / 5 when
+  bold), and KiCad 7-9 plot a token-less footprint text at 0.15 mm instead: the
+  stroke depends on the toolchain that plots the board, not on the board. The
+  field is now `None`, an explicit `(thickness 0)` is treated the same way, and
+  `silkscreen_text_thickness` skips these texts instead of judging the invented
+  number. Reproduce the measurement with `KCT_KICAD_DOCKER=1 uv run python
+  scripts/research/probe_text_thickness_default.py`.
+
+- **`kct route --timeout 0` is unlimited for every routing engine** (Issue
+  #11623). The 0.32.0 note that `--timeout 0` restores the unlimited run held
+  only for the lattice engine: the others received the sentinel as a literal
+  `0.0` and read it as an already-expired deadline. A two-phase route stopped
+  its initial pass at the first net (`Stopped due to timeout`, `Grace pass:
+  N/N starved net(s)`) and kept only what the starved-net grace pass
+  recovered; on board 04 at 2 layers with 50k expansions per net that was 0
+  of 9 nets instead of 3. `kct build` and `kct pipeline` pass `--timeout 0`,
+  so their route step was affected too. The sentinel now reaches the engines
+  as "no wall clock", the state an omitted `--timeout` gave before #11595.
+  The scheduled slow tests, which had been hitting the 90 s default budget,
+  pass `--timeout 0` again.
+
+- **`kct route` DRC budget estimates ignore cross-process native-permit queue wait** (Issue #11628). Under `KCT_NATIVE_MAX_CONCURRENCY`, waiting for a shared `kicad-cli` slot during zone fill or pour-oracle DRC no longer inflates the board's estimated `kicad-cli` runtime and falsely skips post-route DRC as `UNVERIFIED` when finishing time remains.
+
+- **`kicad-tools[mcp]` now installs `requests>=2.28` for live LCSC/JLCPCB queries**
+  (Issue #11632). `kct mcp serve` unconditionally registers `parts_lookup` and
+  `parts_search`, so installing `pip install "kicad-tools[mcp]"` as documented
+  now enables live LCSC API lookups without separately installing
+  `kicad-tools[parts]`.
+
+- **`diffpair_routing_continuity` intersects 1-D coupled intervals and `kct route` rolls back failed partial skew bumps on `uncoupled-fallback` pairs** (Issue #11636). `DiffPairRoutingContinuityRule._coupled_length` now intersects partner clearance capsules onto each segment and unions overlapping intervals rather than crediting a segment's full length from a single close point, making coupled-length measurements invariant under collinear segment subdivision. On the lattice auto-engage skew-tuning path (`engage="checker_skew_limit"`), failed cascades (`success=False`) on `uncoupled-fallback` pairs now roll back partial bump insertions instead of leaving extra uncoupled copper that still misses the skew budget.
+
+- **A failed `kicad-cli version` probe no longer keeps kct's keepout rules in every later `.kicad_dru`** (Issue #11651). The writer memoised an undetectable version for the life of the process, so on KiCad 10.0.6+ every later sidecar it wrote carried the keepout block alongside native enforcement and native DRC reported a track through a keepout twice. Only a parseable version is memoised now; an absent or silent `kicad-cli` is asked again on the next board.
+
+- **`kct route` no longer aborts on `+*`-shaped netclass patterns** (Issue
+  #11655). A leading quantifier has no valid regex reading, so KiCad reads
+  `+*` as a literal `+` followed by a wildcard; kct now does the same
+  (probed on the pinned KiCad 10.0.6 image, with every leading quantifier
+  pair added to the native oracle). This also unblocks the `+*V` Power
+  pattern in kct's own design templates, whose projects the resolver
+  rejected. Any other pattern outside the verified subset no longer ends
+  the route with "No routing attempts succeeded": `kct route` prints a
+  warning naming the pattern, its class and its `net_settings` path, and
+  routes the nets only that pattern would match with the `Default` class.
+
+- **`kct route` no longer shorts neighbouring BGA balls with an escape dogbone**
+  (Issue #11656). The escape prephase built every inner-ring dogbone at a
+  fixed `via_spacing` from the ball centre toward the nearest package edge and
+  returned it unchecked while the board still carried no routed copper. On a
+  0.8 mm BGA with 0.6 mm vias (`via_spacing` 0.75 mm) the via and its approach
+  landed on the ball beside them: on the pcb-router `fpga-adc` example all 13
+  `shorting_items` of the run came from this stage, before any global routing.
+  Every ring-escape candidate, with or without a via, is now checked against
+  the pads of other nets (unconnected balls included) before it is committed,
+  so a ball with no clean dogbone is left to the main router instead of being
+  shorted onto its neighbour.
+
+### Added
+
+- **`kicad_project.zip` ships the board's 3D models under `3dmodels/`**
+  (Issue #7688). `kct export` and `kct readiness` copy every body the
+  packaged board's `(model …)` refs resolve to on the exporting host into
+  `3dmodels/` beside the `.kicad_pcb`, and rewrite the packaged refs to
+  `${KIPRJMOD}/3dmodels/…`, so a stock KiCad opens the project with its
+  bodies without a 3D model library. The checked board is not modified.
+  KiCad library bodies ship with `3dmodels/ATTRIBUTION.md` (CC-BY-SA 4.0 with
+  the KiCad Libraries exception); EasyEDA/LCSC bodies are never bundled. A new
+  `models` section of `manifest.json` lists each bundled file with its source
+  and sha256, every ref left dangling or excluded, and the size the bundle
+  adds to the package.
+  `models.bindings` records each rewritten ref's original text, so verification
+  needs no model library and a checked board edited after packaging fails.
+
+- **`kct check --mfr jlcpcb` grades via and plated-pad annular rings against the
+  fab's floors** (Issue #11608). New `annular_ring` category, default on in the
+  jlcpcb fab view: a via or plated through-hole pad whose ring is below the
+  resolved stackup's `annular_ring_via` / `annular_ring_pth` danger floor is an
+  error, and a via ring below the stackup's recorded warning band (0.15 mm on
+  4-layer 2 oz) is a warning. Laser microvias and non-plated holes are not
+  judged, and a pad the rule cannot measure (custom, trapezoid, an offset drill,
+  a padstack) is reported `annular_ring_incomplete` at info instead of cleared.
+  The fab DFM parity table's `annular_ring` row now names the rule (partial).
+
+- **`kct route --format json` reports the active router backend** (Issue #11609). The JSON diagnostics document now includes a top-level `backend` object with `active` (`"cpp"` or `"python"`), `available`, `version`, and when Python ran, `unavailable_reason` (extension missing) or `forced: true` (`--backend python`), across both single-attempt and escalation paths.
+
+- **`kct ecosystem` adds pcb-router and its evaluation** (Issue #11649). The
+  Apache-2.0 alpha routes BGA escapes, a two-BGA bus with FPGA pin swaps and
+  finish rounds that KiCad's own DRC keeps or drops; `kct ecosystem show pcb-router`
+  and the README table list it as `permissive-ideas-only`, and
+  `docs/research/pcb-router-evaluation.md` compares it with `kct route` and
+  `kct mcp` on its BGA example and on board 04.
+
 ## [0.32.0] - 2026-12-05
 
 ### Upgrade notes / behaviour changes
@@ -21536,6 +21694,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.33.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.33.0
 [0.32.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.32.0
 [0.31.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.31.0
 [0.30.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.30.0
