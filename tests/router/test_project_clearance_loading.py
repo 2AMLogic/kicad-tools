@@ -142,3 +142,126 @@ def test_cli_passes_original_sidecar_after_auto_pour_staging(tmp_path, monkeypat
     with pytest.raises(Loaded):
         main([str(board), "-o", str(output), "--force", "--quiet"])
     assert seen == [0.6]
+
+
+def _unsupported_pattern_project():
+    """``GOOD`` through a supported pattern, ``PARTNER`` only through ``[A-Z]+``."""
+    data = project()
+    data["net_settings"]["netclass_assignments"] = {}
+    data["net_settings"]["classes"][1]["track_width"] = 0.5
+    data["net_settings"]["classes"][2]["track_width"] = 0.45
+    data["net_settings"]["netclass_patterns"] = [
+        {"pattern": "GO*", "netclass": "Strict"},
+        {"pattern": "[A-Z]+", "netclass": "Plane"},
+    ]
+    return data
+
+
+def test_unsupported_pattern_warns_and_routes_at_default_issue_11655(tmp_path, capsys):
+    """Issue #11655: fail closed by default; ``"skip"`` warns once and routes."""
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text(invalid=False))
+    board.with_suffix(".kicad_pro").write_text(json.dumps(_unsupported_pattern_project()))
+    kwargs = {
+        "rules": DesignRules(trace_clearance=0.15),
+        "force_python": True,
+        "validate_drc": False,
+    }
+
+    with pytest.raises(ProjectClearanceError, match=r"netclass_patterns\[1\]\.pattern"):
+        load_pcb_for_routing(str(board), **kwargs)
+    assert capsys.readouterr().err == ""
+
+    router, nets = load_pcb_for_routing(str(board), on_unsupported_pattern="skip", **kwargs)
+    # The supported pattern is still honoured, on both the clearance and the
+    # width walk; the skipped one contributes nothing, so PARTNER keeps Default.
+    assert router.rules.net_clearance_floors == {nets["GOOD"]: 0.6}
+    assert router.authored_net_widths == {"GOOD": 0.5}
+    err = capsys.readouterr().err
+    assert err.count("Warning: netclass pattern") == 1
+    assert "'[A-Z]+'" in err and "netclass_patterns[1]" in err and "Default" in err
+    assert "kct check" in err and "netclass_clearance_unsupported" in err
+
+
+def test_no_warning_without_an_unsupported_pattern(tmp_path, capsys):
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text(invalid=False))
+    board.with_suffix(".kicad_pro").write_text(json.dumps(project()))
+    load_pcb_for_routing(
+        str(board),
+        rules=DesignRules(trace_clearance=0.15),
+        force_python=True,
+        validate_drc=False,
+        on_unsupported_pattern="skip",
+    )
+    assert "netclass pattern" not in capsys.readouterr().err
+
+
+def test_every_route_cmd_load_site_asks_for_the_non_fatal_path():
+    """All five ``kct route`` load sites opt in, the ``--order-method`` factory too (#11655)."""
+    import ast
+
+    from kicad_tools.cli import route_cmd
+
+    source = Path(route_cmd.__file__).read_text(encoding="utf-8")
+    calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "load_pcb_for_routing"
+    ]
+    assert len(calls) >= 5
+    for call in calls:
+        opted = [kw for kw in call.keywords if kw.arg == "on_unsupported_pattern"]
+        assert len(opted) == 1, f"line {call.lineno}: no on_unsupported_pattern"
+        assert isinstance(opted[0].value, ast.Constant) and opted[0].value.value == "skip", (
+            f"line {call.lineno}"
+        )
+
+
+def test_cli_route_opts_into_the_non_fatal_unsupported_pattern_path(tmp_path, monkeypatch):
+    """``kct route``'s default path hands the warning path to the real loader (#11655)."""
+    import kicad_tools.router as router_package
+    from kicad_tools.cli.route_cmd import main
+
+    class Loaded(BaseException):
+        """Stop after exercising the real loader, before expensive routing."""
+
+    board = tmp_path / "original.kicad_pcb"
+    board.write_text(board_text(invalid=False))
+    board.with_suffix(".kicad_pro").write_text(json.dumps(_unsupported_pattern_project()))
+    output = tmp_path / "routed.kicad_pcb"
+    output.with_suffix(".kicad_pro").write_text(json.dumps(_unsupported_pattern_project()))
+    seen = []
+
+    def capture(path, **kwargs):
+        seen.append(kwargs.get("on_unsupported_pattern"))
+        raise Loaded()
+
+    monkeypatch.setattr(router_package, "load_pcb_for_routing", capture)
+    monkeypatch.setattr(
+        "kicad_tools.cli.route_cmd._preflight_drc_constraint_sidecars",
+        lambda **kwargs: None,
+    )
+    with pytest.raises(Loaded):
+        main([str(board), "-o", str(output), "--force", "--quiet"])
+    assert seen == ["skip"]
+
+
+def test_a_load_that_fails_for_another_reason_never_warns_issue_11655(tmp_path, capsys):
+    """The warning promises a route at ``Default``; it is said only when that route starts."""
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text(invalid=False))
+    data = _unsupported_pattern_project()
+    data["net_settings"]["classes"][1]["clearance"] = -1.0
+    board.with_suffix(".kicad_pro").write_text(json.dumps(data))
+    with pytest.raises(ProjectClearanceError, match="Invalid clearance"):
+        load_pcb_for_routing(
+            str(board),
+            rules=DesignRules(trace_clearance=0.15),
+            force_python=True,
+            validate_drc=False,
+            on_unsupported_pattern="skip",
+        )
+    assert "netclass pattern" not in capsys.readouterr().err

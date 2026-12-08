@@ -397,13 +397,23 @@ warning on stderr with the number of findings the exemption would have waived.
 can assert the exemption is on.
 
 Netclass resolution follows KiCad 10: priorities, inheritance, wildcard
-patterns and schema 3-5 projects; a schema-2 project fails closed with a
-message naming the migration step (open and re-save it in KiCad) (checked against `kicad-cli` in
-`tests/fixtures/project_clearance`). If a project declares a named class this
-resolver cannot model, such as an unsupported pattern or schema, or an
-assignment to an unknown class, the route stops with an explicit
-`ProjectClearanceError`; it never routes silently below the class. Custom
-`.kicad_dru` expressions are not evaluated as netclass rules.
+patterns and schema 3-5 projects, including a leading `+*` power-net pattern
+(literal `+`, then wildcard; issue #11655); a schema-2 project fails closed
+with a message naming the migration step (open and re-save it in KiCad)
+(checked against `kicad-cli` in `tests/fixtures/project_clearance`). If a
+project declares a named class this resolver cannot model, such as an
+unsupported schema or an assignment to an unknown class, the route stops with
+an explicit `ProjectClearanceError`; it never routes silently below the class.
+A netclass *pattern* outside the verified subset is the one exception (issue
+#11655): `kct route` prints a warning on stderr naming the pattern, its class
+and its `net_settings` path, then routes the nets only that pattern would
+match with the `Default` class (kct's own name-based classes still apply) --
+without the clearance or track width their class authors -- instead of
+aborting every attempt at load time.
+`kct check` still reports the project as `netclass_clearance_unsupported`,
+so the exact verdict stays with it. Library callers keep the fail-closed
+default and opt in with `load_pcb_for_routing(on_unsupported_pattern="skip")`.
+Custom `.kicad_dru` expressions are not evaluated as netclass rules.
 
 ---
 

@@ -64,6 +64,20 @@ patterns = [
     r"^A\x2EB\z$",
     r"^\x2B5V\z$",
     r"^é\z$",
+    # A leading quantifier has no valid regex reading, so only the wildcard
+    # interpretation applies and adjacent quantifiers are well-defined:
+    # ``+*`` is a literal ``+`` then a wildcard (issue #11655). Every leading
+    # pair is pinned so the admitted family stays native evidence.
+    "+*",
+    "+?",
+    "++",
+    "?*",
+    "*?",
+    "**",
+    "*+",
+    "?+",
+    "??",
+    "+*V",
 ]
 nets = [
     "é",
@@ -122,6 +136,14 @@ nets = [
     "A.B\n",
     "+5V\n",
     "é\n",
+    # Issue #11655 nets: the ``+*`` rail prefix, a ``+`` inside a name, and
+    # one- and two-character ``+`` names that tell the leading pairs apart.
+    "+3V3",
+    "A+B",
+    "+",
+    "++",
+    "+A",
+    "+\n",
     # The wildcard interpretation sees the pattern text itself.
     r"^USB\z$",
     "^USB\\z$\n",

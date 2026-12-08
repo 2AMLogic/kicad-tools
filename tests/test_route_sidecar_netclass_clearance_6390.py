@@ -259,7 +259,10 @@ def test_unsupported_authored_pattern_blocks_router_classes(tmp_path, capsys):
                         {"name": "Default", "clearance": 0.1, "priority": 2**31 - 1},
                         {"name": "Rails", "clearance": 0.3, "priority": 0},
                     ],
-                    "netclass_patterns": [{"netclass": "Rails", "pattern": "+*V"}],
+                    # Regex alternation: outside the verified subset. (``+*V`` was
+                    # this fixture's unsupported example until #11655 showed a
+                    # leading ``+*`` pair is wildcard-only and admitted it.)
+                    "netclass_patterns": [{"netclass": "Rails", "pattern": "+5V|+3V3"}],
                 }
             }
         )

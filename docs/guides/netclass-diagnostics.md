@@ -59,7 +59,8 @@ and `USB1` (wildcard). Python `fnmatch` alone cannot implement this contract.
 
 The implemented subset is ASCII letters, digits, underscore, space, hyphen,
 colon, slash, `*`, `?`, `+`, `.` and single-level `(...)` groups, with no
-adjacent quantifiers and no empty, nested, unbalanced or quantified groups.
+adjacent quantifiers unless the pattern leads with one, and no empty, nested,
+unbalanced or quantified groups.
 Slash is literal under both interpretations -- the oracle's `/USB/` pattern
 matches only `/USB/` -- so hierarchical sheet-path patterns such as `/Power/*`
 are supported (issue #6262). The punctuation added in #10122 is **regex syntax
@@ -71,6 +72,17 @@ an invalid leading quantifier, so only the wildcard interpretation applies --
 while `Net-(U5-CAPP)` matches both that spelling (wildcard) and KiCad's
 unparenthesized spelling `Net-U5-CAPP` (regex), and `A.B`/`C+P` also match
 `AXB`/`CCP`.
+
+That leading-quantifier rule extends to adjacent quantifiers (issue #11655): a
+pattern that **leads with a quantifier** has no regex atom to repeat, so only
+the wildcard interpretation applies, and under it every quantifier sequence is
+well-defined -- `+` is literal and `?`/`*` are wildcards. `+*` is a literal
+`+` followed by a wildcard: it selects `+3V3` and `+5V` and neither `USB` nor
+`A+B`, which is the power-netclass pattern a project for `+` rails carries.
+The oracle pins every leading pair: `++` selects only `++`, `+?` selects `+A`
+but not `+`, and `?*`, `*?` and `**` each select every non-empty net.
+Elsewhere adjacent quantifiers (`a**`, `A+*`) stay unsupported, because there
+the regex reading is live and cannot be tokenized.
 
 **Router-generated literal patterns** are a corpus-verified exception to the
 general exclusions for escapes, regex anchors and Unicode in patterns. The
