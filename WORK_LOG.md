@@ -19,6 +19,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-08
 
+- **PR #11668**: docs(site): 2AM Nocturnal-Neon reskin, 4-tab Tapeout Dossier console, and triad cross-linking
+- **Issue #11667** (closed): Board 06: J1/B2 USB3_TX2+ mask_to_copper overlap regressed (see #10294)
 - **PR #11663**: chore(loom): resync installed Loom to v0.20.112
 - **PR #11662**: chore(release): v0.33.0
 - **PR #11660**: fix(router): gate BGA ring escapes on other-net pads before committing
