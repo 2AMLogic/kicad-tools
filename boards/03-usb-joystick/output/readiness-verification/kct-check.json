@@ -225,10 +225,10 @@
       "rule_id": "diffpair_routing_continuity",
       "type": "diffpair_routing_continuity",
       "severity": "info",
-      "message": "Engaged differential pair USB_D+/USB_D- routing continuity 33.6% below threshold 70.0% (info only; see diffpair_uncoupled_length)",
+      "message": "Engaged differential pair USB_D+/USB_D- routing continuity 31.2% below threshold 70.0% (info only; see diffpair_uncoupled_length)",
       "location": null,
       "layer": null,
-      "actual_value": 0.3365,
+      "actual_value": 0.3122,
       "required_value": 0.7,
       "items": [
         "USB_D+",
@@ -246,7 +246,7 @@
       "status": "info",
       "waived": false,
       "key": "diffpair_routing_continuity|USB_D+,USB_D-|USB_D+,USB_D-|",
-      "evidence_hash": "ev4:ff8453e75fa61542"
+      "evidence_hash": "ev4:5dfa51fa88e2445a"
     },
     {
       "rule_id": "diffpair_routing_continuity",
@@ -54780,7 +54780,7 @@
       "schema_version": 1,
       "rule_id": "diffpair_routing_continuity",
       "severity": "info",
-      "message": "Engaged differential pair USB_D+/USB_D- routing continuity 33.6% below threshold 70.0% (info only; see diffpair_uncoupled_length)",
+      "message": "Engaged differential pair USB_D+/USB_D- routing continuity 31.2% below threshold 70.0% (info only; see diffpair_uncoupled_length)",
       "refs": [],
       "pads": [],
       "nets": [

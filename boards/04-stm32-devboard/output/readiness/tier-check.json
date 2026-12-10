@@ -51,7 +51,7 @@
     "stale_waivers": 0,
     "orphan_waivers": 0,
     "coverage_checked": 46,
-    "coverage_skipped": 9,
+    "coverage_skipped": 10,
     "coverage_unknown": [
       "mask_multi_segment",
       "mask_negative_expansion",
@@ -6251,6 +6251,12 @@
       "state": "checked",
       "reason": null,
       "blocking": true
+    },
+    "annular_ring": {
+      "status": "skipped:opt_in:--mfr jlcpcb",
+      "state": "skipped",
+      "reason": "opt_in:--mfr jlcpcb",
+      "blocking": false
     },
     "board_id": {
       "status": "checked",
