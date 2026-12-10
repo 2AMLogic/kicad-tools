@@ -17,6 +17,12 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-10
+
+- **PR #11670**: chore(boards): refresh Board 03 and Board 04 readiness receipts on pinned toolchain
+- **Issue #11653** (closed): Nightly bundle drift gate failed
+- **Issue #11642** (closed): Slow Tests scheduled run is failing
+
 ### 2026-12-08
 
 - **PR #11668**: docs(site): 2AM Nocturnal-Neon reskin, 4-tab Tapeout Dossier console, and triad cross-linking
