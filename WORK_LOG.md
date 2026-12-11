@@ -17,6 +17,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-11
+
+- **PR #11676**: ci: pull the pinned KiCad image before routed PCB checks
+- **Issue #11674** (closed): Main verification CI is red
+
 ### 2026-12-10
 
 - **Issue #11672** (closed): [Epic #<epic>] <Issue Title>
