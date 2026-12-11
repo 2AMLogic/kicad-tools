@@ -217,6 +217,16 @@ class TestWorkflowYAML:
             "on the pinned KiCad toolchain (Issue #9706)."
         )
 
+    def test_ordinary_boards_pull_pinned_image_before_drc(self, workflow: dict) -> None:
+        steps = workflow["jobs"][JOB_NAME]["steps"]
+        check = next(step for step in steps if "routed-pcb-drc-check.sh" in step.get("run", ""))
+        pull = 'docker pull --platform linux/amd64 "$KICAD_IMAGE"'
+        assert any(
+            step.get("run", "").strip() == pull
+            and step.get("if") == "steps.changed.outputs.ordinary_files != ''"
+            for step in steps[: steps.index(check)]
+        ), "Download the pinned image before starting the native worker's timeout."
+
     def test_job_has_short_circuit_on_no_files(self, workflow: dict) -> None:
         """Per the issue's acceptance criteria, the job must complete in
         <60s on PRs that don't touch routed PCBs. The implementation
