@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from kicad_tools.validate.mask_copper import MaskCopperAssessment, MaskCopperRequest
     from kicad_tools.validate.rules.body_envelope import BodyEnvelopes
     from kicad_tools.validate.rules.courtyard_waivers import CourtyardWaivers
+    from kicad_tools.validate.rules.led_drive_current import LedDriveCurrentConfig
 
 
 def canonical_source_text(raw: bytes, path: Path | None = None) -> str:
@@ -185,6 +186,7 @@ class DRCChecker:
         apply_trace_width_tolerance: bool = True,
         current_path_measurements: Sequence[MeasurementSpec] | None = None,
         barrel_plating: BarrelPlatingSpec | None = None,
+        led_config: LedDriveCurrentConfig | None = None,
     ) -> None:
         """Initialize the DRC checker.
 
@@ -358,6 +360,8 @@ class DRCChecker:
         # Set by :meth:`check_bypass_distance`; read by ``kct check`` for the
         # ``bypass_returns`` report section (one record per decoupling cap).
         self.bypass_returns: list[dict[str, Any]] = []
+        self.led_config: LedDriveCurrentConfig | None = led_config
+        self.led_evaluations: list[dict[str, Any]] = []
         self.pcb = pcb
         self.manufacturer = manufacturer
         self.layers = layers
@@ -572,6 +576,7 @@ class DRCChecker:
         "check_edge_clearances",
         "check_impedance",
         "check_isolated_copper",
+        "check_led_drive_current",
         "check_match_group_length_skew",
         "check_routing_policy",
         "check_silkscreen",
@@ -688,6 +693,8 @@ class DRCChecker:
         # fab-blocking defect.  Explicit entry REQUIRED -- the ``via``
         # prefix fallback would file it under Manufacturing.
         "via_under_body": CATEGORY_ADVISORY,
+        "led_drive_current": CATEGORY_ADVISORY,
+        "led_drive_current_unchecked": CATEGORY_ADVISORY,
         # Bypass-cap distance to the schematic-designated supply pin: a
         # placement-quality advisory.  The unassociated/unmeasurable info
         # companion needs its own entry -- unknown ids default to the
@@ -2723,6 +2730,53 @@ class DRCChecker:
 
         rule = ViaUnderBodyRule()
         return self._absolutize(rule.check(self.pcb, self.design_rules))
+
+    def check_led_drive_current(
+        self,
+        config: LedDriveCurrentConfig | None = None,
+    ) -> DRCResults:
+        """Check indicator LED drive current against a configurable target (Issue #11680).
+
+        Resolves each populated LED's series resistor and supply voltage,
+        computes ``I = (Vsupply - Vf) / R``, warns when outside the configured
+        target band (default 1.0 mA +/- 50%), suppresses overridden LEDs, and
+        emits ``led_drive_current_unchecked`` info findings with reasons for
+        unresolvable LEDs.
+        """
+        from .rules.led_drive_current import (
+            LedDriveCurrentConfig,
+            LedDriveCurrentRule,
+            LedOverride,
+        )
+
+        effective_config = config if config is not None else self.led_config
+        if effective_config is None:
+            source = self._source_path()
+            if source is not None:
+                from kicad_tools.config import find_led_config
+
+                found = find_led_config(source.parent)
+                if found is not None:
+                    toml_cfg, _ = found
+                    effective_config = LedDriveCurrentConfig(
+                        target_ma=toml_cfg.target_ma,
+                        tolerance=toml_cfg.tolerance,
+                        net_voltages=dict(toml_cfg.net_voltages),
+                        overrides={
+                            ref: LedOverride(
+                                bright=ov.bright,
+                                target_ma=ov.target_ma,
+                                tolerance=ov.tolerance,
+                                vf=ov.vf,
+                            )
+                            for ref, ov in toml_cfg.overrides.items()
+                        },
+                    )
+
+        rule = LedDriveCurrentRule(config=effective_config)
+        results = self._absolutize(rule.check(self.pcb, self.design_rules))
+        self.led_evaluations = [ev.to_dict() for ev in rule.evaluations]
+        return results
 
     def check_thermal_asymmetry(self) -> DRCResults:
         """Check for thermally asymmetric passives and solid multi-plane PTH pins.

@@ -108,6 +108,7 @@ PUBLIC_EXPORTS = {
         "BypassDistanceRule": ".bypass_distance",
         "FiducialsRule": ".fiducials",
         "ImpedanceRule": ".impedance",
+        "LedDriveCurrentRule": ".led_drive_current",
         "NetImpedanceSpec": ".impedance",
         "MatchGroupLengthSkewRule": ".match_group_length_skew",
         "MissingPlatedHoleRule": ".missing_plated_hole",
