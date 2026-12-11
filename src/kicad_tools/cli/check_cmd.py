@@ -3043,24 +3043,30 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
         sch_path = _resolve_check_schematic(getattr(args, "schematic", None), pcb_path)
 
     # Run selected checks
+    from kicad_tools.config import ConfigError
+
     coverage: dict = {}
     check_scope = _resolve_check_scope(args, parser, pcb)
-    results = run_selected_checks(
-        checker,
-        only_set,
-        skip_set,
-        pad_grid_threshold=pad_grid_threshold,
-        pad_grid_auto_derive=pad_grid_auto_derive,
-        sch_path=sch_path,
-        sch_field_threshold=args.sch_field_threshold,
-        bypass_max_distance=args.bypass_max_distance,
-        bypass_max_return_length=args.bypass_max_return_length,
-        pcb_path=pcb_path,
-        layers=layers,
-        coverage=coverage,
-        drc_only=getattr(args, "drc_only", False),
-        opt_in={"model_coverage"} if getattr(args, "models_3d", False) else frozenset(),
-    )
+    try:
+        results = run_selected_checks(
+            checker,
+            only_set,
+            skip_set,
+            pad_grid_threshold=pad_grid_threshold,
+            pad_grid_auto_derive=pad_grid_auto_derive,
+            sch_path=sch_path,
+            sch_field_threshold=args.sch_field_threshold,
+            bypass_max_distance=args.bypass_max_distance,
+            bypass_max_return_length=args.bypass_max_return_length,
+            pcb_path=pcb_path,
+            layers=layers,
+            coverage=coverage,
+            drc_only=getattr(args, "drc_only", False),
+            opt_in={"model_coverage"} if getattr(args, "models_3d", False) else frozenset(),
+        )
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     # Issue #8942: the removed-pad scan ran inside the advisory drift
     # analysis above; record what it could evaluate ("unknown is not pass").
@@ -4522,6 +4528,7 @@ def run_selected_checks(
         "missing_plated_hole": checker.check_missing_plated_hole,
         "impedance": checker.check_impedance,
         "isolated_copper": checker.check_isolated_copper,
+        "led_drive_current": checker.check_led_drive_current,
         "match_group_length_skew": checker.check_match_group_length_skew,
         "model_coverage": _model_coverage_check,
         "package_envelope": _package_envelope_check,

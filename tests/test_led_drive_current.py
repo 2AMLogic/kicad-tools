@@ -1,0 +1,1377 @@
+"""Tests for the LED drive-current advisory check (``led_drive_current``).
+
+Covers Issue #11680 acceptance criteria and edge cases:
+- 330 ohm series resistor on a 3.3 V red LED reports ~3.94 mA (Vf=2.0 V default),
+  warns against the 1 mA target, reports resistor/LED power, and suggests 1.3 kOhm.
+- Per-reference overrides (``bright: true``, per-ref ``target_ma``, ``vf``) and
+  footprint properties suppress or retarget warnings.
+- Unresolvable LEDs (no single series resistor, unknown supply net voltage,
+  GPIO-driven with unknown/ambiguous I/O supply, multi-pin RGB, unparseable R,
+  unconnected pad, shared LED node) emit ``led_drive_current_unchecked`` info
+  findings listing "not checked" with the reason, never silently skipped.
+- Registration in ``CHECK_CATEGORIES``, ``DRCChecker.CHECK_ALL_METHODS``,
+  ``DRCChecker.RULE_CATEGORY``, ``NON_GATING_RULE_PREFIXES``, and ``kct check``
+  CLI (``--only``, ``--skip``, ``--strict``, ``.kicad-tools.toml``, waivers).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from kicad_tools.cli import check_cmd
+from kicad_tools.schema.pcb import PCB
+from kicad_tools.validate import DRCChecker
+from kicad_tools.validate.known_warnings import NON_GATING_RULE_PREFIXES
+from kicad_tools.validate.rules.led_drive_current import (
+    DEFAULT_TARGET_MA,
+    DEFAULT_TOLERANCE,
+    LED_DRIVE_CURRENT_RULE_ID,
+    LED_DRIVE_CURRENT_UNCHECKED_RULE_ID,
+    LedDriveCurrentConfig,
+    LedDriveCurrentRule,
+    LedOverride,
+    evaluate_led_drive_currents,
+    nearest_e24,
+    parse_resistance_ohms,
+)
+
+
+def _pcb_text(
+    nets: list[str],
+    footprints: list[str],
+) -> str:
+    net_lines = ['  (net 0 "")'] + [f'  (net {idx} "{name}")' for idx, name in enumerate(nets, 1)]
+    return "\n".join(
+        [
+            "(kicad_pcb",
+            "  (version 20240108)",
+            '  (generator "pcbnew")',
+            '  (generator_version "8.0")',
+            "  (general (thickness 1.6))",
+            '  (paper "A4")',
+            "  (layers",
+            '    (0 "F.Cu" signal)',
+            '    (31 "B.Cu" signal)',
+            '    (36 "B.SilkS" user "B.Silkscreen")',
+            '    (37 "F.SilkS" user "F.Silkscreen")',
+            '    (38 "B.Mask" user)',
+            '    (39 "F.Mask" user)',
+            '    (44 "Edge.Cuts" user)',
+            '    (46 "B.CrtYd" user "B.Courtyard")',
+            '    (47 "F.CrtYd" user "F.Courtyard")',
+            '    (48 "B.Fab" user)',
+            '    (49 "F.Fab" user)',
+            "  )",
+            "  (setup (pad_to_mask_clearance 0))",
+            *net_lines,
+            "  (gr_rect (start 0 0) (end 40 30)",
+            "    (stroke (width 0.1) (type default)) (fill none)",
+            '    (layer "Edge.Cuts"))',
+            *footprints,
+            ")",
+            "",
+        ]
+    )
+
+
+def _net_index(nets: list[str], name: str) -> int:
+    if not name:
+        return 0
+    return nets.index(name) + 1
+
+
+def _fp_two_pad(
+    nets: list[str],
+    *,
+    fp_name: str,
+    ref: str,
+    value: str,
+    net1: str,
+    net2: str,
+    pos: tuple[float, float] = (10.0, 10.0),
+    properties: dict[str, str] | None = None,
+    description: str = "",
+    dnp: bool = False,
+) -> str:
+    n1 = _net_index(nets, net1)
+    n2 = _net_index(nets, net2)
+    extra_props = []
+    for k, v in (properties or {}).items():
+        extra_props.append(f'    (property "{k}" "{v}" (at 0 0 0) (layer "F.Fab") (hide yes))')
+    desc_line = f'    (descr "{description}")' if description else ""
+    attr_line = "    (attr smd dnp)" if dnp else "    (attr smd)"
+    lines = [
+        f'  (footprint "{fp_name}"',
+        '    (layer "F.Cu")',
+        f"    (at {pos[0]} {pos[1]})",
+        desc_line,
+        f'    (property "Reference" "{ref}" (at 0 -1.5 0) (layer "F.SilkS"))',
+        f'    (property "Value" "{value}" (at 0 1.5 0) (layer "F.Fab"))',
+        *extra_props,
+        attr_line,
+        f'    (pad "1" smd roundrect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Paste" "F.Mask") (net {n1} "{net1}"))',
+        f'    (pad "2" smd roundrect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Paste" "F.Mask") (net {n2} "{net2}"))',
+        "  )",
+    ]
+    return "\n".join(line for line in lines if line)
+
+
+def _fp_multi_pad(
+    nets: list[str],
+    *,
+    fp_name: str,
+    ref: str,
+    value: str,
+    pads: list[tuple[str, str, str, str]],
+    pos: tuple[float, float] = (20.0, 15.0),
+) -> str:
+    """pads: list of (pad_num, net_name, pinfunction, pintype)."""
+    pad_lines = []
+    for idx, (num, net_name, pinfn, pintype) in enumerate(pads):
+        ni = _net_index(nets, net_name)
+        fn_part = f' (pinfunction "{pinfn}")' if pinfn else ""
+        pt_part = f' (pintype "{pintype}")' if pintype else ""
+        pad_lines.append(
+            f'    (pad "{num}" smd rect (at {idx * 1.0:.1f} 0) (size 0.5 0.8) '
+            f'(layers "F.Cu" "F.Paste" "F.Mask") (net {ni} "{net_name}"){fn_part}{pt_part})'
+        )
+    return "\n".join(
+        [
+            f'  (footprint "{fp_name}"',
+            '    (layer "F.Cu")',
+            f"    (at {pos[0]} {pos[1]})",
+            f'    (property "Reference" "{ref}" (at 0 -2 0) (layer "F.SilkS"))',
+            f'    (property "Value" "{value}" (at 0 2 0) (layer "F.Fab"))',
+            "    (attr smd)",
+            *pad_lines,
+            "  )",
+        ]
+    )
+
+
+def _load_pcb(
+    tmp_path: Path, nets: list[str], footprints: list[str], name: str = "board.kicad_pcb"
+) -> tuple[Path, PCB]:
+    path = tmp_path / name
+    path.write_text(_pcb_text(nets, footprints))
+    return path, PCB.load(str(path))
+
+
+class TestHelpers:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("330", 330.0),
+            ("330R", 330.0),
+            ("330Ω", 330.0),
+            ("330 ohm", 330.0),
+            ("4R7", 4.7),
+            ("1k", 1000.0),
+            ("1.3k", 1300.0),
+            ("1k2", 1200.0),
+            ("4K7", 4700.0),
+            ("10kΩ", 10000.0),
+            ("1.5M", 1_500_000.0),
+            ("330R 1%", 330.0),
+            ("1.2k 0603 1%", 1200.0),
+        ],
+    )
+    def test_parse_resistance_ohms(self, raw: str, expected: float) -> None:
+        assert parse_resistance_ohms(raw) == pytest.approx(expected)
+
+    @pytest.mark.parametrize("raw", ["", "TBD", "DNP", "LED", "100nF"])
+    def test_parse_resistance_invalid_returns_none(self, raw: str) -> None:
+        assert parse_resistance_ohms(raw) is None
+
+    def test_nearest_e24(self) -> None:
+        assert nearest_e24(1300.0) == pytest.approx(1300.0)
+        assert nearest_e24(1240.0) == pytest.approx(1200.0)
+        assert nearest_e24(1260.0) == pytest.approx(1300.0)
+        assert nearest_e24(3000.0) == pytest.approx(3000.0)
+        assert nearest_e24(330.0) == pytest.approx(330.0)
+
+
+class TestDefaultFixtureAndCurrentMath:
+    """Acceptance criterion 1: 330 ohm on 3.3 V red indicator warns and suggests ~1.3 kOhm."""
+
+    def test_330r_on_3v3_red_indicator_warns_and_suggests_e24(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "LED_A", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="LED_A",
+                pos=(10.0, 10.0),
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="LED_A",
+                pos=(15.0, 10.0),
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+
+        evals = evaluate_led_drive_currents(pcb)
+        assert len(evals) == 1
+        ev = evals[0]
+        assert ev.reference == "D1"
+        assert ev.status == "warning"
+        assert ev.resistor_ref == "R1"
+        assert ev.resistance_ohms == pytest.approx(330.0)
+        assert ev.supply_voltage_v == pytest.approx(3.3)
+        assert ev.vf_v == pytest.approx(2.0)
+        assert "default" in (ev.vf_source or "").lower()
+        assert "red" in (ev.vf_source or "").lower()
+        assert ev.current_ma == pytest.approx(3.9394, abs=0.02)
+        assert ev.power_resistor_mw == pytest.approx(5.121, abs=0.05)
+        assert ev.power_led_mw == pytest.approx(7.879, abs=0.05)
+        assert ev.suggested_e24_ohms == pytest.approx(1300.0)
+
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 1
+        assert results.error_count == 0
+        v = results.violations[0]
+        assert v.rule_id == LED_DRIVE_CURRENT_RULE_ID
+        assert v.severity == "warning"
+        assert v.items == ("D1", "R1")
+        assert v.actual_value == pytest.approx(3.939, abs=0.01)
+        assert v.required_value == pytest.approx(DEFAULT_TARGET_MA)
+        assert "3.94 mA" in v.message
+        assert "1.3 kΩ" in v.message
+        assert "2.0 V" in v.message
+        assert "default" in v.message.lower()
+
+    def test_1k3_on_3v3_red_indicator_passes(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "LED_A", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="1.3k",
+                net1="+3.3V",
+                net2="LED_A",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="LED_A",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.violations == []
+        evals = evaluate_led_drive_currents(pcb)
+        assert len(evals) == 1
+        assert evals[0].status == "ok"
+        assert evals[0].current_ma == pytest.approx(1.0, abs=0.01)
+
+    def test_low_side_series_resistor_resolves(self, tmp_path: Path) -> None:
+        nets = ["3V3", "LED_K", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="LED1",
+                value="RED",
+                net1="LED_K",
+                net2="3V3",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="330R",
+                net1="LED_K",
+                net2="GND",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert len(results.violations) == 1
+        assert results.violations[0].rule_id == LED_DRIVE_CURRENT_RULE_ID
+        assert results.violations[0].actual_value == pytest.approx(3.939, abs=0.01)
+
+    def test_underdriven_and_below_vf_warn(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "+1.8V", "MID1", "MID2", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="10k",
+                net1="+3.3V",
+                net2="MID1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="MID1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="330",
+                net1="+1.8V",
+                net2="MID2",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D2",
+                value="Red",
+                net1="GND",
+                net2="MID2",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 2
+        by_ref = {v.items[0]: v for v in results.violations}
+        assert "below target" in by_ref["D1"].message
+        assert "1.3 kΩ" in by_ref["D1"].message
+        assert "0.00 mA" in by_ref["D2"].message
+        assert "will not light" in by_ref["D2"].message.lower()
+
+
+class TestColourAndVfResolution:
+    @pytest.mark.parametrize(
+        ("value", "expected_vf", "token"),
+        [
+            ("Red", 2.0, "red"),
+            ("Amber", 2.0, "amber"),
+            ("Yellow", 2.0, "yellow"),
+            ("Green", 2.1, "green"),
+            ("InGaN Green", 3.0, "ingan"),
+            ("Blue", 3.0, "blue"),
+            ("White", 3.0, "white"),
+            ("Infrared", 1.2, "ir"),
+            ("LED", 2.0, "unspecified"),
+        ],
+    )
+    def test_colour_vf_defaults(
+        self, tmp_path: Path, value: str, expected_vf: float, token: str
+    ) -> None:
+        nets = ["+5V", "MID", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="1k",
+                net1="+5V",
+                net2="MID",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value=value,
+                net1="GND",
+                net2="MID",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        ev = evaluate_led_drive_currents(pcb)[0]
+        assert ev.vf_v == pytest.approx(expected_vf)
+        assert token in (ev.vf_source or "").lower()
+
+    def test_footprint_vf_property_overrides_colour_default(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "MID", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="MID",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Green",
+                net1="GND",
+                net2="MID",
+                properties={"Vf": "2.95V"},
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        ev = evaluate_led_drive_currents(pcb)[0]
+        assert ev.vf_v == pytest.approx(2.95)
+        assert "property" in (ev.vf_source or "").lower()
+        assert ev.current_ma == pytest.approx((3.3 - 2.95) / 330.0 * 1000.0, abs=0.01)
+        assert ev.status == "ok"
+
+
+class TestOverrides:
+    """Acceptance criterion 2: An LED with an override is not flagged."""
+
+    def test_bright_override_suppresses_warning(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "MID", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="MID",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="MID",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        cfg = LedDriveCurrentConfig(overrides={"D1": LedOverride(bright=True)})
+        results = LedDriveCurrentRule(config=cfg).check(pcb, None)
+        assert results.violations == []
+        ev = evaluate_led_drive_currents(pcb, config=cfg)[0]
+        assert ev.status == "overridden"
+
+    def test_per_ref_target_override_allows_higher_current(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "MID", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="MID",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="MID",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        cfg = LedDriveCurrentConfig(overrides={"D1": LedOverride(target_ma=4.0)})
+        results = LedDriveCurrentRule(config=cfg).check(pcb, None)
+        assert results.violations == []
+
+        # Still flags if per-ref target is far from actual current
+        cfg_high = LedDriveCurrentConfig(overrides={"D1": LedOverride(target_ma=15.0)})
+        results_high = LedDriveCurrentRule(config=cfg_high).check(pcb, None)
+        assert results_high.warning_count == 1
+        assert results_high.violations[0].required_value == pytest.approx(15.0)
+
+    def test_footprint_property_overrides_work(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "M1", "M2", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="100",
+                net1="+3.3V",
+                net2="M1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="White",
+                net1="GND",
+                net2="M1",
+                properties={"KCT_LED_Bright": "true"},
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="330",
+                net1="+3.3V",
+                net2="M2",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D2",
+                value="Red",
+                net1="GND",
+                net2="M2",
+                properties={"KCT_LED_Target_mA": "4.0"},
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.violations == []
+
+
+class TestSupplyResolutionAndGpio:
+    def test_net_voltage_map_resolves_vcc(self, tmp_path: Path) -> None:
+        nets = ["VCC", "MID", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="VCC",
+                net2="MID",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="MID",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        cfg = LedDriveCurrentConfig(net_voltages={"VCC": 3.3})
+        results = LedDriveCurrentRule(config=cfg).check(pcb, None)
+        assert results.warning_count == 1
+        assert results.violations[0].rule_id == LED_DRIVE_CURRENT_RULE_ID
+        assert results.violations[0].actual_value == pytest.approx(3.939, abs=0.01)
+
+    def test_active_high_gpio_uses_ic_supply_rail(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "GPIO_LED", "LED_A", "GND"]
+        fps = [
+            _fp_multi_pad(
+                nets,
+                fp_name="Package_QFP:LQFP-32",
+                ref="U1",
+                value="STM32",
+                pads=[
+                    ("1", "+3.3V", "VDD", "power_in"),
+                    ("2", "GND", "VSS", "power_in"),
+                    ("3", "GPIO_LED", "PA0", "bidirectional"),
+                ],
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="GPIO_LED",
+                net2="LED_A",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="LED_A",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 1
+        v = results.violations[0]
+        assert v.rule_id == LED_DRIVE_CURRENT_RULE_ID
+        assert v.actual_value == pytest.approx(3.939, abs=0.01)
+        assert "U1" in v.message
+
+    def test_active_low_gpio_sink_resolves_supply_rail(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "LED_A", "LED_CTRL", "GND"]
+        fps = [
+            _fp_multi_pad(
+                nets,
+                fp_name="Package_QFP:LQFP-32",
+                ref="U1",
+                value="MCU",
+                pads=[
+                    ("1", "+3.3V", "VDD", "power_in"),
+                    ("2", "GND", "VSS", "power_in"),
+                    ("3", "LED_CTRL", "PB0", "bidirectional"),
+                ],
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="LED_A",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="LED_CTRL",
+                net2="LED_A",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 1
+        assert results.violations[0].rule_id == LED_DRIVE_CURRENT_RULE_ID
+        assert results.violations[0].actual_value == pytest.approx(3.939, abs=0.01)
+
+
+class TestUnresolvableNotChecked:
+    """Acceptance criterion 3: unresolvable LEDs are listed as 'not checked' with a reason."""
+
+    def test_unknown_rail_voltage_is_not_checked(self, tmp_path: Path) -> None:
+        nets = ["VCC", "LED_A", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="VCC",
+                net2="LED_A",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="LED_A",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 0
+        assert results.info_count == 1
+        v = results.violations[0]
+        assert v.rule_id == LED_DRIVE_CURRENT_UNCHECKED_RULE_ID
+        assert v.severity == "info"
+        assert "not checked" in v.message.lower()
+        assert "VCC" in v.message
+
+    def test_no_series_resistor_is_not_checked(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="+3.3V",
+            ),
+            # Unrelated resistor on the same rails (parallel, NOT series)
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R99",
+                value="10k",
+                net1="+3.3V",
+                net2="GND",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 0
+        assert results.info_count == 1
+        v = results.violations[0]
+        assert v.rule_id == LED_DRIVE_CURRENT_UNCHECKED_RULE_ID
+        assert "not checked" in v.message.lower()
+        assert "series resistor" in v.message.lower()
+
+    def test_multiple_series_resistors_is_not_checked(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "MID_A", "MID_K", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="MID_A",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="MID_K",
+                net2="MID_A",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="330",
+                net1="MID_K",
+                net2="GND",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.info_count == 1
+        v = results.violations[0]
+        assert v.rule_id == LED_DRIVE_CURRENT_UNCHECKED_RULE_ID
+        assert "not checked" in v.message.lower()
+        assert "multiple series resistors" in v.message.lower()
+
+    def test_gpio_driven_unknown_io_supply_is_not_checked(self, tmp_path: Path) -> None:
+        nets = ["VCC", "GPIO_LED", "LED_A", "GND"]
+        fps = [
+            _fp_multi_pad(
+                nets,
+                fp_name="Package_QFP:LQFP-32",
+                ref="U1",
+                value="MCU",
+                pads=[
+                    ("1", "VCC", "VDD", "power_in"),
+                    ("2", "GND", "VSS", "power_in"),
+                    ("3", "GPIO_LED", "PA0", "bidirectional"),
+                ],
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="GPIO_LED",
+                net2="LED_A",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="LED_A",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 0
+        assert results.info_count == 1
+        v = results.violations[0]
+        assert v.rule_id == LED_DRIVE_CURRENT_UNCHECKED_RULE_ID
+        assert "not checked" in v.message.lower()
+        assert "U1" in v.message
+        assert "unknown" in v.message.lower()
+
+    def test_gpio_driven_dual_rail_ic_is_not_checked(self, tmp_path: Path) -> None:
+        nets = ["+1.8V", "+3.3V", "GPIO_LED", "LED_A", "GND"]
+        fps = [
+            _fp_multi_pad(
+                nets,
+                fp_name="Package_QFP:LQFP-32",
+                ref="U1",
+                value="SOC",
+                pads=[
+                    ("1", "+1.8V", "VDD1", "power_in"),
+                    ("2", "+3.3V", "VDD2", "power_in"),
+                    ("3", "GND", "VSS", "power_in"),
+                    ("4", "GPIO_LED", "GPIO0", "bidirectional"),
+                ],
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="GPIO_LED",
+                net2="LED_A",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="LED_A",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.info_count == 1
+        assert "not checked" in results.violations[0].message.lower()
+        assert "ambiguous" in results.violations[0].message.lower()
+
+    def test_multi_pin_rgb_led_is_not_checked(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "R_NET", "G_NET", "B_NET"]
+        fps = [
+            _fp_multi_pad(
+                nets,
+                fp_name="LED_SMD:LED_RGB_5050-6",
+                ref="D1",
+                value="RGB_LED",
+                pads=[
+                    ("1", "+3.3V", "A", "passive"),
+                    ("2", "R_NET", "RK", "passive"),
+                    ("3", "G_NET", "GK", "passive"),
+                    ("4", "B_NET", "BK", "passive"),
+                ],
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.info_count == 1
+        assert results.violations[0].rule_id == LED_DRIVE_CURRENT_UNCHECKED_RULE_ID
+        assert "not checked" in results.violations[0].message.lower()
+
+    def test_unparseable_resistor_and_unconnected_pad_are_not_checked(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "MID1", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="TBD",
+                net1="+3.3V",
+                net2="MID1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="MID1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D2",
+                value="Green",
+                net1="",
+                net2="GND",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 0
+        assert results.info_count == 2
+        by_ref = {v.items[0]: v for v in results.violations}
+        assert "unparseable" in by_ref["D1"].message.lower()
+        assert "not checked" in by_ref["D2"].message.lower()
+
+
+class TestFalsePositiveGuards:
+    def test_regular_diodes_and_molded_parts_are_ignored(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "SIG", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Diode_SMD:D_SOD-123",
+                ref="D1",
+                value="1N4148",
+                net1="GND",
+                net2="SIG",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Inductor_SMD:L_0603_Molded_Shielded",
+                ref="L1",
+                value="10uH",
+                net1="+3.3V",
+                net2="SIG",
+                properties={"KiLib_Generator": "SMD_2terminal_chip_molded"},
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D2",
+                value="Red",
+                net1="GND",
+                net2="+3.3V",
+                dnp=True,
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.violations == []
+
+    def test_other_resistors_on_gnd_and_testpoint_on_mid_net_do_not_interfere(
+        self, tmp_path: Path
+    ) -> None:
+        nets = ["+3.3V", "LED_A", "OTHER", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="LED_A",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="LED_A",
+            ),
+            # Unrelated pull-downs on GND and pull-ups on +3.3V
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="10k",
+                net1="OTHER",
+                net2="GND",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R3",
+                value="4.7k",
+                net1="+3.3V",
+                net2="OTHER",
+            ),
+            # Test point probing LED_A
+            _fp_multi_pad(
+                nets,
+                fp_name="TestPoint:TestPoint_Pad_D1.0mm",
+                ref="TP1",
+                value="TP",
+                pads=[("1", "LED_A", "1", "passive")],
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 1
+        assert results.violations[0].items == ("D1", "R1")
+
+
+class TestRegistrationAndCliIntegration:
+    def test_registered_in_checker_and_categories(self) -> None:
+        assert "led_drive_current" in check_cmd.CHECK_CATEGORIES
+        assert "check_led_drive_current" in DRCChecker.CHECK_ALL_METHODS
+        assert (
+            DRCChecker.category_for_rule(LED_DRIVE_CURRENT_RULE_ID) == DRCChecker.CATEGORY_ADVISORY
+        )
+        assert (
+            DRCChecker.category_for_rule(LED_DRIVE_CURRENT_UNCHECKED_RULE_ID)
+            == DRCChecker.CATEGORY_ADVISORY
+        )
+        assert "led_drive_current" in NON_GATING_RULE_PREFIXES
+
+    def test_cli_only_skip_strict_and_toml_config(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        nets = ["+3.3V", "MID1", "MID2", "VCC", "MID3", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="MID1",
+                pos=(10.0, 10.0),
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="MID1",
+                pos=(15.0, 10.0),
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="330",
+                net1="+3.3V",
+                net2="MID2",
+                pos=(10.0, 15.0),
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D2",
+                value="Red",
+                net1="GND",
+                net2="MID2",
+                pos=(15.0, 15.0),
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R3",
+                value="330",
+                net1="VCC",
+                net2="MID3",
+                pos=(10.0, 20.0),
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D3",
+                value="Red",
+                net1="GND",
+                net2="MID3",
+                pos=(15.0, 20.0),
+            ),
+        ]
+        board_path, _ = _load_pcb(tmp_path, nets, fps)
+
+        # Default run (no config): D1, D2 warn; D3 not checked (info); exit 0 without --strict
+        rc = check_cmd.main(
+            [str(board_path), "--only", "led_drive_current", "--drc-only", "--format", "json"]
+        )
+        assert rc == 0
+        data = json.loads(capsys.readouterr().out)
+        rule_ids = [v["rule_id"] for v in data["violations"]]
+        assert rule_ids.count(LED_DRIVE_CURRENT_RULE_ID) == 2
+        assert rule_ids.count(LED_DRIVE_CURRENT_UNCHECKED_RULE_ID) == 1
+
+        # --strict turns warnings into exit 2
+        rc_strict = check_cmd.main(
+            [str(board_path), "--only", "led_drive_current", "--drc-only", "--strict"]
+        )
+        capsys.readouterr()
+        assert rc_strict == 2
+
+        # --skip led_drive_current omits findings
+        check_cmd.main(
+            [str(board_path), "--skip", "led_drive_current", "--drc-only", "--format", "json"]
+        )
+        skipped = json.loads(capsys.readouterr().out)
+        assert not [
+            v
+            for v in skipped["violations"]
+            if v["rule_id"] in (LED_DRIVE_CURRENT_RULE_ID, LED_DRIVE_CURRENT_UNCHECKED_RULE_ID)
+        ]
+
+        # Add project .kicad-tools.toml with bright override, per-ref target, and net_voltages
+        (tmp_path / ".kicad-tools.toml").write_text(
+            "\n".join(
+                [
+                    "[led]",
+                    "target_ma = 1.0",
+                    "tolerance = 0.5",
+                    "",
+                    "[led.net_voltages]",
+                    "VCC = 3.3",
+                    "",
+                    "[led.overrides.D1]",
+                    "bright = true",
+                    "",
+                    "[led.overrides.D2]",
+                    "target_ma = 4.0",
+                    "",
+                ]
+            )
+        )
+        rc_cfg = check_cmd.main(
+            [str(board_path), "--only", "led_drive_current", "--drc-only", "--format", "json"]
+        )
+        assert rc_cfg == 0
+        cfg_data = json.loads(capsys.readouterr().out)
+        # D1 suppressed by bright=true, D2 within target_ma=4.0, D3 now resolved via VCC=3.3 and warns!
+        assert len(cfg_data["violations"]) == 1
+        v3 = cfg_data["violations"][0]
+        assert v3["rule_id"] == LED_DRIVE_CURRENT_RULE_ID
+        assert v3["items"] == ["D3", "R3"]
+        assert "3.94 mA" in v3["message"]
+
+    def test_cli_waiver_suppresses_strict_failure(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        nets = ["+3.3V", "MID", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="MID",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="MID",
+            ),
+        ]
+        board_path, _ = _load_pcb(tmp_path, nets, fps)
+        (tmp_path / ".kct_waivers.json").write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "waivers": [
+                        {
+                            "rule": "led_drive_current",
+                            "items": ["D1", "R1"],
+                            "reason": "Daylight-visible panel indicator",
+                            "issue": "#11680",
+                        }
+                    ],
+                }
+            )
+        )
+        rc = check_cmd.main(
+            [
+                str(board_path),
+                "--only",
+                "led_drive_current",
+                "--drc-only",
+                "--strict",
+                "--format",
+                "json",
+            ]
+        )
+        assert rc == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["summary"]["waived"] == 1
+        assert data["summary"]["warnings"] == 0
+
+    def test_cli_voltage_map_json_and_malformed_config(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        nets = ["VCC", "VLED", "M1", "M2", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="VCC",
+                net2="M1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="M1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="3k",
+                net1="VLED",
+                net2="M2",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D2",
+                value="Red",
+                net1="GND",
+                net2="M2",
+            ),
+        ]
+        board_path, _ = _load_pcb(tmp_path, nets, fps)
+        (tmp_path / "voltage_map.json").write_text(
+            json.dumps({"VCC": 3.3, "VLED": {"min": 0.0, "max": 5.0}})
+        )
+        (tmp_path / ".kicad-tools.toml").write_text('[led]\nvoltage_map = "voltage_map.json"\n')
+
+        rc = check_cmd.main(
+            [str(board_path), "--only", "led_drive_current", "--drc-only", "--format", "json"]
+        )
+        assert rc == 0
+        data = json.loads(capsys.readouterr().out)
+        assert len(data["violations"]) == 1
+        assert data["violations"][0]["items"] == ["D1", "R1"]
+
+        (tmp_path / ".kicad-tools.toml").write_text("[led]\ntarget_ma = -2.0\n")
+        rc_bad = check_cmd.main(
+            [str(board_path), "--only", "led_drive_current", "--drc-only", "--format", "json"]
+        )
+        err = capsys.readouterr().err
+        assert rc_bad == 1
+        assert "target_ma" in err
+
+
+class TestAdditionalTopologiesAndConfigValidation:
+    def test_low_side_transistor_sink_and_vddio_pin(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "+1.8V", "MID1", "DRAIN", "GPIO_LED", "MID2", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="MID1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="DRAIN",
+                net2="MID1",
+            ),
+            _fp_multi_pad(
+                nets,
+                fp_name="Package_TO_SOT_SMD:SOT-23",
+                ref="Q1",
+                value="2N7002",
+                pads=[
+                    ("1", "GPIO_LED", "G", "input"),
+                    ("2", "GND", "S", "passive"),
+                    ("3", "DRAIN", "D", "passive"),
+                ],
+            ),
+            _fp_multi_pad(
+                nets,
+                fp_name="Package_QFP:LQFP-32",
+                ref="U1",
+                value="SOC",
+                pads=[
+                    ("1", "+1.8V", "VDDCORE", "power_in"),
+                    ("2", "+3.3V", "VDDIO", "power_in"),
+                    ("3", "GND", "VSS", "power_in"),
+                    ("4", "GPIO_LED", "GPIO0", "bidirectional"),
+                ],
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="330",
+                net1="GPIO_LED",
+                net2="MID2",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D2",
+                value="Red",
+                net1="GND",
+                net2="MID2",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 2
+        by_ref = {v.items[0]: v for v in results.violations}
+        assert by_ref["D1"].actual_value == pytest.approx(3.939, abs=0.01)
+        assert "Q1" in by_ref["D1"].message
+        assert by_ref["D2"].actual_value == pytest.approx(3.939, abs=0.01)
+        assert "U1" in by_ref["D2"].message
+
+    def test_dnp_resistor_zero_ohm_and_parallel_resistors_not_checked(self, tmp_path: Path) -> None:
+        nets = ["+3.3V", "M1", "M2", "M3", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="M1",
+                dnp=True,
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="M1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="0R",
+                net1="+3.3V",
+                net2="M2",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D2",
+                value="Red",
+                net1="GND",
+                net2="M2",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R3",
+                value="680",
+                net1="+3.3V",
+                net2="M3",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R4",
+                value="680",
+                net1="+3.3V",
+                net2="M3",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D3",
+                value="Red",
+                net1="GND",
+                net2="M3",
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.warning_count == 0
+        assert results.info_count == 3
+        by_ref = {v.items[0]: v for v in results.violations}
+        assert "dnp" in by_ref["D1"].message.lower()
+        assert "zero resistance" in by_ref["D2"].message.lower()
+        assert "multiple resistors" in by_ref["D3"].message.lower()
+
+    def test_config_load_and_find_led_config_validation(self, tmp_path: Path) -> None:
+        import warnings
+
+        from kicad_tools.config import Config, ConfigError, find_led_config
+
+        assert LedDriveCurrentConfig().tolerance == pytest.approx(DEFAULT_TOLERANCE)
+        assert LedDriveCurrentConfig().tolerance == pytest.approx(0.5)
+        (tmp_path / ".kicad-tools.toml").write_text(
+            "[led]\ntarget_ma = 2.0\ntolerance = 0.25\n\n[led.net_voltages]\nVCC = 3.3\n\n"
+            "[led.overrides.D1]\nbright = true\n"
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            cfg = Config.load(tmp_path)
+        assert not caught
+        assert cfg.led.target_ma == pytest.approx(2.0)
+        assert cfg.led.tolerance == pytest.approx(0.25)
+        assert cfg.led.net_voltages == {"VCC": 3.3}
+        assert cfg.led.overrides["D1"].bright is True
+
+        for bad_toml in (
+            "[led]\nunknown_key = 1\n",
+            "[led]\ntolerance = -0.1\n",
+            '[led]\nvoltage_map = "../escape.json"\n',
+            '[led.overrides.D1]\nbright = "yes"\n',
+            "[led.overrides.D1]\nunknown = 1\n",
+        ):
+            (tmp_path / ".kicad-tools.toml").write_text(bad_toml)
+            with pytest.raises(ConfigError):
+                find_led_config(tmp_path)

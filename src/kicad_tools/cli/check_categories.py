@@ -35,6 +35,7 @@ CHECK_CATEGORIES = [
     "fiducials",
     "impedance",
     "isolated_copper",
+    "led_drive_current",
     "match_group_length_skew",
     "missing_plated_hole",
     "model_coverage",
