@@ -489,30 +489,33 @@ def _merge_config(
         if isinstance(led_data, dict):
             _warn_unknown_keys(led_data, KNOWN_KEYS["led"], "led", source)
             if "target_ma" in led_data:
-                config.led.target_ma = float(led_data["target_ma"])
+                config.led.target_ma = _led_number(led_data["target_ma"], "led.target_ma", source)
                 sources["led.target_ma"] = source
             if "tolerance" in led_data:
-                config.led.tolerance = float(led_data["tolerance"])
+                config.led.tolerance = _led_number(led_data["tolerance"], "led.tolerance", source)
                 sources["led.tolerance"] = source
             if "voltage_map" in led_data:
                 config.led.voltage_map = led_data["voltage_map"]
                 sources["led.voltage_map"] = source
             if "net_voltages" in led_data and isinstance(led_data["net_voltages"], dict):
                 for net, volts in led_data["net_voltages"].items():
-                    config.led.net_voltages[str(net)] = float(volts)
+                    config.led.net_voltages[str(net)] = _led_number(
+                        volts, f"led.net_voltages.{net}", source
+                    )
                 sources["led.net_voltages"] = source
             if "overrides" in led_data and isinstance(led_data["overrides"], dict):
                 for ref, ov_raw in led_data["overrides"].items():
                     if isinstance(ov_raw, dict):
+                        numbers = {
+                            key: _led_number(ov_raw[key], f"led.overrides.{ref}.{key}", source)
+                            for key in ("target_ma", "tolerance", "vf")
+                            if key in ov_raw
+                        }
                         config.led.overrides[str(ref)] = LedOverrideConfig(
                             bright=bool(ov_raw.get("bright", False)),
-                            target_ma=(
-                                float(ov_raw["target_ma"]) if "target_ma" in ov_raw else None
-                            ),
-                            tolerance=(
-                                float(ov_raw["tolerance"]) if "tolerance" in ov_raw else None
-                            ),
-                            vf=float(ov_raw["vf"]) if "vf" in ov_raw else None,
+                            target_ma=numbers.get("target_ma"),
+                            tolerance=numbers.get("tolerance"),
+                            vf=numbers.get("vf"),
                         )
                 sources["led.overrides"] = source
 
@@ -621,7 +624,19 @@ def find_readiness_hv_states(start_dir: Path) -> tuple[list[DeclaredHvState], Pa
 
 
 def _is_finite_number(value: Any) -> TypeGuard[int | float]:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # A TOML integer can exceed the range of a float.
+        return False
+
+
+def _led_number(value: Any, key: str, source: str) -> float:
+    if not _is_finite_number(value):
+        raise ConfigError(f"'{key}' in {source} must be a finite number")
+    return float(value)
 
 
 def _load_led_voltage_map_file(path: Path) -> dict[str, float]:

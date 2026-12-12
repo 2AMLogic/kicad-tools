@@ -189,13 +189,13 @@ def main(argv: list[str] | None = None) -> int:
     # Get global verbose flag (use getattr for backwards compatibility)
     verbose = getattr(args, "global_verbose", False)
 
-    # Initialize unit formatter with CLI > env > config precedence
-    cli_units = getattr(args, "global_units", None)
-    config = Config.load()
-    formatter = get_unit_formatter(cli_units=cli_units, config=config)
-    set_current_formatter(formatter)
-
     try:
+        # Initialize unit formatter with CLI > env > config precedence
+        cli_units = getattr(args, "global_units", None)
+        config = Config.load()
+        formatter = get_unit_formatter(cli_units=cli_units, config=config)
+        set_current_formatter(formatter)
+
         if passthrough is not None:
             entry = passthrough_main(command)
             if process_entry:
