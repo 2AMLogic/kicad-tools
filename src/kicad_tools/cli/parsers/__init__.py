@@ -1,1 +1,1 @@
-"""Argument parser registration helpers for the kicad-tools CLI."""
+"""Argument parser builders for the kicad-tools CLI."""
