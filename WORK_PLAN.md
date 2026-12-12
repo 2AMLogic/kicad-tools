@@ -7,12 +7,12 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-11T23:28:37Z (snapshot; compare against live labels)_
+_Generated: 2026-12-12T22:32:03Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#11679**: chore(loom): resync installed Loom to v0.20.125 *(held: champion merge-risk hold)*
+_None._
 
 ## Very Important
 
@@ -51,14 +51,14 @@ Issues currently being built (`loom:building`).
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11686**: feat(check): add led_drive_current advisory rule for indicator LEDs
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#11678**: ci: move the 500 slowest eligible bulk tests to main verification
-- **#11679**: chore(loom): resync installed Loom to v0.20.125 *(held: champion merge-risk hold)*
+- **#11679**: chore(loom): resync installed Loom to v0.20.125
 
 ## Proposed
 
@@ -88,13 +88,13 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 1 |
+| Operator merge-risk holds | 0 |
 | Very important | 0 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 0 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 2 |
 | Curated | 9 |
 | Architect / Hermit proposals | 0 |
