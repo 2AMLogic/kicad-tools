@@ -268,6 +268,25 @@ SKEW_BUMP_FOOT_CHAMFER_MM: float = 0.02
 # cascade beside them (:func:`tune_diff_pair_skew`).
 SKEW_BUMP_CHAMFER_LADDER: tuple[float, ...] = (SKEW_BUMP_CHAMFER_WIDTHS, 0.25, 0.15)
 
+#: Issue #11635: the share of its untuned coupled trunk (the bench's
+#: ``coupled_trunk_mm``) the half a gated cascade rebuilt must keep for the
+#: ladder's bumps to stand; under it :func:`_keep_coupled_trunk` looks for a
+#: shape of :data:`SKEW_BUMP_RETENTION_SHAPES` that reaches it.
+COUPLED_TRUNK_RETENTION_MIN: float = 0.95
+
+#: Issue #11635: the chamfer shapes tried for trunk retention, as
+#: ``(crown chamfer in trace widths, foot chamfer in mm)``; ``None`` chamfers
+#: all four corners alike (a ladder rung).  Cheapest first: a loop replaces
+#: the host its two legs stand on, ``2 * (crown + foot)``.
+SKEW_BUMP_RETENTION_SHAPES: tuple[tuple[float, float | None], ...] = (
+    *(
+        (crown, foot)
+        for crown in reversed(SKEW_BUMP_CHAMFER_LADDER[1:])
+        for foot in (SKEW_BUMP_FOOT_CHAMFER_MM, None)
+    ),
+    (SKEW_BUMP_CHAMFER_LADDER[0], SKEW_BUMP_FOOT_CHAMFER_MM),
+)
+
 
 @dataclass(frozen=True)
 class _SkewSpace:
@@ -509,6 +528,16 @@ def tune_diff_pair_skew(
     worse on skew and on the pair's uncoupled figure
     (:func:`_asymmetric_chamfers_win`).
 
+    Coupled trunk (Issue #11635): a pair the ladder closed keeps the ladder's
+    bumps while they leave the half they replaced at least
+    :data:`COUPLED_TRUNK_RETENTION_MIN` of its untuned coupled trunk (the
+    ``coupled_trunk_mm`` the diff-pair bench reports).  Under that, the other
+    shapes of :data:`SKEW_BUMP_RETENTION_SHAPES` run the same cascade, and the
+    one that reaches the target with the most trunk kept replaces the ladder's
+    bumps, provided it closes the pair too and leaves the pair's uncoupled
+    figure no higher (:func:`_keep_coupled_trunk`); when none reaches it, the
+    ladder's bumps stand.
+
     Returns:
         ``(p_route, n_route, result)`` where ``p_route`` and ``n_route`` are
         the (possibly tuned) Route references for the positive and negative
@@ -556,8 +585,10 @@ def tune_diff_pair_skew(
         SKEW_BUMP_CHAMFER_LADDER if intra_pair_clearance_mm > 0.0 else (SKEW_BUMP_CHAMFER_WIDTHS,)
     )
     reference: tuple[Route, Route, DiffPairTuneResult] | None = None
+    tried: set[tuple[float, float | None]] = set()
     for chamfer in ladder:
         outcome = once(plain_chamfer_widths=chamfer, plain_foot_chamfer_mm=None)
+        tried.add((chamfer, None))
         if reference is None or outcome[2].success or outcome[2].reason == "unrouted":
             reference = outcome
         if outcome[2].success or outcome[2].reason == "unrouted":
@@ -565,7 +596,11 @@ def tune_diff_pair_skew(
     # No rung closed the pair: the first (0.55-width) attempt stands, as before.
     assert reference is not None
     gated_bumps = intra_pair_clearance_mm > 0.0
-    if reference[2].success or reference[2].reason in _UNTOUCHED_REASONS:
+    if reference[2].reason in _UNTOUCHED_REASONS:
+        return reference
+    if reference[2].success:
+        if gated_bumps:
+            return _keep_coupled_trunk(reference, once, pair, routes_by_net, tried)
         return reference
     # Without a spacing or an uncoupled limit no plain bump is ever tried
     # (:func:`_pattern_then_plain_options`), so a rerun would only repeat the
@@ -675,6 +710,113 @@ def _asymmetric_chamfers_win(
     if a_skew > r_skew + eps or a_fig > r_fig + eps:
         return False
     return a_skew < r_skew - eps or a_fig < r_fig - eps
+
+
+def _keep_coupled_trunk(
+    reference: tuple[Route, Route, DiffPairTuneResult],
+    once: Callable[..., tuple[Route, Route, DiffPairTuneResult]],
+    pair: DetectedPair,
+    routes_by_net: dict[int, Route],
+    tried: set[tuple[float, float | None]],
+) -> tuple[Route, Route, DiffPairTuneResult]:
+    """Swap a trunk-costing cascade for a chamfer shape that meets the retention target (Issue #11635).
+
+    ``reference`` is the ladder's tuned pair and ``tried`` the shapes the
+    ladder already ran.  When its bumps left the half they replaced under
+    :data:`COUPLED_TRUNK_RETENTION_MIN` of its untuned coupled trunk
+    (:func:`_trunk_retention`), every other shape of
+    :data:`SKEW_BUMP_RETENTION_SHAPES` runs the same gated cascade from the
+    pair's untouched routes.  A shape replaces the ladder's bumps only when it
+    closes the pair too, reaches the target, and leaves the pair's uncoupled
+    figure no higher than the ladder's (trunk is never traded for uncoupled
+    copper, the bar of :func:`_asymmetric_chamfers_win`); of those the one
+    keeping the most trunk wins and ties keep the earlier result.  When no
+    shape reaches the target the ladder's bumps stand.
+    """
+    from kicad_tools.validate.rules.diffpair_uncoupled_length import UNCOUPLED_EPSILON_MM
+
+    kept = _trunk_retention(reference, pair, routes_by_net)
+    target = COUPLED_TRUNK_RETENTION_MIN
+    if kept is None or kept >= target - 1e-9:
+        return reference
+    figure = _pair_uncoupled_mm(reference[0], reference[1])
+    best, best_kept = reference, kept
+    for shape in SKEW_BUMP_RETENTION_SHAPES:
+        if shape in tried:
+            continue
+        outcome = once(plain_chamfer_widths=shape[0], plain_foot_chamfer_mm=shape[1])
+        if not outcome[2].success:
+            continue
+        retained = _trunk_retention(outcome, pair, routes_by_net)
+        if retained is None or retained < target - 1e-9 or retained <= best_kept + 1e-9:
+            continue
+        if _pair_uncoupled_mm(outcome[0], outcome[1]) > figure + UNCOUPLED_EPSILON_MM:
+            continue
+        best, best_kept = outcome, retained
+    return best
+
+
+def _trunk_retention(
+    outcome: tuple[Route, Route, DiffPairTuneResult],
+    pair: DetectedPair,
+    routes_by_net: dict[int, Route],
+) -> float | None:
+    """The share of its untuned coupled trunk kept by each half the cascade rebuilt.
+
+    The smaller share when it rebuilt both.  Only a rebuilt half is measured
+    (the longer one comes back by reference), against the partner as it stood
+    before and after the tune.  ``None`` when neither half changed or a
+    rebuilt half had no coupled trunk to keep.
+    """
+    p_id, n_id = pair.pair.positive.net_id, pair.pair.negative.net_id
+    kept: list[float] = []
+    for net_id, tuned, partner_before, partner_after in (
+        (p_id, outcome[0], routes_by_net.get(n_id), outcome[1]),
+        (n_id, outcome[1], routes_by_net.get(p_id), outcome[0]),
+    ):
+        untuned = routes_by_net.get(net_id)
+        if untuned is None or partner_before is None or tuned is untuned:
+            continue
+        was = _coupled_trunk_mm(untuned, partner_before)
+        if was <= 0.0:
+            continue
+        kept.append(_coupled_trunk_mm(tuned, partner_after) / was)
+    return min(kept) if kept else None
+
+
+def _coupled_trunk_mm(route: Route, partner: Route) -> float:
+    """``route``'s coupled length beside ``partner``, the bench's ``coupled_trunk_mm``.
+
+    :meth:`DiffPairRoutingContinuityRule._coupled_length` on the two halves'
+    segments at the rule's defaults (0.5 mm window, 15 degrees): the ruler
+    ``scripts/research/diffpair_bench.py`` reports per pair (Issue #11635).
+    A loop's legs and chamfers stand the bumped half off its partner's
+    direction, so each loop costs it the host its legs replaced.
+    """
+    from kicad_tools.validate.rules.clearance import CopperElement
+    from kicad_tools.validate.rules.diffpair_routing_continuity import (
+        DEFAULT_COUPLING_WINDOW_MM,
+        DEFAULT_PARALLEL_TOLERANCE_DEG,
+        DiffPairRoutingContinuityRule,
+    )
+
+    def elements(segments: list[Segment]) -> list[CopperElement]:
+        return [
+            CopperElement(
+                element_type="segment",
+                layer=s.layer.kicad_name,
+                net_number=s.net,
+                geometry=(s.x1, s.y1, s.x2, s.y2, s.width),
+                reference="",
+            )
+            for s in segments
+        ]
+
+    rule = DiffPairRoutingContinuityRule(
+        coupling_window_mm=DEFAULT_COUPLING_WINDOW_MM,
+        parallel_tolerance_deg=DEFAULT_PARALLEL_TOLERANCE_DEG,
+    )
+    return rule._coupled_length(elements(route.segments), elements(partner.segments))
 
 
 def _tune_diff_pair_skew_once(
