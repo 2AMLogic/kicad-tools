@@ -17,6 +17,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-12
+
+- **PR #11685**: refactor(cli): extract creepage and isolation parser builders
+- **PR #11684**: refactor: extract model and documentation CLI parsers
+- **Issue #11683** (closed): Extract models, ecosystem, agent-guide, and skills parser builders from cli/parser.py
+- **Issue #11682** (closed): Extract creepage and isolation parser builders from cli/parser.py into cli/parsers/creepage.py
+
 ### 2026-12-11
 
 - **PR #11676**: ci: pull the pinned KiCad image before routed PCB checks
