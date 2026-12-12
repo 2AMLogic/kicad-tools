@@ -34,6 +34,7 @@ from kicad_tools.validate.rules.led_drive_current import (
     LedDriveCurrentRule,
     LedOverride,
     evaluate_led_drive_currents,
+    infer_rail_voltage,
     nearest_e24,
     parse_resistance_ohms,
 )
@@ -175,6 +176,10 @@ class TestHelpers:
             ("4K7", 4700.0),
             ("10kΩ", 10000.0),
             ("1.5M", 1_500_000.0),
+            ("1 MΩ", 1e6),
+            ("1 mΩ", 1e-3),
+            ("1 MOhm", 1e6),
+            ("1 mohm", 1e-3),
             ("330R 1%", 330.0),
             ("1.2k 0603 1%", 1200.0),
         ],
@@ -1375,3 +1380,128 @@ class TestAdditionalTopologiesAndConfigValidation:
             (tmp_path / ".kicad-tools.toml").write_text(bad_toml)
             with pytest.raises(ConfigError):
                 find_led_config(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("net", "expected"),
+    [
+        ("+3.3V", 3.3),
+        ("-5V", -5),
+        ("+5V", 5),
+        ("-3V3", -3.3),
+        ("V2P5", 2.5),
+        ("1P8V", 1.8),
+        ("/MCU/VCCIO_1.8V", 1.8),
+        ("EN_3V3", None),
+        ("RESET_5V", None),
+        ("3V3_EN", None),
+    ],
+)
+def test_rail_names(net, expected):
+    assert infer_rail_voltage(net) == expected
+
+
+def _branch(nets, resistor_end, led_end, mid_terminal):
+    other_terminal = "K" if mid_terminal == "A" else "A"
+    return [
+        _fp_two_pad(
+            nets,
+            fp_name="Resistor_SMD:R_0603",
+            ref="R1",
+            value="1k3",
+            net1=resistor_end,
+            net2="MID",
+        ),
+        _fp_multi_pad(
+            nets,
+            fp_name="LED_SMD:LED_0603",
+            ref="D1",
+            value="Red",
+            pads=[("1", "MID", mid_terminal, "passive"), ("2", led_end, other_terminal, "passive")],
+        ),
+    ]
+
+
+@pytest.mark.parametrize("high_side", [True, False])
+@pytest.mark.parametrize("forward", [True, False])
+def test_strict_json_reports_polarized_current(tmp_path, capsys, high_side, forward):
+    nets = ["+3.3V", "MID", "GND"]
+    resistor, led = ("+3.3V", "GND") if high_side else ("GND", "+3.3V")
+    path, _ = _load_pcb(
+        tmp_path, nets, _branch(nets, resistor, led, "A" if high_side == forward else "K")
+    )
+    report = tmp_path / "report.json"
+    rc = check_cmd.main(
+        [
+            str(path),
+            "--drc-only",
+            "--only",
+            "led_drive_current",
+            "--strict",
+            "--format",
+            "json",
+            "--output",
+            str(report),
+        ]
+    )
+    data = json.loads(capsys.readouterr().out)
+    assert rc == (0 if forward else 2)
+    assert len(data["violations"]) == (0 if forward else 1)
+    assert data["led_evaluations"] == json.loads(report.read_text())["led_evaluations"]
+    (ev,) = data["led_evaluations"]
+    assert ev["reference"] == "D1" and ev["vf_source"]
+    assert ev["current_ma"] == (1 if forward else 0)
+
+
+@pytest.mark.parametrize("source", [True, False])
+@pytest.mark.parametrize(("pin_type", "dnp"), [("input", False), ("bidirectional", True)])
+def test_path_needs_populated_output(tmp_path, source, pin_type, dnp):
+    nets = ["+3.3V", "MID", "SIG", "GND"]
+    resistor, led = ("SIG", "GND") if source else ("+3.3V", "SIG")
+    driver = _fp_multi_pad(
+        nets,
+        fp_name="Package_QFP:LQFP",
+        ref="U1",
+        value="IC",
+        pads=[
+            ("1", "SIG", "AIN", pin_type),
+            ("2", "+3.3V", "VDD", "power_in"),
+            ("3", "GND", "GND", "power_in"),
+        ],
+    )
+    if dnp:
+        driver = driver.replace("(attr smd)", "(attr smd dnp)")
+    _, pcb = _load_pcb(tmp_path, nets, [*_branch(nets, resistor, led, "A"), driver])
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert ev.status == "not_checked" and "populated" in ev.reason
+
+
+def test_unmapped_io_rail_and_sheet_identity(tmp_path):
+    nets = ["+1V2", "/MCU/VCC", "MID", "SIG", "GND"]
+    driver = _fp_multi_pad(
+        nets,
+        fp_name="Package_QFP:LQFP",
+        ref="U1",
+        value="IC",
+        pads=[
+            ("1", "SIG", "GPIO", "output"),
+            ("2", "+1V2", "VDD", "power_in"),
+            ("3", "/MCU/VCC", "VDDIO", "power_in"),
+            ("4", "GND", "GND", "power_in"),
+        ],
+    )
+    _, pcb = _load_pcb(tmp_path, nets, [*_branch(nets, "SIG", "GND", "A"), driver])
+    (ev,) = evaluate_led_drive_currents(pcb, LedDriveCurrentConfig(net_voltages={"/BAT/VCC": 12}))
+    assert ev.status == "not_checked" and "/MCU/VCC" in ev.reason
+    (ev,) = evaluate_led_drive_currents(pcb, LedDriveCurrentConfig(net_voltages={"/MCU/VCC": 3.3}))
+    assert ev.current_ma == pytest.approx(1.0)
+
+
+def test_branch_spanning_signed_rails_reports_forward_drop(tmp_path, capsys):
+    nets = ["+5V", "MID", "-5V"]
+    path, pcb = _load_pcb(tmp_path, nets, _branch(nets, "+5V", "-5V", "A"))
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert ev.supply_voltage_v == 10.0
+    assert ev.current_ma == pytest.approx(8000 / 1300)
+    assert check_cmd.main([str(path), "--drc-only", "--only", "led_drive_current"]) == 0
+    assert f"LED D1: 6.1538 mA, Vf=2 V ({ev.vf_source})" in capsys.readouterr().out

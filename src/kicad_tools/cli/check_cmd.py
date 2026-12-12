@@ -3423,6 +3423,7 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             path_ampacity_screenings=checker.path_ampacity_screenings,
             ampacity_reconciliation=checker.ampacity_reconciliation,
             bypass_returns=checker.bypass_returns,
+            led_evaluations=checker.led_evaluations,
         )
     elif args.format == "summary":
         output_summary(violations, results, pcb_path)
@@ -3448,6 +3449,12 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             print_meta_check_stanza(meta, args.verbose)
         if routing_quality is not None:
             print_routing_quality_stanza(routing_quality)
+        for led in checker.led_evaluations:
+            if led["current_ma"] is not None:
+                print(
+                    f"LED {led['reference']}: {led['current_ma']:g} mA, "
+                    f"Vf={led['vf_v']:g} V ({led['vf_source']})"
+                )
         # Issue #10803: under --verbose, show what each screened path was
         # judged at -- passing paths included, so a pass is never silent.
         if args.verbose:
@@ -3486,6 +3493,7 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             path_ampacity_screenings=checker.path_ampacity_screenings,
             ampacity_reconciliation=checker.ampacity_reconciliation,
             bypass_returns=checker.bypass_returns,
+            led_evaluations=checker.led_evaluations,
         )
 
     # Issue #4375: optionally emit DRC-constraint sidecars from the SAME
@@ -5900,6 +5908,7 @@ def output_json(
     path_ampacity_screenings: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
     bypass_returns: list[dict] | None = None,
+    led_evaluations: list[dict] | None = None,
 ) -> None:
     """Output violations as JSON.
 
@@ -6023,6 +6032,8 @@ def output_json(
     # Issue #11307: additive; omitted when no decoupling cap was associated.
     if bypass_returns:
         data["bypass_returns"] = bypass_returns
+    if led_evaluations:
+        data["led_evaluations"] = led_evaluations
     print(json.dumps(data, indent=2))
 
 
@@ -6081,6 +6092,7 @@ def write_json_report(
     path_ampacity_screenings: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
     bypass_returns: list[dict] | None = None,
+    led_evaluations: list[dict] | None = None,
 ) -> None:
     """Write DRC results as a JSON report file.
 
@@ -6181,6 +6193,8 @@ def write_json_report(
     # Issue #11307: parity with ``output_json``.
     if bypass_returns:
         data["bypass_returns"] = bypass_returns
+    if led_evaluations:
+        data["led_evaluations"] = led_evaluations
     output_path.write_text(json.dumps(data, indent=2) + "\n")
 
 

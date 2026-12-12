@@ -104,11 +104,10 @@ _GROUND_NET_RE = re.compile(
     re.IGNORECASE,
 )
 
-_RAIL_EURO_V_RE = re.compile(r"(?<![0-9])(\d+)V(\d+)(?![0-9])", re.IGNORECASE)
-_RAIL_VP_RE = re.compile(r"(?<![A-Za-z0-9])V(\d+)P(\d+)(?![0-9])", re.IGNORECASE)
-_RAIL_PV_RE = re.compile(r"(?<![0-9])(\d+)P(\d+)V(?![A-Za-z0-9])", re.IGNORECASE)
-_RAIL_DECIMAL_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9]|VDD|VCC|VBAT|VIN|PWR|RAIL|P)([+-]?)(\d+(?:\.\d+)?)V(?:$|[^a-z0-9])",
+_RAIL_NAME_RE = re.compile(
+    r"(?:(?:VDDIO|VCCIO|VDD|VCC|VBAT|VIN|PWR|RAIL|P)_?)?"
+    r"(?P<sign>[+-]?)(?:(?P<decimal>\d+(?:\.\d+)?)V|"
+    r"(?P<euro>\d+V\d+)|V(?P<vp>\d+P\d+)|(?P<pv>\d+P\d+)V)",
     re.IGNORECASE,
 )
 _NAMED_RAIL_VOLTAGES: dict[str, float] = {
@@ -130,7 +129,6 @@ _RES_STD_RE = re.compile(
     r"^(\d+(?:\.\d+)?)\s*(m|k|K|M|G)?\s*(?:Ω|ohm|ohms|R)?$",
     re.IGNORECASE,
 )
-_RES_MILLI_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*m\s*(?:Ω|ohm|ohms|R)$", re.IGNORECASE)
 _VOLTAGE_VAL_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(m)?\s*(?:V|volt|volts)?$", re.IGNORECASE)
 _CURRENT_MA_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(u|μ|m)?\s*(?:A)?$", re.IGNORECASE)
 
@@ -363,10 +361,6 @@ def parse_resistance_ohms(raw: str | None) -> float | None:
         c = candidate.strip()
         if not c:
             continue
-        m_milli = _RES_MILLI_RE.match(c)
-        if m_milli:
-            return float(m_milli.group(1)) * 1e-3
-
         m_euro = _RES_EURO_RE.match(c)
         if m_euro:
             whole, unit, frac = m_euro.group(1), m_euro.group(2), m_euro.group(3)
@@ -430,7 +424,7 @@ def parse_current_ma(raw: str | None) -> float | None:
 
 
 def infer_rail_voltage(net_name: str | None) -> float | None:
-    """Infer a power net's voltage magnitude (V) from its name, or ``None`` if unknown."""
+    """Infer a power net's signed voltage (V) from its name, or ``None`` if unknown."""
     if not net_name:
         return None
     stripped = net_name.strip().lstrip("/")
@@ -444,26 +438,11 @@ def infer_rail_voltage(net_name: str | None) -> float | None:
     if upper in _NAMED_RAIL_VOLTAGES:
         return _NAMED_RAIL_VOLTAGES[upper]
 
-    try:
-        m = _RAIL_EURO_V_RE.search(leaf)
-        if m:
-            v = float(f"{m.group(1)}.{m.group(2)}")
-            return v if v > 0 else None
-        m = _RAIL_VP_RE.search(leaf)
-        if m:
-            v = float(f"{m.group(1)}.{m.group(2)}")
-            return v if v > 0 else None
-        m = _RAIL_PV_RE.search(leaf)
-        if m:
-            v = float(f"{m.group(1)}.{m.group(2)}")
-            return v if v > 0 else None
-        m = _RAIL_DECIMAL_RE.search(leaf)
-        if m:
-            v = float(m.group(2))
-            return v if v > 0 else None
-    except ValueError:
+    match = _RAIL_NAME_RE.fullmatch(upper)
+    if match is None:
         return None
-    return None
+    digits = next(match[name] for name in ("decimal", "euro", "vp", "pv") if match[name])
+    return float(match["sign"] + digits.replace("V", ".").replace("P", "."))
 
 
 def nearest_e24(ohms: float) -> float:
@@ -585,12 +564,8 @@ def _lookup_voltage_map(
     stripped = net_name.strip().lstrip("/")
     if stripped in net_voltages:
         return float(net_voltages[stripped])
-    leaf = stripped.rsplit("/", 1)[-1]
-    if leaf in net_voltages:
-        return float(net_voltages[leaf])
-    lower_leaf = leaf.lower()
     for key, val in net_voltages.items():
-        if key.strip().lstrip("/").rsplit("/", 1)[-1].lower() == lower_leaf:
+        if key.strip().lstrip("/").casefold() == stripped.casefold():
             return float(val)
     return None
 
@@ -641,7 +616,12 @@ def _has_ground_connection(fp: Footprint, net_voltages: Mapping[str, float]) -> 
         if not net_name:
             continue
         v, _ = _resolve_net_voltage(net_name, net_voltages)
-        if v == 0.0:
+        if v != 0.0:
+            continue
+        terminal = (pad.pinfunction or "").upper()
+        if _is_ic_footprint(fp) and (pad.pintype == "power_in" or _is_ground_net(terminal)):
+            return True
+        if _is_transistor_footprint(fp) and terminal in {"S", "SOURCE", "E", "EMITTER"}:
             return True
     return False
 
@@ -656,26 +636,22 @@ def _resolve_ic_io_voltage(
     """
     io_candidates: list[tuple[float, str]] = []
     power_candidates: list[tuple[float, str]] = []
-    any_rail_candidates: list[tuple[float, str]] = []
-    seen_nets: set[str] = set()
 
     for pad in ic_fp.pads:
         net_name = (pad.net_name or "").strip()
-        if not net_name or net_name in seen_nets:
-            continue
-        seen_nets.add(net_name)
+        pinfn = (pad.pinfunction or "").strip()
+        pintype = (pad.pintype or "").strip().lower()
         v, _ = _resolve_net_voltage(net_name, net_voltages)
+        if _IO_SUPPLY_PIN_RE.match(pinfn) and (v is None or v <= 0):
+            return None, None, f"unknown I/O supply voltage for {pinfn} on '{net_name}'"
         if v is None or v <= 0:
             continue
-        pinfn = (getattr(pad, "pinfunction", "") or "").strip()
-        pintype = (getattr(pad, "pintype", "") or "").strip().lower()
         if pinfn and _IO_SUPPLY_PIN_RE.match(pinfn):
             io_candidates.append((v, net_name))
         if pintype == "power_in" or (pinfn and _POWER_PIN_RE.match(pinfn)):
             power_candidates.append((v, net_name))
-        any_rail_candidates.append((v, net_name))
 
-    for pool in (io_candidates, power_candidates, any_rail_candidates):
+    for pool in (io_candidates, power_candidates):
         if not pool:
             continue
         distinct_v: dict[int, tuple[float, str]] = {}
@@ -693,6 +669,41 @@ def _resolve_ic_io_voltage(
         )
 
     return None, None, "unknown I/O supply voltage"
+
+
+def _anode_net(fp: Footprint, nets: list[str]) -> str | None:
+    candidates = set()
+    for pad in fp.pads:
+        if pad.net_name not in nets:
+            continue
+        terminal = (pad.pinfunction or pad.number).upper()
+        if terminal in {"A", "ANODE"}:
+            candidates.add(pad.net_name)
+        elif terminal in {"K", "C", "CATHODE"}:
+            candidates.update(net for net in nets if net != pad.net_name)
+    if len(candidates) == 1:
+        return candidates.pop()
+    # Standard KiCad two-pin LED footprints use pad 1 = K, pad 2 = A.
+    if not candidates and fp.name.startswith(("LED_SMD:", "LED_THT:")):
+        return next((p.net_name for p in fp.pads if p.number == "2"), None)
+    return None
+
+
+def _can_drive(fp: Footprint, net: str, *, sink: bool) -> bool:
+    if fp.dnp:
+        return False
+    for pad in fp.pads:
+        if pad.net_name != net:
+            continue
+        if _is_ic_footprint(fp):
+            types = {"output", "bidirectional", "tri_state"}
+            types.add("open_collector" if sink else "open_emitter")
+            if pad.pintype in types:
+                return True
+        elif sink and _is_transistor_footprint(fp):
+            if (pad.pinfunction or "").upper() in {"D", "DRAIN", "C", "COLLECTOR"}:
+                return True
+    return False
 
 
 def _build_net_index(pcb: PCB) -> dict[str, list[Footprint]]:
@@ -845,13 +856,11 @@ def _evaluate_single_led(
     v_res, src_res = _resolve_net_voltage(end_res, config.net_voltages)
     v_led, src_led = _resolve_net_voltage(end_led, config.net_voltages)
 
-    v_supply: float | None = None
     supply_net: str | None = None
     supply_source: str | None = None
 
     if v_res is not None and v_led is not None:
-        v_supply = abs(v_res - v_led)
-        if v_supply <= 0:
+        if v_res == v_led:
             return not_checked(
                 f"both ends at same potential ({end_res}, {end_led} = {v_res:g} V)",
                 resistor_ref=r_ref,
@@ -868,7 +877,7 @@ def _evaluate_single_led(
             for fp in net_index.get(sig_net, ())
             if fp.reference not in (ref, r_ref) and not _is_probe_or_mechanical(fp)
         ]
-        ics = [fp for fp in peers if _is_ic_footprint(fp)]
+        ics = [fp for fp in peers if _can_drive(fp, sig_net, sink=False)]
         if len(ics) == 1:
             ic_fp = ics[0]
             ic_v, rail_net, err = _resolve_ic_io_voltage(ic_fp, config.net_voltages)
@@ -878,7 +887,10 @@ def _evaluate_single_led(
                     resistor_ref=r_ref,
                     mid_net=mid_net,
                 )
-            v_supply = ic_v
+            if v_led == 0.0:
+                v_res = ic_v
+            else:
+                v_led = ic_v
             supply_net = sig_net
             supply_source = f"IC {ic_fp.reference} supply '{rail_net}' via GPIO '{sig_net}'"
         elif len(ics) > 1:
@@ -890,16 +902,14 @@ def _evaluate_single_led(
             )
         else:
             return not_checked(
-                f"unknown supply voltage for net '{sig_net}'",
+                f"unknown supply voltage for net '{sig_net}': no populated source-capable pin",
                 resistor_ref=r_ref,
                 mid_net=mid_net,
             )
     elif v_res is not None or v_led is not None:
-        known_v = v_res if v_res is not None else v_led
         known_net = end_res if v_res is not None else end_led
         known_src = src_res if v_res is not None else src_led
         sink_net = end_led if v_res is not None else end_res
-        assert known_v is not None
         peers = [
             fp
             for fp in net_index.get(sink_net, ())
@@ -908,17 +918,20 @@ def _evaluate_single_led(
         sinks = [
             fp
             for fp in peers
-            if (_is_ic_footprint(fp) or _is_transistor_footprint(fp))
+            if _can_drive(fp, sink_net, sink=True)
             and _has_ground_connection(fp, config.net_voltages)
         ]
         if sinks:
             sink_ref = sinks[0].reference
-            v_supply = abs(known_v)
+            if v_res is None:
+                v_res = 0.0
+            else:
+                v_led = 0.0
             supply_net = known_net
             supply_source = f"{known_src}, sunk by {sink_ref} on '{sink_net}'"
         else:
             return not_checked(
-                f"return path on net '{sink_net}' could not be resolved (not ground or IC/transistor sink)",
+                f"return path on net '{sink_net}' could not be resolved (no populated sink-capable pin with a ground return)",
                 resistor_ref=r_ref,
                 mid_net=mid_net,
             )
@@ -929,7 +942,11 @@ def _evaluate_single_led(
             mid_net=mid_net,
         )
 
-    assert v_supply is not None
+    anode = _anode_net(led_fp, led_nets)
+    if anode is None:
+        return not_checked("unknown LED polarity", resistor_ref=r_ref, mid_net=mid_net)
+    assert v_res is not None and v_led is not None
+    v_supply = v_res - v_led if anode == mid_net else v_led - v_res
     vf_v, vf_source = resolve_led_vf(led_fp, override)
     target_ma = override.target_ma if override.target_ma is not None else config.target_ma
     tolerance = override.tolerance if override.tolerance is not None else config.tolerance
