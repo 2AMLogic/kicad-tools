@@ -1401,14 +1401,14 @@ def test_rail_names(net, expected):
     assert infer_rail_voltage(net) == expected
 
 
-def _branch(nets, resistor_end, led_end, mid_terminal):
+def _branch(nets, resistor_end, led_end, mid_terminal, *, resistance="1k3"):
     other_terminal = "K" if mid_terminal == "A" else "A"
     return [
         _fp_two_pad(
             nets,
             fp_name="Resistor_SMD:R_0603",
             ref="R1",
-            value="1k3",
+            value=resistance,
             net1=resistor_end,
             net2="MID",
         ),
@@ -1505,3 +1505,63 @@ def test_branch_spanning_signed_rails_reports_forward_drop(tmp_path, capsys):
     assert ev.current_ma == pytest.approx(8000 / 1300)
     assert check_cmd.main([str(path), "--drc-only", "--only", "led_drive_current"]) == 0
     assert f"LED D1: 6.1538 mA, Vf=2 V ({ev.vf_source})" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bright", [False, True])
+def test_fitted_resistor_sets_current_with_dnp_alternative(tmp_path, capsys, bright):
+    nets = ["+3.3V", "MID", "GND"]
+    parts = _branch(nets, "+3.3V", "GND", "A", resistance="330")
+    parts.append(
+        _fp_two_pad(
+            nets,
+            fp_name="Resistor_SMD:R_0603",
+            ref="R2",
+            value="1k",
+            net1="+3.3V",
+            net2="MID",
+            dnp=True,
+        )
+    )
+    path, _ = _load_pcb(tmp_path, nets, parts)
+    if bright:
+        (tmp_path / ".kicad-tools.toml").write_text("[led.overrides.D1]\nbright = true\n")
+    args = [str(path), "--drc-only", "--only", "led_drive_current", "--strict"]
+    rc = check_cmd.main([*args, "--format", "json"])
+    data = json.loads(capsys.readouterr().out)
+    (ev,) = data["led_evaluations"]
+    assert ev["status"] == ("overridden" if bright else "warning")
+    assert ev["current_ma"] == pytest.approx(1300 / 330, abs=0.0001)
+    assert ev["vf_source"] and ev["resistor_ref"] == "R1"
+    assert len(data["violations"]) == (0 if bright else 1)
+    assert rc == (0 if bright else 2)
+    assert check_cmd.main(args) == rc
+    assert "LED D1: 3.9394 mA" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("sense", "mapped"),
+    [
+        ("GND_DETECT", "OTHER"),
+        ("VSS_MON", "OTHER"),
+        ("/CTRL", "CTRL"),
+        ("/IO/ctrl", "/IO/CTRL"),
+    ],
+)
+def test_input_only_return_requires_its_own_voltage_mapping(tmp_path, sense, mapped):
+    nets = ["+3.3V", "MID", "GND", sense, mapped]
+    ic = _fp_multi_pad(
+        nets,
+        fp_name="Package_QFP:LQFP",
+        ref="U1",
+        value="IC",
+        pads=[
+            ("1", sense, "AIN", "input"),
+            ("2", mapped, "GPIO", "output"),
+            ("3", "GND", "GND", "power_in"),
+        ],
+    )
+    _, pcb = _load_pcb(tmp_path, nets, [*_branch(nets, "+3.3V", sense, "A"), ic])
+    (ev,) = evaluate_led_drive_currents(pcb, LedDriveCurrentConfig(net_voltages={mapped: 0.0}))
+    assert ev.status == "not_checked" and sense in ev.reason
+    (ev,) = evaluate_led_drive_currents(pcb, LedDriveCurrentConfig(net_voltages={sense: 0.0}))
+    assert ev.current_ma == pytest.approx(1.0)

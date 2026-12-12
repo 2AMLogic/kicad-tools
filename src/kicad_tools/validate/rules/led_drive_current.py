@@ -100,7 +100,7 @@ _TRANSISTOR_REF_RE = re.compile(r"^Q\d", re.IGNORECASE)
 _PROBE_REF_RE = re.compile(r"^(?:TP|FID|MH|H)\d", re.IGNORECASE)
 
 _GROUND_NET_RE = re.compile(
-    r"^(?:[ADP]?GND[A-Z0-9_]*|GND_[A-Z0-9_]+|[ADP]?VSS[A-Z0-9_]*|0V|GROUND)$",
+    r"^(?:(?:[ADP]?(?:GND|VSS)|(?:GND|VSS)_?[ADP])(?:_?[0-9]+)?|0V|GROUND)$",
     re.IGNORECASE,
 )
 
@@ -553,28 +553,11 @@ def _resolve_effective_override(
     return LedOverride(bright=bright, target_ma=target_ma, tolerance=tolerance, vf=vf)
 
 
-def _lookup_voltage_map(
-    net_name: str,
-    net_voltages: Mapping[str, float],
-) -> float | None:
-    if not net_voltages or not net_name:
-        return None
-    if net_name in net_voltages:
-        return float(net_voltages[net_name])
-    stripped = net_name.strip().lstrip("/")
-    if stripped in net_voltages:
-        return float(net_voltages[stripped])
-    for key, val in net_voltages.items():
-        if key.strip().lstrip("/").casefold() == stripped.casefold():
-            return float(val)
-    return None
-
-
 def _resolve_net_voltage(
     net_name: str,
     net_voltages: Mapping[str, float],
 ) -> tuple[float | None, str | None]:
-    mapped = _lookup_voltage_map(net_name, net_voltages)
+    mapped = net_voltages.get(net_name)
     if mapped is not None:
         return mapped, f"voltage map ('{net_name}')"
     if _is_ground_net(net_name):
@@ -748,16 +731,6 @@ def _evaluate_single_led(
             led_nets=tuple(led_nets),
         )
 
-    if override.bright:
-        return LedEvaluation(
-            reference=ref,
-            status="overridden",
-            reason="bright override",
-            location=led_fp.position,
-            layer=led_fp.layer,
-            led_nets=tuple(led_nets),
-        )
-
     if len(pad_nums) > 2:
         return not_checked(
             f"multi-pin LED package ({len(pad_nums)} pins); only 2-pin single LEDs are supported"
@@ -773,6 +746,7 @@ def _evaluate_single_led(
 
     led_net_set = set(led_nets)
     series_candidates: list[tuple[Footprint, str, str, str]] = []
+    dnp_resistors: list[tuple[Footprint, str]] = []
     ambiguity_reasons: list[str] = []
 
     for net_name in led_nets:
@@ -783,6 +757,11 @@ def _evaluate_single_led(
             for fp in net_index.get(net_name, ())
             if fp.reference != led_fp.reference and not _is_probe_or_mechanical(fp)
         ]
+        fitted = [fp for fp in others if not fp.dnp]
+        # Inspect an unfitted resistor only to explain an otherwise open branch.
+        others = fitted or [fp for fp in others if is_resistor_footprint(fp)]
+        if not fitted and len(others) != 1:
+            continue
         if not others:
             continue
 
@@ -791,6 +770,9 @@ def _evaluate_single_led(
             if is_resistor_footprint(peer):
                 r_pads, r_nets, _ = _copper_pad_nets(peer)
                 if len(r_pads) == 2 and len(r_nets) == 2 and set(r_nets) != led_net_set:
+                    if peer.dnp:
+                        dnp_resistors.append((peer, net_name))
+                        continue
                     far_net = next(n for n in r_nets if n != net_name)
                     other_led_net = next(n for n in led_nets if n != net_name)
                     series_candidates.append((peer, net_name, far_net, other_led_net))
@@ -822,15 +804,17 @@ def _evaluate_single_led(
     if not series_candidates:
         if ambiguity_reasons:
             return not_checked(ambiguity_reasons[0])
+        if len(dnp_resistors) == 1:
+            unfitted, net = dnp_resistors[0]
+            return not_checked(
+                f"series resistor {unfitted.reference} is marked DNP",
+                resistor_ref=unfitted.reference,
+                mid_net=net,
+            )
         return not_checked("no series resistor found")
 
     res_fp, mid_net, end_res, end_led = series_candidates[0]
     r_ref = res_fp.reference.strip()
-
-    if getattr(res_fp, "dnp", False):
-        return not_checked(
-            f"series resistor {r_ref} is marked DNP", resistor_ref=r_ref, mid_net=mid_net
-        )
 
     r_ohms = parse_resistance_ohms(res_fp.value)
     if r_ohms is None:
@@ -970,7 +954,8 @@ def _evaluate_single_led(
 
     return LedEvaluation(
         reference=ref,
-        status="ok" if in_band else "warning",
+        status="overridden" if override.bright else ("ok" if in_band else "warning"),
+        reason="bright override" if override.bright else None,
         resistor_ref=r_ref,
         resistance_ohms=r_ohms,
         supply_net=supply_net,
