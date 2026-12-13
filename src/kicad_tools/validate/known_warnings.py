@@ -31,8 +31,13 @@ KnownWarningKey = tuple[str, str, str]
 
 #: Rule-id prefixes that are advisory hints and never fail a strict gate (#8218,
 #: #8435: ``pour_slot`` is a geometric advisory, not a native-DRC oracle; #9591:
-#: ``plane_split`` likewise).
-NON_GATING_RULE_PREFIXES: tuple[str, ...] = ("redundant_copper", "pour_slot", "plane_split")
+#: ``plane_split`` likewise; #11680: ``led_drive_current`` indicator advisory).
+NON_GATING_RULE_PREFIXES: tuple[str, ...] = (
+    "redundant_copper",
+    "pour_slot",
+    "plane_split",
+    "led_drive_current",
+)
 
 #: Warning rules whose findings name no ref/pad, keyed by board location
 #: instead: ``(rule, "", "@x/y")`` with x/y in mm rounded to 0.01

@@ -8,11 +8,13 @@ Provides hierarchical configuration loading from:
 CLI arguments override config file values, and project config overrides user config.
 """
 
+import json
+import math
 import sys
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -60,6 +62,7 @@ KNOWN_KEYS = {
         "inductor",
     },
     "readiness": {"output_root", "hv_state"},
+    "led": {"target_ma", "tolerance", "net_voltages", "junction_nets", "overrides", "voltage_map"},
 }
 
 
@@ -178,6 +181,29 @@ class DeclaredHvState:
 
 
 @dataclass
+class LedOverrideConfig:
+    """Per-reference override under ``[led.overrides.<REF>]`` (Issue #11680)."""
+
+    bright: bool = False
+    target_ma: float | None = None
+    tolerance: float | None = None
+    vf: float | None = None
+
+
+@dataclass
+class LedConfig:
+    """LED drive-current check configuration under ``[led]`` (Issue #11680)."""
+
+    target_ma: float = 1.0
+    tolerance: float = 0.5
+    net_voltages: dict[str, float] = field(default_factory=dict)
+    net_voltage_ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
+    overrides: dict[str, LedOverrideConfig] = field(default_factory=dict)
+    voltage_map: str | None = None
+    junction_nets: frozenset[str] = field(default_factory=frozenset)
+
+
+@dataclass
 class Config:
     """Merged configuration from all sources."""
 
@@ -192,6 +218,7 @@ class Config:
     )
     footprint_selection: FootprintSelectionConfig = field(default_factory=FootprintSelectionConfig)
     readiness: ReadinessConfig = field(default_factory=ReadinessConfig)
+    led: LedConfig = field(default_factory=LedConfig)
 
     # Track which file each setting came from (for --show)
     _sources: dict = field(default_factory=dict, repr=False)
@@ -459,6 +486,46 @@ def _merge_config(
             config.readiness.output_root = readiness_data["output_root"]
             sources["readiness.output_root"] = source
 
+    if "led" in data:
+        led_data = data["led"]
+        if isinstance(led_data, dict):
+            _warn_unknown_keys(led_data, KNOWN_KEYS["led"], "led", source)
+            if "target_ma" in led_data:
+                config.led.target_ma = _led_number(led_data["target_ma"], "led.target_ma", source)
+                sources["led.target_ma"] = source
+            if "tolerance" in led_data:
+                config.led.tolerance = _led_number(led_data["tolerance"], "led.tolerance", source)
+                sources["led.tolerance"] = source
+            if "voltage_map" in led_data:
+                config.led.voltage_map = led_data["voltage_map"]
+                sources["led.voltage_map"] = source
+            if "junction_nets" in led_data:
+                config.led.junction_nets = _parse_led_junction_nets(
+                    led_data["junction_nets"], source
+                )
+                sources["led.junction_nets"] = source
+            if "net_voltages" in led_data and isinstance(led_data["net_voltages"], dict):
+                for net, volts in led_data["net_voltages"].items():
+                    config.led.net_voltages[str(net)] = _led_number(
+                        volts, f"led.net_voltages.{net}", source
+                    )
+                sources["led.net_voltages"] = source
+            if "overrides" in led_data and isinstance(led_data["overrides"], dict):
+                for ref, ov_raw in led_data["overrides"].items():
+                    if isinstance(ov_raw, dict):
+                        numbers = {
+                            key: _led_number(ov_raw[key], f"led.overrides.{ref}.{key}", source)
+                            for key in ("target_ma", "tolerance", "vf")
+                            if key in ov_raw
+                        }
+                        config.led.overrides[str(ref)] = LedOverrideConfig(
+                            bright=bool(ov_raw.get("bright", False)),
+                            target_ma=numbers.get("target_ma"),
+                            tolerance=numbers.get("tolerance"),
+                            vf=numbers.get("vf"),
+                        )
+                sources["led.overrides"] = source
+
 
 def _warn_unknown_keys(data: dict[str, Any], known: set[str], section: str, source: str) -> None:
     """Warn about unknown keys in a config section."""
@@ -561,6 +628,212 @@ def find_readiness_hv_states(start_dir: Path) -> tuple[list[DeclaredHvState], Pa
             )
         states.append(DeclaredHvState(name=name, voltage_map=resolved))
     return states, config_path
+
+
+def _is_finite_number(value: Any) -> TypeGuard[int | float]:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # A TOML integer can exceed the range of a float.
+        return False
+
+
+def _led_number(value: Any, key: str, source: str) -> float:
+    if not _is_finite_number(value):
+        raise ConfigError(f"'{key}' in {source} must be a finite number")
+    return float(value)
+
+
+def _load_led_voltage_map_file(
+    path: Path,
+) -> tuple[dict[str, float], dict[str, tuple[float, float]]]:
+    """Load an LED voltage map, preserving ``{"min","max"}`` intervals.
+
+    Returns ``(voltages, ranges)``: ``voltages`` holds one representative
+    potential per net (the larger magnitude endpoint for a range) and
+    ``ranges`` the ``(lo, hi)`` interval of every swinging net so the rule can
+    check each corner.  Malformed entries raise :class:`ConfigError` naming
+    the net, using the same parser as the creepage voltage map.
+    """
+    from kicad_tools.creepage.engine import voltage_map_from_dict
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"Cannot read LED voltage_map {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"LED voltage_map {path} must be a JSON object")
+    try:
+        intervals, _edge = voltage_map_from_dict(raw)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"Invalid LED voltage_map {path}: {exc}") from exc
+    voltages: dict[str, float] = {}
+    ranges: dict[str, tuple[float, float]] = {}
+    for net, iv in intervals.items():
+        lo, hi = float(iv.lo), float(iv.hi)
+        voltages[net] = hi if abs(hi) >= abs(lo) else lo
+        if lo != hi:
+            ranges[net] = (lo, hi)
+    return voltages, ranges
+
+
+def _parse_led_junction_nets(value: object, source: str | Path) -> frozenset[str]:
+    if not isinstance(value, list) or any(
+        not isinstance(net, str) or not net.strip() for net in value
+    ):
+        raise ConfigError(
+            f"[led] junction_nets in {source} must be an array of non-empty net names"
+        )
+    return frozenset(value)
+
+
+def find_led_config(start_dir: Path) -> tuple[LedConfig, Path] | None:
+    """Resolve project-local ``[led]`` settings from ``.kicad-tools.toml`` (Issue #11680).
+
+    Discovery starts at *start_dir* (typically the PCB directory) and reads only
+    a project-local config file (never user-wide config) so check verdicts
+    stay host-independent. Returns ``(LedConfig, declaring_toml)`` or ``None``
+    when no ``[led]`` section is declared.
+    """
+    config_path = _find_project_config(start_dir)
+    if config_path is None:
+        return None
+    data = _load_toml_file(config_path) or {}
+    section = data.get("led")
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise ConfigError(f"[led] in {config_path} must be a table")
+    unknown = sorted(set(section) - KNOWN_KEYS["led"])
+    if unknown:
+        raise ConfigError(f"[led] in {config_path} has unknown key(s): {', '.join(unknown)}")
+
+    target_ma = 1.0
+    if "target_ma" in section:
+        raw_target = section["target_ma"]
+        if not _is_finite_number(raw_target) or float(raw_target) <= 0:
+            raise ConfigError(
+                f"[led] target_ma in {config_path} must be a positive number; got {raw_target!r}"
+            )
+        target_ma = float(raw_target)
+
+    tolerance = 0.5
+    if "tolerance" in section:
+        raw_tol = section["tolerance"]
+        if not _is_finite_number(raw_tol) or float(raw_tol) < 0:
+            raise ConfigError(
+                f"[led] tolerance in {config_path} must be a non-negative number; got {raw_tol!r}"
+            )
+        tolerance = float(raw_tol)
+
+    project_dir = config_path.parent.resolve()
+    net_voltages: dict[str, float] = {}
+    net_voltage_ranges: dict[str, tuple[float, float]] = {}
+    voltage_map_rel: str | None = None
+    if "voltage_map" in section:
+        raw_vmap = section["voltage_map"]
+        if not isinstance(raw_vmap, str) or not raw_vmap.strip():
+            raise ConfigError(
+                f"[led] voltage_map in {config_path} must be a non-empty relative path"
+            )
+        declared = Path(raw_vmap.strip())
+        resolved = (project_dir / declared).resolve()
+        if (
+            declared.is_absolute()
+            or ".." in declared.parts
+            or not resolved.is_relative_to(project_dir)
+        ):
+            raise ConfigError(
+                f"[led] voltage_map in {config_path} must be a relative path inside the "
+                f"project; got {raw_vmap!r}"
+            )
+        voltage_map_rel = raw_vmap.strip()
+        map_voltages, map_ranges = _load_led_voltage_map_file(resolved)
+        net_voltages.update(map_voltages)
+        net_voltage_ranges.update(map_ranges)
+
+    if "net_voltages" in section:
+        raw_nv = section["net_voltages"]
+        if not isinstance(raw_nv, dict):
+            raise ConfigError(f"[led.net_voltages] in {config_path} must be a table")
+        for net, val in raw_nv.items():
+            if not _is_finite_number(val):
+                raise ConfigError(
+                    f"[led.net_voltages] entry {net!r} in {config_path} must be a finite number; "
+                    f"got {val!r}"
+                )
+            net_voltages[str(net)] = float(val)
+            net_voltage_ranges.pop(str(net), None)  # explicit scalar wins
+
+    junction_nets = _parse_led_junction_nets(section.get("junction_nets", []), config_path)
+    missing = junction_nets.difference(net_voltages, net_voltage_ranges)
+    if missing:
+        raise ConfigError(
+            f"[led] junction_nets in {config_path} has no mapped voltage for: "
+            + ", ".join(sorted(missing))
+        )
+
+    overrides: dict[str, LedOverrideConfig] = {}
+    if "overrides" in section:
+        raw_ov_map = section["overrides"]
+        if not isinstance(raw_ov_map, dict):
+            raise ConfigError(f"[led.overrides] in {config_path} must be a table")
+        allowed_ov_keys = {"bright", "target_ma", "tolerance", "vf"}
+        for ref, entry in raw_ov_map.items():
+            if not isinstance(entry, dict):
+                raise ConfigError(f"[led.overrides.{ref}] in {config_path} must be a table")
+            bad = sorted(set(entry) - allowed_ov_keys)
+            if bad:
+                raise ConfigError(
+                    f"[led.overrides.{ref}] in {config_path} has unknown key(s): {', '.join(bad)}"
+                )
+            bright = entry.get("bright", False)
+            if not isinstance(bright, bool):
+                raise ConfigError(
+                    f"[led.overrides.{ref}].bright in {config_path} must be a boolean"
+                )
+            ov_target: float | None = None
+            if "target_ma" in entry:
+                if not _is_finite_number(entry["target_ma"]) or float(entry["target_ma"]) <= 0:
+                    raise ConfigError(
+                        f"[led.overrides.{ref}].target_ma in {config_path} must be a positive number"
+                    )
+                ov_target = float(entry["target_ma"])
+            ov_tol: float | None = None
+            if "tolerance" in entry:
+                if not _is_finite_number(entry["tolerance"]) or float(entry["tolerance"]) < 0:
+                    raise ConfigError(
+                        f"[led.overrides.{ref}].tolerance in {config_path} must be a non-negative number"
+                    )
+                ov_tol = float(entry["tolerance"])
+            ov_vf: float | None = None
+            if "vf" in entry:
+                if not _is_finite_number(entry["vf"]) or float(entry["vf"]) <= 0:
+                    raise ConfigError(
+                        f"[led.overrides.{ref}].vf in {config_path} must be a positive number"
+                    )
+                ov_vf = float(entry["vf"])
+            overrides[str(ref)] = LedOverrideConfig(
+                bright=bright,
+                target_ma=ov_target,
+                tolerance=ov_tol,
+                vf=ov_vf,
+            )
+
+    return (
+        LedConfig(
+            target_ma=target_ma,
+            tolerance=tolerance,
+            net_voltages=net_voltages,
+            net_voltage_ranges=net_voltage_ranges,
+            overrides=overrides,
+            voltage_map=voltage_map_rel,
+            junction_nets=junction_nets,
+        ),
+        config_path,
+    )
 
 
 def generate_template() -> str:
@@ -692,6 +965,24 @@ def generate_template() -> str:
 # [[readiness.hv_state]]
 # name = "positive_ref"
 # voltage_map = "hv/vmap_positive.json"
+
+[led]
+# Target indicator LED forward current in mA and relative tolerance band (Issue #11680)
+# target_ma = 1.0
+# tolerance = 0.5
+# Optional relative path to a net-voltage map JSON file
+# voltage_map = "voltage_map.json"
+# List measured LED-resistor junctions present in the voltage map or net_voltages.
+# junction_nets = ["LED_ANODE"]
+#
+# [led.net_voltages]
+# VCC = 3.3
+#
+# [led.overrides.D1]
+# bright = true
+# [led.overrides.D2]
+# target_ma = 5.0
+# vf = 3.0
 """
 
 

@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from .edge import EdgeClearanceRule
     from .fiducials import FiducialsRule
     from .impedance import ImpedanceRule, NetImpedanceSpec
+    from .led_drive_current import LedDriveCurrentRule
     from .match_group_length_skew import MatchGroupLengthSkewRule
     from .missing_plated_hole import MissingPlatedHoleRule
     from .pin1_marker import Pin1MarkerRule
@@ -86,6 +87,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "DimensionRules": ".dimensions",
     "EdgeClearanceRule": ".edge",
     "ImpedanceRule": ".impedance",
+    "LedDriveCurrentRule": ".led_drive_current",
     "NetImpedanceSpec": ".impedance",
     "MatchGroupLengthSkewRule": ".match_group_length_skew",
     "MissingPlatedHoleRule": ".missing_plated_hole",
@@ -142,6 +144,7 @@ __all__ = [
     "FiducialsRule",
     "ImpedanceRule",
     "IsolatedCopperRule",
+    "LedDriveCurrentRule",
     "MatchGroupLengthSkewRule",
     "MissingPlatedHoleRule",
     "SharpTraceCornerRule",

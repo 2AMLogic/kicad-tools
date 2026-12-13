@@ -20,6 +20,31 @@ from kicad_tools.config import (
 )
 
 
+@pytest.mark.parametrize(
+    ("declaration", "key"),
+    [
+        ('[led]\ntarget_ma = "abc"', "led.target_ma"),
+        ("[led]\ntolerance = true", "led.tolerance"),
+        ("[led.net_voltages]\nVCC = inf", "led.net_voltages.VCC"),
+        ('[led.overrides.D1]\ntarget_ma = "2.0"', "led.overrides.D1.target_ma"),
+        ("[led.overrides.D1]\ntolerance = nan", "led.overrides.D1.tolerance"),
+        ("[led.overrides.D1]\nvf = []", "led.overrides.D1.vf"),
+        ("[led]\ntarget_ma = " + "9" * 400, "led.target_ma"),
+    ],
+)
+def test_config_load_rejects_malformed_led_numbers(tmp_path, declaration, key):
+    config_file = tmp_path / ".kicad-tools.toml"
+    config_file.write_text(declaration + "\n")
+
+    with pytest.raises(ConfigError) as exc_info:
+        Config.load(tmp_path)
+
+    message = str(exc_info.value)
+    assert key in message
+    assert str(config_file) in message
+    assert "finite number" in message
+
+
 class TestConfigDataclasses:
     """Test configuration dataclass defaults."""
 
