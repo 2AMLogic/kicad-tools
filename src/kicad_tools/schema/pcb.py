@@ -2443,7 +2443,9 @@ class Footprint:
 
         if classes := sexp.find_child("component_classes"):
             fp.component_classes = tuple(
-                name for entry in classes.find_children("class") if (name := entry.get_string(0))
+                class_name
+                for entry in classes.find_children("class")
+                if (class_name := entry.get_string(0))
             )
 
         # Footprint-level zone connection default (issue #9796).  Direct
