@@ -197,6 +197,7 @@ class LedConfig:
     target_ma: float = 1.0
     tolerance: float = 0.5
     net_voltages: dict[str, float] = field(default_factory=dict)
+    net_voltage_ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
     overrides: dict[str, LedOverrideConfig] = field(default_factory=dict)
     voltage_map: str | None = None
 
@@ -639,29 +640,37 @@ def _led_number(value: Any, key: str, source: str) -> float:
     return float(value)
 
 
-def _load_led_voltage_map_file(path: Path) -> dict[str, float]:
+def _load_led_voltage_map_file(
+    path: Path,
+) -> tuple[dict[str, float], dict[str, tuple[float, float]]]:
+    """Load an LED voltage map, preserving ``{"min","max"}`` intervals.
+
+    Returns ``(voltages, ranges)``: ``voltages`` holds one representative
+    potential per net (the larger magnitude endpoint for a range) and
+    ``ranges`` the ``(lo, hi)`` interval of every swinging net so the rule can
+    check each corner.  Malformed entries raise :class:`ConfigError` naming
+    the net, using the same parser as the creepage voltage map.
+    """
+    from kicad_tools.creepage.engine import voltage_map_from_dict
+
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ConfigError(f"Cannot read LED voltage_map {path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ConfigError(f"LED voltage_map {path} must be a JSON object")
+    try:
+        intervals, _edge = voltage_map_from_dict(raw)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"Invalid LED voltage_map {path}: {exc}") from exc
     voltages: dict[str, float] = {}
-    for net, val in raw.items():
-        if str(net).startswith("_"):
-            continue
-        if _is_finite_number(val):
-            voltages[str(net)] = float(val)
-        elif isinstance(val, dict):
-            lo = val.get("min", val.get("lo"))
-            hi = val.get("max", val.get("hi"))
-            if _is_finite_number(hi) and _is_finite_number(lo):
-                voltages[str(net)] = float(hi if abs(hi) >= abs(lo) else lo)
-            elif _is_finite_number(hi):
-                voltages[str(net)] = float(hi)
-            elif _is_finite_number(lo):
-                voltages[str(net)] = float(lo)
-    return voltages
+    ranges: dict[str, tuple[float, float]] = {}
+    for net, iv in intervals.items():
+        lo, hi = float(iv.lo), float(iv.hi)
+        voltages[net] = hi if abs(hi) >= abs(lo) else lo
+        if lo != hi:
+            ranges[net] = (lo, hi)
+    return voltages, ranges
 
 
 def find_led_config(start_dir: Path) -> tuple[LedConfig, Path] | None:
@@ -705,6 +714,7 @@ def find_led_config(start_dir: Path) -> tuple[LedConfig, Path] | None:
 
     project_dir = config_path.parent.resolve()
     net_voltages: dict[str, float] = {}
+    net_voltage_ranges: dict[str, tuple[float, float]] = {}
     voltage_map_rel: str | None = None
     if "voltage_map" in section:
         raw_vmap = section["voltage_map"]
@@ -724,7 +734,9 @@ def find_led_config(start_dir: Path) -> tuple[LedConfig, Path] | None:
                 f"project; got {raw_vmap!r}"
             )
         voltage_map_rel = raw_vmap.strip()
-        net_voltages.update(_load_led_voltage_map_file(resolved))
+        map_voltages, map_ranges = _load_led_voltage_map_file(resolved)
+        net_voltages.update(map_voltages)
+        net_voltage_ranges.update(map_ranges)
 
     if "net_voltages" in section:
         raw_nv = section["net_voltages"]
@@ -737,6 +749,7 @@ def find_led_config(start_dir: Path) -> tuple[LedConfig, Path] | None:
                     f"got {val!r}"
                 )
             net_voltages[str(net)] = float(val)
+            net_voltage_ranges.pop(str(net), None)  # explicit scalar wins
 
     overrides: dict[str, LedOverrideConfig] = {}
     if "overrides" in section:
@@ -790,6 +803,7 @@ def find_led_config(start_dir: Path) -> tuple[LedConfig, Path] | None:
             target_ma=target_ma,
             tolerance=tolerance,
             net_voltages=net_voltages,
+            net_voltage_ranges=net_voltage_ranges,
             overrides=overrides,
             voltage_map=voltage_map_rel,
         ),

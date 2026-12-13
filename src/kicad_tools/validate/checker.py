@@ -2762,6 +2762,7 @@ class DRCChecker:
                         target_ma=toml_cfg.target_ma,
                         tolerance=toml_cfg.tolerance,
                         net_voltages=dict(toml_cfg.net_voltages),
+                        net_voltage_ranges=dict(toml_cfg.net_voltage_ranges),
                         overrides={
                             ref: LedOverride(
                                 bright=ov.bright,

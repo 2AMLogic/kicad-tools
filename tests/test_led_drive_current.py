@@ -1211,6 +1211,134 @@ class TestRegistrationAndCliIntegration:
         assert "target_ma" in err
 
 
+class TestReview3SeriesPathAndVoltageMap:
+    """Judge review of a7116c8f: branch endpoints and voltage-map handling."""
+
+    def _run(self, tmp_path, capsys, nets, fps, vmap=None):
+        board_path, _ = _load_pcb(tmp_path, nets, fps)
+        if vmap is not None:
+            (tmp_path / "voltage_map.json").write_text(json.dumps(vmap))
+            (tmp_path / ".kicad-tools.toml").write_text('[led]\nvoltage_map = "voltage_map.json"\n')
+        rc = check_cmd.main(
+            [
+                str(board_path),
+                "--only",
+                "led_drive_current",
+                "--drc-only",
+                "--strict",
+                "--format",
+                "json",
+            ]
+        )
+        out, err = capsys.readouterr()
+        return rc, out, err
+
+    def test_unrelated_pullup_does_not_hide_warning(self, tmp_path, capsys) -> None:
+        nets = ["+3.3V", "M1", "EN", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="M1",
+                net2="+3.3V",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="330",
+                net1="M1",
+                net2="GND",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R2",
+                value="10k",
+                net1="+3.3V",
+                net2="EN",
+            ),
+        ]
+        rc, out, _ = self._run(tmp_path, capsys, nets, fps)
+        assert rc == 2
+        assert "3.9" in out and "LED will not light" not in out
+
+    def test_direct_led_ignores_rail_resistor(self, tmp_path, capsys) -> None:
+        nets = ["+5V", "+3.3V", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="+3.3V",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="3k",
+                net1="+5V",
+                net2="+3.3V",
+            ),
+        ]
+        _, out, _ = self._run(tmp_path, capsys, nets, fps)
+        data = json.loads(out)
+        assert "no series resistor found" in json.dumps(data)
+        assert "1.0 mA" not in json.dumps(data)
+
+    def test_voltage_range_checks_both_endpoints(self, tmp_path, capsys) -> None:
+        nets = ["+5V", "M1", "GPIO"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="1.2k",
+                net1="+5V",
+                net2="M1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GPIO",
+                net2="M1",
+            ),
+        ]
+        rc, out, _ = self._run(tmp_path, capsys, nets, fps, {"GPIO": {"min": 0.0, "max": 1.8}})
+        assert rc == 2
+        assert "2.5" in out
+
+    def test_malformed_voltage_map_entry_is_config_error(self, tmp_path, capsys) -> None:
+        nets = ["+5V", "M1", "GPIO"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="1.2k",
+                net1="+5V",
+                net2="M1",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GPIO",
+                net2="M1",
+            ),
+        ]
+        rc, _, err = self._run(tmp_path, capsys, nets, fps, {"GPIO": {"min": "typo", "max": 1.8}})
+        assert rc == 1
+        assert "GPIO" in err
+
+
 class TestAdditionalTopologiesAndConfigValidation:
     def test_low_side_transistor_sink_and_vddio_pin(self, tmp_path: Path) -> None:
         nets = ["+3.3V", "+1.8V", "MID1", "DRAIN", "GPIO_LED", "MID2", "GND"]

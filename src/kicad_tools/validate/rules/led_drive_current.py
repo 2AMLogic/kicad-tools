@@ -29,7 +29,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..violations import DRCResults, DRCViolation
@@ -192,6 +192,7 @@ class LedDriveCurrentConfig:
     target_ma: float = DEFAULT_TARGET_MA
     tolerance: float = DEFAULT_TOLERANCE
     net_voltages: Mapping[str, float] = field(default_factory=dict)
+    net_voltage_ranges: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     overrides: Mapping[str, LedOverride] = field(default_factory=dict)
     severity: str = "warning"
 
@@ -710,6 +711,50 @@ def _evaluate_single_led(
     net_index: dict[str, list[Footprint]],
     config: LedDriveCurrentConfig,
 ) -> LedEvaluation:
+    """Evaluate one LED, checking every corner of any mapped voltage range."""
+    ranges = config.net_voltage_ranges
+    if not ranges:
+        return _evaluate_single_led_at(led_fp, net_index, config)
+
+    nearby: set[str] = set(_copper_pad_nets(led_fp)[1])
+    for net_name in list(nearby):
+        for fp in net_index.get(net_name, ()):
+            if fp is not led_fp and is_resistor_footprint(fp):
+                nearby.update(_copper_pad_nets(fp)[1])
+    swinging = sorted(n for n in nearby if n in ranges)
+    if not swinging:
+        return _evaluate_single_led_at(led_fp, net_index, config)
+
+    import itertools
+
+    results: list[LedEvaluation] = []
+    for corner in itertools.product(*(ranges[n] for n in swinging)):
+        volts = dict(config.net_voltages)
+        volts.update(zip(swinging, corner, strict=True))
+        results.append(
+            _evaluate_single_led_at(led_fp, net_index, replace(config, net_voltages=volts))
+        )
+    unchecked = [r for r in results if r.status == "not_checked"]
+    # A corner where both ends coincide just means no current flows there; it
+    # does not make the other corners unresolvable.
+    degenerate = [
+        r for r in unchecked if (r.reason or "").startswith("both ends at same potential")
+    ]
+    blocking = [r for r in unchecked if r not in degenerate]
+    if blocking or len(degenerate) == len(results):
+        return (blocking or degenerate)[0]
+    results = [r for r in results if r.status != "not_checked"]
+    return max(
+        results,
+        key=lambda r: (r.status == "warning", r.current_ma if r.current_ma is not None else 0.0),
+    )
+
+
+def _evaluate_single_led_at(
+    led_fp: Footprint,
+    net_index: dict[str, list[Footprint]],
+    config: LedDriveCurrentConfig,
+) -> LedEvaluation:
     ref = led_fp.reference.strip()
     override = _resolve_effective_override(led_fp, config)
     pad_nums, led_nets, has_unconnected = _copper_pad_nets(led_fp)
@@ -751,6 +796,10 @@ def _evaluate_single_led(
 
     for net_name in led_nets:
         if _is_ground_net(net_name):
+            continue
+        # A net with a known potential (supply or return) ends the branch; a
+        # resistor hanging off it (pull-up, rail divider) is not in series.
+        if _resolve_net_voltage(net_name, config.net_voltages)[0] is not None:
             continue
         others = [
             fp
@@ -1055,6 +1104,7 @@ class LedDriveCurrentRule(DRCRule):
         target_ma: float | None = None,
         tolerance: float | None = None,
         net_voltages: Mapping[str, float] | None = None,
+        net_voltage_ranges: Mapping[str, tuple[float, float]] | None = None,
         overrides: Mapping[str, LedOverride] | None = None,
         severity: str | None = None,
     ) -> None:
@@ -1063,6 +1113,9 @@ class LedDriveCurrentRule(DRCRule):
             target_ma=base.target_ma if target_ma is None else target_ma,
             tolerance=base.tolerance if tolerance is None else tolerance,
             net_voltages=base.net_voltages if net_voltages is None else dict(net_voltages),
+            net_voltage_ranges=(
+                base.net_voltage_ranges if net_voltage_ranges is None else dict(net_voltage_ranges)
+            ),
             overrides=base.overrides if overrides is None else dict(overrides),
             severity=base.severity if severity is None else severity,
         )
