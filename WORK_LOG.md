@@ -17,8 +17,17 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-13
+
+- **PR #11679**: chore(loom): resync installed Loom to v0.20.125
+- **PR #11678**: ci: move the 500 slowest eligible bulk tests to main verification
+- **Issue #11693** (closed): [Epic #<epic>] <Issue Title>
+
 ### 2026-12-12
 
+- **Issue #11690** (closed): [Epic #<epic>] <Issue Title>
+- **Issue #11689** (closed): [Epic #<epic>] <Issue Title>
+- **Issue #11688** (closed): [Epic #<epic>] <Issue Title>
 - **PR #11685**: refactor(cli): extract creepage and isolation parser builders
 - **PR #11684**: refactor: extract model and documentation CLI parsers
 - **Issue #11683** (closed): Extract models, ecosystem, agent-guide, and skills parser builders from cli/parser.py
