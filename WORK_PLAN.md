@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-13T09:00:58Z (snapshot; compare against live labels)_
+_Generated: 2026-12-13T10:32:46Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -45,19 +45,18 @@ Issues currently being built (`loom:building`).
 
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf
 - **#11680**: Sign-off check: LED drive current / brightness against a target
-- **#11694**: boards/04-stm32-devboard: user LED D1 is netlisted reverse-biased (generator comments contradict each other)
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11686**: feat(check): add led_drive_current advisory rule for indicator LEDs
+_None._
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#11686**: feat(check): add led_drive_current advisory rule for indicator LEDs — closes #11680
 
 ## Proposed
 
@@ -72,7 +71,6 @@ Issues carrying `loom:curated`.
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf *(curated)*
 - **#11680**: Sign-off check: LED drive current / brightness against a target *(curated)*
-- **#11694**: boards/04-stm32-devboard: user LED D1 is netlisted reverse-biased (generator comments contradict each other) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -92,11 +90,11 @@ _None._
 | Very important | 0 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 3 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 10 |
+| PRs awaiting review | 0 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 9 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
