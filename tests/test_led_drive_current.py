@@ -215,6 +215,45 @@ class TestHelpers:
         assert nearest_e24(330.0) == pytest.approx(330.0)
 
 
+@pytest.mark.parametrize("with_resistor", [True, False])
+def test_native_component_class_identifies_led(tmp_path, capsys, with_resistor):
+    nets = ["+3.3V", "MID", "GND"]
+    diode = """(footprint "Diode_SMD:D_0603"
+      (layer "F.Cu") (at 20 10)
+      (property "Reference" "D1") (property "Value" "LTST-C191KRKT")
+      (property "Color" "Red")
+      (component_classes (class "Front panel") (class "LED"))
+      (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 3 "GND") (pinfunction "K"))
+      (pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (net 2 "MID") (pinfunction "A"))
+    )"""
+    parts = [diode]
+    if with_resistor:
+        parts.append(
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603",
+                ref="R1",
+                value="330",
+                net1="+3.3V",
+                net2="MID",
+            )
+        )
+    path, _ = _load_pcb(tmp_path, nets, parts)
+    rc = check_cmd.main(
+        [str(path), "--drc-only", "--only", "led_drive_current", "--strict", "--format", "json"]
+    )
+    (ev,) = json.loads(capsys.readouterr().out)["led_evaluations"]
+    assert ev["reference"] == "D1"
+    if with_resistor:
+        assert rc == 2
+        assert ev["status"] == "warning"
+        assert ev["current_ma"] == pytest.approx(3.9394)
+    else:
+        assert rc == 0
+        assert ev["status"] == "not_checked"
+        assert ev["reason"] == "no series resistor found"
+
+
 class TestDefaultFixtureAndCurrentMath:
     """Acceptance criterion 1: 330 ohm on 3.3 V red indicator warns and suggests ~1.3 kOhm."""
 

@@ -279,7 +279,7 @@ def is_led_footprint(fp: Footprint) -> bool:
         return False
     if _LED_REF_RE.match(ref):
         return True
-    if _has_led_token(fp.name or ""):
+    if _has_led_token(fp.name or "") or any(_has_led_token(c) for c in fp.component_classes):
         return True
     _, cls_val = _get_property_ci(fp, "Component_Class", "ComponentClass", "Class", "Category")
     if cls_val and _has_led_token(cls_val):
