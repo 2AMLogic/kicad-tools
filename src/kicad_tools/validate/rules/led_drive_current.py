@@ -692,6 +692,24 @@ def _can_drive(fp: Footprint, net: str, *, sink: bool) -> bool:
     return False
 
 
+def _has_forward_control(
+    fp: Footprint, net_index: dict[str, list[Footprint]], voltage: VoltageLookup
+) -> bool:
+    """Check for a positive control voltage or a GPIO capable of sourcing it."""
+    for pad in fp.pads:
+        if (pad.pinfunction or "").upper() not in {"G", "GATE", "B", "BASE"} or not pad.net_name:
+            continue
+        level, _ = voltage(pad.net_name)
+        if level is not None:
+            return level > 0.0
+        for peer in net_index.get(pad.net_name, ()):
+            if _can_drive(peer, pad.net_name, sink=False):
+                drive_voltage, _, _ = _resolve_ic_io_voltage(peer, voltage)
+                if drive_voltage is not None:
+                    return True
+    return False
+
+
 def _build_net_index(pcb: PCB) -> dict[str, list[Footprint]]:
     index: dict[str, list[Footprint]] = {}
     for fp in pcb.footprints:
@@ -802,10 +820,12 @@ def _evaluate_single_led_at(
         if _is_ground_net(net_name) or infer_rail_voltage(net_name) is not None:
             continue
         mapped = net_name in config.net_voltages or net_name in config.net_voltage_ranges
+        # A probe on a mapped node can also supply external current. Require
+        # an exclusive LED/resistor junction before attributing its current.
         others = [
             fp
             for fp in net_index.get(net_name, ())
-            if fp.reference != led_fp.reference and not _is_probe_or_mechanical(fp)
+            if fp.reference != led_fp.reference and (mapped or not _is_probe_or_mechanical(fp))
         ]
         fitted = [fp for fp in others if not fp.dnp]
         # Inspect an unfitted resistor only to explain an otherwise open branch.
@@ -845,8 +865,8 @@ def _evaluate_single_led_at(
                             near is not None
                             and far is not None
                             and (
-                                (net_name == anode and far[1] < near[0])
-                                or (net_name == cathode and far[0] > near[1])
+                                (net_name == anode and far[1] <= near[0])
+                                or (net_name == cathode and far[0] >= near[1])
                             )
                         ):
                             continue
@@ -981,19 +1001,13 @@ def _evaluate_single_led_at(
         off_sinks = [
             fp
             for fp in sinks
-            if _is_transistor_footprint(fp)
-            and any(
-                (pad.pinfunction or "").upper() in {"G", "GATE", "B", "BASE"}
-                and pad.net_name
-                and voltage(pad.net_name)[0] == 0.0
-                for pad in fp.pads
-            )
+            if _is_transistor_footprint(fp) and not _has_forward_control(fp, net_index, voltage)
         ]
         if off_sinks:
             sinks = [fp for fp in sinks if fp not in off_sinks]
             if not sinks:
                 return not_checked(
-                    f"transistor {off_sinks[0].reference} control is at its grounded source/emitter potential",
+                    f"transistor {off_sinks[0].reference} control has no resolved forward drive",
                     resistor_ref=r_ref,
                     mid_net=mid_net,
                 )

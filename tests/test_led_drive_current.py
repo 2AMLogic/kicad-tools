@@ -1276,6 +1276,7 @@ class TestReview3SeriesPathAndVoltageMap:
             ("+3.3V", "GND", "+5V", "+3.3V", None),
             ("VCC", "GND", "+5V", "VCC", {"VCC": 3.3}),
             ("+3.3V", "RETURN", "-1.7V", "RETURN", {"RETURN": 0.0}),
+            ("VLED", "GND", "+5V", "VLED", {"VLED": 3.3}),
         ],
     )
     def test_direct_led_ignores_rail_resistor(
@@ -1295,15 +1296,48 @@ class TestReview3SeriesPathAndVoltageMap:
                 nets,
                 fp_name="Resistor_SMD:R_0603_1608Metric",
                 ref="R1",
-                value="3k",
+                value="1k7",
                 net1=resistor_far,
                 net2=resistor_near,
             ),
         ]
+        if supply == "VLED":
+            fps.append(
+                _fp_multi_pad(
+                    nets,
+                    fp_name="TestPoint:Pad",
+                    ref="TP1",
+                    value="Power input",
+                    pads=[("1", supply, "1", "passive")],
+                )
+            )
         _, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map)
         (ev,) = json.loads(out)["led_evaluations"]
         assert ev["status"] == "not_checked"
         assert ev["reason"] == "no series resistor found"
+
+    @pytest.mark.parametrize(
+        ("terminal", "rail", "other", "equal", "level"),
+        [
+            ("K", "VLED", "GND", "+3.3V", 3.3),
+            ("A", "ANA_RETURN", "+3.3V", "GND", 0.0),
+        ],
+    )
+    def test_zero_drop_resistor_preserves_warning(
+        self, tmp_path, capsys, terminal, rail, other, equal, level
+    ):
+        nets = [rail, other, equal, "MID"]
+        fps = _branch(nets, other, rail, terminal, resistance="330")
+        fps.append(
+            _fp_two_pad(
+                nets, fp_name="Resistor_SMD:R_0603", ref="R2", value="10k", net1=rail, net2=equal
+            )
+        )
+        rc, out, _ = self._run(tmp_path, capsys, nets, fps, {rail: level})
+        (ev,) = json.loads(out)["led_evaluations"]
+        assert rc == 2
+        assert ev["resistor_ref"] == "R1"
+        assert ev["current_ma"] == pytest.approx(1.3 / 0.33, abs=0.0001)
 
     @pytest.mark.parametrize("high_side", [True, False])
     @pytest.mark.parametrize("measured", [True, False])
@@ -1332,8 +1366,11 @@ class TestReview3SeriesPathAndVoltageMap:
             ("MMBT3904", "B", "E", "C"),
         ],
     )
-    def test_grounded_control(self, tmp_path, capsys, part, control, common, output):
-        nets = ["+3.3V", "MID", "OUT", "GND"]
+    @pytest.mark.parametrize("drive", ["GND", "-1V8", "FLOAT", "PULLDOWN"])
+    def test_off_or_unresolved_control(
+        self, tmp_path, capsys, part, control, common, output, drive
+    ):
+        nets = list(dict.fromkeys(["+3.3V", "MID", "OUT", "GND", drive]))
         fps = _branch(nets, "+3.3V", "OUT", "A")
         fps.append(
             _fp_multi_pad(
@@ -1342,12 +1379,23 @@ class TestReview3SeriesPathAndVoltageMap:
                 ref="Q1",
                 value=part,
                 pads=[
-                    ("1", "GND", control, "input"),
+                    ("1", drive, control, "input"),
                     ("2", "GND", common, "passive"),
                     ("3", "OUT", output, "passive"),
                 ],
             )
         )
+        if drive == "PULLDOWN":
+            fps.append(
+                _fp_two_pad(
+                    nets,
+                    fp_name="Resistor_SMD:R_0603",
+                    ref="R2",
+                    value="10k",
+                    net1=drive,
+                    net2="GND",
+                )
+            )
         _, out, _ = self._run(tmp_path, capsys, nets, fps)
         (ev,) = json.loads(out)["led_evaluations"]
         assert ev["status"] == "not_checked"
