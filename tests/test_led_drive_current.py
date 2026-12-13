@@ -1358,7 +1358,30 @@ class TestReview3SeriesPathAndVoltageMap:
         _, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map)
         (ev,) = json.loads(out)["led_evaluations"]
         assert ev["status"] == "not_checked"
-        assert ev["reason"] == "no series resistor found"
+        if supply == "VLED":
+            assert ev["reason"] == "possible external drive through TP1 on mapped net 'VLED'"
+        else:
+            assert ev["reason"] == "no series resistor found"
+
+    @pytest.mark.parametrize("high_side", [True, False])
+    def test_mapped_junction_with_probe_reports_external_drive(self, tmp_path, capsys, high_side):
+        nets = ["+3.3V", "MID", "GND"]
+        resistor, led = ("+3.3V", "GND") if high_side else ("GND", "+3.3V")
+        parts = _branch(nets, resistor, led, "A" if high_side else "K", resistance="330")
+        parts.append(
+            _fp_multi_pad(
+                nets,
+                fp_name="TestPoint:Pad",
+                ref="TP1",
+                value="Test point",
+                pads=[("1", "MID", "1", "passive")],
+            )
+        )
+        rc, out, _ = self._run(tmp_path, capsys, nets, parts, {"MID": 2.0 if high_side else 1.3})
+        (ev,) = json.loads(out)["led_evaluations"]
+        assert rc == 0
+        assert ev["status"] == "not_checked"
+        assert ev["reason"] == "possible external drive through TP1 on mapped net 'MID'"
 
     @pytest.mark.parametrize(
         ("terminal", "rail", "other", "equal", "level"),
@@ -1777,6 +1800,49 @@ def test_strict_json_reports_polarized_current(tmp_path, capsys, high_side, forw
     (ev,) = data["led_evaluations"]
     assert ev["reference"] == "D1" and ev["vf_source"]
     assert ev["current_ma"] == (1 if forward else 0)
+
+
+@pytest.mark.parametrize("high_side", [True, False])
+@pytest.mark.parametrize(
+    ("return_net", "return_voltage", "resistance", "pin_type", "expected_ma"),
+    [
+        ("-3.3V", -3.3, "1k3", "output", 4.6 / 1.3),
+        ("-3.3V", -3.3, "1k3", "open_emitter", 4.6 / 1.3),
+        ("RETURN", 0.1, "330", "output", 1.2 / 0.33),
+    ],
+)
+def test_strict_gpio_source_matches_mapped_high(
+    tmp_path, capsys, high_side, return_net, return_voltage, resistance, pin_type, expected_ma
+):
+    nets = ["+3.3V", "GND", "GPIO", "MID", return_net]
+    resistor, led = ("GPIO", return_net) if high_side else (return_net, "GPIO")
+    parts = _branch(nets, resistor, led, "A" if high_side else "K", resistance=resistance)
+    parts.append(
+        _fp_multi_pad(
+            nets,
+            fp_name="Package_QFP:LQFP",
+            ref="U1",
+            value="MCU",
+            pads=[
+                ("1", "GPIO", "GPIO0", pin_type),
+                ("2", "+3.3V", "VDDIO", "power_in"),
+                ("3", "GND", "VSS", "power_in"),
+            ],
+        )
+    )
+    path, _ = _load_pcb(tmp_path, nets, parts)
+    (tmp_path / ".kicad-tools.toml").write_text('[led]\nvoltage_map = "voltage_map.json"\n')
+    args = [str(path), "--drc-only", "--only", "led_drive_current", "--strict", "--format", "json"]
+    vmap = {return_net: return_voltage} if return_net == "RETURN" else {}
+    for voltages in (vmap, {**vmap, "GPIO": 3.3}):
+        (tmp_path / "voltage_map.json").write_text(json.dumps(voltages))
+        rc = check_cmd.main(args)
+        data = json.loads(capsys.readouterr().out)
+        (ev,) = data["led_evaluations"]
+        assert rc == 2
+        assert ev["status"] == "warning"
+        assert ev["current_ma"] == pytest.approx(expected_ma, abs=0.0001)
+        assert len(data["violations"]) == 1
 
 
 @pytest.mark.parametrize("source", [True, False])

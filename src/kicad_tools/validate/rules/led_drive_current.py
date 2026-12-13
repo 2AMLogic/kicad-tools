@@ -884,7 +884,14 @@ def _evaluate_single_led_at(
         else:
             peer_leds = [fp.reference for fp in others if is_led_footprint(fp)]
             peer_resistors = [fp.reference for fp in others if is_resistor_footprint(fp)]
-            if not mapped:
+            if mapped and peer_resistors:
+                probe_refs = [fp.reference for fp in others if _is_probe_or_mechanical(fp)]
+                if probe_refs:
+                    probes = ", ".join(sorted(probe_refs))
+                    ambiguity_reasons.append(
+                        f"possible external drive through {probes} on mapped net '{net_name}'"
+                    )
+            elif not mapped:
                 if peer_leds:
                     ambiguity_reasons.append(
                         f"net '{net_name}' is shared with other LED(s) ({', '.join(sorted(peer_leds))})"
@@ -933,8 +940,13 @@ def _evaluate_single_led_at(
             mid_net=mid_net,
         )
 
+    if anode is None:
+        return not_checked("unknown LED polarity", resistor_ref=r_ref, mid_net=mid_net)
+
+    resistor_on_anode = mid_net == anode
     v_res, src_res = voltage(end_res)
     v_led, src_led = voltage(end_led)
+    cathode_voltage = v_led if resistor_on_anode else v_res
 
     supply_net: str | None = None
     supply_source: str | None = None
@@ -950,8 +962,8 @@ def _evaluate_single_led_at(
             supply_net, supply_source = end_res, src_res
         else:
             supply_net, supply_source = end_led, src_led
-    elif v_led == 0.0 or v_res == 0.0:
-        sig_net = end_res if v_led == 0.0 else end_led
+    elif cathode_voltage is not None:
+        sig_net = end_res if resistor_on_anode else end_led
         peers = [
             fp
             for fp in net_index.get(sig_net, ())
@@ -967,7 +979,7 @@ def _evaluate_single_led_at(
                     resistor_ref=r_ref,
                     mid_net=mid_net,
                 )
-            if v_led == 0.0:
+            if resistor_on_anode:
                 v_res = ic_v
             else:
                 v_led = ic_v
@@ -1034,13 +1046,11 @@ def _evaluate_single_led_at(
             mid_net=mid_net,
         )
 
-    if anode is None:
-        return not_checked("unknown LED polarity", resistor_ref=r_ref, mid_net=mid_net)
     assert v_res is not None and v_led is not None
-    v_supply = v_res - v_led if anode == mid_net else v_led - v_res
+    v_supply = v_res - v_led if resistor_on_anode else v_led - v_res
     mid_voltage, mid_source = voltage(mid_net)
     if mid_voltage is not None:
-        vf_v = mid_voltage - v_led if mid_net == anode else v_led - mid_voltage
+        vf_v = mid_voltage - v_led if resistor_on_anode else v_led - mid_voltage
         vf_source = mid_source or "mapped junction"
     target_ma = override.target_ma if override.target_ma is not None else config.target_ma
     tolerance = override.tolerance if override.tolerance is not None else config.tolerance
