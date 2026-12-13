@@ -26,10 +26,10 @@ TIER_CHECK = OUTPUT / "readiness" / "tier-check.json"
 KNOWN_ISSUES = OUTPUT / "readiness" / "known-issues.json"
 RECIPE = BOARD / "generate_design.py"
 
-#: The original ten-error revision and the reviewed ground-via reissue (#10752).
+#: The original ten-error revision and the current repaired board (#10752 / #11694).
 UNREPAIRED_REVISION = "b0a248c9e"
 UNREPAIRED_SHA256 = "ab4c02899b71e0a248d8133692f06c2e630135870b08364d6813fbe83fd592c6"
-REPAIRED_SHA256 = "b92288d10955caaf238f0d36bcce0b7e373046b25675185a397d3dd35e597a09"
+REPAIRED_SHA256 = "88c3c9f411adfafdf5ef3f4c871d67f3560775dac7c3fadb6103919753bb1ce5"
 PAID_DRILL_RULES = frozenset(
     {
         "dimension_via_drill",

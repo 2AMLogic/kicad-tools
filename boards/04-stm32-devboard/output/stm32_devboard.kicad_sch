@@ -4779,7 +4779,7 @@
 		)
 		(uuid "378b3ce0-224d-5a51-9d7a-c1685b8780e9")
 	)
-	(label "LED_K"
+	(label "USER_LED"
 		(at 265.43 181.61 0)
 		(fields_autoplaced yes)
 		(effects
@@ -4788,9 +4788,9 @@
 			)
 			(justify left bottom)
 		)
-		(uuid "84ce0b5c-c780-50b0-a8ee-c874e9a8bac2")
+		(uuid "0df6796a-859f-5ade-a479-c33b8adba9fa")
 	)
-	(label "USER_LED"
+	(label "LED_K"
 		(at 265.43 158.75 0)
 		(fields_autoplaced yes)
 		(effects
@@ -4799,7 +4799,7 @@
 			)
 			(justify left bottom)
 		)
-		(uuid "c4be4204-408f-53f9-9333-b6e0e746040d")
+		(uuid "9916d30b-68ab-55b4-8ec2-1d6e2e6373fa")
 	)
 	(global_label "+5V" (shape passive) (at 25.4 30.48 0) (fields_autoplaced yes)
 		(effects

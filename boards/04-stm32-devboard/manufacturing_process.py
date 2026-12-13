@@ -39,7 +39,10 @@ OPTIONS = {
 # Re-pinned for Issue #10194: C15/C16 moved beside U2 pin 1 (rotated 180 deg)
 # and C11 moved 0.9 mm north; no other pad, net or footprint changed.
 # The reissued board uses the schematic-qualified names on every signal pad.
-PHYSICAL_SHA256 = "a21b6dbd37e0279b827eabbb40d372373419695f2d2336a8264621b2f056ed78"
+# Re-pinned for Issue #11694: D1 pads swapped to forward-bias the active-low
+# user LED (pad 1 K = /USER_LED, pad 2 A = /LED_K); no other pad, net or
+# footprint changed.
+PHYSICAL_SHA256 = "f2b8ff2e78e290a58cfe708589760fd7dfd22f23f4d4f7a234a799ad16260ea5"
 # ref.pad, net, reviewed original via center, reviewed off-pad center (board relative).
 MOVES = [
     ("U1.2", "GND", (10.24, 11.61), (10.24, 12.55)),
@@ -119,8 +122,8 @@ _MASK_ESCAPE_PATHS = {
         [(23.3, 17.1), (23.3, 18.25), (21.7, 18.25)],
         [(23.3, 17.1), (23.3, 18.15)],
     ),
-    # Leave U2.25 along its long axis, then rejoin the existing diagonal before
-    # the SWO and BOOT0 vias. Moving that entire diagonal would crowd both vias.
+    # Leave U2.25 along its long axis, follow the reviewed diagonal, and enter
+    # D1.1 straight along its vertical centerline (clearing D1/1's F.Mask edge).
     "/USER_LED": (
         [
             (35.1625, 24.75),
@@ -129,9 +132,19 @@ _MASK_ESCAPE_PATHS = {
             (35.2, 25.4),
             (35.95, 24.65),
             (36.05, 24.65),
-            (48.15, 12.55),
+            (45.45, 15.25),
+            (45.45, 12.55),
+            (45.95, 12.05),
+            (45.95, 12.0),
         ],
-        [(35.1625, 24.75), (36.25, 24.75), (36.55, 24.45), (36.55, 24.15), (48.15, 12.55)],
+        [
+            (35.1625, 24.75),
+            (36.25, 24.75),
+            (36.55, 24.45),
+            (36.55, 24.15),
+            (45.95, 14.75),
+            (45.95, 12.0),
+        ],
     ),
     # A straight exit 0.05 mm north of U2.5's centre clears the neighbouring
     # OSC_OUT via and keeps the trace inside the 0.30 mm wide SMT land.

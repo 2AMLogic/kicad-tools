@@ -87,3 +87,22 @@ def test_only_connected_nets_get_routed_and_unused_pads_keep_the_normal_clearanc
     published = json.loads(sidecar.read_text())
     assert set(published) == {"/LED_K", "+5V", "+3.3V"}
     assert published["/LED_K"] == {"name": "Digital"}
+
+
+def test_user_led_d1_is_forward_biased_in_schematic_and_routed_pcb(design):
+    _recipe, native, board = design
+    assert native.get_net_by_pin("R1", "1").name == "+3.3V"
+    assert native.get_net_by_pin("R1", "2").name == "/LED_K"
+    assert native.get_net_by_pin("D1", "1").name == "/USER_LED"
+    assert native.get_net_by_pin("D1", "2").name == "/LED_K"
+    assert native.get_net_by_pin("U2", "25").name == "/USER_LED"
+
+    for pcb_path in (board, BOARD / "output" / "stm32_devboard_routed.kicad_pcb"):
+        pcb = PCB.load(pcb_path)
+        d1 = pcb.get_footprint("D1")
+        assert d1 is not None
+        pads = {pad.number: pad for pad in d1.pads}
+        assert pads["1"].pinfunction == "K"
+        assert pads["1"].net_name == "/USER_LED"
+        assert pads["2"].pinfunction == "A"
+        assert pads["2"].net_name == "/LED_K"
