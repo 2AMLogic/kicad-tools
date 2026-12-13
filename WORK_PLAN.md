@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-11T17:41:51Z (snapshot; compare against live labels)_
+_Generated: 2026-12-12T22:32:03Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,6 +25,7 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
+- **#11353**: Move the slowest non-required PR tests into the existing ci_extended lane (after main is green)
 
 ## Ready
 
@@ -42,19 +43,22 @@ _None._
 
 Issues currently being built (`loom:building`).
 
+- **#11353**: Move the slowest non-required PR tests into the existing ci_extended lane (after main is green)
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf
+- **#11680**: Sign-off check: LED drive current / brightness against a target
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11686**: feat(check): add led_drive_current advisory rule for indicator LEDs
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#11678**: ci: move the 500 slowest eligible bulk tests to main verification
+- **#11679**: chore(loom): resync installed Loom to v0.20.125
 
 ## Proposed
 
@@ -68,6 +72,7 @@ Issues carrying `loom:curated`.
 - **#11353**: Move the slowest non-required PR tests into the existing ci_extended lane (after main is green) *(curated)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf *(curated)*
+- **#11680**: Sign-off check: LED drive current / brightness against a target *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -85,13 +90,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 8 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 9 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
