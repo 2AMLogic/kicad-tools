@@ -420,3 +420,52 @@ def test_routed_copper_meets_declared_project_min_space(tmp_path, hardware):
     dru = (board_dir / "output" / "bldc_controller_routed.kicad_dru").read_text()
     assert "(constraint clearance (min 0.1016mm))" not in dru
     assert '(rule "Clearance - jlcpcb"\n  (constraint clearance (min 0.127mm)))' in dru
+
+
+def test_final_report_check_honors_non_gating_advisory_warnings(tmp_path, hardware, monkeypatch):
+    """Advisory rules in NON_GATING_RULE_PREFIXES do not fail package export (#11698)."""
+    from kicad_tools.drc.report_binding import sha256_file
+
+    monkeypatch.setitem(sys.modules, "hardware", hardware)
+    package = load("package")
+    routed = tmp_path / "bldc_controller_routed.kicad_pcb"
+    routed.write_text("checked pcb")
+    checked = sha256_file(routed)
+    inputs = {routed: checked}
+
+    def make_report(*, violations=(), errors=0, warnings=None, waived=0, manifest="PASSED"):
+        if warnings is None:
+            warnings = len(violations)
+        return {
+            "pcb_sha256": checked,
+            "summary": {"errors": errors, "warnings": warnings, "waived": waived},
+            "violations": list(violations),
+            "meta_checks": {
+                "drc": {"status": "PASSED"},
+                "erc": {"status": "PASSED"},
+                "lvs": {"status": "PASSED"},
+                "manifest": {"status": manifest},
+            },
+        }
+
+    assert not package.final_report_failed(make_report(), checked, inputs)
+    led_advisory = {
+        "rule_id": "led_drive_current",
+        "severity": "warning",
+        "items": ["D3", "R13"],
+    }
+    assert not package.final_report_failed(make_report(violations=[led_advisory]), checked, inputs)
+
+    gating_warning = {
+        "rule_id": "silk_over_pad",
+        "severity": "warning",
+        "items": ["R11"],
+    }
+    assert package.final_report_failed(make_report(violations=[gating_warning]), checked, inputs)
+    assert package.final_report_failed(make_report(warnings=1), checked, inputs)
+    assert package.final_report_failed(make_report(errors=1), checked, inputs)
+    assert package.final_report_failed(make_report(waived=1), checked, inputs)
+    assert package.final_report_failed(make_report(manifest="FAILED"), checked, inputs)
+    assert package.final_report_failed(make_report(), "stale-sha", inputs)
+    routed.write_text("mutated pcb")
+    assert package.final_report_failed(make_report(), checked, inputs)
