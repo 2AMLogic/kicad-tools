@@ -39,21 +39,22 @@ _COMMITTED_HEAD = (
     ((35.1625, 24.75), (36.25, 24.75)),
     ((36.25, 24.75), (36.55, 24.45)),
     ((36.55, 24.45), (36.55, 24.15)),
-    ((36.55, 24.15), (48.15, 12.55)),
+    ((36.55, 24.15), (45.95, 14.75)),
+    ((45.95, 14.75), (45.95, 12.0)),
 )
-#: The escape off U2/25 and the entry into D1/2 that ``kct route`` emits
+#: The escape off U2/25 and the entry into D1/1 that ``kct route`` emits
 #: (``_MASK_ESCAPE_PATHS`` in manufacturing_process.py), board-relative mm.
 _UPSTREAM_STUB = ((35.1625, 24.75), (35.1625, 25.45), (35.2, 25.4125))
-_DOWNSTREAM_STUB = ((48.05, 12.45), (48.05, 12.0))
+_DOWNSTREAM_STUB = ((45.95, 14.65), (45.95, 12.0))
 #: The failing build's chain: the run's three inner pieces, which the current
 #: rule still cuts where the stubs hold it by copper alone (#10753's control).
-_CHAIN_POINTS = ((35.2, 25.4), (35.95, 24.65), (36.05, 24.65), (48.15, 12.55))
+_CHAIN_POINTS = ((35.2, 25.4), (35.95, 24.65), (36.05, 24.65), (45.95, 14.75))
 #: The replacement the bare rule accepted for it.
-_OFFENDING = [(35.2, 25.4), (35.3, 25.4), (48.15, 12.55)]
+_OFFENDING = [(35.2, 25.4), (35.3, 25.4), (45.95, 14.75)]
 _WIDTH = 0.2
 _LED_NET = "/USER_LED"
-#: Pad centres of the two same-net openings the long diagonal meets.
-_PAD_CENTRES = {"U2/25": (35.1625, 24.75), "D1/2": (48.05, 12.0)}
+#: Pad centres of the two same-net openings on ``/USER_LED``.
+_PAD_CENTRES = {"U2/25": (35.1625, 24.75), "D1/1": (45.95, 12.0)}
 
 
 @pytest.fixture(scope="module")
@@ -206,8 +207,10 @@ def test_the_u2_25_crossing_is_rejected_and_the_d1_2_entry_kept(recipe, tmp_path
     assert rule.mask_clearance_mm == 0.15
     zones = _own_zones(rule, net)
 
-    # The long diagonal is an ordinary entry into D1/2 and an exposed band beside U2/25.
-    assert rule._own_pad_entry(zones["D1/2"], _OFFENDING, _WIDTH) is True
+    # The long diagonal is clear of D1/1 (whose straight centerline entry passes)
+    # and crosses the exposed band beside U2/25.
+    assert rule._own_pad_entry(zones["D1/1"], _OFFENDING, _WIDTH) is True
+    assert rule._own_pad_entry(zones["D1/1"], list(_DOWNSTREAM_STUB), _WIDTH) is True
     assert rule._own_pad_entry(zones["U2/25"], _OFFENDING, _WIDTH) is False
     assert rule._mask_clear(_OFFENDING, chain, "F.Cu", _WIDTH, net) is False
     terminals = tuple(shape for _centre, shape in rule._terminal_shapes(net, "F.Cu"))

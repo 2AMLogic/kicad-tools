@@ -624,20 +624,19 @@ def create_stm32_schematic(output_dir: Path) -> Path:
     #
     #   +3.3V --[R1]-- LED_K --[D1]-- USER_LED --> MCU PB12 (active-low)
     #
-    # PCB pad assignment we must reproduce:
-    #   R1.pad1 = +3.3V,  R1.pad2 = LED_K
-    #   D1.pad1 = LED_K,  D1.pad2 = USER_LED
-    # Note the ``Device:LED`` symbol numbers its pads pad1="K"(cathode),
-    # pad2="A"(anode) -- the inverse of the LED_SMD footprint's
-    # pad1=anode/pad2=cathode -- so we wire by PAD NUMBER (not anode/cathode
-    # name) to agree with the PCB.  ``LEDIndicator`` hardwires D1.K<->R1.1
-    # (a different intermediate-node topology), which would reintroduce the
-    # D1/R1 drift, so it is not used here.
+    # PCB pad assignment (stock KiCad ``Device:LED`` and
+    # ``LED_SMD:LED_0805_2012Metric`` both put pad 1 = K (cathode),
+    # pad 2 = A (anode)):
+    #   R1.pad1 = +3.3V,        R1.pad2 = LED_K
+    #   D1.pad1 (K) = USER_LED, D1.pad2 (A) = LED_K
+    # ``LEDIndicator`` hardwires D1.K<->R1.1 (a different intermediate-node
+    # topology), which would reintroduce the D1/R1 drift, so it is not used
+    # here.
     # Both symbols are placed vertical (rotation=90) and spaced apart; every
-    # pad gets a short stub + global net label, so the per-pad net binding is
+    # pad gets a short stub + net label, so the per-pad net binding is
     # independent of the exact pad geometry (no fragile cross-body diagonal
     # wires).  The intermediate LED_K node is realized by labelling BOTH
-    # R1.pad2 and D1.pad1 ``LED_K`` -- KiCad unifies same-named global labels.
+    # R1.pad2 and D1.pad2 ``LED_K`` -- KiCad unifies same-named labels.
     r1 = sch.add_symbol(
         "Device:R",
         x=265,
@@ -672,11 +671,10 @@ def create_stm32_schematic(output_dir: Path) -> Path:
     # R1.pad1 -> +3.3V, R1.pad2 -> LED_K
     _label_pad(r1, "1", "+3.3V", 0.0, -8.0)
     _label_pad(r1, "2", "LED_K", 0.0, 8.0)
-    # D1.pad1 (K) -> LED_K, D1.pad2 (A) -> USER_LED.  Per the PCB footprint
-    # pad order (pad1=anode net LED_K, pad2=cathode net USER_LED), wired by
-    # pad number: the Device:LED symbol's pad1 is "K" / pad2 is "A".
-    _label_pad(d1, "1", "LED_K", 0.0, 8.0)
-    _label_pad(d1, "2", "USER_LED", 0.0, -8.0)
+    # D1.pad1 (K) -> USER_LED (MCU PB12 sink), D1.pad2 (A) -> LED_K (from R1).
+    # Both Device:LED and LED_SMD:LED_0805_2012Metric put pad 1 = K, pad 2 = A.
+    _label_pad(d1, "1", "USER_LED", 0.0, 8.0)
+    _label_pad(d1, "2", "LED_K", 0.0, -8.0)
     print("   R1/D1 wired: +3.3V -> R1 -> LED_K -> D1 -> USER_LED (MCU PB12)")
 
     # =========================================================================
@@ -1129,7 +1127,8 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     def generate_led_0805(ref: str, pos: tuple) -> str:
         """Generate 0805 LED footprint with explicit anode/cathode nets.
 
-        Pad 1 is the anode, pad 2 is the cathode (KiCad LED_SMD convention).
+        Pad 1 is the cathode (K), pad 2 is the anode (A) (stock KiCad
+        ``Device:LED`` and ``LED_SMD:LED_0805_2012Metric`` convention).
 
         Silkscreen reproduces the stock ``LED_SMD:LED_0805_2012Metric``
         polarity bracket (issue #5745): a full-height vertical bar outside
@@ -1410,7 +1409,7 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     parts.append(generate_resistor_0805("R1", R1_POS, "330R"))
     print(f"   R1 (330R) at {R1_POS}")
 
-    # D1: User LED -- anode = LED_K (after R1), cathode = USER_LED (MCU drain)
+    # D1: User LED -- pad 1 (K) = USER_LED (MCU drain), pad 2 (A) = LED_K (after R1)
     parts.append(generate_led_0805("D1", D1_POS))
     print(f"   D1 (LED) at {D1_POS}")
 

@@ -143,7 +143,7 @@ def test_pre_reissue_pad_identity_is_refused(process, repaired):
     legacy = re.sub(r'\(net \d+ "unconnected-[^"]+"\)', "", legacy)
     repaired.write_text(legacy)
     assert process.physical_fingerprint(repaired) == (
-        "a8d82db272ea0b7a560e939e8bd26318bf63bec11f63e8fa65c099b02f0e75f5"
+        "3c144658416a8ef1e18da98d5655c8550f7c99cf81928b182f1740ce1c40a0fe"
     )
     with pytest.raises(ValueError, match="physical design changed"):
         process.repair(repaired)
