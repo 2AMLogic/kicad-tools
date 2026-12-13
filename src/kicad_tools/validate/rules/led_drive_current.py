@@ -828,22 +828,28 @@ def _evaluate_single_led_at(
                     if mapped:
                         # A measured junction needs a plausible drive path through the
                         # resistor. A pull-up to an input alone cannot provide one.
-                        if _net_voltage_bounds(far_net, config) is None and not any(
+                        far = _net_voltage_bounds(far_net, config)
+                        if far is None and not any(
                             _can_drive(fp, far_net, sink=anode != net_name)
                             for fp in net_index.get(far_net, ())
                         ):
                             continue
-                        # If even the smallest possible forward voltage exceeds
-                        # Vf, the fixed-Vf series model cannot explain this junction.
-                        if anode is not None and cathode is not None:
-                            anode_bounds = _net_voltage_bounds(anode, config)
-                            cathode_bounds = _net_voltage_bounds(cathode, config)
-                            if (
-                                anode_bounds is not None
-                                and cathode_bounds is not None
-                                and anode_bounds[0] - cathode_bounds[1] > vf_v + 1e-9
-                            ):
-                                continue
+                        # A mapped supply or return can also feed an independent
+                        # load. Current through a series resistor must flow toward
+                        # the anode or away from the cathode at this junction.
+                        leaf = net_name.rsplit("/", 1)[-1].upper()
+                        if leaf in {"VCC", "VDD", "VIN", "VSS", "SUPPLY", "RETURN"}:
+                            continue
+                        near = _net_voltage_bounds(net_name, config)
+                        if (
+                            near is not None
+                            and far is not None
+                            and (
+                                (net_name == anode and far[1] < near[0])
+                                or (net_name == cathode and far[0] > near[1])
+                            )
+                        ):
+                            continue
                     series_candidates.append((peer, net_name, far_net, other_led_net))
                 elif len(r_pads) > 2:
                     ambiguity_reasons.append(
@@ -972,6 +978,25 @@ def _evaluate_single_led_at(
             for fp in peers
             if _can_drive(fp, sink_net, sink=True) and _has_ground_connection(fp, voltage)
         ]
+        off_sinks = [
+            fp
+            for fp in sinks
+            if _is_transistor_footprint(fp)
+            and any(
+                (pad.pinfunction or "").upper() in {"G", "GATE", "B", "BASE"}
+                and pad.net_name
+                and voltage(pad.net_name)[0] == 0.0
+                for pad in fp.pads
+            )
+        ]
+        if off_sinks:
+            sinks = [fp for fp in sinks if fp not in off_sinks]
+            if not sinks:
+                return not_checked(
+                    f"transistor {off_sinks[0].reference} control is at its grounded source/emitter potential",
+                    resistor_ref=r_ref,
+                    mid_net=mid_net,
+                )
         if sinks:
             sink_ref = sinks[0].reference
             if v_res is None:
@@ -997,10 +1022,14 @@ def _evaluate_single_led_at(
         return not_checked("unknown LED polarity", resistor_ref=r_ref, mid_net=mid_net)
     assert v_res is not None and v_led is not None
     v_supply = v_res - v_led if anode == mid_net else v_led - v_res
+    mid_voltage, mid_source = voltage(mid_net)
+    if mid_voltage is not None:
+        vf_v = mid_voltage - v_led if mid_net == anode else v_led - mid_voltage
+        vf_source = mid_source or "mapped junction"
     target_ma = override.target_ma if override.target_ma is not None else config.target_ma
     tolerance = override.tolerance if override.tolerance is not None else config.tolerance
 
-    if v_supply <= vf_v:
+    if v_supply <= vf_v or vf_v <= 0:
         current_ma = 0.0
         p_r_mw = 0.0
         p_led_mw = 0.0
@@ -1015,7 +1044,7 @@ def _evaluate_single_led_at(
 
     low_ma = max(0.0, target_ma * (1.0 - tolerance))
     high_ma = target_ma * (1.0 + tolerance)
-    in_band = (low_ma - 1e-9 <= current_ma <= high_ma + 1e-9) and v_supply > vf_v
+    in_band = (low_ma - 1e-9 <= current_ma <= high_ma + 1e-9) and 0 < vf_v < v_supply
 
     return LedEvaluation(
         reference=ref,

@@ -1268,8 +1268,7 @@ class TestReview3SeriesPathAndVoltageMap:
         assert rc == 2
         assert ev["status"] == "warning"
         assert ev["resistor_ref"] == "R1"
-        expected_supply = 3.6 if led_end == "SUPPLY" else 3.3
-        assert ev["current_ma"] == pytest.approx((expected_supply - 2.0) / 0.33, abs=0.0001)
+        assert ev["current_ma"] == pytest.approx(1.3 / 0.33, abs=0.0001)
 
     @pytest.mark.parametrize(
         ("supply", "return_net", "resistor_far", "resistor_near", "voltage_map"),
@@ -1305,6 +1304,54 @@ class TestReview3SeriesPathAndVoltageMap:
         (ev,) = json.loads(out)["led_evaluations"]
         assert ev["status"] == "not_checked"
         assert ev["reason"] == "no series resistor found"
+
+    @pytest.mark.parametrize("high_side", [True, False])
+    @pytest.mark.parametrize("measured", [True, False])
+    def test_bleeder_and_junction(self, tmp_path, capsys, high_side, measured):
+        nets = ["VLED", "RET", "MID"]
+        end_res, end_led, terminal = ("VLED", "RET", "A") if high_side else ("RET", "VLED", "K")
+        fps = _branch(nets, end_res, end_led, terminal, resistance="330")
+        fps.append(
+            _fp_two_pad(
+                nets, fp_name="Resistor_SMD:R_0603", ref="R2", value="10k", net1="VLED", net2="RET"
+            )
+        )
+        voltages = {"VLED": 3.3, "RET": 0.0}
+        if measured:
+            voltages["MID"] = 2.05 if high_side else 1.25
+        rc, out, _ = self._run(tmp_path, capsys, nets, fps, voltages)
+        (ev,) = json.loads(out)["led_evaluations"]
+        assert rc == 2
+        assert ev["resistor_ref"] == "R1"
+        assert ev["current_ma"] == pytest.approx((1.25 if measured else 1.3) / 0.33, abs=0.0001)
+
+    @pytest.mark.parametrize(
+        ("part", "control", "common", "output"),
+        [
+            ("2N7002", "G", "S", "D"),
+            ("MMBT3904", "B", "E", "C"),
+        ],
+    )
+    def test_grounded_control(self, tmp_path, capsys, part, control, common, output):
+        nets = ["+3.3V", "MID", "OUT", "GND"]
+        fps = _branch(nets, "+3.3V", "OUT", "A")
+        fps.append(
+            _fp_multi_pad(
+                nets,
+                fp_name="Package_TO_SOT_SMD:SOT-23",
+                ref="Q1",
+                value=part,
+                pads=[
+                    ("1", "GND", control, "input"),
+                    ("2", "GND", common, "passive"),
+                    ("3", "OUT", output, "passive"),
+                ],
+            )
+        )
+        _, out, _ = self._run(tmp_path, capsys, nets, fps)
+        (ev,) = json.loads(out)["led_evaluations"]
+        assert ev["status"] == "not_checked"
+        assert "control" in ev["reason"] and "Q1" in ev["reason"]
 
     def test_voltage_range_checks_both_endpoints(self, tmp_path, capsys) -> None:
         nets = ["+5V", "M1", "GPIO"]
