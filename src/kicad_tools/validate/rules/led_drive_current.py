@@ -195,6 +195,7 @@ class LedDriveCurrentConfig:
     net_voltage_ranges: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     overrides: Mapping[str, LedOverride] = field(default_factory=dict)
     severity: str = "warning"
+    junction_nets: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.target_ma) or self.target_ma <= 0:
@@ -822,6 +823,10 @@ def _evaluate_single_led_at(
         if _is_ground_net(net_name) or infer_rail_voltage(net_name) is not None:
             continue
         mapped = net_name in config.net_voltages or net_name in config.net_voltage_ranges
+        # A two-pad mapped endpoint can look identical to a measured junction
+        # when the supply or return comes from outside the PCB.
+        if mapped and net_name not in config.junction_nets:
+            continue
         # A probe on a mapped node can also supply external current. Require
         # an exclusive LED/resistor junction before attributing its current.
         others = [
@@ -859,9 +864,6 @@ def _evaluate_single_led_at(
                         # A mapped supply or return can also feed an independent
                         # load. Current through a series resistor must flow toward
                         # the anode or away from the cathode at this junction.
-                        leaf = net_name.rsplit("/", 1)[-1].upper()
-                        if leaf in {"VCC", "VDD", "VIN", "VSS", "SUPPLY", "RETURN"}:
-                            continue
                         near = _net_voltage_bounds(net_name, config)
                         if (
                             near is not None
@@ -1189,6 +1191,7 @@ class LedDriveCurrentRule(DRCRule):
             ),
             overrides=base.overrides if overrides is None else dict(overrides),
             severity=base.severity if severity is None else severity,
+            junction_nets=base.junction_nets,
         )
         self.evaluations: list[LedEvaluation] = []
 

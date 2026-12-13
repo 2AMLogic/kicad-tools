@@ -62,7 +62,7 @@ KNOWN_KEYS = {
         "inductor",
     },
     "readiness": {"output_root", "hv_state"},
-    "led": {"target_ma", "tolerance", "net_voltages", "overrides", "voltage_map"},
+    "led": {"target_ma", "tolerance", "net_voltages", "junction_nets", "overrides", "voltage_map"},
 }
 
 
@@ -200,6 +200,7 @@ class LedConfig:
     net_voltage_ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
     overrides: dict[str, LedOverrideConfig] = field(default_factory=dict)
     voltage_map: str | None = None
+    junction_nets: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass
@@ -498,6 +499,11 @@ def _merge_config(
             if "voltage_map" in led_data:
                 config.led.voltage_map = led_data["voltage_map"]
                 sources["led.voltage_map"] = source
+            if "junction_nets" in led_data:
+                config.led.junction_nets = _parse_led_junction_nets(
+                    led_data["junction_nets"], source
+                )
+                sources["led.junction_nets"] = source
             if "net_voltages" in led_data and isinstance(led_data["net_voltages"], dict):
                 for net, volts in led_data["net_voltages"].items():
                     config.led.net_voltages[str(net)] = _led_number(
@@ -673,6 +679,16 @@ def _load_led_voltage_map_file(
     return voltages, ranges
 
 
+def _parse_led_junction_nets(value: object, source: str | Path) -> frozenset[str]:
+    if not isinstance(value, list) or any(
+        not isinstance(net, str) or not net.strip() for net in value
+    ):
+        raise ConfigError(
+            f"[led] junction_nets in {source} must be an array of non-empty net names"
+        )
+    return frozenset(value)
+
+
 def find_led_config(start_dir: Path) -> tuple[LedConfig, Path] | None:
     """Resolve project-local ``[led]`` settings from ``.kicad-tools.toml`` (Issue #11680).
 
@@ -751,6 +767,14 @@ def find_led_config(start_dir: Path) -> tuple[LedConfig, Path] | None:
             net_voltages[str(net)] = float(val)
             net_voltage_ranges.pop(str(net), None)  # explicit scalar wins
 
+    junction_nets = _parse_led_junction_nets(section.get("junction_nets", []), config_path)
+    missing = junction_nets.difference(net_voltages, net_voltage_ranges)
+    if missing:
+        raise ConfigError(
+            f"[led] junction_nets in {config_path} has no mapped voltage for: "
+            + ", ".join(sorted(missing))
+        )
+
     overrides: dict[str, LedOverrideConfig] = {}
     if "overrides" in section:
         raw_ov_map = section["overrides"]
@@ -806,6 +830,7 @@ def find_led_config(start_dir: Path) -> tuple[LedConfig, Path] | None:
             net_voltage_ranges=net_voltage_ranges,
             overrides=overrides,
             voltage_map=voltage_map_rel,
+            junction_nets=junction_nets,
         ),
         config_path,
     )
@@ -947,6 +972,8 @@ def generate_template() -> str:
 # tolerance = 0.5
 # Optional relative path to a net-voltage map JSON file
 # voltage_map = "voltage_map.json"
+# List measured LED-resistor junctions present in the voltage map or net_voltages.
+# junction_nets = ["LED_ANODE"]
 #
 # [led.net_voltages]
 # VCC = 3.3

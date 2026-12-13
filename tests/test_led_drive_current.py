@@ -1303,11 +1303,14 @@ class TestRegistrationAndCliIntegration:
 class TestReview3SeriesPathAndVoltageMap:
     """Judge review of a7116c8f: branch endpoints and voltage-map handling."""
 
-    def _run(self, tmp_path, capsys, nets, fps, vmap=None):
+    def _run(self, tmp_path, capsys, nets, fps, vmap=None, *, junction_nets=()):
         board_path, _ = _load_pcb(tmp_path, nets, fps)
         if vmap is not None:
             (tmp_path / "voltage_map.json").write_text(json.dumps(vmap))
-            (tmp_path / ".kicad-tools.toml").write_text('[led]\nvoltage_map = "voltage_map.json"\n')
+            config = '[led]\nvoltage_map = "voltage_map.json"\n'
+            if junction_nets:
+                config += f"junction_nets = {json.dumps(junction_nets)}\n"
+            (tmp_path / ".kicad-tools.toml").write_text(config)
         rc = check_cmd.main(
             [
                 str(board_path),
@@ -1327,6 +1330,7 @@ class TestReview3SeriesPathAndVoltageMap:
         [
             ("+3.3V", "GND", "K", None),
             ("VCC", "GND", "K", {"VCC": 3.3}),
+            ("PWR_A", "GND", "K", {"PWR_A": 3.3}),
             ("RETURN", "+3.3V", "A", {"RETURN": 0.0}),
             ("SUPPLY", "GND", "K", {"SUPPLY": {"min": 3.3, "max": 3.6}, "MID": 1.3}),
         ],
@@ -1346,7 +1350,8 @@ class TestReview3SeriesPathAndVoltageMap:
                 net2="EN",
             ),
         ]
-        rc, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map)
+        junctions = ("MID",) if voltage_map and "MID" in voltage_map else ()
+        rc, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map, junction_nets=junctions)
         (ev,) = json.loads(out)["led_evaluations"]
         assert rc == 2
         assert ev["status"] == "warning"
@@ -1359,7 +1364,9 @@ class TestReview3SeriesPathAndVoltageMap:
             ("+3.3V", "GND", "+5V", "+3.3V", None),
             ("VCC", "GND", "+5V", "VCC", {"VCC": 3.3}),
             ("+3.3V", "RETURN", "-1.7V", "RETURN", {"RETURN": 0.0}),
-            ("VLED", "GND", "+5V", "VLED", {"VLED": 3.3}),
+            ("PWR_A", "GND", "+5V", "PWR_A", {"PWR_A": 3.3}),
+            ("+3.3V", "ANA_RETURN", "-1.7V", "ANA_RETURN", {"ANA_RETURN": 0.0}),
+            ("PWR_A", "GND", "+5V", "PWR_A", {"PWR_A": {"min": 3.3, "max": 3.6}}),
         ],
     )
     def test_direct_led_ignores_rail_resistor(
@@ -1379,48 +1386,66 @@ class TestReview3SeriesPathAndVoltageMap:
                 nets,
                 fp_name="Resistor_SMD:R_0603_1608Metric",
                 ref="R1",
-                value="1k7",
+                value="3k",
                 net1=resistor_far,
                 net2=resistor_near,
             ),
         ]
-        if supply == "VLED":
-            fps.append(
+        if voltage_map == {"PWR_A": 3.3}:
+            (tmp_path / ".kicad-tools.toml").write_text("[led.net_voltages]\nPWR_A = 3.3\n")
+            voltage_map = None
+        rc, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map)
+        (ev,) = json.loads(out)["led_evaluations"]
+        assert ev["status"] == "not_checked"
+        assert rc == 0
+        assert ev["reason"] == "no series resistor found"
+        assert ev["resistor_ref"] is None and ev["current_ma"] is None
+
+    @pytest.mark.parametrize("high_side", [True, False])
+    @pytest.mark.parametrize("probe", [True, False])
+    def test_mapped_junction_requires_exclusive_connection(
+        self, tmp_path, capsys, high_side, probe
+    ):
+        nets = ["+3.3V", "MID", "GND"]
+        resistor, led = ("+3.3V", "GND") if high_side else ("GND", "+3.3V")
+        parts = _branch(nets, resistor, led, "A" if high_side else "K", resistance="330")
+        if probe:
+            parts.append(
                 _fp_multi_pad(
                     nets,
                     fp_name="TestPoint:Pad",
                     ref="TP1",
-                    value="Power input",
-                    pads=[("1", supply, "1", "passive")],
+                    value="Test point",
+                    pads=[("1", "MID", "1", "passive")],
                 )
             )
-        _, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map)
-        (ev,) = json.loads(out)["led_evaluations"]
-        assert ev["status"] == "not_checked"
-        if supply == "VLED":
-            assert ev["reason"] == "possible external drive through TP1 on mapped net 'VLED'"
         else:
-            assert ev["reason"] == "no series resistor found"
-
-    @pytest.mark.parametrize("high_side", [True, False])
-    def test_mapped_junction_with_probe_reports_external_drive(self, tmp_path, capsys, high_side):
-        nets = ["+3.3V", "MID", "GND"]
-        resistor, led = ("+3.3V", "GND") if high_side else ("GND", "+3.3V")
-        parts = _branch(nets, resistor, led, "A" if high_side else "K", resistance="330")
-        parts.append(
-            _fp_multi_pad(
-                nets,
-                fp_name="TestPoint:Pad",
-                ref="TP1",
-                value="Test point",
-                pads=[("1", "MID", "1", "passive")],
+            parts.append(
+                _fp_two_pad(
+                    nets,
+                    fp_name="Resistor_SMD:R_0603",
+                    ref="R2",
+                    value="10k",
+                    net1="MID",
+                    net2=led,
+                )
             )
+        rc, out, _ = self._run(
+            tmp_path,
+            capsys,
+            nets,
+            parts,
+            {"MID": 2.0 if high_side else 1.3},
+            junction_nets=("MID",),
         )
-        rc, out, _ = self._run(tmp_path, capsys, nets, parts, {"MID": 2.0 if high_side else 1.3})
         (ev,) = json.loads(out)["led_evaluations"]
         assert rc == 0
         assert ev["status"] == "not_checked"
-        assert ev["reason"] == "possible external drive through TP1 on mapped net 'MID'"
+        assert ev["reason"] == (
+            "possible external drive through TP1 on mapped net 'MID'"
+            if probe
+            else "no series resistor found"
+        )
 
     @pytest.mark.parametrize(
         ("terminal", "rail", "other", "equal", "level"),
@@ -1439,7 +1464,7 @@ class TestReview3SeriesPathAndVoltageMap:
                 nets, fp_name="Resistor_SMD:R_0603", ref="R2", value="10k", net1=rail, net2=equal
             )
         )
-        rc, out, _ = self._run(tmp_path, capsys, nets, fps, {rail: level})
+        rc, out, _ = self._run(tmp_path, capsys, nets, fps, {rail: level}, junction_nets=(rail,))
         (ev,) = json.loads(out)["led_evaluations"]
         assert rc == 2
         assert ev["resistor_ref"] == "R1"
@@ -1459,7 +1484,9 @@ class TestReview3SeriesPathAndVoltageMap:
         voltages = {"VLED": 3.3, "RET": 0.0}
         if measured:
             voltages["MID"] = 2.05 if high_side else 1.25
-        rc, out, _ = self._run(tmp_path, capsys, nets, fps, voltages)
+        rc, out, _ = self._run(
+            tmp_path, capsys, nets, fps, voltages, junction_nets=("MID",) if measured else ()
+        )
         (ev,) = json.loads(out)["led_evaluations"]
         assert rc == 2
         assert ev["resistor_ref"] == "R1"
@@ -1568,7 +1595,14 @@ class TestReview3SeriesPathAndVoltageMap:
                     ],
                 )
             )
-        rc, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map)
+        rc, out, _ = self._run(
+            tmp_path,
+            capsys,
+            nets,
+            fps,
+            voltage_map,
+            junction_nets=("MID",) if circuit == "junction" else (),
+        )
         (ev,) = json.loads(out)["led_evaluations"]
         assert rc == 2
         assert ev["status"] == "warning"
@@ -1746,7 +1780,8 @@ class TestAdditionalTopologiesAndConfigValidation:
         assert LedDriveCurrentConfig().tolerance == pytest.approx(DEFAULT_TOLERANCE)
         assert LedDriveCurrentConfig().tolerance == pytest.approx(0.5)
         (tmp_path / ".kicad-tools.toml").write_text(
-            "[led]\ntarget_ma = 2.0\ntolerance = 0.25\n\n[led.net_voltages]\nVCC = 3.3\n\n"
+            '[led]\ntarget_ma = 2.0\ntolerance = 0.25\njunction_nets = ["MID"]\n'
+            "[led.net_voltages]\nVCC = 3.3\nMID = 2.0\n"
             "[led.overrides.D1]\nbright = true\n"
         )
         with warnings.catch_warnings(record=True) as caught:
@@ -1755,13 +1790,16 @@ class TestAdditionalTopologiesAndConfigValidation:
         assert not caught
         assert cfg.led.target_ma == pytest.approx(2.0)
         assert cfg.led.tolerance == pytest.approx(0.25)
-        assert cfg.led.net_voltages == {"VCC": 3.3}
+        assert cfg.led.net_voltages == {"VCC": 3.3, "MID": 2.0}
+        assert cfg.led.junction_nets == {"MID"}
         assert cfg.led.overrides["D1"].bright is True
 
         for bad_toml in (
             "[led]\nunknown_key = 1\n",
             "[led]\ntolerance = -0.1\n",
             '[led]\nvoltage_map = "../escape.json"\n',
+            '[led]\njunction_nets = "MID"\n',
+            '[led]\njunction_nets = ["MID"]\n',
             '[led.overrides.D1]\nbright = "yes"\n',
             "[led.overrides.D1]\nunknown = 1\n",
         ):
