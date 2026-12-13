@@ -776,8 +776,14 @@ class TestUnresolvableNotChecked:
         assert "U1" in v.message
         assert "unknown" in v.message.lower()
 
-    def test_gpio_driven_dual_rail_ic_is_not_checked(self, tmp_path: Path) -> None:
-        nets = ["+1.8V", "+3.3V", "GPIO_LED", "LED_A", "GND"]
+    @pytest.mark.parametrize(
+        ("first_rail", "expected_reason"),
+        [("+1.8V", "ambiguous"), ("VCORE", "unknown I/O supply voltage for VDD1 on 'VCORE'")],
+    )
+    def test_gpio_driven_dual_rail_ic_is_not_checked(
+        self, tmp_path: Path, first_rail: str, expected_reason: str
+    ) -> None:
+        nets = [first_rail, "+3.3V", "GPIO_LED", "LED_A", "GND"]
         fps = [
             _fp_multi_pad(
                 nets,
@@ -785,7 +791,7 @@ class TestUnresolvableNotChecked:
                 ref="U1",
                 value="SOC",
                 pads=[
-                    ("1", "+1.8V", "VDD1", "power_in"),
+                    ("1", first_rail, "VDD1", "power_in"),
                     ("2", "+3.3V", "VDD2", "power_in"),
                     ("3", "GND", "VSS", "power_in"),
                     ("4", "GPIO_LED", "GPIO0", "bidirectional"),
@@ -795,7 +801,7 @@ class TestUnresolvableNotChecked:
                 nets,
                 fp_name="Resistor_SMD:R_0603_1608Metric",
                 ref="R1",
-                value="330",
+                value="1k3",
                 net1="GPIO_LED",
                 net2="LED_A",
             ),
@@ -812,7 +818,7 @@ class TestUnresolvableNotChecked:
         results = LedDriveCurrentRule().check(pcb, None)
         assert results.info_count == 1
         assert "not checked" in results.violations[0].message.lower()
-        assert "ambiguous" in results.violations[0].message.lower()
+        assert expected_reason in results.violations[0].message
 
     def test_multi_pin_rgb_led_is_not_checked(self, tmp_path: Path) -> None:
         nets = ["+3.3V", "R_NET", "G_NET", "B_NET"]
@@ -1233,62 +1239,72 @@ class TestReview3SeriesPathAndVoltageMap:
         out, err = capsys.readouterr()
         return rc, out, err
 
-    def test_unrelated_pullup_does_not_hide_warning(self, tmp_path, capsys) -> None:
-        nets = ["+3.3V", "M1", "EN", "GND"]
+    @pytest.mark.parametrize(
+        ("led_end", "resistor_end", "mid_terminal", "voltage_map"),
+        [
+            ("+3.3V", "GND", "K", None),
+            ("VCC", "GND", "K", {"VCC": 3.3}),
+            ("RETURN", "+3.3V", "A", {"RETURN": 0.0}),
+            ("SUPPLY", "GND", "K", {"SUPPLY": {"min": 3.3, "max": 3.6}, "MID": 1.3}),
+        ],
+    )
+    def test_unrelated_resistor_does_not_hide_warning(
+        self, tmp_path, capsys, led_end, resistor_end, mid_terminal, voltage_map
+    ) -> None:
+        nets = [led_end, resistor_end, "MID", "EN"]
         fps = [
-            _fp_two_pad(
-                nets,
-                fp_name="LED_SMD:LED_0603_1608Metric",
-                ref="D1",
-                value="Red",
-                net1="M1",
-                net2="+3.3V",
-            ),
-            _fp_two_pad(
-                nets,
-                fp_name="Resistor_SMD:R_0603_1608Metric",
-                ref="R1",
-                value="330",
-                net1="M1",
-                net2="GND",
-            ),
+            *_branch(nets, resistor_end, led_end, mid_terminal, resistance="330"),
             _fp_two_pad(
                 nets,
                 fp_name="Resistor_SMD:R_0603_1608Metric",
                 ref="R2",
                 value="10k",
-                net1="+3.3V",
+                net1=led_end,
                 net2="EN",
             ),
         ]
-        rc, out, _ = self._run(tmp_path, capsys, nets, fps)
+        rc, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map)
+        (ev,) = json.loads(out)["led_evaluations"]
         assert rc == 2
-        assert "3.9" in out and "LED will not light" not in out
+        assert ev["status"] == "warning"
+        assert ev["resistor_ref"] == "R1"
+        expected_supply = 3.6 if led_end == "SUPPLY" else 3.3
+        assert ev["current_ma"] == pytest.approx((expected_supply - 2.0) / 0.33, abs=0.0001)
 
-    def test_direct_led_ignores_rail_resistor(self, tmp_path, capsys) -> None:
-        nets = ["+5V", "+3.3V", "GND"]
+    @pytest.mark.parametrize(
+        ("supply", "return_net", "resistor_far", "resistor_near", "voltage_map"),
+        [
+            ("+3.3V", "GND", "+5V", "+3.3V", None),
+            ("VCC", "GND", "+5V", "VCC", {"VCC": 3.3}),
+            ("+3.3V", "RETURN", "-1.7V", "RETURN", {"RETURN": 0.0}),
+        ],
+    )
+    def test_direct_led_ignores_rail_resistor(
+        self, tmp_path, capsys, supply, return_net, resistor_far, resistor_near, voltage_map
+    ) -> None:
+        nets = [supply, return_net, resistor_far]
         fps = [
             _fp_two_pad(
                 nets,
                 fp_name="LED_SMD:LED_0603_1608Metric",
                 ref="D1",
                 value="Red",
-                net1="GND",
-                net2="+3.3V",
+                net1=return_net,
+                net2=supply,
             ),
             _fp_two_pad(
                 nets,
                 fp_name="Resistor_SMD:R_0603_1608Metric",
                 ref="R1",
                 value="3k",
-                net1="+5V",
-                net2="+3.3V",
+                net1=resistor_far,
+                net2=resistor_near,
             ),
         ]
-        _, out, _ = self._run(tmp_path, capsys, nets, fps)
-        data = json.loads(out)
-        assert "no series resistor found" in json.dumps(data)
-        assert "1.0 mA" not in json.dumps(data)
+        _, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map)
+        (ev,) = json.loads(out)["led_evaluations"]
+        assert ev["status"] == "not_checked"
+        assert ev["reason"] == "no series resistor found"
 
     def test_voltage_range_checks_both_endpoints(self, tmp_path, capsys) -> None:
         nets = ["+5V", "M1", "GPIO"]

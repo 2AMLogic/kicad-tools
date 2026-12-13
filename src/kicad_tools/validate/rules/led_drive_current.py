@@ -569,6 +569,13 @@ def _resolve_net_voltage(
     return None, None
 
 
+def _net_voltage_bounds(net_name: str, config: LedDriveCurrentConfig) -> tuple[float, float] | None:
+    if net_name in config.net_voltage_ranges:
+        return config.net_voltage_ranges[net_name]
+    voltage, _ = _resolve_net_voltage(net_name, config.net_voltages)
+    return (voltage, voltage) if voltage is not None else None
+
+
 def _copper_pad_nets(fp: Footprint) -> tuple[list[str], list[str], bool]:
     """Return ``(distinct_pad_nums, distinct_nonempty_nets, has_unconnected_pad)``."""
     pad_nums: list[str] = []
@@ -624,10 +631,12 @@ def _resolve_ic_io_voltage(
     candidates: list[tuple[float, str]] = []
     for pad in power_pads:
         net_name = (pad.net_name or "").strip()
+        if not io_pads and (_is_ground_net(pad.pinfunction) or _is_ground_net(net_name)):
+            continue
         v, _ = voltage(net_name)
         if v is not None and v > 0:
             candidates.append((v, net_name))
-        elif io_pads:
+        elif v is None or io_pads:
             return None, None, f"unknown I/O supply voltage for {pad.pinfunction} on '{net_name}'"
 
     if candidates:
@@ -782,17 +791,17 @@ def _evaluate_single_led_at(
         return not_checked(f"LED connects to {len(led_nets)} distinct nets")
 
     led_net_set = set(led_nets)
+    anode = _anode_net(led_fp, led_nets)
+    cathode = next(net for net in led_nets if net != anode) if anode is not None else None
+    vf_v, vf_source = resolve_led_vf(led_fp, override)
     series_candidates: list[tuple[Footprint, str, str, str]] = []
     dnp_resistors: list[tuple[Footprint, str]] = []
     ambiguity_reasons: list[str] = []
 
     for net_name in led_nets:
-        if _is_ground_net(net_name):
+        if _is_ground_net(net_name) or infer_rail_voltage(net_name) is not None:
             continue
-        # A named power rail terminates the branch. An explicit voltage
-        # measurement alone can also describe a two-component junction.
-        if infer_rail_voltage(net_name) is not None:
-            continue
+        mapped = net_name in config.net_voltages or net_name in config.net_voltage_ranges
         others = [
             fp
             for fp in net_index.get(net_name, ())
@@ -816,6 +825,25 @@ def _evaluate_single_led_at(
                         continue
                     far_net = next(n for n in r_nets if n != net_name)
                     other_led_net = next(n for n in led_nets if n != net_name)
+                    if mapped:
+                        # A measured junction needs a plausible drive path through the
+                        # resistor. A pull-up to an input alone cannot provide one.
+                        if _net_voltage_bounds(far_net, config) is None and not any(
+                            _can_drive(fp, far_net, sink=anode != net_name)
+                            for fp in net_index.get(far_net, ())
+                        ):
+                            continue
+                        # If even the smallest possible forward voltage exceeds
+                        # Vf, the fixed-Vf series model cannot explain this junction.
+                        if anode is not None and cathode is not None:
+                            anode_bounds = _net_voltage_bounds(anode, config)
+                            cathode_bounds = _net_voltage_bounds(cathode, config)
+                            if (
+                                anode_bounds is not None
+                                and cathode_bounds is not None
+                                and anode_bounds[0] - cathode_bounds[1] > vf_v + 1e-9
+                            ):
+                                continue
                     series_candidates.append((peer, net_name, far_net, other_led_net))
                 elif len(r_pads) > 2:
                     ambiguity_reasons.append(
@@ -828,7 +856,7 @@ def _evaluate_single_led_at(
         else:
             peer_leds = [fp.reference for fp in others if is_led_footprint(fp)]
             peer_resistors = [fp.reference for fp in others if is_resistor_footprint(fp)]
-            if net_name not in config.net_voltages and net_name not in config.net_voltage_ranges:
+            if not mapped:
                 if peer_leds:
                     ambiguity_reasons.append(
                         f"net '{net_name}' is shared with other LED(s) ({', '.join(sorted(peer_leds))})"
@@ -965,12 +993,10 @@ def _evaluate_single_led_at(
             mid_net=mid_net,
         )
 
-    anode = _anode_net(led_fp, led_nets)
     if anode is None:
         return not_checked("unknown LED polarity", resistor_ref=r_ref, mid_net=mid_net)
     assert v_res is not None and v_led is not None
     v_supply = v_res - v_led if anode == mid_net else v_led - v_res
-    vf_v, vf_source = resolve_led_vf(led_fp, override)
     target_ma = override.target_ma if override.target_ma is not None else config.target_ma
     tolerance = override.tolerance if override.tolerance is not None else config.tolerance
 
