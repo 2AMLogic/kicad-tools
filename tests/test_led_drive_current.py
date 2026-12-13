@@ -36,6 +36,7 @@ from kicad_tools.validate.rules.led_drive_current import (
     evaluate_led_drive_currents,
     infer_rail_voltage,
     nearest_e24,
+    parse_current_ma,
     parse_resistance_ohms,
 )
 
@@ -190,6 +191,21 @@ class TestHelpers:
     @pytest.mark.parametrize("raw", ["", "TBD", "DNP", "LED", "100nF"])
     def test_parse_resistance_invalid_returns_none(self, raw: str) -> None:
         assert parse_resistance_ohms(raw) is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        ["500uA", "500UA", "500\u00b5A", "500\u03bcA", "500\u039cA", "500 u", "500\u00b5"],
+    )
+    def test_parse_current_microamp_spellings_agree(self, raw: str) -> None:
+        # Every spelling the regex accepts must scale to 0.5 mA (micro sign
+        # U+00B5, Greek mu U+03BC/U+039C, ASCII u in either case).
+        assert parse_current_ma(raw) == pytest.approx(0.5)
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"), [("4mA", 4.0), ("4MA", 4.0), ("4", 4.0), ("0.5A", 500.0)]
+    )
+    def test_parse_current_other_units(self, raw: str, expected: float) -> None:
+        assert parse_current_ma(raw) == pytest.approx(expected)
 
     def test_nearest_e24(self) -> None:
         assert nearest_e24(1300.0) == pytest.approx(1300.0)
@@ -456,6 +472,34 @@ class TestOverrides:
         assert results.violations == []
         ev = evaluate_led_drive_currents(pcb, config=cfg)[0]
         assert ev.status == "overridden"
+
+    @pytest.mark.parametrize("target", ["500uA", "500\u00b5A", "500\u03bcA", "500UA"])
+    def test_microamp_footprint_target_spellings_agree(self, tmp_path: Path, target: str) -> None:
+        # 3.3 V through 2.6k into a red LED is ~0.5 mA: on target for a 500 uA
+        # indicator whatever the spelling of the prefix (was 500 mA for U+00B5).
+        nets = ["+3.3V", "MID", "GND"]
+        fps = [
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603_1608Metric",
+                ref="R1",
+                value="2k6",
+                net1="+3.3V",
+                net2="MID",
+            ),
+            _fp_two_pad(
+                nets,
+                fp_name="LED_SMD:LED_0603_1608Metric",
+                ref="D1",
+                value="Red",
+                net1="GND",
+                net2="MID",
+                properties={"KCT_LED_Target_mA": target},
+            ),
+        ]
+        _, pcb = _load_pcb(tmp_path, nets, fps)
+        results = LedDriveCurrentRule().check(pcb, None)
+        assert results.violations == []
 
     def test_per_ref_target_override_allows_higher_current(self, tmp_path: Path) -> None:
         nets = ["+3.3V", "MID", "GND"]

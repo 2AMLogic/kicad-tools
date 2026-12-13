@@ -416,8 +416,10 @@ def parse_current_ma(raw: str | None) -> float | None:
     if not m:
         return None
     val = float(m.group(1))
-    prefix = m.group(2) or ""
-    if prefix in ("u", "μ"):
+    # Fold case and the micro-sign / Greek-mu code points (U+00B5, U+03BC,
+    # U+039C) so every spelling the regex accepts scales identically.
+    prefix = (m.group(2) or "").casefold()
+    if prefix in ("u", "\u00b5", "\u03bc"):
         val *= 1e-3
     elif prefix == "" and text.upper().endswith("A") and not text.upper().endswith("MA"):
         val *= 1e3
