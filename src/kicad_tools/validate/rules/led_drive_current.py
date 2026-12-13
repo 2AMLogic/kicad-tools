@@ -28,8 +28,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..violations import DRCResults, DRCViolation
@@ -594,58 +594,51 @@ def _copper_pad_nets(fp: Footprint) -> tuple[list[str], list[str], bool]:
     return pad_nums, nets, has_unconnected
 
 
-def _has_ground_connection(fp: Footprint, net_voltages: Mapping[str, float]) -> bool:
+VoltageLookup = Callable[[str], tuple[float | None, str | None]]
+
+
+def _has_ground_connection(fp: Footprint, voltage: VoltageLookup) -> bool:
     for pad in fp.pads:
-        net_name = (pad.net_name or "").strip()
-        if not net_name:
-            continue
-        v, _ = _resolve_net_voltage(net_name, net_voltages)
-        if v != 0.0:
-            continue
         terminal = (pad.pinfunction or "").upper()
-        if _is_ic_footprint(fp) and (pad.pintype == "power_in" or _is_ground_net(terminal)):
-            return True
-        if _is_transistor_footprint(fp) and terminal in {"S", "SOURCE", "E", "EMITTER"}:
+        ground_pin = (
+            _is_ic_footprint(fp) and (pad.pintype == "power_in" or _is_ground_net(terminal))
+        ) or (_is_transistor_footprint(fp) and terminal in {"S", "SOURCE", "E", "EMITTER"})
+        if ground_pin and pad.net_name and voltage(pad.net_name.strip())[0] == 0.0:
             return True
     return False
 
 
 def _resolve_ic_io_voltage(
-    ic_fp: Footprint,
-    net_voltages: Mapping[str, float],
+    ic_fp: Footprint, voltage: VoltageLookup
 ) -> tuple[float | None, str | None, str | None]:
-    """Resolve an IC's I/O supply voltage.
-
-    Returns ``(voltage_v, supply_net, error_reason)``.
-    """
-    io_candidates: list[tuple[float, str]] = []
-    power_candidates: list[tuple[float, str]] = []
-
-    for pad in ic_fp.pads:
+    """Prefer dedicated I/O rails, falling back to other power pins."""
+    io_pads = [
+        pad for pad in ic_fp.pads if _IO_SUPPLY_PIN_RE.match((pad.pinfunction or "").strip())
+    ]
+    power_pads = io_pads or [
+        pad
+        for pad in ic_fp.pads
+        if (pad.pintype or "").strip().lower() == "power_in"
+        or _POWER_PIN_RE.match((pad.pinfunction or "").strip())
+    ]
+    candidates: list[tuple[float, str]] = []
+    for pad in power_pads:
         net_name = (pad.net_name or "").strip()
-        pinfn = (pad.pinfunction or "").strip()
-        pintype = (pad.pintype or "").strip().lower()
-        v, _ = _resolve_net_voltage(net_name, net_voltages)
-        if _IO_SUPPLY_PIN_RE.match(pinfn) and (v is None or v <= 0):
-            return None, None, f"unknown I/O supply voltage for {pinfn} on '{net_name}'"
-        if v is None or v <= 0:
-            continue
-        if pinfn and _IO_SUPPLY_PIN_RE.match(pinfn):
-            io_candidates.append((v, net_name))
-        if pintype == "power_in" or (pinfn and _POWER_PIN_RE.match(pinfn)):
-            power_candidates.append((v, net_name))
+        v, _ = voltage(net_name)
+        if v is not None and v > 0:
+            candidates.append((v, net_name))
+        elif io_pads:
+            return None, None, f"unknown I/O supply voltage for {pad.pinfunction} on '{net_name}'"
 
-    for pool in (io_candidates, power_candidates):
-        if not pool:
-            continue
+    if candidates:
         distinct_v: dict[int, tuple[float, str]] = {}
-        for v, net_name in pool:
+        for v, net_name in candidates:
             key = round(v * 1000)
             distinct_v.setdefault(key, (v, net_name))
         if len(distinct_v) == 1:
             v, net_name = next(iter(distinct_v.values()))
             return v, net_name, None
-        rails = ", ".join(sorted({n for _, n in pool}))
+        rails = ", ".join(sorted({n for _, n in candidates}))
         return (
             None,
             None,
@@ -706,54 +699,53 @@ def _build_net_index(pcb: PCB) -> dict[str, list[Footprint]]:
     return index
 
 
+class _UnresolvedRange(Exception):
+    """A voltage needed by this path still has two possible endpoints."""
+
+
 def _evaluate_single_led(
     led_fp: Footprint,
     net_index: dict[str, list[Footprint]],
     config: LedDriveCurrentConfig,
 ) -> LedEvaluation:
-    """Evaluate one LED, checking every corner of any mapped voltage range."""
-    ranges = config.net_voltage_ranges
-    if not ranges:
-        return _evaluate_single_led_at(led_fp, net_index, config)
+    """Branch on a voltage range only when this LED's drive path reads it."""
 
-    nearby: set[str] = set(_copper_pad_nets(led_fp)[1])
-    for net_name in list(nearby):
-        for fp in net_index.get(net_name, ()):
-            if fp is not led_fp and is_resistor_footprint(fp):
-                nearby.update(_copper_pad_nets(fp)[1])
-    swinging = sorted(n for n in nearby if n in ranges)
-    if not swinging:
-        return _evaluate_single_led_at(led_fp, net_index, config)
+    def evaluate(corner: dict[str, float]) -> LedEvaluation:
+        def voltage(net: str) -> tuple[float | None, str | None]:
+            if net in corner:
+                return corner[net], f"voltage map ('{net}')"
+            if net in config.net_voltage_ranges:
+                raise _UnresolvedRange(net)
+            return _resolve_net_voltage(net, config.net_voltages)
 
-    import itertools
-
-    results: list[LedEvaluation] = []
-    for corner in itertools.product(*(ranges[n] for n in swinging)):
-        volts = dict(config.net_voltages)
-        volts.update(zip(swinging, corner, strict=True))
-        results.append(
-            _evaluate_single_led_at(led_fp, net_index, replace(config, net_voltages=volts))
+        try:
+            return _evaluate_single_led_at(led_fp, net_index, config, voltage)
+        except _UnresolvedRange as missing:
+            net = missing.args[0]
+        return max(
+            (evaluate({**corner, net: v}) for v in dict.fromkeys(config.net_voltage_ranges[net])),
+            key=_corner_priority,
         )
-    unchecked = [r for r in results if r.status == "not_checked"]
-    # A corner where both ends coincide just means no current flows there; it
-    # does not make the other corners unresolvable.
-    degenerate = [
-        r for r in unchecked if (r.reason or "").startswith("both ends at same potential")
-    ]
-    blocking = [r for r in unchecked if r not in degenerate]
-    if blocking or len(degenerate) == len(results):
-        return (blocking or degenerate)[0]
-    results = [r for r in results if r.status != "not_checked"]
-    return max(
-        results,
-        key=lambda r: (r.status == "warning", r.current_ma if r.current_ma is not None else 0.0),
-    )
+
+    return evaluate({})
+
+
+def _corner_priority(result: LedEvaluation) -> tuple[int, float]:
+    # A proven warning takes precedence over an indeterminate corner. Equal
+    # potentials represent an inactive branch and yield to a measured corner.
+    if result.status == "warning":
+        return 3, result.current_ma or 0.0
+    if result.status == "not_checked":
+        degenerate = (result.reason or "").startswith("both ends at same potential")
+        return (0 if degenerate else 2), 0.0
+    return 1, result.current_ma or 0.0
 
 
 def _evaluate_single_led_at(
     led_fp: Footprint,
     net_index: dict[str, list[Footprint]],
     config: LedDriveCurrentConfig,
+    voltage: VoltageLookup,
 ) -> LedEvaluation:
     ref = led_fp.reference.strip()
     override = _resolve_effective_override(led_fp, config)
@@ -797,9 +789,9 @@ def _evaluate_single_led_at(
     for net_name in led_nets:
         if _is_ground_net(net_name):
             continue
-        # A net with a known potential (supply or return) ends the branch; a
-        # resistor hanging off it (pull-up, rail divider) is not in series.
-        if _resolve_net_voltage(net_name, config.net_voltages)[0] is not None:
+        # A named power rail terminates the branch. An explicit voltage
+        # measurement alone can also describe a two-component junction.
+        if infer_rail_voltage(net_name) is not None:
             continue
         others = [
             fp
@@ -836,8 +828,7 @@ def _evaluate_single_led_at(
         else:
             peer_leds = [fp.reference for fp in others if is_led_footprint(fp)]
             peer_resistors = [fp.reference for fp in others if is_resistor_footprint(fp)]
-            v_known, _ = _resolve_net_voltage(net_name, config.net_voltages)
-            if v_known is None:
+            if net_name not in config.net_voltages and net_name not in config.net_voltage_ranges:
                 if peer_leds:
                     ambiguity_reasons.append(
                         f"net '{net_name}' is shared with other LED(s) ({', '.join(sorted(peer_leds))})"
@@ -886,8 +877,8 @@ def _evaluate_single_led_at(
             mid_net=mid_net,
         )
 
-    v_res, src_res = _resolve_net_voltage(end_res, config.net_voltages)
-    v_led, src_led = _resolve_net_voltage(end_led, config.net_voltages)
+    v_res, src_res = voltage(end_res)
+    v_led, src_led = voltage(end_led)
 
     supply_net: str | None = None
     supply_source: str | None = None
@@ -913,7 +904,7 @@ def _evaluate_single_led_at(
         ics = [fp for fp in peers if _can_drive(fp, sig_net, sink=False)]
         if len(ics) == 1:
             ic_fp = ics[0]
-            ic_v, rail_net, err = _resolve_ic_io_voltage(ic_fp, config.net_voltages)
+            ic_v, rail_net, err = _resolve_ic_io_voltage(ic_fp, voltage)
             if ic_v is None:
                 return not_checked(
                     f"GPIO-driven by {ic_fp.reference} on net '{sig_net}' with {err}",
@@ -951,8 +942,7 @@ def _evaluate_single_led_at(
         sinks = [
             fp
             for fp in peers
-            if _can_drive(fp, sink_net, sink=True)
-            and _has_ground_connection(fp, config.net_voltages)
+            if _can_drive(fp, sink_net, sink=True) and _has_ground_connection(fp, voltage)
         ]
         if sinks:
             sink_ref = sinks[0].reference

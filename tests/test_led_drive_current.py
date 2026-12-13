@@ -1314,6 +1314,49 @@ class TestReview3SeriesPathAndVoltageMap:
         assert rc == 2
         assert "2.5" in out
 
+    @pytest.mark.parametrize(
+        ("circuit", "resistor_end", "led_end", "resistance", "voltage_map", "current_ma"),
+        [
+            ("junction", "+3.3V", "GND", "330", {"MID": 2.0}, 1.3 / 0.33),
+            ("gpio", "GPIO", "GND", "1k3", {"VDDIO": {"min": 2.4, "max": 3.3}}, 0.4 / 1.3),
+            ("sink", "VLED", "DRAIN", "1k", {"VLED": {"min": 0, "max": 5}}, 3.0),
+        ],
+    )
+    def test_voltage_map_preserves_known_warning(
+        self, tmp_path, capsys, circuit, resistor_end, led_end, resistance, voltage_map, current_ma
+    ):
+        nets = list(dict.fromkeys([resistor_end, led_end, "MID", "GND", "VDDIO", "+3.3V"]))
+        fps = _branch(nets, resistor_end, led_end, "A", resistance=resistance)
+        if circuit == "gpio":
+            fps.append(
+                _fp_multi_pad(
+                    nets,
+                    fp_name="Package_QFP:LQFP",
+                    ref="U1",
+                    value="MCU",
+                    pads=[("1", "GPIO", "GPIO0", "output"), ("2", "VDDIO", "VDDIO", "power_in")],
+                )
+            )
+        elif circuit == "sink":
+            fps.append(
+                _fp_multi_pad(
+                    nets,
+                    fp_name="Package_TO_SOT_SMD:SOT-23",
+                    ref="Q1",
+                    value="2N7002",
+                    pads=[
+                        ("1", "+3.3V", "G", "input"),
+                        ("2", "GND", "S", "passive"),
+                        ("3", "DRAIN", "D", "passive"),
+                    ],
+                )
+            )
+        rc, out, _ = self._run(tmp_path, capsys, nets, fps, voltage_map)
+        (ev,) = json.loads(out)["led_evaluations"]
+        assert rc == 2
+        assert ev["status"] == "warning"
+        assert ev["current_ma"] == pytest.approx(current_ma, abs=0.0001)
+
     def test_malformed_voltage_map_entry_is_config_error(self, tmp_path, capsys) -> None:
         nets = ["+5V", "M1", "GPIO"]
         fps = [
@@ -1693,3 +1736,34 @@ def test_input_only_return_requires_its_own_voltage_mapping(tmp_path, sense, map
     assert ev.status == "not_checked" and sense in ev.reason
     (ev,) = evaluate_led_drive_currents(pcb, LedDriveCurrentConfig(net_voltages={sense: 0.0}))
     assert ev.current_ma == pytest.approx(1.0)
+
+
+def test_unrelated_grounded_pulldowns_leave_one_led_evaluation(tmp_path):
+    from unittest.mock import patch
+
+    from kicad_tools.validate.rules import led_drive_current
+
+    signals = [f"SIG{i}" for i in range(10)]
+    nets = ["+3.3V", "MID", "GND", *signals]
+    fps = _branch(nets, "+3.3V", "GND", "A")
+    for i, signal in enumerate(signals, start=2):
+        fps.append(
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603",
+                ref=f"R{i}",
+                value="10k",
+                net1=signal,
+                net2="GND",
+            )
+        )
+    _, pcb = _load_pcb(tmp_path, nets, fps)
+    config = LedDriveCurrentConfig(net_voltage_ranges=dict.fromkeys(signals, (0.0, 3.3)))
+    with patch.object(
+        led_drive_current,
+        "_evaluate_single_led_at",
+        wraps=led_drive_current._evaluate_single_led_at,
+    ) as evaluate:
+        (ev,) = evaluate_led_drive_currents(pcb, config)
+    assert ev.current_ma == pytest.approx(1.0)
+    assert evaluate.call_count == 1
