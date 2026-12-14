@@ -5,10 +5,10 @@
   "layers": 2,
   "summary": {
     "errors": 69,
-    "warnings": 45,
+    "warnings": 46,
     "infos": 105,
     "waived": 0,
-    "rules_checked": 84,
+    "rules_checked": 85,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -50,7 +50,7 @@
     "passed": false,
     "stale_waivers": 0,
     "orphan_waivers": 0,
-    "coverage_checked": 46,
+    "coverage_checked": 47,
     "coverage_skipped": 10,
     "coverage_unknown": [
       "mask_multi_segment",
@@ -2060,6 +2060,36 @@
       "waived": false,
       "key": "bypass_distance_unassociated|C3|+3.3V|",
       "evidence_hash": "ev4:f1c2dd3604a0f490"
+    },
+    {
+      "rule_id": "led_drive_current",
+      "type": "unknown",
+      "severity": "warning",
+      "message": "LED D1 drive current 3.94 mA exceeds target 1 mA (\u00b150%, 0.5\u20131.5 mA): Vsupply=3.3 V (net '+3.3V', sunk by U2 on '/USER_LED'), Vf=2.0 V (default: unspecified colour), R=330 \u03a9 (R1), P_R=5.12 mW, P_LED=7.88 mW; suggest 1.3 k\u03a9 (E24) for ~1.00 mA",
+      "location": [
+        165.5,
+        79.5
+      ],
+      "layer": "F.Cu",
+      "actual_value": 3.939,
+      "required_value": 1.0,
+      "items": [
+        "D1",
+        "R1"
+      ],
+      "nets": [
+        "+3.3V",
+        "/LED_K"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "margin_status": null,
+      "status": "warning",
+      "waived": false,
+      "key": "led_drive_current|D1,R1|+3.3V,/LED_K|F.Cu",
+      "evidence_hash": "ev4:c3d75e0f7e0d00ca"
     },
     {
       "rule_id": "netclass_track_width_mismatch",
@@ -6189,7 +6219,7 @@
   "meta_checks": {
     "drc": {
       "status": "FAILED",
-      "detail": "84 rules checked, 69 error(s), 45 warning(s)"
+      "detail": "85 rules checked, 69 error(s), 46 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -6338,6 +6368,12 @@
       "blocking": true
     },
     "isolated_copper": {
+      "status": "checked",
+      "state": "checked",
+      "reason": null,
+      "blocking": false
+    },
+    "led_drive_current": {
       "status": "checked",
       "state": "checked",
       "reason": null,

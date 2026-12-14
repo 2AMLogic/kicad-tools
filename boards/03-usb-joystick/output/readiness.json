@@ -50,8 +50,8 @@
     "kicad_tools_version": "0.33.0",
     "dirty": true,
     "manufacturer": "jlcpcb-tier1",
-    "commit": "9887a4a36c9b80edb049f95c981ecb7ec47aa187",
-    "source_digest": "30e3d29a9f1df53ff06a8ea1ab9189f22b80972475cbd091d769399adfa382d5",
+    "commit": "baea1f57eff29060602327d4de97a47208c78b81",
+    "source_digest": "6cbc7d3eb6ec92570a3d55b4b8e0634c1d83d78d315bf56dd44db5c6d8c5927b",
     "kicad_cli_version": "10.0.6",
     "rules_digest": "8eaf6527c6ed4af95c762ccb56254bfef31b64778acec3c6587a66d065c3674a"
   },
@@ -190,7 +190,7 @@
     "output/readiness-verification/fill-saved/usb_joystick_routed.kicad_dru": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
     "output/readiness-verification/fill-saved/usb_joystick_routed.kicad_pcb": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
     "output/readiness-verification/fill-saved/usb_joystick_routed.kicad_pro": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf",
-    "output/readiness-verification/kct-check.json": "7ffd73175ab1317ec52df2c20da83542c3854e7a6c7ad05736ca6b7951f3a7cf",
+    "output/readiness-verification/kct-check.json": "92ae84133072ca143912f3fd12fa990f0646538e9198f5d1e808b5fc0d025925",
     "output/readiness-verification/native-drc-raw.json": "066891f5a7c7cca6bd6fd69a321b3079e1906e2a2305ea682a94534d3d021a0e",
     "output/readiness-verification/native-drc.json": "08816d163504a8e0d87e4b1305d977b1d7e067ccf597a8ff0e6aa73f1ba253f2",
     "output/readiness-verification/refilled-native/native-drc-raw.json": "066891f5a7c7cca6bd6fd69a321b3079e1906e2a2305ea682a94534d3d021a0e",
@@ -283,7 +283,7 @@
     ]
   },
   "supplemental_factory_evidence": {
-    "source_commit": "e1ecde1168c5e2189f6c9d270ad8b40ef5a19d64",
+    "source_commit": "63813f418c55b68f53a31aaa6c80037563c6d5bf",
     "report": "output/manufacturing/check-report.json",
     "binding_note": "Additive bindings for exact-source factory/process inputs. This file is the kct readiness --verify receipt plus these bindings; the receipt itself (output/readiness-verification/readiness.json) is a local diagnostic and is not committed (Issue #7536). Verdict and all verifier checks are unchanged."
   }

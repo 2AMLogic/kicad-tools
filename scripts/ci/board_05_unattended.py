@@ -28,8 +28,8 @@ that proof. It leaves the shipping path alone:
      violations, 0 warnings and 0 unconnected items. A ``lib_footprint_issues`` finding
      refuses (exit 2): it describes the environment, not the board (#6962).
    * kicad-cli ``sch erc``: 0 violations (the same gate ``build.py`` applies).
-   * ``kct check --mfr jlcpcb``: 0 errors and 0 warnings (the #7298
-     no-warning gate ``build.py`` applies; #8073).
+   * ``kct check --mfr jlcpcb``: 0 errors and 0 unaccepted warnings (the #7298
+     strict warning gate ``build.py`` applies, honoring ``NON_GATING_RULE_PREFIXES``; #8073, #11703).
    * copper + label LVS (:func:`kicad_tools.lvs.write_lvs_report`): clean.
    * every net complete (``measure_completion``), and the route itself exited
      0 with a finished (not deadline best-so-far) output.
@@ -191,7 +191,19 @@ def gate_failures(row: dict) -> list[str]:
     count("kicad_erc_violations", "kicad-cli ERC violations")
     count("kct_check_errors", f"kct check --mfr {MANUFACTURER} errors")
     count("kicad_drc_warnings", "kicad-cli DRC warnings")
-    count("kct_check_warnings", f"kct check --mfr {MANUFACTURER} warnings")
+    if row.get("kct_check_warnings") is None:
+        failures.append(f"kct check --mfr {MANUFACTURER} warnings did not run")
+    elif "kct_check_unaccepted_warnings" in row:
+        unaccepted = row["kct_check_unaccepted_warnings"]
+        if unaccepted is None:
+            failures.append(f"kct check --mfr {MANUFACTURER} warnings did not run")
+        elif unaccepted:
+            failures.append(
+                f"kct check --mfr {MANUFACTURER} warnings: "
+                + "; ".join(str(item) for item in unaccepted)
+            )
+    elif row.get("kct_check_warnings"):
+        failures.append(f"kct check --mfr {MANUFACTURER} warnings: {row['kct_check_warnings']}")
 
     # Issue #9424: a ``kct check`` whose mask pass ran but degraded (the
     # ``mask_to_copper_incomplete`` info marker of #8914) measured nothing;
@@ -387,6 +399,8 @@ def run_kct_check(routed: Path, evidence: Path) -> dict:
     )
     if not report_path.exists():
         return {"kct_check_note": "kct check wrote no report"}
+    from kicad_tools.validate.known_warnings import unaccepted_report_warnings
+
     report = json.loads(report_path.read_text())
     summary = report.get("summary", {})
     by_rule: dict[str, int] = {}
@@ -397,6 +411,7 @@ def run_kct_check(routed: Path, evidence: Path) -> dict:
     row = {
         "kct_check_errors": summary.get("errors"),
         "kct_check_warnings": summary.get("warnings"),
+        "kct_check_unaccepted_warnings": unaccepted_report_warnings(report, {}),
         "kct_check_by_rule": dict(sorted(by_rule.items())),
         "kct_check_report": str(report_path),
     }
