@@ -43,6 +43,24 @@ TRACE = """\
 9.0	EXIT	0
 """
 
+RESET_TRACE = """\
+1.0	RUN
+1.0	PASS	1
+1.1	RESULT	pass	A	U1.1->R1.1	ok	0.03	0	0
+1.1	RESULT	pass	B	U2.5->J2.1	no-path-layer-constrained	0.10	0	0
+1.1	PASS-END	1
+1.2	SRCH	probe	B	U2.5->J2.1	ok	0.20	4	0	L0:(1.00,2.00),(3.00,4.00) | V:
+2.0	PASS	2
+2.1	RESULT	pass	B	U2.5->J2.1	no-path-layer-constrained	0.40	0	0
+2.1	RESULT	pass	A	U1.1->R1.1	ok	0.03	0	0
+2.1	PASS-END	2
+4.0	PASS	1
+4.1	RESULT	pass	B	U2.5->J2.1	ok	0.25	0	0
+4.1	RESULT	pass	A	U1.1->R1.1	ok	0.03	0	0
+4.1	PASS-END	1
+9.0	EXIT	0
+"""
+
 
 def test_parse_trace_uses_explicit_passes_when_search_order_changes():
     (passes,) = lnt.parse_trace(TRACE)
@@ -75,13 +93,83 @@ def test_pass_tallies_separate_routed_from_declined_searches():
     assert second.failed == []
 
 
+def test_parse_trace_keeps_the_router_iteration_of_each_pass():
+    (passes,) = lnt.parse_trace(RESET_TRACE)
+    assert [p.iteration for p in passes] == [1, 2, 1]
+    assert all(p.complete for p in passes)
+    assert all(s.kind == "pass" for p in passes for s in p.searches)
+
+
+def test_split_rounds_starts_a_round_where_the_iteration_resets():
+    (single,) = lnt.parse_trace(TRACE)
+    assert [[p.iteration for p in r] for r in lnt.split_rounds(single)] == [[1, 2]]
+    (reset,) = lnt.parse_trace(RESET_TRACE)
+    rounds = lnt.split_rounds(reset)
+    assert [[p.iteration for p in r] for r in rounds] == [[1, 2], [1]]
+    assert [[s.label for s in p.searches] for r in rounds for p in r] == [
+        ["A U1.1->R1.1", "B U2.5->J2.1"],
+        ["B U2.5->J2.1", "A U1.1->R1.1"],
+        ["B U2.5->J2.1", "A U1.1->R1.1"],
+    ]
+
+
+def test_format_summary_shows_each_recorded_iteration_and_labels_the_total_across_rounds():
+    (passes,) = lnt.parse_trace(RESET_TRACE)
+    lines = lnt.format_summary(passes).splitlines()
+    assert lines[0] == "negotiation passes: 3 total across 2 rounds"
+    assert "round 1: 2 passes" in lines and "round 2: 1 pass" in lines
+    headers = [line for line in lines if line.startswith("pass ")]
+    assert [line.split(": ")[1] for line in headers] == [
+        "iteration 1",
+        "iteration 2",
+        "iteration 1",
+    ]
+    assert headers[0].endswith("ok=  1 fail= 1 time=   0s (failing   0s)")
+    assert headers[1].endswith("ok=  1 fail= 1 time=   0s (failing   0s)")
+    assert headers[2].startswith("pass  3 @+") and headers[2].endswith(
+        "ok=  2 fail= 0 time=   0s (failing   0s)"
+    )
+    order = [
+        lines.index(line)
+        for line in ("round 1: 2 passes", *headers[:2], "round 2: 1 pass", headers[2])
+    ]
+    assert order == sorted(order)
+
+
+def test_format_summary_keeps_watched_marks_and_timings_across_the_round_reset():
+    (passes,) = lnt.parse_trace(RESET_TRACE)
+    lines = lnt.format_summary(passes, frozenset({"B"})).splitlines()
+    assert len(lines) == 8
+    assert lines[2].startswith("pass  1 @+    0s: iteration 1:")
+    assert lines[3].lstrip().startswith("*") and lines[3].rstrip().endswith("0.1s")
+    assert lines[4].startswith("pass  2 @+    1s: iteration 2:")
+    assert lines[5].lstrip().startswith("*") and lines[5].rstrip().endswith("0.4s")
+    assert lines[6] == "round 2: 1 pass"
+    assert lines[7].startswith("pass  3 @+    3s: iteration 1: ok=  2 fail= 0")
+
+
+def test_incomplete_pass_in_a_later_round_reports_under_its_round():
+    (passes,) = lnt.parse_trace(
+        "1.0\tRUN\n1.0\tPASS\t1\n1.1\tPASS-END\t1\n2.0\tPASS\t1\n2.1\tERROR\tRuntimeError\n"
+    )
+    lines = lnt.format_summary(passes).splitlines()
+    assert lines == [
+        "negotiation passes: 2 total across 2 rounds",
+        "round 1: 1 pass",
+        "pass  1 @+    0s: iteration 1: ok=  0 fail= 0 time=   0s (failing   0s)",
+        "round 2: 1 pass",
+        "pass  2 @+    1s: iteration 1: outcomes incomplete",
+    ]
+
+
 def test_format_summary_marks_watched_nets_and_times_failing_searches():
     (passes,) = lnt.parse_trace(TRACE)
     lines = lnt.format_summary(passes, frozenset({"B"})).splitlines()
-    assert lines[0] == "negotiation passes: 2"
-    assert lines[1] == "pass  1 @+    0s: ok=  1 fail= 1 time=   0s (failing   0s)"
-    assert "B U2.5->J2.1" in lines[2] and lines[2].lstrip().startswith("*")
-    assert lines[3].startswith("pass  2 @+") and lines[3].endswith(
+    assert lines[0] == "negotiation passes: 2 total across 1 round"
+    assert lines[1] == "round 1: 2 passes"
+    assert lines[2] == "pass  1 @+    0s: iteration 1: ok=  1 fail= 1 time=   0s (failing   0s)"
+    assert "B U2.5->J2.1" in lines[3] and lines[3].lstrip().startswith("*")
+    assert lines[4].startswith("pass  2 @+") and lines[4].endswith(
         "ok=  2 fail= 0 time=   0s (failing   0s)"
     )
 
@@ -138,6 +226,33 @@ def test_appended_runs_keep_separate_passes_and_self_drc_declines(monkeypatch, t
     assert summary.count("negotiation passes: 1") == 2
     assert summary.count("ok=  0 fail= 1") == 2
     assert summary.count("self-drc-segment-via-coincident") == 2
+
+
+def test_two_negotiations_in_one_run_summarize_as_two_rounds(monkeypatch, tmp_path, capsys):
+    pf, pc = _walled_pair()
+    monkeypatch.setattr(pf, "_route_pair_impl", lambda *a, **kw: (None, "pair-no-path"))
+
+    def route(_argv):
+        for _ in range(2):
+            _, stats = pf.route_netset([], coupled=[pc], uncoupled_fallback=True, max_iterations=1)
+            assert stats.iterations == 1 and stats.routed == 2
+        return 0
+
+    monkeypatch.setattr(route_cmd, "_in_process_main", route)
+    trace = tmp_path / "trace.tsv"
+    assert lnt.main(["trace", "--out", str(trace)]) == 0
+    text = trace.read_text()
+    assert [line.split("\t")[1:] for line in text.splitlines() if "\tPASS\t" in line] == [
+        ["PASS", "1"],
+        ["PASS", "1"],
+    ]
+
+    assert lnt.main(["summarize", str(trace)]) == 0
+    summary = capsys.readouterr().out
+    assert "run 1" not in summary
+    assert summary.splitlines()[0] == "negotiation passes: 2 total across 2 rounds"
+    assert summary.count("round ") == 2
+    assert summary.count("iteration 1: ok=  2 fail= 0") == 2
 
 
 @pytest.mark.parametrize(("argv", "code"), [(["--help"], 0), (["--invalid-route-option"], 2)])

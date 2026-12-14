@@ -12,7 +12,10 @@ This script runs the route **in-process** (``route_cmd._in_process_main``,
 the entry the ``route_deadline`` worker calls) and appends single-ended search attempts, timings and optional copper to
 a TSV. The router supplies each pass boundary and the selected outcome for
 each searched connection. ``summarize`` tallies those outcomes per pass,
-even when fallback tried the same connection more than once.
+even when fallback tried the same connection more than once.  The router
+restarts its pass counter whenever it re-negotiates the netset (a class-pad
+growth round, a gateway retry), so the passes of one run are grouped into
+negotiation rounds and each header shows the router's recorded iteration.
 
 The trace also records empty-board corridor probes and searches outside
 negotiation passes. Each ``trace`` invocation starts a new run in the file.
@@ -72,9 +75,14 @@ class Search:
 
 @dataclass
 class Pass:
-    """Selected single-ended outcomes in one router pass."""
+    """Selected single-ended outcomes in one router pass.
+
+    ``iteration`` is the router's own pass counter.  It restarts at 1 in each
+    negotiation round, so it identifies a pass only together with its round.
+    """
 
     at: float
+    iteration: int
     searches: list[Search] = field(default_factory=list)
     complete: bool = False
 
@@ -247,7 +255,7 @@ def parse_trace(text: str) -> list[list[Pass]]:
             runs.append([])
             current = None
         elif event == "PASS" and runs:
-            current = Pass(at=float(cols[0]))
+            current = Pass(at=float(cols[0]), iteration=int(cols[2]))
             runs[-1].append(current)
         elif event == "RESULT" and current is not None and len(cols) >= 9:
             current.searches.append(_parse_search(cols))
@@ -272,24 +280,50 @@ def parse_probes(text: str) -> OrderedDict[str, list[Search]]:
     return probes
 
 
+def split_rounds(passes: list[Pass]) -> list[list[Pass]]:
+    """Group a run's passes into negotiation rounds, in trace order.
+
+    Each ``route_netset`` negotiation restarts the router's iteration counter
+    at 1 (class-pad growth and gateway retries re-negotiate the whole netset),
+    so a recorded iteration that does not increase starts a new round.
+    """
+    rounds: list[list[Pass]] = []
+    for p in passes:
+        if not rounds or p.iteration <= rounds[-1][-1].iteration:
+            rounds.append([])
+        rounds[-1].append(p)
+    return rounds
+
+
 def format_summary(passes: list[Pass], watch: frozenset[str] = frozenset()) -> str:
-    """One header per pass, then its declines (`*` marks a watched net)."""
+    """One header per round and pass, then the pass's declines (`*` marks a watched net).
+
+    A pass keeps its run-wide sequence number; its header also shows the
+    router's recorded iteration, which restarts at 1 in every round.
+    """
     if not passes:
         return "no pass searches in trace\n"
-    lines = [f"negotiation passes: {len(passes)}"]
+    rounds = split_rounds(passes)
+    plural = "s" if len(rounds) > 1 else ""
+    lines = [f"negotiation passes: {len(passes)} total across {len(rounds)} round{plural}"]
     t0 = passes[0].at
-    for n, p in enumerate(passes, 1):
-        header = f"pass {n:2d} @+{p.at - t0:5.0f}s: "
-        if not p.complete:
-            lines.append(header + "outcomes incomplete")
-            continue
-        lines.append(
-            header + f"ok={len(p.ok):3d} fail={len(p.failed):2d} time={p.seconds:4.0f}s "
-            f"(failing {p.failed_seconds:3.0f}s)"
-        )
-        for s in p.failed:
-            mark = "*" if s.net in watch else " "
-            lines.append(f"      {mark} {s.label:40s} {s.reason:32s} {s.seconds:5.1f}s")
+    n = 0
+    for number, round_ in enumerate(rounds, 1):
+        count = len(round_)
+        lines.append(f"round {number}: {count} pass{'es' if count > 1 else ''}")
+        for p in round_:
+            n += 1
+            header = f"pass {n:2d} @+{p.at - t0:5.0f}s: iteration {p.iteration}: "
+            if not p.complete:
+                lines.append(header + "outcomes incomplete")
+                continue
+            lines.append(
+                header + f"ok={len(p.ok):3d} fail={len(p.failed):2d} time={p.seconds:4.0f}s "
+                f"(failing {p.failed_seconds:3.0f}s)"
+            )
+            for s in p.failed:
+                mark = "*" if s.net in watch else " "
+                lines.append(f"      {mark} {s.label:40s} {s.reason:32s} {s.seconds:5.1f}s")
     return "\n".join(lines) + "\n"
 
 
