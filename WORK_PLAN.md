@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-13T23:03:17Z (snapshot; compare against live labels)_
+_Generated: 2026-12-14T02:22:21Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -27,6 +27,7 @@ _None._
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
 - **#11699**: Scheduled Slow Tests fail to reproduce Board 03 and Board 04 readiness evidence
 - **#11701**: Nightly bundle drift gate failed
+- **#11703**: Nightly Board 05 unattended route failed
 
 ## Ready
 
@@ -45,6 +46,8 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf
+- **#11705**: Board 03 two-phase routing-plan copper comparison hits the 1800-second slow-test guard
+- **#11706**: Board 05 four-layer lattice guard routes only 31 of 33 nets
 
 ## PRs Awaiting Review
 
@@ -72,6 +75,9 @@ Issues carrying `loom:curated`.
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf *(curated)*
 - **#11699**: Scheduled Slow Tests fail to reproduce Board 03 and Board 04 readiness evidence *(curated)*
 - **#11701**: Nightly bundle drift gate failed *(curated)*
+- **#11703**: Nightly Board 05 unattended route failed *(curated)*
+- **#11705**: Board 03 two-phase routing-plan copper comparison hits the 1800-second slow-test guard *(curated)*
+- **#11706**: Board 05 four-layer lattice guard routes only 31 of 33 nets *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -89,13 +95,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 3 |
+| Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 7 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 10 |
+| Curated | 13 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
