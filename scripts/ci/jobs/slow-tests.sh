@@ -6,6 +6,7 @@ set -euo pipefail
 routes=(
   tests/router/test_board03_routing_baseline.py
   tests/test_route_auto_mfr_tier_integration.py
+  tests/test_routing_plan_5510.py
 )
 lattice=tests/test_lattice_boards_manufacturable_6449.py
 
