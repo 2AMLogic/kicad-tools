@@ -2,6 +2,117 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-13
+
+- **Issue #6437** (closed): lattice class-pad repair (#6395): skip or skew-check diff-pair nets routed uncoupled; repair or report via shortfalls; log the HV skip
+- **PR #6477**: fix(lattice): hold diff-pair nets to a 0.01 mm length budget in class-pad repair, report via shortfalls, log HV skip (#6437)
+- **PR #6349**: fix(boards): annotate pad pin types on boards 00 and 01 and regenerate their packages
+- **Issue #6425** (closed): Oracle DRC gate bans every weld when the recipe's declared via is below the project minimums (board 04)
+- **PR #6480**: fix(oracle): waive declared-size closer via dimensions in the DRC gate; de-dup route DRC; board 04 drops its reservation pin (#6425)
+- **PR #6300**: fix(stitch): apply fab hole-to-hole minimum to stitch via placement
+- **Issue #5768** (closed): ci: replace stale fork Test projection with hosted measurements after #6013
+- **PR #6326**: docs(ci): measured hosted Test durations, 75m timeout, current PR CI guidance
+- **PR #6462**: perf(router): skip the dead shapely distance in RouteHaloGeometry.clear (Part of #5617)
+- **PR #6481**: chore(deps-dev): bump typescript from 5.9.3 to 7.0.2 in /site
+- **PR #6438**: fix(board05): repair 27 netclass_clearance_copper findings in committed copper (Part of #6395)
+- **PR #6454**: chore(boards): refill saved zones and refresh bundles/readiness for boards 00-02, 04, 06, 07
+- **PR #6372**: chore(deps): update dependency typescript to v7
+- **PR #6482**: chore(deps): bump fastmcp from 4.0.5 to 4.0.10 in the uv-minor-patch group across 1 directory
+- **PR #6359**: chore(deps): update dependency pandas to v3
+- **PR #6357**: chore(deps): update dependency python to 3.14
+- **Issue #6463** (closed): test: run the lattice manufacturable guard (board 04) in nightly slow tests; it is currently hidden by its env-var skip
+- **PR #6474**: test: run the lattice manufacturable guard (board 04) in nightly slow tests
+- **PR #6483**: Dependabot: render dependabot.yml from the org policy
+- **PR #6479**: Remove Renovate config: Dependabot takes over
+- **PR #6476**: Dependabot: render dependabot.yml from the org policy
+- **Issue #6442** (closed): [Epic #6441] Phase 0: diff-pair benchmark, router-produced guard, board 06 gap-error discrepancy, router/checker threshold parity
+- **PR #6461**: feat(bench): router-produced diff-pair benchmark, board 06 gap root cause, threshold parity (Phase 0, #6442)
+- **Issue #6464** (closed): grid router commits same-net signal vias below fab hole-to-hole minimum (board 05: EN_A 0.461 mm vs 0.5 mm)
+- **PR #6472**: fix(router): hold a route's own vias to the fab hole-to-hole floor (#6464)
+- **Issue #6431** (closed): kct fix-drc reports 'All violations repaired!' while kicad-cli still finds the same net-class clearance violations (board 05)
+- **Issue #6434** (closed): repair-clearance reports 38/40 'repaired' while both DRC engines still see all 40 (nudges slide along the track axis)
+- **PR #6459**: fix(drc): re-measure clearance repairs; fix-drc gates success on a re-check
+- **Issue #6428** (closed): Stitcher stub checks are layer-blind for non-reserved candidates; making them layer-aware needs a per-net oracle link gate
+- **PR #6466**: fix(oracle): per-net link gate, layer-aware stub checks, static corridor flanks (#6428)
+- **Issue #6460** (closed): net-status: strict trace-to-pad contact (_pad_polys) ignores absolute pad rotation, giving false contacts and opens
+- **PR #6469**: fix(connectivity): orient all pad copper by absolute pad rotation
+- **Issue #6363** (closed): router: extend the #6342 rip-up repeat guard to the recovery, overflow-silent and relief rescue passes; drop victim partial copper before retry
+- **PR #6465**: fix(router): guard the relief rescue against rip-up cycling (#6363)
+- **Issue #6412** (closed): Oracle closer: try nearest-island join when the plane join is withdrawn for KiCad DRC
+- **PR #6450**: fix(router): oracle closer tries the nearest-island join when its plane join is withdrawn
+- **Issue #6435** (closed): NetStatusAnalyzer splits GND on exposed-pad thermal-via footprints (board 05: 5 islands, KiCad: 0 unconnected)
+- **PR #6457**: fix(net-status): bond overlapping pad copper so exposed-pad GND is not split
+- **Issue #6455** (closed): board 07: regenerate reviewed evidence and bundle artefacts from current copper (validate.py fills without net classes) — split from #6404
+- **PR #6456**: fix(board-07): regenerate reviewed evidence and bundle from current copper; validate.py refills with net classes (#6455)
+- **Issue #6451** (closed): regression: board 04 lattice routes 6/9 (OSC_IN, OSC_OUT, SWDIO unrouted) on main after #6439 (#6427) -- was 9/9, exit 0
+- **Issue #6449** (closed): regression: board 05 lattice strands GND_SENSE at U2:6 (no-path-keepout-constrained) on main after #6430 — 33/33 → 32/33
+- **PR #6458**: fix(router): lattice pad masks grow by designer floors only — restores board 05 33/33 and board 04 9/9 (#6449, #6451)
+- **Issue #6420** (closed): research harness under-counts DRC: kct check without net-class map, diff-pair errors dropped, kicad-cli without --all-track-errors
+- **PR #6433**: fix(research): grade expand-route rows like a manual kct check (#6420)
+- **Issue #6427** (closed): Board 02 fresh route violates its own Power class: 1 kicad-cli clearance, kct route exits 3 (exposed by #6390)
+- **PR #6439**: fix(router): enforce router net-class clearances on foreign copper
+- **Issue #6396** (closed): board 07: 42 (kct) / 40 (kicad-cli) copper violations of the router's own SDRAM/AUX classes (0.175 mm) exposed by #6390
+- **PR #6436**: fix(board-07): clear the board's own 0.175 mm classes by nudging 24 vias (#6396)
+- **Issue #6413** (closed): Plane-via reservation: grid-engine oracle regression on board 04 recipe, and signal-pin stranding risk
+- **PR #6432**: fix(plane-via): never flank a signal pin with reserved sites; layer-aware stub check at reserved sites
+- **PR #6430**: fix(router): lattice holds track-vs-pad pairs to the pad's own net class
+- **Issue #6417** (closed): kct pcb diff OLD NEW: uuid + content-hash geometric board diff for reviewing routing PRs
+- **PR #6424**: feat(pcb): add kct pcb diff OLD NEW geometric board diff
+- **Issue #6389** (closed): router: pure-Python A* lacks #6315 exact pad-cell resolution, double-counts foreign pad clearance and detours through vias where C++ routes on one layer
+- **PR #6398**: fix(router): exact pad-cell resolution in the pure-Python A* (#6389)
+- **Issue #6399** (closed): pour completion: print per-link closer reasons and join stranded pour islands to the plane, not the nearest sliver (#6388 part A)
+- **PR #6403**: fix(route): print per-link closer reasons; join stranded pour islands to the plane (#6399)
+- **Issue #6390** (closed): DRC sidecars only carry fab floors: net-class clearance violations (0.15-0.18 mm vs 0.2 mm) pass both kct check and kicad-cli
+- **PR #6414**: fix(route): declare the router's net classes in routed DRC sidecars (#6390)
+- **Issue #6418** (closed): kct mcp setup --client claude-code writes ~/.claude/mcp.json, which Claude Code never reads
+- **PR #6423**: fix(mcp): register Claude Code server in ~/.claude.json, not ~/.claude/mcp.json
+- **Issue #6406** (closed): Evaluate i2cjak/Backplane (agentic KiCad/FreeCAD hub with per-tool-call design history and board diff) for ideas and integration
+- **PR #6419**: docs(ecosystem): evaluate Backplane and KiStack; register both
+- **Issue #6410** (closed): stitch: run_thermal_stitch and run_blanket_stitch have the same multi-net sibling-fill bug as #6400
+- **PR #6416**: fix(stitch): gate thermal/blanket multi-net vias on each net's own fill (#6410)
+- **Issue #6409** (closed): stitch: same-net fill gate treats KiCad fill fracture bridges as pour edges, rejecting legal welds (board 03 VCC R14.1, VBUS U1.7)
+- **PR #6421**: fix(stitch): ignore fill fracture bridges in the same-net margin test
+- **Issue #6402** (closed): auto-pour: bounding-box island for one pour net swallows another pour net's pads (board 03 VBUS covers VCC U1/C1) (#6388 part D)
+- **PR #6405**: fix(zones): carve auto-pour bbox islands off incumbent pours' pads (#6402)
+- **PR #6408**: fix(router): soft entry-lane cost for fine-pitch neighbour pins (#6382)
+- **Issue #6401** (closed): kct route: reserve a legal via site per pour-net SMD pad before signal routing, grid and lattice (#6388 part C)
+- **PR #6411**: fix(router): reserve a via site per pour-net IC pin before routing (#6401)
+- **Issue #6368** (closed): kct route: wide traces land off their pad centreline and close the neighbour pin's entry lane
+- **PR #6387**: fix(router): land traces on the pad centreline (#6368)
+- **Issue #6400** (closed): stitch: multi-net run_stitch places a via for one net inside a sibling target net's fill (#6388 part B)
+- **PR #6407**: fix(stitch): gate multi-net stitch vias on their own net's fill (#6400)
+
+### 2026-10-12
+
+- **Issue #6384** (closed): pour weld path: 5 mm neighbourhood for class clearance can miss a stricter net within stitch's escape reach (~5.3 mm)
+- **PR #6393**: fix(router): derive pour weld neighbourhood from stitch's via reach (#6384)
+- **Issue #6346** (closed): Access-witness replay fails with IndexError on lattice-engine partial routes (board 05)
+- **PR #6392**: fix(router): access-witness replay survives a released routing grid (#6346)
+- **Issue #6381** (closed): lattice: board 05 PHASE_B (U2.8 -> J2.2) declined no-path-layer-constrained -- last open net for the best engine
+- **PR #6386**: fix(router): lattice neck fallback for dead-end fine-pitch escapes; board 05 33/33 (#6381)
+- **Issue #6376** (closed): kct route: auto-layers (layer-escalation) flow skips post-save output connectivity verification
+- **PR #6385**: fix(route): verify the written board in every kct route flow (#6376)
+- **Issue #6374** (closed): pour completion (PourLinkCloser) routes at --clearance instead of net-class clearance: board 04 GND link 0.15 mm from OSC_IN where Power class needs 0.2 mm
+- **PR #6383**: fix(router): pour-link completion keeps net-class clearance (#6374)
+- **Issue #6371** (closed): kct route: board 03 reports 24/24 nets connected and 'all nets verified' while USB_D- pad J1.B7 is unconnected
+- **PR #6379**: fix(router): judge pad connectivity by layer-aware copper contact (#6371)
+- **Issue #6375** (closed): C++ pad-only clearance bypass (#6370) accepts steps the Python validator rejects (seg-pad gap 0.100 mm < 0.15 mm); board 04 routing 10 s -> 143 s via Python A* fallback
+- **PR #6380**: perf(router): hold own-pad A* steps to the validator's seg-vs-pad verdict (#6375)
+- **Issue #6373** (closed): lattice engine: board 03 USB_D pair hits pair-no-path and leaves 2 pads per net unconnected, with no uncoupled fallback
+- **PR #6377**: fix(router): lattice uncoupled fallback for declined diff pairs (#6373)
+- **Issue #6315** (closed): kct route: PHASE_C on board 05 is unroutable whenever PHASE_B is routed with it, even on an empty board
+- **PR #6370**: fix(router): resolve pad clearance cells by exact geometry so wide nets leave fine-pitch pads (#6315)
+- **Issue #6345** (closed): Monte Carlo / evolutionary trials give identical results on board 05 (net-order variation has no effect)
+- **PR #6365**: fix(router): route each Monte Carlo / evolutionary trial in its own order (#6345)
+- **Issue #6350** (closed): kct route --route-engine lattice ignores plane-layer reservation: board 05 routes 325 signal segments on In1/In2 under --layers 4
+- **PR #6367**: fix(router): lattice engine honours plane-layer reservation (#6350)
+- **Issue #5949** (closed): [Epic proposal] Agentic PCBA ladder benchmark: 10 demo boards, timed agent runs, own repo
+- **Issue #6340** (closed): kct route: a four-net fine-pitch bundle with one crossing fails alone on board 05 (escape via closes the neighbouring pin)
+- **Issue #6342** (closed): kct route: access-loss rip-up cycles on board 05 (rip blocker, blocker reseals the same pin) until no-progress stop with budget left
+- **PR #6355**: fix(router): retry a targeted rip-up against freed C++ copper and bound access-loss rip-up cycles
+- **Issue #6343** (closed): kct route --strategy monte-carlo/evolutionary: deadline writes an empty board (snapshot_saved false) after 20 minutes of trials
+- **PR #6344**: fix(router): keep the best Monte Carlo/evolutionary trial when the deadline fires
+
 ### 2026-10-11
 
 - **Issue #6341** (closed): kct route --route-engine lattice: board 05 negotiation finds 56/57 connections, then route_all's outer timeout discards them and writes 0 nets
