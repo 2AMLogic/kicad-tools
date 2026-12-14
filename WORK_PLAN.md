@@ -7,18 +7,18 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-14T05:47:20Z (snapshot; compare against live labels)_
+_Generated: 2026-12-14T16:45:51Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#11714**: build(deps-dev): bump the npm-minor-patch group across 1 directory with 2 updates *(held: champion critical-file hold)*
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-_None._
+- **#11706**: Board 05 four-layer lattice guard routes only 31 of 33 nets
 
 ## Important
 
@@ -31,7 +31,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#11706**: Board 05 four-layer lattice guard routes only 31 of 33 nets
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -44,7 +44,6 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf
-- **#11706**: Board 05 four-layer lattice guard routes only 31 of 33 nets
 
 ## PRs Awaiting Review
 
@@ -56,7 +55,7 @@ _None._
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#11714**: build(deps-dev): bump the npm-minor-patch group across 1 directory with 2 updates *(held: champion critical-file hold)*
 
 ## Proposed
 
@@ -87,14 +86,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
-| Very important | 0 |
+| Operator merge-risk holds | 1 |
+| Very important | 1 |
 | Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 7 |
 | PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 0 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 10 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
