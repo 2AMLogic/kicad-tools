@@ -9272,6 +9272,13 @@ class LatticePathfinder:
         routes, stats = best
         return routes, replace(stats, lattice_builds=self.lattice_builds)
 
+    def _trace_negotiation_pass(
+        self,
+        iteration: int,
+        outcome: tuple[Mapping[object, Route], Mapping[object, str]] | None = None,
+    ) -> None:
+        """Diagnostic hook at pass start and after routes and declines are selected."""
+
     def _route_netset_once(
         self,
         connections: list[Connection],
@@ -9475,6 +9482,7 @@ class LatticePathfinder:
                     link_history.record_cut(items, best_reasons, best_pair_outcomes)
                 break
             iterations_run = it + 1
+            self._trace_negotiation_pass(iterations_run)
             committed = self._fresh_committed()
             routes: dict[object, Route] = {}
             reasons: dict[object, str] = {}
@@ -9836,6 +9844,8 @@ class LatticePathfinder:
                 routed_items += 1
 
             flush_fallbacks()
+
+            self._trace_negotiation_pass(iterations_run, (routes, reasons))
 
             # Issue #9581: fold this pass's real decline reasons into the
             # cross-pass record -- a later truncated pass that becomes the

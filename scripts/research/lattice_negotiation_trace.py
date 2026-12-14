@@ -9,17 +9,13 @@ was routed first and walled a pad column, nor which resources the loser's
 empty-board corridor shares with the winners.
 
 This script runs the route **in-process** (``route_cmd._in_process_main``,
-the entry the ``route_deadline`` worker calls) with
-``LatticePathfinder._route_impl`` wrapped, and appends one TSV line per
-search: the pass, the net, the two pads, the decline reason or ``ok``, the
-seconds the search took, and -- for nets named with ``--geom`` -- the copper
-it found.  ``summarize`` renders the per-pass table.
+the entry the ``route_deadline`` worker calls) and appends single-ended search attempts, timings and optional copper to
+a TSV. The router supplies each pass boundary and the selected outcome for
+each searched connection. ``summarize`` tallies those outcomes per pass,
+even when fallback tried the same connection more than once.
 
-The empty-board "desired corridor" probe that follows a failed connection
-is recorded too, with ``probe`` as its kind, so a net can be read as
-"routable alone" (its probe succeeds) against "routable in this pass" (its
-search declines).  The pass count is the caller's: a pass starts when the
-first connection of the previous pass is searched again.
+The trace also records empty-board corridor probes and searches outside
+negotiation passes. Each ``trace`` invocation starts a new run in the file.
 
 Research-only: not wired into CI.  It routes a *copy* of the input -- keep
 the output outside ``boards/``.  The run lock and wall-clock supervisor are
@@ -44,6 +40,7 @@ import argparse
 import sys
 import time
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass, field
 
 PROBE_CALLER = "_route_netset_once"
@@ -52,7 +49,7 @@ _OK = "ok"
 
 @dataclass
 class Search:
-    """One ``_route_impl`` call: a pass search or an empty-board probe."""
+    """One search attempt or the selected outcome for a connection."""
 
     at: float
     net: str
@@ -61,7 +58,7 @@ class Search:
     seconds: float
     segments: int
     vias: int
-    kind: str  # ``pass`` or ``probe``
+    kind: str
     geom: str = ""
 
     @property
@@ -75,9 +72,11 @@ class Search:
 
 @dataclass
 class Pass:
-    """The pass searches between two restarts of the connection order."""
+    """Selected single-ended outcomes in one router pass."""
 
+    at: float
     searches: list[Search] = field(default_factory=list)
+    complete: bool = False
 
     @property
     def ok(self) -> list[Search]:
@@ -127,75 +126,139 @@ def record_trace(out, argv: list[str], geom_nets: frozenset[str]) -> int:
     from kicad_tools.cli.route_cmd import _in_process_main
     from kicad_tools.router.lattice import pathfinder as pfmod
 
-    original = pfmod.LatticePathfinder._route_impl
+    pathfinder = pfmod.LatticePathfinder
+    original_route = pathfinder._route_impl
+    original_search = pathfinder._search_single
+    original_pass = pathfinder._trace_negotiation_pass
+    attempts: dict[object, tuple[str, str, float]] = {}
+    in_pass = False
 
-    def wrapped(self, start, end, net_class, **kwargs):
-        caller = _caller_name()
-        t0 = time.monotonic()
-        result, reason = original(self, start, end, net_class, **kwargs)
-        dt = time.monotonic() - t0
-        net = getattr(start, "net_name", "") or str(getattr(start, "net", ""))
-        geom = _format_geom(result) if result is not None and net in geom_nets else ""
-        out.write(
-            "\t".join(
-                _tsv(v)
-                for v in (
-                    f"{time.monotonic():.3f}",
-                    "SRCH",
-                    "probe" if caller == PROBE_CALLER else "pass",
-                    net,
-                    f"{_pad_label(start)}->{_pad_label(end)}",
-                    reason,
-                    f"{dt:.2f}",
-                    len(getattr(getattr(result, "route", None), "segments", ()) or ()),
-                    len(getattr(result, "via_points", ()) or ()),
-                    geom,
-                )
-            )
-            + "\n"
-        )
+    def write_row(event, *fields):
+        row = (f"{time.monotonic():.3f}", event, *fields)
+        out.write("\t".join(_tsv(value) for value in row) + "\n")
         out.flush()
+
+    def record_search(kind, start, end, result, reason, elapsed):
+        net = getattr(start, "net_name", "") or str(getattr(start, "net", ""))
+        ends = f"{_pad_label(start)}->{_pad_label(end)}"
+        geom = _format_geom(result) if result is not None and net in geom_nets else ""
+        write_row(
+            "SRCH",
+            kind,
+            net,
+            ends,
+            reason,
+            f"{elapsed:.2f}",
+            len(getattr(getattr(result, "route", None), "segments", ()) or ()),
+            len(getattr(result, "via_points", ()) or ()),
+            geom,
+        )
+        return net, ends
+
+    def wrapped_route(self, start, end, net_class, **kwargs):
+        caller = _caller_name()
+        began = time.monotonic()
+        result, reason = original_route(self, start, end, net_class, **kwargs)
+        if caller != "_search_single":
+            kind = "probe" if caller == PROBE_CALLER else "auxiliary"
+            record_search(kind, start, end, result, reason, time.monotonic() - began)
         return result, reason
 
-    pfmod.LatticePathfinder._route_impl = wrapped  # type: ignore[method-assign]
+    def wrapped_search(self, item, **kwargs):
+        began = time.monotonic()
+        result, reason = original_search(self, item, **kwargs)
+        elapsed = time.monotonic() - began
+        key, start, end, _ = item
+        kind = "pass" if in_pass else "auxiliary"
+        net, ends = record_search(kind, start, end, result, reason, elapsed)
+        if in_pass:
+            first_net, first_ends, total = attempts.get(key, (net, ends, 0.0))
+            attempts[key] = first_net, first_ends, total + elapsed
+        return result, reason
+
+    def observe_pass(self, iteration, outcome=None):
+        nonlocal in_pass
+        if outcome is None:
+            attempts.clear()
+            in_pass = True
+            write_row("PASS", iteration)
+            return
+        in_pass = False
+        routes, reasons = outcome
+        for key, (net, ends, elapsed) in attempts.items():
+            if key in routes:
+                reason = _OK
+            elif key in reasons:
+                reason = reasons[key]
+            else:
+                # Some trial searches belong to discarded alternatives.
+                continue
+            write_row("RESULT", "pass", net, ends, reason, f"{elapsed:.2f}", 0, 0)
+        write_row("PASS-END", iteration)
+
+    write_row("RUN")
+    pathfinder._route_impl = wrapped_route  # type: ignore[method-assign]
+    pathfinder._search_single = wrapped_search  # type: ignore[method-assign]
+    pathfinder._trace_negotiation_pass = observe_pass  # type: ignore[method-assign]
     try:
         code = _in_process_main(argv)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+        with suppress(Exception):
+            write_row("EXIT", code)
+        raise
+    except BaseException as exc:
+        with suppress(Exception):
+            write_row("ERROR", type(exc).__name__)
+        raise
+    else:
+        write_row("EXIT", code)
+        return int(code)
     finally:
-        pfmod.LatticePathfinder._route_impl = original  # type: ignore[method-assign]
-        out.write(f"{time.monotonic():.3f}\tEXIT\t{code}\n")
-        out.flush()
-    return int(code)
+        pathfinder._route_impl = original_route  # type: ignore[method-assign]
+        pathfinder._search_single = original_search  # type: ignore[method-assign]
+        pathfinder._trace_negotiation_pass = original_pass  # type: ignore[method-assign]
 
 
-def parse_trace(text: str) -> list[Pass]:
-    """Group the ``SRCH ... pass`` lines of a trace into passes.
+def _parse_search(cols: list[str]) -> Search:
+    return Search(
+        at=float(cols[0]),
+        net=cols[3],
+        ends=cols[4],
+        reason=cols[5],
+        seconds=float(cols[6]),
+        segments=int(cols[7]),
+        vias=int(cols[8]),
+        kind=cols[2],
+        geom=cols[9] if len(cols) > 9 else "",
+    )
 
-    A pass starts when the first connection searched in the previous pass is
-    searched again; probes (``kind == "probe"``) never start or extend a pass.
-    """
-    passes: list[Pass] = []
-    first: str | None = None
+
+def parse_trace(text: str) -> list[list[Pass]]:
+    """Read explicitly delimited runs and passes in trace order."""
+    runs: list[list[Pass]] = []
+    current: Pass | None = None
     for line in text.splitlines():
         cols = line.split("\t")
-        if len(cols) < 9 or cols[1] != "SRCH" or cols[2] != "pass":
+        if len(cols) < 2:
             continue
-        search = Search(
-            at=float(cols[0]),
-            net=cols[3],
-            ends=cols[4],
-            reason=cols[5],
-            seconds=float(cols[6]),
-            segments=int(cols[7]),
-            vias=int(cols[8]),
-            kind="pass",
-            geom=cols[9] if len(cols) > 9 else "",
-        )
-        if first is None:
-            first = search.label
-        if search.label == first or not passes:
-            passes.append(Pass())
-        passes[-1].searches.append(search)
-    return passes
+        event = cols[1]
+        if event == "RUN":
+            runs.append([])
+            current = None
+        elif event == "PASS" and runs:
+            current = Pass(at=float(cols[0]))
+            runs[-1].append(current)
+        elif event == "RESULT" and current is not None and len(cols) >= 9:
+            current.searches.append(_parse_search(cols))
+        elif event == "PASS-END" and current is not None:
+            current.complete = True
+            current = None
+        elif event in {"EXIT", "ERROR"}:
+            current = None
+        elif event == "SRCH" and not runs:
+            raise ValueError("trace lacks explicit pass boundaries; record it again")
+    return runs
 
 
 def parse_probes(text: str) -> OrderedDict[str, list[Search]]:
@@ -203,33 +266,25 @@ def parse_probes(text: str) -> OrderedDict[str, list[Search]]:
     probes: OrderedDict[str, list[Search]] = OrderedDict()
     for line in text.splitlines():
         cols = line.split("\t")
-        if len(cols) < 9 or cols[1] != "SRCH" or cols[2] != "probe":
-            continue
-        search = Search(
-            at=float(cols[0]),
-            net=cols[3],
-            ends=cols[4],
-            reason=cols[5],
-            seconds=float(cols[6]),
-            segments=int(cols[7]),
-            vias=int(cols[8]),
-            kind="probe",
-            geom=cols[9] if len(cols) > 9 else "",
-        )
-        probes.setdefault(search.label, []).append(search)
+        if len(cols) >= 9 and cols[1:3] == ["SRCH", "probe"]:
+            search = _parse_search(cols)
+            probes.setdefault(search.label, []).append(search)
     return probes
 
 
 def format_summary(passes: list[Pass], watch: frozenset[str] = frozenset()) -> str:
-    """One header line per pass, then its declines (``*`` marks a watched net)."""
+    """One header per pass, then its declines (`*` marks a watched net)."""
     if not passes:
         return "no pass searches in trace\n"
     lines = [f"negotiation passes: {len(passes)}"]
-    t0 = passes[0].searches[0].at
+    t0 = passes[0].at
     for n, p in enumerate(passes, 1):
+        header = f"pass {n:2d} @+{p.at - t0:5.0f}s: "
+        if not p.complete:
+            lines.append(header + "outcomes incomplete")
+            continue
         lines.append(
-            f"pass {n:2d} @+{p.searches[0].at - t0:5.0f}s: ok={len(p.ok):3d} "
-            f"fail={len(p.failed):2d} time={p.seconds:4.0f}s "
+            header + f"ok={len(p.ok):3d} fail={len(p.failed):2d} time={p.seconds:4.0f}s "
             f"(failing {p.failed_seconds:3.0f}s)"
         )
         for s in p.failed:
@@ -259,7 +314,14 @@ def main(argv: list[str] | None = None) -> int:
             return record_trace(out, rest, _nets(opts.geom))
     with open(opts.tsv) as fh:
         text = fh.read()
-    sys.stdout.write(format_summary(parse_trace(text), _nets(opts.watch)))
+    try:
+        runs = parse_trace(text)
+    except ValueError as exc:
+        parser.error(str(exc))
+    for number, passes in enumerate(runs or [[]], 1):
+        if len(runs) > 1:
+            print(f"run {number}")
+        sys.stdout.write(format_summary(passes, _nets(opts.watch)))
     return 0
 
 
