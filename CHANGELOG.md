@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-14
+
+### Upgrade notes / behaviour changes
+
+- **`led_drive_current` is on by default and can newly warn under `kct check --strict`**
+  (Issue #11680). Boards whose indicator LEDs draw outside the default 1.0 mA ±50% band now
+  emit `led_drive_current` warnings. Suppress intentional high-current LEDs in
+  `.kicad-tools.toml` (`[led.overrides.<REF>] bright = true` or `target_ma = ...`), waive in
+  `.kct_waivers.json`, or opt out with `--skip led_drive_current`.
+
+### Fixed
+
+- **Board 04 user LED `D1` wired forward-biased** (Issue #11694). Swapped `D1`
+  pad net assignments in `boards/04-stm32-devboard/generate_design.py` so pad 1
+  (`K`, cathode) connects to `/USER_LED` (`PB12` sink) and pad 2 (`A`, anode)
+  connects to `/LED_K` (via `R1` from `+3.3V`), aligned the generator comments
+  and docstring with the KiCad `Device:LED` / `LED_SMD:LED_0805_2012Metric`
+  pinout, and regenerated the Board 04 PCB, manufacturing bundle, and readiness
+  evidence on the pinned KiCad toolchain.
+
+### Added
+
+- **`kct check` checks indicator LED drive current against a target** (Issue #11680). New
+  advisory `led_drive_current` category (warning by default; `--only`/`--skip led_drive_current`)
+  traces each populated LED's series resistor and supply voltage (from named rails such as
+  `+3.3V`/`3V3`/`+5V`, a driving IC's unambiguous I/O supply, or a project net-voltage map),
+  computes `I = (Vsupply - Vf) / R` along with resistor and LED power, warns when current falls
+  outside `led.target_ma` (default 1.0 mA ±50%) while suggesting the nearest E24 resistor,
+  supports per-reference overrides (`bright = true`, `target_ma`, `vf` in `.kicad-tools.toml`
+  `[led]` or footprint properties), and reports unresolvable LEDs as `led_drive_current_unchecked`
+  (`info`, "not checked" with reason) rather than silently skipping them. The table shows current estimates and Vf sources,
+  and JSON includes a `led_evaluations` record for each populated LED. To use a measured
+  voltage at an LED–resistor junction, list the mapped net under `[led]` in `junction_nets`.
+
 ## [0.33.0] - 2026-12-08
 
 ### Upgrade notes / behaviour changes
@@ -21694,6 +21728,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.34.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.34.0
 [0.33.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.33.0
 [0.32.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.32.0
 [0.31.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.31.0
