@@ -191,6 +191,7 @@ def test_slow_partitions_cover_the_same_files_and_keep_per_job_limits(workflow, 
     assert routes == {
         "tests/router/test_board03_routing_baseline.py",
         "tests/test_route_auto_mfr_tier_integration.py",
+        "tests/test_routing_plan_5510.py",
     }
     assert lattice == {"tests/test_lattice_boards_manufacturable_6449.py"}
     ignored = {p.removeprefix("--ignore=") for p in lanes["remaining"] if p.startswith("--ignore=")}
