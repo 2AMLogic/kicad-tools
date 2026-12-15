@@ -9486,13 +9486,12 @@ class LatticePathfinder:
         notes: list[str] = []
         isolated: dict[int, bool] = {}
         for key, start, end, net_class in victims:
-            desired, _reason = self._route_impl(
-                start,
-                end,
-                net_class,
+            desired, _reason = self._search_single(
+                singles[key],
                 committed=self._fresh_committed(),
                 history=history,
                 present=present,
+                escape_plan={},
             )
             if desired is None:
                 return None
