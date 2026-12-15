@@ -940,11 +940,36 @@ def _star_topology_pads(pads: list[Pad]) -> tuple[Pad, list[Pad]]:
     return pads[0], list(pads[1:])
 
 
+#: Issue #11706: what the lattice netset's tree pays for a link between two
+#: pads of one pad column (see :func:`_tree_edge_length`).  1.25 turns
+#: board 05's ``VM U2.4 -> U2.11`` (4.55 mm, straight down the column's pad
+#: ends) into ``VM C3.1 -> U2.11`` (5.37 mm), which enters the column from
+#: its own side instead.
+_SAME_COLUMN_EDGE_FACTOR = 1.25
+
+
+def _tree_edge_length(a: Pad, b: Pad) -> float:
+    """Length :func:`_mst_topology_pads` pays for the link ``a -> b``.
+
+    Issue #11706: a link between two pads of one pad column (same part,
+    centres aligned) runs along that column's pad ends and fences every
+    exit between its pads -- board 05's ``VM U2.4 -> U2.11`` ran down U2's
+    west end on ``B.Cu`` and left no via site for the phase and sense exits
+    beside it.  The tree pays :data:`_SAME_COLUMN_EDGE_FACTOR` on such a
+    link, so it enters the column twice when that is nearly as short.
+    """
+    length = math.hypot(a.x - b.x, a.y - b.y)
+    if a.ref == b.ref and (abs(a.x - b.x) < 0.05 or abs(a.y - b.y) < 0.05):
+        length *= _SAME_COLUMN_EDGE_FACTOR
+    return length
+
+
 def _mst_topology_pads(pads: list[Pad]) -> list[tuple[Pad, Pad]]:
     """The lattice netset's links for one multi-pad net (Issue #11706).
 
     A Euclidean minimum spanning tree over ``pads``, as ``(from, to)`` edges
-    in Prim order from ``pads[0]`` (deterministic).  A star rooted at
+    in Prim order from ``pads[0]`` (deterministic), paying
+    :func:`_tree_edge_length` per link.  A star rooted at
     ``pads[0]`` runs one link from the hub to every other pad, so every
     link of the net leaves through the hub's exit: on board 05 ``VM`` ran
     ten links out of ``U2.4``, two of which crossed its west pad column on
@@ -969,7 +994,7 @@ def _mst_topology_pads(pads: list[Pad]) -> list[tuple[Pad, Pad]]:
         return []
     joined = [False] * count
     joined[0] = True
-    nearest = [math.hypot(pads[0].x - p.x, pads[0].y - p.y) for p in pads]
+    nearest = [_tree_edge_length(pads[0], p) for p in pads]
     via = [0] * count
     edges: list[tuple[Pad, Pad]] = []
     for _ in range(count - 1):
@@ -979,7 +1004,7 @@ def _mst_topology_pads(pads: list[Pad]) -> list[tuple[Pad, Pad]]:
         for k in range(count):
             if joined[k]:
                 continue
-            span = math.hypot(pads[nxt].x - pads[k].x, pads[nxt].y - pads[k].y)
+            span = _tree_edge_length(pads[nxt], pads[k])
             if span < nearest[k] - 1e-9:
                 nearest[k], via[k] = span, nxt
     return edges
