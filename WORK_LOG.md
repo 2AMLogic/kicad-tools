@@ -19,6 +19,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-15
 
+- **PR #11735**: fix: report executed negotiated iterations instead of the budget
+- **PR #11730**: fix: repair lattice negotiation passes that leave one or two connections open
+- **PR #11714**: build(deps-dev): bump the npm-minor-patch group across 1 directory with 2 updates
+- **Issue #11733** (closed): AdaptiveLayerRouter reports max_iterations instead of actual route_all_negotiated iterations used
 - **PR #11729**: chore(boards): regenerate Board 04/07 bundles for the LED drive rule
 - **PR #11726**: fix: link lattice multi-pad nets as trees instead of first-pad stars
 - **Issue #11701** (closed): Nightly bundle drift gate failed
