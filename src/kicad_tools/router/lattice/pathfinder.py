@@ -10332,6 +10332,10 @@ class LatticePathfinder:
                 best_fallback_pairs = len(fallback_pairs)
                 best_fallback_legs = fallback_legs
                 best_hybrid_pairs = hybrid_count
+                # Issue #11736: this pass is now the best one and no repair
+                # closed it, so an earlier repaired pass's notes must not be
+                # reported against its routes.
+                best_repairs = ()
 
             # Issue #4472: a deadline-truncated pass is NOT convergence -- some
             # items were never attempted, so ``failed`` is incomplete.  Record
