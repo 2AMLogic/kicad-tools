@@ -6178,6 +6178,9 @@ class Autorouter:
         stop_reason = lattice_stop_reason(stats, max_iterations, deadline_binding)
         if stop_reason:
             print(f"    {stop_reason}")
+        # Issue #11706: name the declined connections the near-miss repair closed.
+        for note in getattr(stats, "repairs", ()) or ():
+            print(f"  Lattice completion repair: {note}")
         # Issue #6395: say what the pad-side class repair did, honestly.
         from .lattice.class_pad_repair import PAIR_LENGTH_TOLERANCE_MM
 
