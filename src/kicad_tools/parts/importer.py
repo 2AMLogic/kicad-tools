@@ -32,12 +32,15 @@ Example::
 from __future__ import annotations
 
 import logging
+import shutil
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from kicad_tools.core.sexp_file import load_symbol_lib
 from kicad_tools.core.types import LayoutStyle
+from kicad_tools.sexp import parse_string
 from kicad_tools.utils import ensure_parent_dir
 
 if TYPE_CHECKING:
@@ -290,6 +293,11 @@ class PartImporter:
             result.error_details = str(e)
             result.message = f"Symbol generation failed: {e}"
             logger.warning(f"Symbol generation failed for {part_number}: {e}")
+
+        except SymbolSaveError as e:
+            result.error_stage = ImportStage.SAVE
+            result.error_details = result.message = str(e)
+            logger.warning("Save failed for %s: %s", part_number, e)
 
         except Exception as e:
             result.error_stage = ImportStage.SAVE
@@ -548,20 +556,45 @@ class PartImporter:
         if not hasattr(self, "_pending_symbol"):
             raise SymbolGenerationError("No symbol to save")
 
-        sexp = self._pending_symbol
-
-        # Create library file if it doesn't exist
-        ensure_parent_dir(self.symbol_library)
-
-        if self.symbol_library.exists() and not options.overwrite:
-            # TODO: Append to existing library instead of overwriting
-            # For now, just write new library
-            pass
-
-        self.symbol_library.write_text(sexp)
+        path = self.symbol_library.resolve()
+        ensure_parent_dir(path)
+        # Reserve the staging file before reading so overlapping imports cannot
+        # both merge against the same library and discard one another's work.
+        staged = path.with_name(f".{path.name}.import.tmp")
+        try:
+            output = staged.open("x", encoding="utf-8")
+        except FileExistsError as exc:
+            raise SymbolSaveError(f"Cannot save {path} while import file {staged} exists") from exc
+        try:
+            with output:
+                text = self._pending_symbol
+                if path.exists():
+                    text = self._merge_symbol(symbol_name, options)
+                    shutil.copymode(path, staged)
+                output.write(text)
+            staged.replace(path)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
         logger.info(f"Saved symbol to {self.symbol_library}")
 
         del self._pending_symbol
+
+    def _merge_symbol(self, symbol_name: str, options: ImportOptions) -> str:
+        library = load_symbol_lib(self.symbol_library)
+        incoming = parse_string(self._pending_symbol)["symbol"]
+        for index, child in enumerate(library.children):
+            if child.name != "symbol" or child.get_string(0) != symbol_name:
+                continue
+            if not options.overwrite:
+                raise SymbolSaveError(
+                    f"Symbol '{symbol_name}' already exists in {self.symbol_library}"
+                )
+            library.children[index] = incoming
+            break
+        else:
+            library.add(incoming)
+        return library.to_string()
 
     def close(self) -> None:
         """Close all connections."""
@@ -577,6 +610,10 @@ class PartImporter:
 
 
 # Custom exceptions for each stage
+
+
+class SymbolSaveError(Exception):
+    """Error saving a generated symbol to its library."""
 
 
 class DatasheetSearchError(Exception):
