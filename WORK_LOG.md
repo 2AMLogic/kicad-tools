@@ -19,6 +19,12 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-15
 
+- **Issue #11736** (closed): fix: stale near-miss repair notes when a later pass becomes the best pass
+- **PR #11738**: fix: clear stale near-miss repair notes when a later pass wins
+- **Issue #11706** (closed): Board 05 four-layer lattice guard still leaves one net unrouted
+- **PR #11742**: fix: price same-column links higher in the lattice net tree
+- **Issue #11732** (closed): PartImporter._save_symbol overwrites entire .kicad_sym library instead of appending/merging
+- **PR #11740**: fix: preserve existing library symbols during part import
 - **PR #11735**: fix: report executed negotiated iterations instead of the budget
 - **PR #11730**: fix: repair lattice negotiation passes that leave one or two connections open
 - **PR #11714**: build(deps-dev): bump the npm-minor-patch group across 1 directory with 2 updates
