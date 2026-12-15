@@ -940,6 +940,51 @@ def _star_topology_pads(pads: list[Pad]) -> tuple[Pad, list[Pad]]:
     return pads[0], list(pads[1:])
 
 
+def _mst_topology_pads(pads: list[Pad]) -> list[tuple[Pad, Pad]]:
+    """The lattice netset's links for one multi-pad net (Issue #11706).
+
+    A Euclidean minimum spanning tree over ``pads``, as ``(from, to)`` edges
+    in Prim order from ``pads[0]`` (deterministic).  A star rooted at
+    ``pads[0]`` runs one link from the hub to every other pad, so every
+    link of the net leaves through the hub's exit: on board 05 ``VM`` ran
+    ten links out of ``U2.4``, two of which crossed its west pad column on
+    ``B.Cu`` and fenced it, and the negotiation never packed them with the
+    three motor phase escapes (31/33).  A tree enters such a column once and
+    hangs the other pads off their nearest neighbour.
+    A two-pad net is the single ``pads[0] -> pads[1]`` link, as before.  A
+    recognised Kelvin sense net keeps the rooted star of
+    :func:`_star_topology_pads` (issue #4476): its root is an electrical
+    requirement, not a routing choice.
+    """
+    if len(pads) >= 3:
+        try:
+            topo = detect_kelvin_topology(pads)
+        except Exception:  # pragma: no cover - detection must never break routing
+            topo = None
+        if topo is not None:
+            root = pads[topo.root_index]
+            return [(root, pads[t]) for _root, t in topo.edges]
+    count = len(pads)
+    if count < 2:
+        return []
+    joined = [False] * count
+    joined[0] = True
+    nearest = [math.hypot(pads[0].x - p.x, pads[0].y - p.y) for p in pads]
+    via = [0] * count
+    edges: list[tuple[Pad, Pad]] = []
+    for _ in range(count - 1):
+        nxt = min((k for k in range(count) if not joined[k]), key=lambda k: (nearest[k], k))
+        joined[nxt] = True
+        edges.append((pads[via[nxt]], pads[nxt]))
+        for k in range(count):
+            if joined[k]:
+                continue
+            span = math.hypot(pads[nxt].x - pads[k].x, pads[nxt].y - pads[k].y)
+            if span < nearest[k] - 1e-9:
+                nearest[k], via[k] = span, nxt
+    return edges
+
+
 # Issue #3433: greedy vertex-cover selection for the demote-to-partial
 # safety net.  Canonical implementation lives in ``algorithms.negotiated``
 # so the two-phase detailed loop can share it without a circular import;
@@ -5857,10 +5902,12 @@ class Autorouter:
     def _negotiate_lattice_netset(self) -> dict[int, list[Route]]:
         """Negotiate every routable net through the shared lattice (#4278).
 
-        Gathers a star-wise 2-pad connection per net (the same topology the
-        mesh negotiation uses) and runs the capacity-1 lattice negotiation
-        once; the lattice is built a single time for the whole board inside
-        :meth:`LatticePathfinder.route_netset` (``lattice_builds == 1``).
+        Gathers one 2-pad connection per link of every net's tree (issue
+        #11706: a minimum spanning tree over an ordinary net's pads, where
+        the mesh negotiation still stars at the first pad) and runs the
+        capacity-1 lattice negotiation once; the lattice is built a single
+        time for the whole board inside :meth:`LatticePathfinder.route_netset`
+        (``lattice_builds == 1``).
         Unlike the mesh path, cross-layer connections are NOT skipped -- the
         lattice's (node, layer) graph handles layer transitions natively.
 
@@ -5878,9 +5925,11 @@ class Autorouter:
         pads, so no planar coupled run exists).  An open net is never better
         than an uncoupled one, so the fallback is always on for this engine.
 
-        Kelvin sense nets (issue #4476): the non-coupled star's hub comes from
-        :func:`_star_topology_pads`, so a recognised current-sense net is
-        rooted at its shunt pad.  This is the engine ``kct route --complete``
+        Kelvin sense nets (issue #4476): a recognised current-sense net keeps
+        the shunt-rooted star of :func:`_star_topology_pads`
+        (:func:`_mst_topology_pads` returns it unchanged); its root is an
+        electrical requirement, not a routing choice.  This is the engine
+        ``kct route --complete``
         (and therefore
         :func:`kicad_tools.router.partial_rescue.complete_unfinished_nets`)
         drives, so a batch completion pass now preserves the same Kelvin
@@ -6468,9 +6517,9 @@ class Autorouter:
 
                 self._lattice_kept_anchors.update(kept_copper_anchors(pads, kept, _layer_index))
                 continue
-            anchor, terminals = _star_topology_pads(pads)
-            for seq, other in enumerate(terminals):
-                connections.append(((net, seq), anchor, other, net_class))
+            # Issue #11706: a tree over the pads, not a star at ``pads[0]``.
+            for seq, (start, end) in enumerate(_mst_topology_pads(pads)):
+                connections.append(((net, seq), start, end, net_class))
 
         # Issue #6378: a chained pair's hop through an interior part (U2.3 ->
         # U2.4 on board 03) is an ordinary single-ended connection, not a
