@@ -19,6 +19,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-15
 
+- **PR #11729**: chore(boards): regenerate Board 04/07 bundles for the LED drive rule
+- **PR #11726**: fix: link lattice multi-pad nets as trees instead of first-pad stars
+- **Issue #11701** (closed): Nightly bundle drift gate failed
+- **Issue #11353** (closed): Move the slowest non-required PR tests into the existing ci_extended lane (after main is green)
 - **PR #11724**: fix(research): summarize a truncated lattice trace pass as incomplete
 - **Issue #11723** (closed): Lattice negotiation trace summary crashes on a truncated PASS row
 
