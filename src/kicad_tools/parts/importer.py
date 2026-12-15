@@ -38,9 +38,8 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from kicad_tools.core.sexp_file import load_symbol_lib
 from kicad_tools.core.types import LayoutStyle
-from kicad_tools.sexp import parse_string
+from kicad_tools.sexp import parse_string, source_span
 from kicad_tools.utils import ensure_parent_dir
 
 if TYPE_CHECKING:
@@ -562,7 +561,7 @@ class PartImporter:
         # both merge against the same library and discard one another's work.
         staged = path.with_name(f".{path.name}.import.tmp")
         try:
-            output = staged.open("x", encoding="utf-8")
+            output = staged.open("x", encoding="utf-8", newline="")
         except FileExistsError as exc:
             raise SymbolSaveError(f"Cannot save {path} while import file {staged} exists") from exc
         try:
@@ -581,20 +580,43 @@ class PartImporter:
         del self._pending_symbol
 
     def _merge_symbol(self, symbol_name: str, options: ImportOptions) -> str:
-        library = load_symbol_lib(self.symbol_library)
+        path = self.symbol_library
+        # Rename needs only directory permissions. Check the destination itself
+        # before replacing it, including the case of a privileged importer.
+        if path.stat().st_mode & 0o222 == 0:
+            raise SymbolSaveError(f"Symbol library is read-only: {path}")
+        with path.open("r+", encoding="utf-8", newline="") as existing:
+            text = existing.read()
+        library = parse_string(text, track_positions=True)
+        if library.tag != "kicad_symbol_lib":
+            raise SymbolSaveError(f"Invalid symbol library: {path}")
+
+        # Work in source offsets: serializing the tree can change the meaning
+        # of untouched KiCad strings (for example, octal and hex escapes).
         incoming = parse_string(self._pending_symbol)["symbol"]
-        for index, child in enumerate(library.children):
-            if child.name != "symbol" or child.get_string(0) != symbol_name:
-                continue
+        incoming_span = source_span(incoming)
+        assert incoming_span is not None
+        replacement = self._pending_symbol[incoming_span[0] : incoming_span[1]]
+        match = None
+        for symbol in library.find_children("symbol"):
+            for flag in symbol.children:
+                if flag.tag in ("in_bom", "on_board", "exclude_from_sim"):
+                    if len(flag.children) != 1 or flag.children[0].to_string() not in ("yes", "no"):
+                        raise SymbolSaveError(f"Invalid {flag.tag} in {path}: expected yes or no")
+            if symbol.get_string(0) == symbol_name:
+                match = symbol
+
+        if match is not None:
             if not options.overwrite:
-                raise SymbolSaveError(
-                    f"Symbol '{symbol_name}' already exists in {self.symbol_library}"
-                )
-            library.children[index] = incoming
-            break
-        else:
-            library.add(incoming)
-        return library.to_string()
+                raise SymbolSaveError(f"Symbol '{symbol_name}' already exists in {path}")
+            span = source_span(match)
+            assert span is not None
+            return text[: span[0]] + replacement + text[span[1] :]
+
+        root_span = source_span(library)
+        assert root_span is not None
+        closing = root_span[1] - 1
+        return text[:closing] + "\n  " + replacement + "\n" + text[closing:]
 
     def close(self) -> None:
         """Close all connections."""
