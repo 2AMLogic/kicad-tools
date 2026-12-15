@@ -1905,6 +1905,14 @@ class Autorouter:
         # (``None`` until ``route_all_negotiated`` finishes its rip-up loop).
         self.emitted_iteration: int | None = None
         self.emitted_iteration_rolled_back: bool = False
+        # Issue #11733: rip-up iterations ``route_all_negotiated`` actually
+        # executed in its last call -- the loop counter of the last iteration
+        # that started work, never the ``max_iterations`` budget.  Reset to 0
+        # on every call, so 0 also means the call ran no rip-up iteration:
+        # the initial pass converged, or it delegated (``hierarchical`` ->
+        # ``route_all_two_phase``, ``_ripup_strategy == "sequential-n1"`` ->
+        # ``route_all_sequential_ripup``), whose own loops are not counted.
+        self.last_negotiated_iterations: int = 0
         # Issue #4605: optional ``spatial_keepouts`` sidecar filter block
         # (``{rule_area_name: {"except_classes": [...] | "only_classes":
         # [...]}}``), stashed by the CLI's ``_apply_net_class_map_sidecar``.
@@ -13817,12 +13825,21 @@ class Autorouter:
                 cut across them.
 
         Returns:
-            List of routes (may be partial if timeout reached)
+            List of routes (may be partial if timeout reached).  The number of
+            rip-up iterations this call executed is left in
+            ``self.last_negotiated_iterations``: the loop counter of the last
+            iteration that started work, or 0 when none did (initial-pass
+            convergence, and calls that delegate to
+            :meth:`route_all_two_phase` or the sequential N+1 prototype).
         """
         import copy
         import time
 
         start_time = time.time()
+        # Issue #11733: a previous call's count must never be read for this
+        # one -- this also covers the delegations below and the initial-pass
+        # early return, none of which runs the rip-up loop.
+        self.last_negotiated_iterations = 0
 
         # Issue #8999: publish the airwire-separation weight on the instance
         # BEFORE any per-net search runs -- every path that reaches the
@@ -15413,6 +15430,11 @@ class Autorouter:
                         ):
                             break
 
+                    # Issue #11733: past every top-of-iteration exit gate
+                    # (timeout, adaptive early termination, best-stall
+                    # patience, progress cancel), so this iteration is the
+                    # one that executed.
+                    self.last_negotiated_iterations = iteration
                     flush_print(f"\n--- Iteration {iteration}: Rip-up and reroute ---")
 
                     # Issue #5545: set by the stagnation-recovery block below

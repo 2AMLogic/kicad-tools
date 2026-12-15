@@ -324,7 +324,9 @@ class AdaptiveAutorouter:
             max_iterations: Max iterations for negotiated routing
 
         Returns:
-            RoutingResult with convergence information
+            RoutingResult with convergence information.  ``iterations_used``
+            is the rip-up iterations the negotiated loop actually executed
+            (Issue #11733), not the ``max_iterations`` budget.
         """
         # Determine which layer stacks to try
         stacks_to_try = self._stacks_to_try()
@@ -354,7 +356,7 @@ class AdaptiveAutorouter:
             if method == "negotiated":
                 routes = router.route_all_negotiated(max_iterations=max_iterations)
                 overflow = router.grid.get_total_overflow()
-                iterations = max_iterations  # TODO: track actual iterations used
+                iterations = router.last_negotiated_iterations
             else:
                 routes = router.route_all()
                 overflow = 0  # Simple routing doesn't track overflow
