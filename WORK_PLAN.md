@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T05:14:17Z (snapshot; compare against live labels)_
+_Generated: 2026-12-15T06:58:49Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -26,7 +26,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 `loom:important`; taken before unlabelled work.
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
-- **#11701**: Nightly bundle drift gate failed
+- **#11732**: PartImporter._save_symbol overwrites entire .kicad_sym library instead of appending/merging
 
 ## Ready
 
@@ -45,14 +45,14 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf
-- **#11701**: Nightly bundle drift gate failed
 - **#11706**: Board 05 four-layer lattice guard still leaves one net unrouted
+- **#11733**: AdaptiveLayerRouter reports max_iterations instead of actual route_all_negotiated iterations used
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11730**: fix: repair lattice negotiation passes that leave one or two connections open
 
 ## Approved (Awaiting Merge)
 
@@ -72,8 +72,8 @@ Issues carrying `loom:curated`.
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf *(curated)*
-- **#11701**: Nightly bundle drift gate failed *(curated)*
 - **#11706**: Board 05 four-layer lattice guard still leaves one net unrouted *(curated)*
+- **#11733**: AdaptiveLayerRouter reports max_iterations instead of actual route_all_negotiated iterations used *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -95,7 +95,7 @@ _None._
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 0 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 2 |
 | Curated | 9 |
 | Architect / Hermit proposals | 0 |
