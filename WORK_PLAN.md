@@ -7,12 +7,11 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-15T06:58:49Z (snapshot; compare against live labels)_
+_Generated: 2026-12-15T08:17:09Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#11714**: build(deps-dev): bump the npm-minor-patch group across 1 directory with 2 updates *(held: champion critical-file hold)*
 - **#11715**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
 
 ## Very Important
@@ -46,19 +45,18 @@ Issues currently being built (`loom:building`).
 
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf
 - **#11706**: Board 05 four-layer lattice guard still leaves one net unrouted
-- **#11733**: AdaptiveLayerRouter reports max_iterations instead of actual route_all_negotiated iterations used
+- **#11736**: fix: stale near-miss repair notes when a later pass becomes the best pass
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11730**: fix: repair lattice negotiation passes that leave one or two connections open
+_None._
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#11714**: build(deps-dev): bump the npm-minor-patch group across 1 directory with 2 updates *(held: champion critical-file hold)*
 - **#11715**: chore(loom): resync installed Loom to v0.20.136 *(held: champion merge-risk hold)*
 
 ## Proposed
@@ -73,7 +71,7 @@ Issues carrying `loom:curated`.
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf *(curated)*
 - **#11706**: Board 05 four-layer lattice guard still leaves one net unrouted *(curated)*
-- **#11733**: AdaptiveLayerRouter reports max_iterations instead of actual route_all_negotiated iterations used *(curated)*
+- **#11736**: fix: stale near-miss repair notes when a later pass becomes the best pass *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -89,14 +87,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 2 |
+| Operator merge-risk holds | 1 |
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 2 |
+| PRs awaiting review | 0 |
+| Approved PRs awaiting merge | 1 |
 | Curated | 9 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
