@@ -21,11 +21,12 @@ from dataclasses import replace
 import pytest
 
 import kicad_tools.router.lattice.pathfinder as pfmod
+from kicad_tools.router.lattice.coupled import CoupledConnection
 from kicad_tools.router.lattice.pairwise import LatticePairwise
-from kicad_tools.router.lattice.pathfinder import LatticePathfinder, _RouteResult
+from kicad_tools.router.lattice.pathfinder import LatticePathfinder, _PairResult, _RouteResult
 from kicad_tools.router.layers import Layer, LayerStack
 from kicad_tools.router.primitives import Pad, Route, Segment
-from kicad_tools.router.rules import DesignRules
+from kicad_tools.router.rules import DesignRules, NetClassRouting
 
 OUTLINE = [(0.0, 0.0), (30.0, 0.0), (30.0, 20.0), (0.0, 20.0)]
 
@@ -35,8 +36,23 @@ STRAIGHT_2 = [(12.0, 2.0), (12.0, 18.0)]
 DETOUR_2 = [(12.0, 2.0), (22.0, 2.0), (22.0, 18.0), (12.0, 18.0)]
 STRAIGHT_3 = [(14.0, 9.0), (20.0, 9.0)]
 
-# The history key the negotiation's demand loop bumps for net 1's corridor.
+# The history keys the negotiation's demand loop bumps for net 1's straight
+# corridor and for net 2's: net 2 crosses the first, the diff pair wants the
+# second.  Pressure on either turns net 2 onto its detour.
 PRESSURE_1 = ("scripted", "A1", "straight")
+PRESSURE_2 = ("scripted", "B1", "straight")
+
+# A diff pair east of every single's corridor; its two legs run straight.
+PAIR_P = [(25.0, 3.0), (25.0, 17.0)]
+PAIR_N = [(25.5, 3.0), (25.5, 17.0)]
+PAIR_KEY = ("pair", 4, 5)
+_PAIR_CLASS = NetClassRouting(
+    name="PAIR",
+    trace_width=0.2,
+    clearance=0.15,
+    intra_pair_clearance=0.3,
+    coupled_routing=True,
+)
 
 
 def _pad(x: float, y: float, net: int, name: str) -> Pad:
@@ -53,7 +69,7 @@ def _pad(x: float, y: float, net: int, name: str) -> Pad:
     )
 
 
-def _board(with_third: bool = True) -> tuple[LatticePathfinder, list]:
+def _singles(with_third: bool = True) -> tuple[list[Pad], list]:
     pads = [_pad(*STRAIGHT_1[0], 1, "A1"), _pad(*STRAIGHT_1[1], 1, "A2")]
     conns = [((1, 0), pads[0], pads[1], None)]
     pads += [_pad(*STRAIGHT_2[0], 2, "B1"), _pad(*STRAIGHT_2[1], 2, "B2")]
@@ -61,8 +77,38 @@ def _board(with_third: bool = True) -> tuple[LatticePathfinder, list]:
     if with_third:
         pads += [_pad(*STRAIGHT_3[0], 3, "C1"), _pad(*STRAIGHT_3[1], 3, "C2")]
         conns.append(((3, 0), pads[4], pads[5], None))
+    return pads, conns
+
+
+def _board(with_third: bool = True) -> tuple[LatticePathfinder, list]:
+    pads, conns = _singles(with_third)
     pf = LatticePathfinder(OUTLINE, pads, DesignRules(), LayerStack.two_layer())
     return pf, conns
+
+
+def _pair_board() -> tuple[LatticePathfinder, list, CoupledConnection]:
+    """The three singles plus a diff pair clear of every single's corridor."""
+    pads, conns = _singles()
+    p_a, n_a, p_b, n_b = (
+        _pad(*PAIR_P[0], 4, "D+"),
+        _pad(*PAIR_N[0], 5, "D-"),
+        _pad(*PAIR_P[1], 4, "D+"),
+        _pad(*PAIR_N[1], 5, "D-"),
+    )
+    pf = LatticePathfinder(
+        OUTLINE, pads + [p_a, n_a, p_b, n_b], DesignRules(), LayerStack.two_layer()
+    )
+    pc = CoupledConnection(
+        key=PAIR_KEY,
+        pair_name="D",
+        pad_p_a=p_a,
+        pad_n_a=n_a,
+        pad_p_b=p_b,
+        pad_n_b=n_b,
+        net_class=_PAIR_CLASS,
+        pitch=0.5,
+    )
+    return pf, conns, pc
 
 
 def _samples(points: list) -> list:
@@ -78,20 +124,32 @@ def _samples(points: list) -> list:
     return out
 
 
-def _script(monkeypatch, detour: Callable[[float], bool]) -> list[tuple[str, str]]:
+def _script(
+    monkeypatch,
+    detour: Callable[[float], bool],
+    *,
+    legs: dict[int, list] | None = None,
+    handed: dict[str, list[Route]] | None = None,
+) -> list[tuple[str, str]]:
     """Decline and probe with scripted copper; return the probes as ``(pad, corridor)``.
 
     Every connection has one straight corridor; net 2 also has a detour
     around the east end of net 1's, offered only when ``detour(pressure)``
-    is true for the history pressure on net 1's corridor at the time of the
-    search -- after its straight corridor, or before it under pressure.
+    is true for the history pressure on the two contested straight corridors
+    at the time of the search -- after its own straight corridor, or before
+    it under pressure.  ``legs`` gives each extra net (a diff pair's
+    fallback legs) a straight corridor of its own, and ``handed`` collects
+    the routes returned per net name.
     """
     probes: list[tuple[str, str]] = []
 
     def fake_route(self, start, end, net_class, **kwargs):
-        pressure = kwargs["present"] * kwargs["history"].get(PRESSURE_1, 0.0)
+        history = kwargs["history"]
+        pressure = kwargs["present"] * (history.get(PRESSURE_1, 0.0) + history.get(PRESSURE_2, 0.0))
         candidates = {1: {"straight": STRAIGHT_1}, 3: {"straight": STRAIGHT_3}}
         candidates[2] = {"straight": STRAIGHT_2, "detour": DETOUR_2}
+        for net, points in (legs or {}).items():
+            candidates[net] = {"straight": points}
         names = ["straight"]
         if start.net == 2 and detour(pressure):
             names.append("detour")
@@ -102,9 +160,12 @@ def _script(monkeypatch, detour: Callable[[float], bool]) -> list[tuple[str, str
             points = candidates[start.net][name]
             if all(committed.node_clear(q, 0, start.net, 0.1, 0.2) for q in _samples(points)):
                 probes.append((start.net_name, name))
+                route = Route(start.net, start.net_name)
+                if handed is not None:
+                    handed.setdefault(start.net_name, []).append(route)
                 return (
                     _RouteResult(
-                        route=Route(start.net, start.net_name),
+                        route=route,
                         runs=[(0, points, [0.2] * (len(points) - 1))],
                         via_points=[],
                         resources={("scripted", start.net_name, name)},
@@ -116,6 +177,27 @@ def _script(monkeypatch, detour: Callable[[float], bool]) -> list[tuple[str, str
 
     monkeypatch.setattr(LatticePathfinder, "_route_impl", fake_route)
     return probes
+
+
+def _pair_script(monkeypatch, pf: LatticePathfinder) -> None:
+    """Decline the pair's coupled run once, then couple it every time."""
+    outcomes: list[str] = []
+    coupled = _PairResult(
+        routes=[Route(4, "D+"), Route(5, "D-")],
+        runs=[(4, 0, PAIR_P), (5, 0, PAIR_N)],
+        # The coupled run wants net 2's straight corridor, so its decline
+        # puts history pressure there.
+        resources={PRESSURE_2},
+    )
+
+    def fake_pair(item, **kwargs):
+        if not outcomes:
+            outcomes.append("declined")
+            return None, "pair-blocked-congestion"
+        outcomes.append("coupled")
+        return coupled, "ok"
+
+    monkeypatch.setattr(pf, "_route_pair_impl", fake_pair)
 
 
 def test_lone_declined_connection_takes_its_corridor_and_the_occupant_moves(monkeypatch):
@@ -185,6 +267,42 @@ def test_occupant_that_only_moves_under_pressure_is_negotiated_with_the_declined
     assert (
         "negotiated it with the 1 connection(s) within 1.5 mm of its corridor" in stats.repairs[0]
     )
+
+
+def test_repair_notes_do_not_outlive_the_pass_they_describe(monkeypatch):
+    # Issue #11736: a repaired pass is not always the last one.  Pass 1
+    # repairs net 1 behind net 2's detour but serves the diff pair on its
+    # uncoupled fallback, and a pair that still couples on an empty board
+    # keeps the negotiation going.  Pass 2 couples it and, with the pair's
+    # decline having turned net 2 aside, routes every single unaided: the
+    # same completion with one more coupled pair, so it supersedes the
+    # repaired pass.  The routes are then pass 2's, and the repair pass 1
+    # made must not be reported against them.
+    pf, conns, pc = _pair_board()
+    handed: dict[str, list[Route]] = {}
+    probes = _script(
+        monkeypatch, lambda _pressure: True, legs={4: PAIR_P, 5: PAIR_N}, handed=handed
+    )
+    _pair_script(monkeypatch, pf)
+    routes, stats = pf.route_netset(conns, coupled=[pc], uncoupled_fallback=True, max_iterations=3)
+    assert (stats.converged, stats.iterations, stats.routed, stats.total) == (True, 2, 4, 4)
+    # Pass 1 routes net 2 straight and declines net 1; the repair lifts net 2
+    # onto its detour behind net 1's corridor.  Pass 2 takes the detour first.
+    singles = [p for p in probes if p[0] in {"A1", "B1", "C1"}]
+    assert singles[:5] == [
+        ("C1", "straight"),
+        ("B1", "straight"),
+        ("A1", "blocked"),
+        ("A1", "straight"),
+        ("B1", "detour"),
+    ]
+    assert singles[5:] == [("C1", "straight"), ("B1", "detour"), ("A1", "straight")]
+    assert pf.pair_outcomes == {pc.key: "coupled"} and not pf.failure_reasons
+    assert set(routes) == {(1, 0), (2, 0), (3, 0), (pc.key, "P"), (pc.key, "N")}
+    assert routes[(1, 0)] is handed["A1"][-1]
+    assert routes[(2, 0)] is handed["B1"][-1]
+    assert routes[(3, 0)] is handed["C1"][-1]
+    assert stats.repairs == ()
 
 
 def test_helpers_match_copper_on_shared_layers_and_through_vias():
