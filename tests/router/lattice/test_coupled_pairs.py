@@ -22,6 +22,8 @@ runtime-heavy.
 from __future__ import annotations
 
 import math
+from collections import Counter
+from dataclasses import replace
 
 import pytest
 
@@ -33,9 +35,9 @@ from kicad_tools.router.lattice.coupled import (
     offset_polyline,
 )
 from kicad_tools.router.lattice.geometry import dist, seg_seg_dist
-from kicad_tools.router.lattice.pathfinder import LatticePathfinder
+from kicad_tools.router.lattice.pathfinder import LatticePathfinder, _RouteResult
 from kicad_tools.router.layers import Layer, LayerStack
-from kicad_tools.router.primitives import Pad
+from kicad_tools.router.primitives import Pad, Route
 from kicad_tools.router.rules import DesignRules, NetClassRouting
 
 _RULES = DesignRules(trace_width=0.2, trace_clearance=0.15, manufacturer="jlcpcb")
@@ -645,6 +647,51 @@ def test_uncoupled_fallback_routes_both_legs_when_fat_envelope_blocked() -> None
             if s1.layer == s2.layer:
                 d = seg_seg_dist((s1.x1, s1.y1), (s1.x2, s1.y2), (s2.x1, s2.y1), (s2.x2, s2.y2))
                 assert d >= copper_gap - 1e-6
+
+
+def test_fallback_flush_journals_only_kept_copper():
+    pf, pc = _pair_board(_slot_walls())
+    live = pf._fresh_committed()
+    journal = []
+    routes = {}
+    pf._route_fallback_pairs_into(
+        [pc], routes, committed=live, history={}, present=1.0, escape_plan={}, journal=journal
+    )
+    assert set(routes) == {(pc.key, "P"), (pc.key, "N")}
+    assert {entry.key for entry in journal} == set(routes)
+    assert len(journal) == len(routes)
+    replay = pf._fresh_committed()
+    pf._replay_commits(replay, journal)
+    for actual, expected in zip(replay.copper, live.copper, strict=True):
+        assert {key: Counter(bucket) for key, bucket in actual.buckets.items() if bucket} == {
+            key: Counter(bucket) for key, bucket in expected.buckets.items() if bucket
+        }
+    assert Counter(replay.vias) == Counter(live.vias)
+    assert Counter(replay.via_copper) == Counter(live.via_copper)
+
+
+def test_repair_replays_each_planar_leg_at_its_authored_clearance(monkeypatch):
+    start = _pad(5.0, 2.0, 3, "S", ref="S1")
+    end = _pad(15.0, 2.0, 3, "S", ref="S2")
+    pf, pc = _pair_board([start, end])
+    pc = replace(pc, net_class=replace(_HS, clearance=0.20))
+    pf.rules = replace(_RULES, net_clearance_floors={pc.pad_p_a.net: 0.50})
+    probes = []
+    search = pf._route_impl
+
+    def fake_route(self, start, end, net_class, **kwargs):
+        if start.net != 3:
+            return search(start, end, net_class, **kwargs)
+        probes.append(start.net)
+        if len(probes) == 1:
+            return None, "no-path"
+        points = [(start.x, start.y), (end.x, end.y)]
+        return _RouteResult(Route(start.net, start.net_name), [(0, points, [0.2])], [], set()), "ok"
+
+    monkeypatch.setattr(LatticePathfinder, "_route_impl", fake_route)
+    routes, stats = pf.route_netset([(3, start, end, None)], coupled=[pc], max_iterations=1)
+    assert set(routes) == {3, (pc.key, "P"), (pc.key, "N")}
+    assert stats.converged and len(stats.repairs) == 1
 
 
 def test_uncoupled_fallback_reports_unroutable_leg_without_emitting_it(tmp_path, capsys) -> None:

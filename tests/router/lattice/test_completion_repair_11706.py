@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 
 import pytest
 
 import kicad_tools.router.lattice.pathfinder as pfmod
+from kicad_tools.router.lattice.pairwise import LatticePairwise
 from kicad_tools.router.lattice.pathfinder import LatticePathfinder, _RouteResult
 from kicad_tools.router.layers import Layer, LayerStack
-from kicad_tools.router.primitives import Pad, Route
+from kicad_tools.router.primitives import Pad, Route, Segment
 from kicad_tools.router.rules import DesignRules
 
 OUTLINE = [(0.0, 0.0), (30.0, 0.0), (30.0, 20.0), (0.0, 20.0)]
@@ -216,3 +218,100 @@ def test_journal_replays_a_pass_without_the_lifted_connections():
     assert replayed.node_clear((0.5, 1.0), 0, 3, 0.1, 0.2)
     assert replayed.node_clear((2.0, 2.0), 1, 3, 0.1, 0.2)
     assert not replayed.node_clear((0.5, 0.0), 0, 3, 0.1, 0.2)
+
+
+def test_near_miss_cannot_close_two_pairwise_spaced_traces_through_one_slot():
+    outline = [(0.0, 0.0), (18.0, 0.0), (18.0, 12.0), (0.0, 12.0)]
+    pads = [
+        replace(_pad(x, y, net, f"J{net}{i}"), width=0.5, height=0.5)
+        for net, y in [(1, 2.5), (2, 9.5)]
+        for i, x in enumerate((1.5, 16.5))
+    ]
+    wall = Route(
+        3,
+        "WALL",
+        segments=[
+            Segment(9.0, lo, 9.0, hi, 0.25, Layer.F_CU, 3, "WALL")
+            for lo, hi in [(-1.0, 4.7), (7.3, 13.0)]
+        ],
+    )
+    rules = DesignRules(allowed_layers=["F.Cu"])
+    pf = LatticePathfinder(outline, pads, rules, LayerStack.two_layer(), coarse=0.8, fine=0.2)
+    pf.set_pairwise(LatticePairwise({(1, 2): 3.2}, (), {1: 3.2, 2: 3.2}))
+    routes, stats = pf.route_netset(
+        [(1, *pads[:2], None), (2, *pads[2:], None)], fixed_copper=[wall], max_iterations=1
+    )
+    assert (len(routes), stats.routed, stats.total, stats.converged) == (1, 1, 2, False)
+    assert stats.repairs == ()
+
+
+def test_near_miss_rechecks_same_net_via_spacing_between_branches(monkeypatch):
+    pf, conns = _board(with_third=False)
+    a0, a1 = conns[0][1:3]
+    b0, b1 = (replace(pad, net=1) for pad in conns[1][1:3])
+    pf.pads = [a0, a1, b0, b1]
+    sites = {a0.ref: (6.0, 6.0), b0.ref: (6.2, 6.2)}
+    repair_checks = []
+    via_clear = pfmod.CommittedCopper.via_clear
+
+    def check_via(self, point, net, clearance=None):
+        clear = via_clear(self, point, net, clearance)
+        if self.vias:
+            repair_checks.append(clear)
+        return clear
+
+    def fake_route(self, start, end, net_class, *, committed, **kwargs):
+        site = sites[start.ref]
+        if not via_clear(committed, site, start.net):
+            return None, "no-path"
+        return _RouteResult(Route(start.net, start.net_name), [], [site], set()), "ok"
+
+    monkeypatch.setattr(pfmod.CommittedCopper, "via_clear", check_via)
+    monkeypatch.setattr(LatticePathfinder, "_route_impl", fake_route)
+    routes, stats = pf.route_netset([(0, a0, a1, None), (1, b0, b1, None)], max_iterations=1)
+    assert (len(routes), stats.routed, stats.converged) == (1, 1, False)
+    assert repair_checks and not any(repair_checks)
+
+
+@pytest.mark.parametrize("deadline, expected", [(1.0, True), (None, False)])
+def test_near_miss_stops_after_the_last_ordinary_search(monkeypatch, deadline, expected):
+    pf, conns = _board(with_third=False)
+    now = 0.0
+    searches = []
+    monkeypatch.setattr(pfmod.time, "monotonic", lambda: now)
+    monkeypatch.setattr(pfmod, "_REPAIR_MIN_BUDGET_S", 1.0)
+
+    def fake_route(self, start, end, net_class, **kwargs):
+        nonlocal now
+        searches.append(now)
+        if len(searches) == 1:
+            return _RouteResult(Route(start.net, start.net_name), [], [], set()), "ok"
+        now += 1.5
+        return None, "no-path"
+
+    monkeypatch.setattr(LatticePathfinder, "_route_impl", fake_route)
+    routes, stats = pf.route_netset(conns, max_iterations=1, deadline=deadline)
+    assert searches == ([0.0, 0.0] if expected else [0.0, 0.0, 1.5])
+    assert (len(routes), stats.routed, stats.converged, stats.deadline_hit) == (
+        1,
+        1,
+        False,
+        expected,
+    )
+
+
+def test_local_repair_does_not_search_demand_after_stop(monkeypatch):
+    pf, conns = _board(with_third=False)
+    now = 0.0
+    searches = []
+    monkeypatch.setattr(pfmod.time, "monotonic", lambda: now)
+
+    def fake_route(self, start, end, net_class, **kwargs):
+        nonlocal now
+        searches.append(now)
+        now = 1.5
+        return None, "no-path"
+
+    monkeypatch.setattr(LatticePathfinder, "_route_impl", fake_route)
+    assert pf._negotiate_local(conns[:1], [], present_growth=1.6, stop=1.0) is None
+    assert searches == [0.0]
