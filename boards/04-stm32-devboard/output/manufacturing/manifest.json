@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "kicad_tools_version": "0.33.0",
+  "kicad_tools_version": "0.34.0",
   "generated_at": "2026-12-13T09:30:00+00:00",
   "manufacturer": "jlcpcb-tier1",
   "files": {
@@ -25,8 +25,8 @@
       "size": 640
     },
     "check-report.json": {
-      "sha256": "667ebd275769659124c7fb606d3fec64de31690ecaa0abe8b6060792cf10b7b7",
-      "size": 55973
+      "sha256": "ad100cbc12c4b3ff91de8019d6d63002c9d4514a74e836fb4f6dea4155e69924",
+      "size": 57509
     },
     "cpl_jlcpcb.csv": {
       "sha256": "5eaab518a18c6cfa01acf43562ca01b76b1649f2d60ec3db735d6aecebd529b2",
@@ -117,12 +117,12 @@
       "size": 3329
     },
     "report.md": {
-      "sha256": "d1025c7f2baacdb611c4251cdf12ba78205d9af8c5c5f95442c82beae1c173dd",
-      "size": 3648
+      "sha256": "137d79a9101e65630828b56e2379fa0fb10958eeb509bae6269fcedca5b57b79",
+      "size": 3674
     },
     "report.pdf": {
-      "sha256": "ad0164c16c6206fb24a125ba0d519e20bd7d4338e79bfcb9ac220ec7676ec31c",
-      "size": 1367186
+      "sha256": "a970e628b5b5300d4f1c1ad0239fa214ce7c2370abe341e031092e2551aef3df",
+      "size": 1367250
     }
   },
   "board": {
@@ -1109,7 +1109,7 @@
     {
       "name": "drc",
       "status": "WARN",
-      "message": "DRC passed with 3 warning(s)"
+      "message": "DRC passed with 4 warning(s)"
     },
     {
       "name": "erc",

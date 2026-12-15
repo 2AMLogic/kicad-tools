@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "kicad_tools_version": "0.31.0",
+  "kicad_tools_version": "0.34.0",
   "generated_at": "2026-12-05T03:40:00+00:00",
   "manufacturer": "jlcpcb",
   "files": {
@@ -9,11 +9,11 @@
       "size": 2462
     },
     "assembly-back.pdf": {
-      "sha256": "89d9b121cefcab234d39b023689f04952bc4b1d4541f4f5ab3e931f0458ab9ed",
+      "sha256": "4f6b7777f7df69bd75d01c66c103b6882aa406be5da210af2345555a62795ef1",
       "size": 74515
     },
     "assembly-front.pdf": {
-      "sha256": "e4a904b077753d53b63320d268b2f7c36cc03f5c11cbb14e0e0960319c0b18e2",
+      "sha256": "2de4db4eb3ac78063afe52215b9063a019a2e2e308b0ff1247948754c7f89f6d",
       "size": 103384
     },
     "bom_jlcpcb.csv": {
@@ -21,8 +21,8 @@
       "size": 1079
     },
     "check-report.json": {
-      "sha256": "1d29ce138f81468b2e32cd10dfd54ec3085dac9bdaabf61140b3ea6f9e18046c",
-      "size": 2485510
+      "sha256": "26ee472b7a50667522abd183bccb5428c7205ca202c0fea1960185c1dfde94ea",
+      "size": 2489303
     },
     "cpl_jlcpcb.csv": {
       "sha256": "f31483ec5d24ceef3208334eb783590d09ac05f2e6ce37cfc85e114d0ae4d6a7",
@@ -245,15 +245,15 @@
       "size": 5172
     },
     "report.md": {
-      "sha256": "32682edaca9338bf1546add0d49535d03fcfbc9fb176182fd42d8ef05044bfed",
-      "size": 4678
+      "sha256": "808937fbe7da5c2c6e06841aa7e4c326bbf50daf4e4fbe4c0f18ddb70e9b5ca6",
+      "size": 4792
     },
     "report.pdf": {
-      "sha256": "67238cc636c1a9806348f44b72507612a45041a8c80a6f88d55e22c01bd10509",
-      "size": 3884316
+      "sha256": "581be45e3643fb805080bcce194a26df76e2c6cc6539e8413cfe2af7208a9098",
+      "size": 3884603
     },
     "schematic.pdf": {
-      "sha256": "3ec50f3b94c3449c627ef2b67329b572d335b5ec7b9c837b1e079e87a1c634e6",
+      "sha256": "65c3b08a9d5581bfac37fde15d68b6fcc0ef6163a2b159609f1fceeb30af9190",
       "size": 196679
     }
   },
@@ -1958,10 +1958,10 @@
             ],
             "per_board": 21,
             "min_order": 1,
-            "stock": 50349394,
+            "stock": 33566356,
             "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "source": "live",
+            "age_days": 7
           },
           {
             "lcsc": "C15849",
@@ -1970,10 +1970,10 @@
             ],
             "per_board": 1,
             "min_order": 1,
-            "stock": 14305724,
-            "verified": true,
-            "source": "live",
-            "age_days": 0
+            "stock": 9868521,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C1589",
@@ -1983,10 +1983,10 @@
             ],
             "per_board": 2,
             "min_order": 1,
-            "stock": 1804739,
-            "verified": true,
-            "source": "live",
-            "age_days": 0
+            "stock": 1517641,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C1705",
@@ -2046,10 +2046,10 @@
             ],
             "per_board": 2,
             "min_order": 1,
-            "stock": 24277749,
+            "stock": 30039745,
             "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "source": "live",
+            "age_days": 7
           },
           {
             "lcsc": "C23630",
@@ -2072,10 +2072,10 @@
             ],
             "per_board": 2,
             "min_order": 1,
-            "stock": 50610218,
-            "verified": true,
-            "source": "live",
-            "age_days": 0
+            "stock": 32380385,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C37208",
@@ -2192,6 +2192,494 @@
       "resolved_by": "weight",
       "unsourced": []
     }
+  },
+  "models": {
+    "dir": "3dmodels",
+    "counts": {
+      "bundled": 9,
+      "dangling": 0,
+      "excluded": 0,
+      "embedded": 0
+    },
+    "bundled": [
+      {
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "source": "kicad",
+        "sources": [
+          "kicad"
+        ],
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+        ],
+        "sha256": "4857b3dc717675bf1fb22edda622ac3b3ae03cf44d81eefaf3fa3ba3a86d84c1",
+        "size": 43450,
+        "refs": [
+          "C1",
+          "C10",
+          "C11",
+          "C12",
+          "C13",
+          "C14",
+          "C15",
+          "C16",
+          "C17",
+          "C18",
+          "C19",
+          "C2",
+          "C20",
+          "C21",
+          "C22",
+          "C23",
+          "C24",
+          "C25",
+          "C26",
+          "C27",
+          "C28",
+          "C29",
+          "C3",
+          "C30",
+          "C4",
+          "C5",
+          "C6",
+          "C7",
+          "C8",
+          "C9"
+        ]
+      },
+      {
+        "member": "3dmodels/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step",
+        "source": "kicad",
+        "sources": [
+          "kicad"
+        ],
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step"
+        ],
+        "sha256": "ea4d0799007ebdd3945072bf255d673d2fe87eb05fda85fd8d7993ad9397da41",
+        "size": 75616,
+        "refs": [
+          "J1"
+        ]
+      },
+      {
+        "member": "3dmodels/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x03_P2.54mm_Vertical.step",
+        "source": "kicad",
+        "sources": [
+          "kicad"
+        ],
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x03_P2.54mm_Vertical.step"
+        ],
+        "sha256": "b91b4ac5acf1a0d28a676703db972d17b8f11ef26a85b58d60786a69246b921b",
+        "size": 110633,
+        "refs": [
+          "J3"
+        ]
+      },
+      {
+        "member": "3dmodels/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x06_P2.54mm_Vertical.step",
+        "source": "kicad",
+        "sources": [
+          "kicad"
+        ],
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x06_P2.54mm_Vertical.step"
+        ],
+        "sha256": "d6113af109a14a67c50dcefd1cfc7b43b59b59afa85d808b2319e2452da91318",
+        "size": 215953,
+        "refs": [
+          "J2"
+        ]
+      },
+      {
+        "member": "3dmodels/LED_SMD.3dshapes/LED_0603_1608Metric.step",
+        "source": "kicad",
+        "sources": [
+          "kicad"
+        ],
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/LED_SMD.3dshapes/LED_0603_1608Metric.step"
+        ],
+        "sha256": "98343205ec260ec165026ba2d44329a23096779ac36c553ea84aa7b370242e6d",
+        "size": 77068,
+        "refs": [
+          "D1",
+          "D2"
+        ]
+      },
+      {
+        "member": "3dmodels/Package_QFP.3dshapes/LQFP-144_20x20mm_P0.5mm.step",
+        "source": "kicad",
+        "sources": [
+          "kicad"
+        ],
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Package_QFP.3dshapes/LQFP-144_20x20mm_P0.5mm.step"
+        ],
+        "sha256": "b4d698da8bb7697b754adb5655c932342462d9b9341cdaa081b3604dbdf7559b",
+        "size": 1915445,
+        "refs": [
+          "U1"
+        ]
+      },
+      {
+        "member": "3dmodels/Package_SO.3dshapes/TSOP-II-54_22.2x10.16mm_P0.8mm.step",
+        "source": "kicad",
+        "sources": [
+          "kicad"
+        ],
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Package_SO.3dshapes/TSOP-II-54_22.2x10.16mm_P0.8mm.step"
+        ],
+        "sha256": "fa71db4911437245b0a98d1caa6c322dde95f724be7d4a1d220b761f9bb7e6ce",
+        "size": 706055,
+        "refs": [
+          "U2"
+        ]
+      },
+      {
+        "member": "3dmodels/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step",
+        "source": "kicad",
+        "sources": [
+          "kicad"
+        ],
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step"
+        ],
+        "sha256": "720a6eab0024069bbee68e7cb4c3ff1149468a34611225cdc852662c5d0ec2b7",
+        "size": 87532,
+        "refs": [
+          "U3"
+        ]
+      },
+      {
+        "member": "3dmodels/Resistor_SMD.3dshapes/R_0603_1608Metric.step",
+        "source": "kicad",
+        "sources": [
+          "kicad"
+        ],
+        "origins": [
+          "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
+        ],
+        "sha256": "1875571c326d0d9e96f36b4efeb8094068ef7619f0a449c781caf0b49c2e5861",
+        "size": 40618,
+        "refs": [
+          "R1",
+          "R2",
+          "R3",
+          "R4",
+          "R5"
+        ]
+      }
+    ],
+    "notices": [
+      "3dmodels/ATTRIBUTION.md"
+    ],
+    "bindings": [
+      {
+        "node": 0,
+        "reference": "J1",
+        "ref": "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step",
+        "quoted": true,
+        "member": "3dmodels/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step"
+      },
+      {
+        "node": 1,
+        "reference": "C20",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 2,
+        "reference": "R4",
+        "ref": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
+      },
+      {
+        "node": 3,
+        "reference": "R2",
+        "ref": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
+      },
+      {
+        "node": 4,
+        "reference": "C27",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 5,
+        "reference": "D1",
+        "ref": "${KICAD10_3DMODEL_DIR}/LED_SMD.3dshapes/LED_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/LED_SMD.3dshapes/LED_0603_1608Metric.step"
+      },
+      {
+        "node": 6,
+        "reference": "R3",
+        "ref": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
+      },
+      {
+        "node": 7,
+        "reference": "U2",
+        "ref": "${KICAD10_3DMODEL_DIR}/Package_SO.3dshapes/TSOP-II-54_22.2x10.16mm_P0.8mm.step",
+        "quoted": true,
+        "member": "3dmodels/Package_SO.3dshapes/TSOP-II-54_22.2x10.16mm_P0.8mm.step"
+      },
+      {
+        "node": 8,
+        "reference": "D2",
+        "ref": "${KICAD10_3DMODEL_DIR}/LED_SMD.3dshapes/LED_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/LED_SMD.3dshapes/LED_0603_1608Metric.step"
+      },
+      {
+        "node": 9,
+        "reference": "J2",
+        "ref": "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x06_P2.54mm_Vertical.step",
+        "quoted": true,
+        "member": "3dmodels/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x06_P2.54mm_Vertical.step"
+      },
+      {
+        "node": 10,
+        "reference": "R5",
+        "ref": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
+      },
+      {
+        "node": 11,
+        "reference": "R1",
+        "ref": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
+      },
+      {
+        "node": 12,
+        "reference": "C26",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 13,
+        "reference": "C28",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 14,
+        "reference": "U3",
+        "ref": "${KICAD10_3DMODEL_DIR}/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step",
+        "quoted": true,
+        "member": "3dmodels/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step"
+      },
+      {
+        "node": 15,
+        "reference": "C21",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 16,
+        "reference": "J3",
+        "ref": "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x03_P2.54mm_Vertical.step",
+        "quoted": true,
+        "member": "3dmodels/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x03_P2.54mm_Vertical.step"
+      },
+      {
+        "node": 17,
+        "reference": "U1",
+        "ref": "${KICAD10_3DMODEL_DIR}/Package_QFP.3dshapes/LQFP-144_20x20mm_P0.5mm.step",
+        "quoted": true,
+        "member": "3dmodels/Package_QFP.3dshapes/LQFP-144_20x20mm_P0.5mm.step"
+      },
+      {
+        "node": 18,
+        "reference": "C4",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 19,
+        "reference": "C22",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 20,
+        "reference": "C13",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 21,
+        "reference": "C11",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 22,
+        "reference": "C24",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 23,
+        "reference": "C29",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 24,
+        "reference": "C15",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 25,
+        "reference": "C19",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 26,
+        "reference": "C25",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 27,
+        "reference": "C7",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 28,
+        "reference": "C3",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 29,
+        "reference": "C30",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 30,
+        "reference": "C6",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 31,
+        "reference": "C8",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 32,
+        "reference": "C16",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 33,
+        "reference": "C2",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 34,
+        "reference": "C10",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 35,
+        "reference": "C14",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 36,
+        "reference": "C17",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 37,
+        "reference": "C23",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 38,
+        "reference": "C1",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 39,
+        "reference": "C9",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 40,
+        "reference": "C18",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 41,
+        "reference": "C12",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      },
+      {
+        "node": 42,
+        "reference": "C5",
+        "ref": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0603_1608Metric.step",
+        "quoted": true,
+        "member": "3dmodels/Capacitor_SMD.3dshapes/C_0603_1608Metric.step"
+      }
+    ],
+    "size_bytes": 3276724,
+    "growth_bytes": 652620
   },
   "mode": "assembly"
 }
