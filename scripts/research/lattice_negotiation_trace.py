@@ -79,10 +79,11 @@ class Pass:
 
     ``iteration`` is the router's own pass counter.  It restarts at 1 in each
     negotiation round, so it identifies a pass only together with its round.
+    It is ``None`` for a pass whose ``PASS`` row was cut off before it.
     """
 
     at: float
-    iteration: int
+    iteration: int | None
     searches: list[Search] = field(default_factory=list)
     complete: bool = False
 
@@ -242,6 +243,13 @@ def _parse_search(cols: list[str]) -> Search:
     )
 
 
+def _parse_iteration(cols: list[str]) -> int | None:
+    """The pass's recorded iteration, or ``None`` for a row cut off before it."""
+    if len(cols) < 3 or not cols[2]:
+        return None
+    return int(cols[2])
+
+
 def parse_trace(text: str) -> list[list[Pass]]:
     """Read explicitly delimited runs and passes in trace order."""
     runs: list[list[Pass]] = []
@@ -255,7 +263,7 @@ def parse_trace(text: str) -> list[list[Pass]]:
             runs.append([])
             current = None
         elif event == "PASS" and runs:
-            current = Pass(at=float(cols[0]), iteration=int(cols[2]))
+            current = Pass(at=float(cols[0]), iteration=_parse_iteration(cols))
             runs[-1].append(current)
         elif event == "RESULT" and current is not None and len(cols) >= 9:
             current.searches.append(_parse_search(cols))
@@ -285,11 +293,14 @@ def split_rounds(passes: list[Pass]) -> list[list[Pass]]:
 
     Each ``route_netset`` negotiation restarts the router's iteration counter
     at 1 (class-pad growth and gateway retries re-negotiate the whole netset),
-    so a recorded iteration that does not increase starts a new round.
+    so a recorded iteration that does not increase starts a new round.  A pass
+    whose iteration was not recorded stays in the round it follows.
     """
     rounds: list[list[Pass]] = []
     for p in passes:
-        if not rounds or p.iteration <= rounds[-1][-1].iteration:
+        previous = rounds[-1][-1].iteration if rounds else None
+        resets = p.iteration is not None and previous is not None and p.iteration <= previous
+        if not rounds or resets:
             rounds.append([])
         rounds[-1].append(p)
     return rounds
@@ -299,7 +310,9 @@ def format_summary(passes: list[Pass], watch: frozenset[str] = frozenset()) -> s
     """One header per round and pass, then the pass's declines (`*` marks a watched net).
 
     A pass keeps its run-wide sequence number; its header also shows the
-    router's recorded iteration, which restarts at 1 in every round.
+    router's recorded iteration, which restarts at 1 in every round.  A pass
+    whose row was cut off before its iteration shows none and is reported
+    incomplete.
     """
     if not passes:
         return "no pass searches in trace\n"
@@ -313,7 +326,9 @@ def format_summary(passes: list[Pass], watch: frozenset[str] = frozenset()) -> s
         lines.append(f"round {number}: {count} pass{'es' if count > 1 else ''}")
         for p in round_:
             n += 1
-            header = f"pass {n:2d} @+{p.at - t0:5.0f}s: iteration {p.iteration}: "
+            header = f"pass {n:2d} @+{p.at - t0:5.0f}s: "
+            if p.iteration is not None:
+                header += f"iteration {p.iteration}: "
             if not p.complete:
                 lines.append(header + "outcomes incomplete")
                 continue

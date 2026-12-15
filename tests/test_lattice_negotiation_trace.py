@@ -162,6 +162,55 @@ def test_incomplete_pass_in_a_later_round_reports_under_its_round():
     ]
 
 
+TRUNCATED_TRACE = "1.0\tRUN\n1.0\tPASS\t1\n1.1\tPASS-END\t1\n2.0\tPASS"
+
+
+def test_parse_trace_reports_a_final_pass_row_cut_before_its_iteration():
+    (first, last) = lnt.parse_trace(TRUNCATED_TRACE)[0]
+    assert first.complete and first.iteration == 1
+    assert not last.complete and last.iteration is None and last.searches == []
+    ((kept, cut),) = lnt.split_rounds([first, last])
+    assert kept is first and cut is last
+    assert lnt.format_summary([last]).splitlines() == [
+        "negotiation passes: 1 total across 1 round",
+        "round 1: 1 pass",
+        "pass  1 @+    0s: outcomes incomplete",
+    ]
+
+
+def test_truncated_final_pass_keeps_the_rounds_and_iterations_of_completed_passes():
+    text = RESET_TRACE[: RESET_TRACE.index("9.0\tEXIT")] + "5.0\tPASS"
+    (passes,) = lnt.parse_trace(text)
+    assert [[p.iteration for p in r] for r in lnt.split_rounds(passes)] == [[1, 2], [1, None]]
+    lines = lnt.format_summary(passes).splitlines()
+    assert lines[0] == "negotiation passes: 4 total across 2 rounds"
+    assert [line for line in lines if line.startswith("round ")] == [
+        "round 1: 2 passes",
+        "round 2: 2 passes",
+    ]
+    headers = [line for line in lines if line.startswith("pass ")]
+    assert [line.split(": iteration ")[1].split(":")[0] for line in headers[:3]] == ["1", "2", "1"]
+    assert headers[0].endswith("ok=  1 fail= 1 time=   0s (failing   0s)")
+    assert headers[1].endswith("ok=  1 fail= 1 time=   0s (failing   0s)")
+    assert headers[2].endswith("ok=  2 fail= 0 time=   0s (failing   0s)")
+    assert lines[3].lstrip().startswith("B U2.5->J2.1") and lines[3].rstrip().endswith("0.1s")
+    assert lines[5].lstrip().startswith("B U2.5->J2.1") and lines[5].rstrip().endswith("0.4s")
+    assert lines[-1] == "pass  4 @+    4s: outcomes incomplete"
+
+
+@pytest.mark.parametrize("cut", ["2.0\tPASS", "2.0\tPASS\t"])
+def test_summarize_reports_a_truncated_final_pass_instead_of_crashing(tmp_path, capsys, cut):
+    tsv = tmp_path / "trace.tsv"
+    tsv.write_text("1.0\tRUN\n1.0\tPASS\t1\n1.1\tPASS-END\t1\n" + cut)
+    assert lnt.main(["summarize", str(tsv)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "negotiation passes: 2 total across 1 round",
+        "round 1: 2 passes",
+        "pass  1 @+    0s: iteration 1: ok=  0 fail= 0 time=   0s (failing   0s)",
+        "pass  2 @+    1s: outcomes incomplete",
+    ]
+
+
 def test_format_summary_marks_watched_nets_and_times_failing_searches():
     (passes,) = lnt.parse_trace(TRACE)
     lines = lnt.format_summary(passes, frozenset({"B"})).splitlines()
