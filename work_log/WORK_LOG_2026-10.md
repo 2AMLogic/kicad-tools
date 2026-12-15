@@ -2,6 +2,133 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-15
+
+- **Issue #6798** (closed): fleet comparison docs: class-clearance losses are already carried on main; stop citing #6770/#6765 as the fix
+- **PR #6801**: docs(fleet_routers): correct stale #6770/#6765 class-clearance claims
+- **Issue #6761** (closed): board 05: re-route PHASE_C escape (layer/approach) or VM pour link so U2.11 connects
+- **PR #6796**: fix(router): hard escape fences keep fine-pitch neighbour exits open (#6761)
+- **Issue #6792** (closed): kicad_length: Route-form fragments double-count a THT-pad via's span when the net uses two inner layers (+0.53 mm)
+- **PR #6793**: fix(router): count a shared via's span once across Route fragments
+- **PR #6791**: fix(router): exact-fit diff-pair skew tuning with placement search
+- **Issue #6780** (closed): router: per-Route length measure treats every through-hole pad as F.Cu, so tuners mis-measure vias in back-side THT pads (follow-up to #6779)
+- **PR #6790**: fix(router): length model reads router pads' footprint side (#6780)
+- **Issue #6731** (closed): kicad_length: board 07 BOOT0 reads 0.020 mm off kicad-cli (roundrect corner pad trim)
+- **PR #6789**: test(length): pin board 07 BOOT0 net length to kicad-cli (#6731)
+- **Issue #6784** (closed): Fleet DSN gate: export copper-edge clearance and recognise implied diff_pair_gap so fastroute rows can become comparable
+- **PR #6785**: fix(dsn): carry copper-to-edge clearance via inset boundary; audit implied diff_pair_gap
+- **Issue #6786** (closed): flaky: format-json single-document test times out on 'mfr apply-rules' (50s subprocess budget) in CI
+- **PR #6787**: ci: stop gating `kicad-cli version` probes behind the native permit (#6786)
+- **Issue #6335** (closed): [Parent #5943] Measure and publish the TraceMaker/fastroute/kct fleet comparison
+- **PR #6783**: docs: publish live TraceMaker/fastroute/kct fleet comparison
+- **Issue #6703** (closed): lattice: 07rf TMDS_D0/D1 skew grows 0.6/1.6 -> 7.2/8.4 mm after #6673's +1V8 pour-continuity keep-outs - escape row B coupled instead of detouring
+- **Issue #6781** (closed): test: #6735's partner-aware fallback keep rule has no failing-on-revert unit test
+- **PR #6782**: test(router): pin the partner-aware flush keep rule with failing-on-revert tests
+- **Issue #6742** (closed): kicad-cli audit follow-up (#6724): render/SVG exports and the DRC safety floor ignore a killed kicad-cli
+- **PR #6774**: fix: fail render/SVG exports on killed kicad-cli and warn on empty DRC report
+- **Issue #6772** (closed): board06: route Power-class copper to the 0.2 mm clearance (3 netclass_clearance_copper errors)
+- **PR #6777**: ci(board06): drop the #6763 Power-clearance allowance from the diffpair gate
+- **Issue #6725** (closed): kct check and kicad-cli disagree on via drilled length (1.600 vs ~1.573 mm): 07rf DQS skew 0.000 vs 0.052 mm
+- **PR #6779**: fix(length): match kicad-cli line merging and via clipping; #6725 bench table
+- **Issue #6773** (closed): Follow-up to PR #6735: pour-neck protection, flush deadline, narrower pad floor for fallback legs
+- **PR #6735**: fix(lattice): partner-aware uncoupled diff-pair fallback legs (#6703)
+- **Issue #6775** (closed): drc: retry without --refill-zones on rejection, warn when refill is skipped, and cover kct drc + connectivity (follow-up to #6724)
+- **PR #6776**: fix(drc): retry without --refill-zones on rejection; classify kicad-cli exits by cause (#6775)
+- **Issue #6748** (closed): Board 06 pour repair: use per-pair net-class clearance and true pad shape (sibling of #6736)
+- **PR #6762**: fix(board06): hold pour-repair copper off foreign copper at the net-class clearance (#6748)
+- **Issue #6763** (closed): board 06: generated .kicad_pro omits the recipe's net classes, so kicad-cli never enforces Power clearance
+- **PR #6769**: fix(board06): declare router net classes in the routed .kicad_pro
+- **PR #6729**: fix(router): kct check and tuners measure net length exactly as kicad-cli does (#6725)
+- **Issue #6724** (closed): run_geometric_drc reports a killed kicad-cli as a clean DRC (empty pre-created report)
+- **PR #6746**: fix(drc): a killed or failed kicad-cli is never a clean DRC (#6724)
+- **Issue #6733** (closed): flaky: route --lint-gate format-json contract test times out (60s) in CI Test job
+- **Issue #6744** (closed): test_format_json_flag_variant_stdout_is_a_single_json_document flakes at its 60s timeout
+- **PR #6754**: test: give json flag-variant test a timeout above its inner subprocess guard
+- **Issue #6756** (closed): Fleet DSN gate: 10 .kicad_dru losses on board 00 after #6593/#6594 (1 expressible Power clearance, 9 fab-only rules)
+- **PR #6768**: fix(benchmarks): classify fab-only and class-scoped DRU rules in DSN audit
+- **Issue #6334** (closed): [Parent #5943] Validate a reproducible three-router fleet protocol and DSN comparability gate
+- **PR #6747**: chore(benchmarks): record live three-router smoke on board 00 and re-freeze fleet manifest
+- **Issue #6722** (closed): Flaky: test_led_matrix_32x32_is_fast wall-clock budget (1.0 s) fails under CI xdist load
+- **PR #6751**: test: replace wall-clock LED matrix perf guard with walk work counter
+- **Issue #6749** (closed): ecosystem: sweep RepoRecon's KiCad AI index (259 repos) against our registry
+- **PR #6767**: docs(ecosystem): record RepoRecon KiCad AI sweep verdicts and add diff script
+- **Issue #6766** (closed): ecosystem: offer kicad-tools as a tool under test in devbisme/ai-circuit-design-tests
+- **PR #6771**: docs: evaluate ai-circuit-design-tests bench and draft listing offer
+- **Issue #6728** (closed): Parity test: cover roundrect_rratio on the native authored-clearance gate (C++ build 56)
+- **PR #6758**: test(router): cover roundrect_rratio on the native authored-clearance gate
+- **Issue #6736** (closed): Board 07: new 'Power' clearance error (+1V2 stub vs U1.24 GND, 0.1913 < 0.2 mm) after #6713
+- **PR #6745**: fix(board07): hold pour-repair copper off foreign pads at the net-class clearance (#6736)
+- **Issue #6522** (closed): Verify #6489 board-level acceptance: board 03 P0 benchmark USB_D + board 04/05 slow manufacturability after PR #6498
+- **Issue #6750** (closed): test flake: test_bidirectional_exhausted_status times out (>60s) in CI Test job
+- **PR #6757**: test: confine bidirectional exhausted-status test to small pockets
+- **Issue #6415** (closed): grid router: charge per-pad budgets over the via/trace footprint, not just the centre cell (board 05 VM U2.11)
+- **PR #6760**: docs(router): record tip-weighted via-footprint charge experiment on board 05
+- **PR #6752**: chore(changelog): close the five v0.23.0 release-gate gaps
+- **PR #6755**: chore(release): bump version to 0.23.0
+- **Issue #6697** (closed): lattice: board 03 USB_MCU_D and USB_D U2->R4 do not couple with VBUS routed as declared (harness change since #6599; USB_MCU_D skew 3.228 mm fails kct check and kicad-cli)
+- **PR #6734**: fix(router): lattice pairs leave a sealed routed pad its escape via (board 03 VBUS U2.5) (#6697)
+- **Issue #6743** (closed): lattice: 06b couples 0/4 LVDS pairs since #6720 -- tap-chain retry gate misses pair-no-path-keepout-constrained (slow test_06b_lattice_route_couples_with_copper_on_both_nets fails)
+- **PR #6753**: fix(router): tap-chain retry accepts every exhausted pair-no-path reason (#6743)
+- **Issue #5693** (closed): Upstream the #5690 backticked-trailer fix to rjwalters/loom and retire the resync-ignore pin
+- **Issue #6714** (closed): 06rf: last 2 open pour links after #6671 — GND U2.A1 via sites blocked by signal escape; +3V3 J1.B8 no clearance-legal link
+- **PR #6737**: fix(zones): give the inner power plane to the board-wide rail (#6714)
+- **PR #6732**: perf(router): answer each via-drop site once per native search call (Part of #5617)
+- **PR #6727**: feat(router): opt-in bidirectional A* for the C++ Python fallback
+- **Issue #6675** (closed): match-group tuner declines every diff-pair member on lattice output (07rf: DDR/MIPI/TMDS groups stuck at 16.5/7.6/6.0 mm)
+- **PR #6726**: fix(router): tune diff-pair members of lattice match groups (#6675)
+- **Issue #5899** (closed): Oracle completion: close boxed-in pour pockets (board 03 residual GND island) by local rip-up
+- **Issue #5506** (closed): router(HV): attribute and resolve the /FUSED_LINE J2.1→Q2B.2 no-path-layer-constrained leg on softstart rev-C (#4507 T4)
+- **Issue #6718** (closed): kct route pre-save clearance check measures round pads as squares (false 0.006 mm violations at board 03 J1 ties)
+- **PR #6723**: fix(router): validate_routes measures round/oval/roundrect pads with the clearance kernel (#6718)
+- **Issue #6721** (closed): Rebase PR #6713 onto #6699: single pad model + 5-board before/after evidence
+- **Issue #6716** (closed): native slot gate: pytest-timeout still fires while a test is queued for a permit (credit applied only after the wait)
+- **PR #6717**: test: credit native slot-queue wait to the pytest-timeout deadline during the wait (#6716)
+- **Issue #6671** (closed): pour oracle: 06rf closes 0 of 128 GND/+3V3 links - U2 BGA welds break Power clearance and the 2-retry budget discards the whole round
+- **PR #6713**: fix(route): pour oracle keeps clean closures; exact roundrect weld clearance (#6671)
+- **PR #6715**: chore: bump Repo Skills 0.19.5 -> 0.24.1
+- **PR #6719**: perf(router): check a node's via drop once, not once per target layer (Part of #5617)
+- **PR #6720**: fix(router): lattice diff pairs keep coupling with VBUS routed (board 03) (#6697)
+- **Issue #6693** (closed): chorus-test U8 "routing-caused" shorts are input pad overlaps (stale pad angles); kct route misattributes them to routing
+- **PR #6711**: fix(route): attribute shorts against overlapping input pads to the input (#6693)
+- **PR #6707**: fix(route): write routing-plan sidecar on deadline/partial-save exit
+- **Issue #6698** (closed): lattice: launch USB-C pairs from the row facing the chain and tie the other row with generated necked stubs (board 03 USB_D uncoupled 36 -> ~10 mm; #6444 slice)
+- **PR #6712**: fix(router): launch USB-C pairs from the facing row and tie the far row (#6698)
+- **Issue #6670** (closed): lattice: 06rf USB3_RX2+/USB3_TX2- uncoupled-fallback legs pass 0.17 mm from U2 GND balls (Power 0.2 mm) and are demoted by the authored-floor backstop
+- **PR #6705**: fix(router): grow a pad array whole when lattice class shortfalls recur on it
+- **Issue #6683** (closed): kct stitch: extended-escape via clearance models rect pads as circles (board 07 U4.E3/E5 vs F3/F5 at 0.1931mm)
+- **PR #6699**: fix(stitch): shape-aware via-vs-pad clearance for rect/square pads (#6683)
+- **Issue #6664** (closed): lattice: auto-run diff-pair skew tuning on lattice output, engaged on kct check's skew limit (board 06b: 4 skew errors -> manufacturable)
+- **PR #6706**: fix(router): auto-run diff-pair skew tuning on lattice output at kct check's limit (#6664)
+- **Issue #6710** (closed): Re-run #6578 chorus plan-overflow measurement (operator host)
+- **Issue #6701** (closed): kct stitch places through vias for a net whose only pour is on the pad's own layer (board 07: all 14 +1V8 stitch vias via_dangling)
+- **PR #6709**: fix(stitch): skip pads whose net is poured only on the pad's own layer (#6701)
+- **Issue #6704** (closed): Remove remaining manual-intervention hints (recovery, stitch, netlist sync, ERC explain)
+- **PR #6708**: fix: replace remaining manual-intervention hints with kct commands
+- **Issue #6678** (closed): Via span_type follow-ups: diffpair_length via barrel length and MCP via writer ignore blind/buried
+- **PR #6690**: fix(router): blind/buried vias keep their span in diff-pair length and MCP via writer
+- **PR #6702**: feat(bench): PCBWorld D3 CP@1/CP@5 aggregation, rollouts and keyed resume (part of #6332)
+- **Issue #6508** (closed): router: Python fallback A* admits a step 0.07 mm from an off-grid foreign via; 44/44 PWM_C candidates rejected on board 05
+- **PR #6680**: fix(router): re-stamp surviving route halos after rip-up (#6508)
+- **Issue #6669** (closed): kct route: --net-class-map pour net with a non-power name (06rf VBUS_USB) gets neither a zone nor traces
+- **PR #6686**: fix(router): honour --net-class-map pour declarations in auto-pour and auto-skip (#6669)
+- **Issue #6673** (closed): lattice: TMDS single-ended legs cut U4's BGA +1V8 field on F.Cu, stranding a pour island the oracle cannot close (board 07rf 33/34)
+- **PR #6700**: fix(router): keep area-array pour clusters whole on the lattice engine
+- **Issue #6684** (closed): kct stitch: via_in_pad post-filter drops a via after later pads counted it as connectivity
+- **PR #6696**: fix(stitch): decide via_in_pad / hole-to-hole drops before recording a placement (#6684)
+- **Issue #6672** (closed): kct route: replace 'complete manually in KiCad' hints with automated next steps
+- **PR #6676**: fix(route): replace manual-KiCad completion hints with automated next steps
+- **Issue #6674** (closed): lattice: auto-run match-group length tuning on lattice output (board 07rf: ADDR_BUS 25.1 mm -> 0.002 mm, never engaged without --length-match-groups)
+- **PR #6692**: fix(router): auto-run match-group length tuning on lattice output (#6674)
+- **Issue #6666** (closed): chorus-test R2 recipe routes 0/37 nets on main (was 30/51): J2/J4 placement-invalid, U5/U8 escape collapse at 0.0508 mm grid
+- **PR #6695**: fix(route): fall back to the escape pre-phase when adaptive Phase 1 would hard-fail; expose --grid-strategy (#6666)
+- **Issue #6685** (closed): kct stitch --thermal/--blanket: sibling target nets' existing tracks/vias are not obstacles (multi-net)
+- **PR #6689**: fix(stitch): thermal/blanket honour sibling target nets' existing copper
+- **Issue #6443** (closed): [Epic #6441] Phase 1: protocol-aware pair rules — uncoupled length in mm, KiCad-native diff_pair_gap/uncoupled/skew/via_count, continuity demoted
+- **PR #6691**: chore(loom): unpin upstreamed Loom files and re-port champion files (2am#4345)
+- **Issue #6640** (closed): Source blind/buried and microvia capability for at least one HDI-capable fab profile
+- **PR #6681**: feat(mfr): source PCBWay blind/buried and microvia capability
+- **PR #6687**: chore(loom): replace retired operator labels in pinned Loom files (2am#4345)
+
 ### 2026-10-14
 
 - **PR #6688**: chore(labels): stop declaring retired Loom labels in labels.yml (2am#4345)

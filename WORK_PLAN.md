@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-14T22:46:05Z (snapshot; compare against live labels)_
+_Generated: 2026-12-15T00:15:14Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -45,6 +45,7 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf
+- **#11706**: Board 05 four-layer lattice guard routes only 31 of 33 nets
 
 ## PRs Awaiting Review
 
@@ -73,7 +74,6 @@ Issues carrying `loom:curated`.
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf *(curated)*
 - **#11701**: Nightly bundle drift gate failed *(curated)*
 - **#11706**: Board 05 four-layer lattice guard routes only 31 of 33 nets *(curated)*
-- **#11719**: lattice_negotiation_trace summary conflates class-pad-growth rounds into one pass sequence *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -93,11 +93,11 @@ _None._
 | Very important | 1 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 7 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 2 |
-| Curated | 11 |
+| Curated | 10 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
