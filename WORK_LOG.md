@@ -19,6 +19,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-16
 
+- **PR #11749**: chore(release): v0.35.0
+- **PR #11715**: chore(loom): resync installed Loom to v0.20.136
 - **Issue #11745** (closed): Main verification CI is red
 - **PR #11747**: test: make optimize-traces UUID rerun regression fast and effective
 
