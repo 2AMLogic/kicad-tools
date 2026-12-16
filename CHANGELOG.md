@@ -7,6 +7,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-16
+
+### Fixed
+
+- **`kct route --route-engine lattice` links a multi-pad net as a spanning tree**
+  (Issue #11706). The netset negotiation starred every ordinary net of three or
+  more pads at its first pad, so on board 05 `VM` ran ten links out of `U2.4`, two
+  of which crossed its west pad column and fenced the three motor phase escapes
+  behind them (31/33 routed, `PHASE_A` and `PHASE_C` open). Each such net is now
+  a Euclidean minimum spanning tree over its pads, so a pad column is entered
+  once; a two-pad net is unchanged and a recognised Kelvin sense net keeps its
+  shunt-rooted star. Board 05's four-layer route improves to 32/33 with
+  `PHASE_A` still open, and its negotiation takes about 20 minutes instead of
+  32. Routed copper changes for boards with ordinary nets of three or more pads.
+
+- **`kct route --route-engine lattice` repairs a negotiation pass that leaves one or
+  two connections open** (Issue #11706). The netset negotiation moved its one
+  declined connection between nets from pass to pass on board 05 (56/57 on six of
+  twelve passes, each time a different net) and shipped the best of them. A pass
+  that leaves at most two ordinary connections declined is now repaired on the
+  spot: the declined connection takes the corridor it wants on an empty board and
+  the connections whose committed copper lies on that corridor are routed again
+  around it; when one of them cannot, the declined connection and those
+  neighbours are negotiated alone against everything that stayed. The repair runs
+  on at most four such passes of a negotiation, each within a budget of half the
+  negotiation so far (at least 120 s) and never past `--timeout`; a pass it
+  cannot complete is kept exactly as the negotiation left it, and a board that
+  converges without it routes as before. Board 05's four-layer negotiation now
+  closes 57/57 on pass 5 where it stopped at the round cap, and the run log names
+  each repaired connection under `Lattice completion repair:`. Routed copper
+  changes for boards whose negotiation used to end one or two connections short.
+
+- **`kct route --route-engine lattice` pays more for a net-tree link that runs
+  along one pad column** (Issue #11706). The spanning tree of #11726 still took
+  board 05's `VM U2.4 -> U2.11` (4.55 mm) straight down U2's west pad ends on
+  `B.Cu`, and that run left no via site for the phase and sense exits beside it:
+  the route closed 57/57 but the `GND` pad `C2.2` stayed stranded (`exit_code`
+  3, one native unconnected item) and both plane-site retries stopped short of
+  57/57. A link between two aligned pads of one part now costs 1.25 times its
+  length in the tree, so the tree takes `VM C3.1 -> U2.11` (5.29 mm) and enters
+  the column from its own side. Board 05's four-layer negotiation now closes
+  57/57 on pass 3 (it was pass 5), the oracle welds `C2.2` in its first round
+  with no retry, and the pinned-toolchain guard reports 33/33, exit 0, zero
+  `kct check` errors, zero native DRC errors and zero unconnected items in 304 s
+  (it was about 41 minutes). Routed copper changes for boards whose net tree
+  used a same-column link.
+
+- **`lattice_negotiation_trace.py summarize` shows negotiation rounds** (Issue #11719).
+  The router restarts its pass counter whenever it re-negotiates a netset (a class-pad
+  growth round, a gateway retry), and the summary renumbered those passes as one sequence.
+  Each pass header now shows the router's recorded iteration, the passes of a run are
+  grouped under `round N` headers, and the run total is labelled as a total across rounds.
+
+- **`lattice_negotiation_trace.py summarize` keeps the completed passes of a truncated trace**
+  (Issue #11723). An interrupted trace that ends in a `PASS` row without its iteration field
+  crashed the summary with `IndexError` before any pass was printed. That final pass is now
+  reported as incomplete under the round it follows, and the rounds and recorded iterations
+  of the completed passes are unchanged.
+
+- **Part imports preserve existing symbols in KiCad libraries** (Issue #11732).
+  Importing a duplicate reports the symbol name. With `--overwrite`, the
+  importer replaces only that symbol and preserves the library order.
+
+- **`AdaptiveAutorouter` reports the negotiated iterations it actually ran**
+  (Issue #11733). `RoutingResult.iterations_used` copied the `max_iterations`
+  budget even when the rip-up loop left early, so a routing summary always read
+  as if the whole budget had been spent. It now comes from the new
+  `Autorouter.last_negotiated_iterations`, which counts the rip-up iterations
+  that executed and is 0 when none did (the initial pass converged, or the call
+  delegated to hierarchical or sequential N+1 routing). `route_all_negotiated`
+  still returns `list[Route]`.
+
+- **`kct route --route-engine lattice` names a completion repair only when the
+  shipped routes are the repaired ones** (Issue #11736). A repaired near-miss
+  pass is not always the last pass: when a diff pair it served on its uncoupled
+  fallback can still couple, the negotiation keeps going, and a later pass that
+  couples it outranks the repaired one. The run log still printed the earlier
+  pass's `Lattice completion repair:` note above a layout that pass did not
+  produce. The note is now cleared whenever an unrepaired pass becomes the best
+  one, so it appears only against the routes it completed. Diagnostics only:
+  no routed copper, gate or exit code changes.
+
+### Added
+
+- **`scripts/research/lattice_negotiation_trace.py` traces single-ended lattice searches**
+  (Issue #11706). `trace` runs `kct route` in-process and appends a TSV with pass boundaries,
+  search attempts, optional copper, and empty-board probes. `summarize` reports each run's
+  per-pass connection outcomes, including self-DRC declines. The tool captured Board 05's two
+  unfinished nets (PHASE_A, PHASE_C) and their declines.
+
 ## [0.34.0] - 2026-12-14
 
 ### Upgrade notes / behaviour changes
@@ -21728,6 +21818,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.35.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.35.0
 [0.34.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.34.0
 [0.33.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.33.0
 [0.32.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.32.0
