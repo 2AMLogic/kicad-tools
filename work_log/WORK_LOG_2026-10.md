@@ -2,6 +2,115 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-16
+
+- **Issue #6694** (closed): kct route: no routing-plan sidecar for the board saved on the deadline/partial-save exit
+- **Issue #6471** (closed): ci: assert-no-bot-external red daily since 10-09 -- Renovate's Dependency Dashboard (#6275) auto-labeled 'external'
+- **Issue #6333** (closed): [Parent #5942] PCBWorld Phase 3: run D3-B and publish the final comparative verdict
+- **Issue #6332** (closed): [Parent #5942] PCBWorld Phase 2: run and publish reproducible D3-A CP@1/CP@5 baseline
+- **Issue #6275** (closed): Dependency Dashboard
+- **Issue #5877** (closed): kicad-cli hangs forever on a macOS host (TCC-blocked ~/Documents scan in LoadGlobalTables), silently disabling the second DRC engine
+- **Issue #5650** (closed): Champion auto-merge fully blocked: GitHub App missing Administration permission for branch-protection GraphQL query (#8248 guard)
+- **PR #6887**: docs(research): record the measured chorus-test plan fleet-table row (#6694)
+- **PR #6882**: fix(cli): accept --stackup-id and other missing flags in unified kct export parser
+- **Issue #6881** (closed): kct export rejects --stackup-id: unified parser omits a flag export_cmd.py defines and docs document
+- **PR #6879**: docs: fix CLI examples that drifted from the kct parser; reconcile .gitignore with committed files
+- **PR #6872**: fix(router): make rss_trace import cleanly without the Unix-only resource module
+- **Issue #6739** (closed): kct route crashes on Windows: ModuleNotFoundError: No module named 'resource' (rss_trace imported unconditionally)
+- **PR #6871**: fix(route): honour an explicit --grid instead of silently coarsening it on large boards
+- **Issue #6741** (closed): kct route: explicit --grid is silently coarsened by the --max-cells budget on large boards
+- **PR #6870**: fix(router): skip quoted strings when extracting pad blocks (#6740)
+- **Issue #6740** (closed): kct route: '(pad ' inside a footprint descr string is parsed as a pad -> 'Unsupported routing geometry'
+- **PR #6868**: fix(router): diff-pair tie step honours allowed_layers and hard avoid_layers
+- **Issue #6866** (closed): router: diff-pair tie step ignores allowed_layers / plane reservation (USB_D- on In1.Cu GND plane on board 03)
+- **PR #6867**: docs: record live Board07 --differential-pairs measurement in recipe notes
+
+- **PR #6864**: fix(router): keep the better of joint and pose-centreline coupled candidates
+- **Issue #6738** (closed): ci: Board 07 End-to-End: add a dormant copper-safety (clearance/short) DRC ratchet (live once BOARD_07_CI_ENABLED returns)
+- **PR #6764**: ci(board-07): add dormant copper-safety DRC ratchet with committed floor
+- **Issue #6862** (closed): test: corridor-guard deadline test flakes under parallel suite load (test_negotiated_tail_abandons_...)
+- **PR #6863**: test(router): make the spent-deadline tail test reach the tail on every timing (#6862)
+- **Issue #6860** (closed): router: coupled search routes on a hard-avoided pad layer instead of declining like the single-ended router (follow-up #6857)
+- **PR #6861**: fix(router): coupled search declines a pair with an SMD pad on a forbidden layer
+- **Issue #6287** (closed): board 05: route PHASE_A/B/C instead of skipping them (placement-limited; 12 of 18 unconnected items)
+- **Issue #6288** (closed): board 05: pour stitching finds no legal via site for 16 pads at U3 (6 open pour links)
+- **Issue #6852** (closed): router: Board07 coupled search exhausts 20k-iteration cap on 6 of 7 pairs once --differential-pairs is enabled
+- **PR #6856**: test: replay five more Board07 coupled searches with bounded controls
+- **Issue #6836** (closed): [Epic #6441] Phase 2b: dual-row USB-C end — reach the handedness-consistent row through a pass-under gateway (06rf USB2_D)
+- **PR #6849**: fix(router): couple 06rf USB2_D through a pass-under gateway (#6836)
+- **Issue #6857** (closed): router: coupled diff-pair search ignores DesignRules.allowed_layers, committing signal on reference-plane In1.Cu (Board07 MIPI_DAT0 at 700k)
+- **PR #6859**: fix(router): coupled diff-pair search honours allowed_layers and hard avoid_layers
+- **PR #6854**: feat(router): lattice search biases toward a net class's preferred_layers
+- **Issue #6853** (closed): router: polarity-swap via move emits crossing P/N copper and writes a different path than it checks (allow_swap_via=True only)
+- **PR #6855**: refactor: remove unsound swap-via move from CoupledPathfinder
+- **Issue #6829** (closed): diffpair: undeclared-protocol USB pairs get generic 0.5 mm skew in check/report though name detection maps USB2 -> USB2_FS
+- **PR #6851**: fix(board03): route harnesses and smoke load the committed net-class map
+- **Issue #6847** (closed): router: polarity-swap via move skips via-in-pad and records partner's cell; make #6840 tests behavioural (follow-up #6846)
+- **PR #6848**: fix(diffpair): swap via move honours via-in-pad and records each rail's own drill (#6847)
+- **Issue #6842** (closed): lattice gateways: offer fan-via gateway to tap-capable trunks whose tap retry did not run or was discarded
+- **PR #6845**: fix(router): offer the gateway retry to trunks the tap chain did not serve
+- **Issue #6839** (closed): lattice: 06b LVDS1[0] U1.7->R1.1 declines pair-partner-pad — fat centerline turns inside the U1 pad row (split from #6836)
+- **PR #6843**: fix(router): retry lattice pair search after a partner-pad turn decline
+- **Issue #6840** (closed): router: coupled search clears partner vias at trace spacing, so Board07 coupled routes are rejected for P/N overlap (+ NaN in rejection log, optimizer un-couples committed pairs)
+- **PR #6846**: fix(diffpair): via-aware partner clearance in the coupled search (#6840)
+- **Issue #6834** (closed): lattice gateways (#6444 2a) follow-ups: tap-retry diagnostic restore, tap-trunk gateway gap, chain-wide via limit
+- **PR #6844**: fix(router): restore gateway diagnostics on discarded retries and count chain vias per net
+- **PR #6841**: refactor(router): extract engine-free router/pairplan package (#6837 slice 2c-i)
+- **Issue #6823** (closed): router: oracle-completion pour-link weld emits off-45° pad-to-via stubs (blocks board 03 plan capture, #6394)
+- **PR #6825**: fix(stitch): write every pad-to-via stub 45-degree-legal (#6823)
+- **Issue #6025** (closed): Annotate pad pin types on fleet boards 00-07 and regenerate their outputs
+- **PR #6827**: fix(boards): annotate pad pin types on boards 04-07 and re-pin their evidence (#6025)
+- **Issue #6444** (closed): [Epic #6441] Phase 2: pairplan layer — chains through inline parts, terminal gateways, USB-C equivalent pins (lattice consumer)
+- **PR #6833**: feat(lattice): fan-via terminal gateways for declined diff-pair segments (#6444 slice 2a)
+- **Issue #6826** (closed): router: bound coupled-search spacing tolerance in endpoint zones by pad pitch (Board07 TMDS_D1 needs 402k iterations vs 20k budget)
+- **PR #6832**: perf(router): bound coupled endpoint-zone spacing tolerance by pad pitch (#6826)
+- **Issue #6820** (closed): fix(check): net-class-map length_constraint without net_id crashes kct check; half-routed capped diff pair skipped silently
+- **PR #6830**: fix(check): clean error for length_constraint without net_id; check half-routed pair via caps
+- **Issue #6822** (closed): fix(router): mesh engine and parallel grid rebuild ignore interior Edge.Cuts keepout (follow-up #6043)
+- **PR #6831**: fix(router): mesh engine and parallel grid rebuild honour interior Edge.Cuts cutouts
+- **Issue #6043** (closed): route: block copper across interior Edge.Cuts loops even when no edge clearance resolves
+- **PR #6821**: fix(router): block copper across Edge.Cuts cuts when no edge clearance is set
+- **Issue #6815** (closed): kct fleet status reports '0 nets in PCB' schematic drift on 5 of 8 boards (false NO); boards 08/09 not surveyed
+- **PR #6817**: fix(fleet): false 0-nets-in-PCB drift on KiCad 10 boards; discover board 09; report skipped
+- **Issue #6044** (closed): check: per-net-group routing policy gate (max vias, max length, missing policy fails)
+- **PR #6818**: feat(check): routing_policy category for per-net via caps and max length (#6044)
+- **Issue #6816** (closed): router: capture Board07 TMDS_D1 coupled-search inputs and replay the exhaustion as a unit test
+- **PR #6819**: test(router): replay Board07 TMDS_D1 coupled search from a captured fixture
+- **PR #6828**: docs(research): correct fix-drc row U3 (local re-route already exists)
+- **Issue #5617** (closed): perf(router): profile and reduce the Diff-Pair regression job's re-route step (17.55 min = 96% of the job, unchanged across #5403/#5433/#5488/#5500)
+- **Issue #6382** (closed): grid router: wide nets' 45-degree escapes from U2 (board 05) cross neighbour pins' straight lanes, stranding GND_SENSE and VM
+- **Issue #6388** (closed): Tracking: boards 03/04/05 lattice runs exit 3 on open pour links (A-D: #6399-#6402); verify board outcome
+- **Issue #6378** (closed): lattice: chain-ordered diff-pair endpoints so pairs through pass-through parts (board 03 USB_D via U2) can couple
+- **Issue #6045** (closed): fix-drc: rip-up-and-reroute fallback when clearance nudging cannot clear a violation
+- **Issue #6810** (closed): 06rf: kct route exits 3 on pre-save clearance self-check that flags coupled MIPI_D0 at its own diff-pair gap (0.102 vs 0.150), while kct check and kicad-cli pass
+- **PR #6811**: chore: bump Repo Skills 0.24.1 -> 0.24.3
+- **PR #6814**: fix(router): hold coupled P/N traces to the pair gap in validate_routes
+- **Issue #6291** (closed): docs: document kct route exit code 10 (UNVERIFIED) from #6282
+- **PR #6301**: docs: document kct route exit code 10 (UNVERIFIED)
+- **Issue #6812** (closed): test: lock route_geometry via-dedupe + file-order together (follow-up #6794)
+- **PR #6813**: test: lock route_geometry via-dedupe + file-order together (#6812)
+- **Issue #6800** (closed): fleet_routers: 22 class-clearance 'losses' come from pairing the pre-route .kicad_pro with the routed .kicad_dru
+- **PR #6803**: fix(bench): treat class clearance on empty classes as not-routing in dsn_audit
+- **Issue #6788** (closed): 06rf: 3 uncoupled diff pairs over the skew limit - pair tuner overshoots on multi-loop inserts (USB3_TX2, PCIE_TX) and tries one placement only (USB3_TX1)
+- **Issue #6778** (closed): Tuner and kct check can disagree by a track stub at 3+-way junctions (kicad-cli merge order)
+- **PR #6794**: fix(router): tuners measure each net in the order kct check reads it
+- **Issue #5947** (closed): router research: evaluate TraceMaker techniques (min-cost-flow escape reservation, nogood cache, boxed-in escalation, deterministic portfolio)
+- **Issue #6807** (closed): test_partial_exit_keeps_budget_exit_promotion fails on macOS arm64 main since ~Oct 10 (green on Linux CI)
+- **PR #6808**: test(router): take the pose-search wall-clock race out of the partial-exit diff-pair test (#6807)
+- **Issue #6799** (closed): board 05: GND_SENSE U2.6–U2.7 still unconnected after #6761 escape fences (last open signal net)
+- **PR #6806**: fix(router): tie neighbouring duplicate pins on Kelvin nets (#6799)
+- **Issue #6290** (closed): board 05: MOSFET footprints use pads 1/2/3 while symbols use D/G/S (36 LVS pad-name mismatches)
+- **PR #6299**: fix(board05): MOSFET symbol pins match TO-220 pad names (#6290)
+- **Issue #6296** (closed): flaky: test_per_net_deadline_audit::test_python_deadline_scales asserts wall-clock scaling and fails under runner load
+- **PR #6302**: test: make test_python_deadline_scales robust to runner load
+- **Issue #5694** (closed): ci: self-hosted 'heavy' runner lane offline since ~10:00Z — all router regression gates queued indefinitely
+- **Issue #6805** (closed): ci: kct-check parity tests only run on the Slow Tests schedule, so PRs that move board-07 counts merge green
+- **PR #6809**: test: run kct-check parity tests in the PR Test job
+- **Issue #6802** (closed): test_kct_check_parity: 4 board-07 parity tests fail on main after length-measurement changes (#6725/#6780)
+- **PR #6804**: test: re-pin board-07 kct check parity counts to the kicad-cli length model (#6802)
+- **Issue #6795** (closed): pair tuner: add uncoupled-length guard and register the 'overshoot' reason (follow-up to #6791)
+- **PR #6797**: fix: guard diff-pair skew tuner on uncoupled length and report overshoot
+
 ### 2026-10-15
 
 - **Issue #6798** (closed): fleet comparison docs: class-clearance losses are already carried on main; stop citing #6770/#6765 as the fix
