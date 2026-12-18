@@ -278,7 +278,7 @@ neighbours stay ideas-only — the protocol does not apply to them
 <!-- END KCT CONTRIBUTOR GUIDANCE -->
 
 <!-- BEGIN REPO-SKILLS -->
-This repository has [Repo Skills](https://github.com/rjwalters/repo) v0.26.1 installed —
+This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.29.20 installed —
 general repository hygiene and environment commands invoked as `/repo:<command>`. Run
 `/repo:help` for the command list, or see `.claude/skills/repo/SKILL.md` for the full
 guide. Hygiene commands apply safe, reversible fixes by default and report each
