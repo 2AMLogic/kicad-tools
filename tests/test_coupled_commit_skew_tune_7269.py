@@ -125,10 +125,11 @@ def test_committed_pair_is_bump_tuned_to_the_checker_limit():
     # The chain is still connected end to end.
     for a, b in zip(n.segments, n.segments[1:], strict=False):
         assert (a.x2, a.y2) == pytest.approx((b.x1, b.y1))
-    # The new copper is on the grid as the pair's own net.
-    top = [s for s in n.segments if min(s.y1, s.y2) > yn + 1e-6]
-    assert top
-    gx, gy = ar.grid.world_to_grid((top[0].x1 + top[0].x2) / 2, top[0].y1)
+    # The new copper is on the grid as the pair's own net (its first flat top).
+    crowns = [s for s in n.segments if abs(s.y1 - s.y2) < 1e-9 and s.y1 > yn + 1e-6]
+    assert crowns
+    crown = crowns[0]
+    gx, gy = ar.grid.world_to_grid((crown.x1 + crown.x2) / 2, crown.y1)
     assert ar.grid.cell_at(ar.grid.layer_to_index(Layer.F_CU.value), gy, gx).net == 2
 
 
