@@ -110,6 +110,7 @@ if TYPE_CHECKING:
     from .diffpair_own_copper import OwnCopperRule
     from .grid import RoutingGrid
     from .kicad_length import NetLengthParts
+    from .layers import Layer
     from .pair_skew_target import PairSkewTarget
     from .primitives import Route, Segment
     from .skew_ledger import SkewLedger
@@ -535,8 +536,9 @@ def tune_diff_pair_skew(
     ``coupled_trunk_mm`` the diff-pair bench reports).  Under that, the other
     shapes of :data:`SKEW_BUMP_RETENTION_SHAPES` run the same cascade, and the
     one that reaches the target with the most trunk kept replaces the ladder's
-    bumps, provided it closes the pair too and leaves the pair's uncoupled
-    figure no higher (:func:`_keep_coupled_trunk`); when none reaches it, the
+    bumps, provided it closes the pair too, leaves the pair's uncoupled
+    figure no higher and turns no nearer a route end than the ladder's bumps
+    (:func:`_corner_standoff`, Issue #11756); when none reaches it, the
     ladder's bumps stand.
 
     Set ``retain_coupled_trunk=False`` when a downstream repair depends on
@@ -733,9 +735,10 @@ def _keep_coupled_trunk(
     pair's untouched routes.  A shape replaces the ladder's bumps only when it
     closes the pair too, reaches the target, and leaves the pair's uncoupled
     figure no higher than the ladder's (trunk is never traded for uncoupled
-    copper, the bar of :func:`_asymmetric_chamfers_win`); of those the one
-    keeping the most trunk wins and ties keep the earlier result.  When no
-    shape reaches the target the ladder's bumps stand.
+    copper, the bar of :func:`_asymmetric_chamfers_win`) and turns no nearer
+    a route end than the ladder's bumps do (:func:`_corner_standoff`); of
+    those the one keeping the most trunk wins and ties keep the earlier
+    result.  When no shape reaches the target the ladder's bumps stand.
     """
     from kicad_tools.validate.rules.diffpair_uncoupled_length import UNCOUPLED_EPSILON_MM
 
@@ -744,6 +747,7 @@ def _keep_coupled_trunk(
     if kept is None or kept >= target - 1e-9:
         return reference
     figure = _pair_uncoupled_mm(reference[0], reference[1])
+    standoff = _corner_standoff(reference, pair, routes_by_net)
     best, best_kept = reference, kept
     for shape in SKEW_BUMP_RETENTION_SHAPES:
         if shape in tried:
@@ -756,8 +760,108 @@ def _keep_coupled_trunk(
             continue
         if _pair_uncoupled_mm(outcome[0], outcome[1]) > figure + UNCOUPLED_EPSILON_MM:
             continue
+        if _corner_standoff(outcome, pair, routes_by_net) < standoff - 1e-9:
+            continue
         best, best_kept = outcome, retained
     return best
+
+
+#: Segment ends this close (mm) are one vertex when a route's ends and
+#: corners are read off its segments (as ``skew_ledger._JOIN_MM``).
+_VERTEX_JOIN_MM = 1e-4
+
+#: Two of a vertex's segments this close to parallel (the sine of the angle
+#: between them) do not turn there.
+_COLLINEAR_SIN = 1e-9
+
+
+def _vertex(x: float, y: float) -> tuple[int, int]:
+    """A vertex as counted: segment ends within :data:`_VERTEX_JOIN_MM` are one."""
+    return (round(x / _VERTEX_JOIN_MM), round(y / _VERTEX_JOIN_MM))
+
+
+def _route_ends(untuned: Route) -> list[tuple[float, float]]:
+    """``untuned``'s route ends: vertices exactly one of its segments touches.
+
+    Counted per layer, so a via, where the half's copper on a layer ends, is
+    an end like a pad exit.
+    """
+    touches: dict[tuple[int, int, Layer], int] = {}
+    at: dict[tuple[int, int], tuple[float, float]] = {}
+    for s in untuned.segments:
+        for x, y in ((s.x1, s.y1), (s.x2, s.y2)):
+            at.setdefault(_vertex(x, y), (x, y))
+        for key in {_vertex(s.x1, s.y1), _vertex(s.x2, s.y2)}:
+            counted = (key[0], key[1], s.layer)
+            touches[counted] = touches.get(counted, 0) + 1
+    return [at[(k[0], k[1])] for k, count in touches.items() if count == 1]
+
+
+def _added_corners(untuned: Route, tuned: Route) -> list[tuple[float, float]]:
+    """Vertices where ``tuned`` turns that ``untuned`` did not have."""
+    before = {_vertex(x, y) for s in untuned.segments for x, y in ((s.x1, s.y1), (s.x2, s.y2))}
+    # Each vertex's segments: ``(layer, unit direction)``.
+    at: dict[tuple[int, int], list[tuple[Layer, float, float]]] = {}
+    where: dict[tuple[int, int], tuple[float, float]] = {}
+    for s in tuned.segments:
+        dx, dy = s.x2 - s.x1, s.y2 - s.y1
+        length = math.hypot(dx, dy)
+        if length <= 0.0:
+            continue
+        for x, y in ((s.x1, s.y1), (s.x2, s.y2)):
+            key = _vertex(x, y)
+            at.setdefault(key, []).append((s.layer, dx / length, dy / length))
+            where.setdefault(key, (x, y))
+    corners: list[tuple[float, float]] = []
+    for key, touches in at.items():
+        if key in before:
+            continue
+        by_layer: dict[Layer, list[tuple[float, float]]] = {}
+        for layer, ux, uy in touches:
+            by_layer.setdefault(layer, []).append((ux, uy))
+        # A turn: two of the vertex's segments on one layer that are not
+        # parallel.  Directions are compared unsigned, so a segment's stored
+        # way round does not matter.
+        turned = any(
+            abs(a[0] * b[1] - a[1] * b[0]) > _COLLINEAR_SIN
+            for runs in by_layer.values()
+            for i, a in enumerate(runs)
+            for b in runs[i + 1 :]
+        )
+        if turned:
+            corners.append(where[key])
+    return corners
+
+
+def _corner_standoff(
+    outcome: tuple[Route, Route, DiffPairTuneResult],
+    pair: DetectedPair,
+    routes_by_net: dict[int, Route],
+) -> float:
+    """The nearest a corner the cascade added sits to a route end (Issue #11756).
+
+    A corner is a vertex at which a rebuilt half turns that its untuned
+    route did not have; a route end is a vertex exactly one of the untuned
+    half's segments touches on a layer (:func:`_route_ends`): a pad exit, or
+    a via.  A tighter chamfer turns closer to the pad the half leaves, and a
+    corner inside a pad's mask opening exposes the copper beside the owner
+    (board 06 ``USB3_TX2+`` at ``J1/B2``: ``mask_to_copper``), so
+    :func:`_keep_coupled_trunk` takes no shape that brings a corner nearer
+    an end than the ladder's bumps did.  The smaller figure when the cascade
+    rebuilt both halves; ``inf`` when no rebuilt half gained a corner.
+    """
+    nearest = math.inf
+    for net_id, tuned in (
+        (pair.pair.positive.net_id, outcome[0]),
+        (pair.pair.negative.net_id, outcome[1]),
+    ):
+        untuned = routes_by_net.get(net_id)
+        if untuned is None or tuned is untuned:
+            continue
+        ends = _route_ends(untuned)
+        for x, y in _added_corners(untuned, tuned):
+            nearest = min(nearest, *(math.hypot(x - ex, y - ey) for ex, ey in ends))
+    return nearest
 
 
 def _trunk_retention(

@@ -4475,13 +4475,7 @@ def route_pcb(input_path: Path, output_path: Path) -> bool:
         net_to_class=net_to_class or None,
     )
     for (p_name, n_name), tune in router.apply_diffpair_length_tuning(
-        skew_pairs,
-        verbose=False,
-        engage="checker_skew_limit",
-        quantized_lengths=True,
-        # The J1/B2 mask repair matches the surveyed TX2+ escape through its
-        # trunk junction. A retention bump can start before that junction.
-        preserve_skew_bumps_for=(("USB3_TX2+", "USB3_TX2-"),),
+        skew_pairs, verbose=False, engage="checker_skew_limit", quantized_lengths=True
     ).items():
         print(f"   {p_name}/{n_name}: {tune.reason} {tune.message}")
 
