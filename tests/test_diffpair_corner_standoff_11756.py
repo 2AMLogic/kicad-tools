@@ -9,9 +9,9 @@ retention bump moved ``USB3_TX2+``'s first turn ahead of its surveyed
 ``mask_to_copper``.
 
 :func:`_corner_standoff` measures, for each half the cascade rebuilt, the
-nearest distance from a route end (a pad exit or a via) to a corner the
-cascade added, and :func:`_keep_coupled_trunk` takes no shape whose figure is
-smaller than the ladder's own bumps.  The pass tests script the cascades, so
+nearest distance for each route end (a pad exit or a via) to a corner the
+cascade added, and :func:`_keep_coupled_trunk` takes no shape that reduces
+any of the ladder's distances.  The pass tests script the cascades, so
 every other bar (trunk kept, uncoupled figure) is held equal and the standoff
 bar is the only thing that decides.
 
@@ -24,6 +24,7 @@ the ladder's bumps and the retention shape that regressed the board.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -102,13 +103,17 @@ def _n(runs=None, vias=()) -> Route:
     return _route(N_ID, "PAIR-", runs or [[F, [(0.0, 1.0), (12.0, 1.0)]]], vias)
 
 
-def _bumped(lead: float) -> list[tuple[float, float]]:
+def _bumped(lead: float, span: float = 1.6) -> list[tuple[float, float]]:
     """``HOST`` with one loop whose first turn is ``lead`` from the pad exit.
 
-    The loop is 1.6 mm along the host: two 0.4 mm feet and a 0.8 mm top,
-    0.4 mm off the host line.
+    By default the loop is 1.6 mm along the host: two 0.4 mm feet
+    and a 0.8 mm top, 0.4 mm off the host line.
     """
-    return _path(HOST[0], [(lead, 0.0), (0.4, 0.4), (0.8, 0.0), (0.4, -0.4), (7.2 - lead, 0.0)])
+    foot = span / 4
+    return _path(
+        HOST[0],
+        [(lead, 0.0), (foot, foot), (2 * foot, 0.0), (foot, -foot), (12.0 - span - lead, 0.0)],
+    )
 
 
 def _outcome(tuned: Route, partner: Route) -> tuple[Route, Route, tuning.DiffPairTuneResult]:
@@ -116,7 +121,7 @@ def _outcome(tuned: Route, partner: Route) -> tuple[Route, Route, tuning.DiffPai
 
 
 def _standoff(outcome, routes: dict[int, Route]) -> float:
-    return _corner_standoff(outcome, _pair(), routes)
+    return min(_corner_standoff(outcome, _pair(), routes).values(), default=math.inf)
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +267,7 @@ _NEAR, _FAR = (0.15, 0.02), (0.25, 0.02)
 
 def test_a_shape_turning_nearer_the_pad_exit_than_the_ladder_is_not_taken() -> None:
     routes = {P_ID: _p([[F, HOST]]), N_ID: _n()}
-    reference = _outcome(_p([[F, _bumped(1.0)]]), routes[N_ID])
+    reference = _outcome(_p([[F, _bumped(1.0, span=4.0)]]), routes[N_ID])
     near = _outcome(_p([[F, _bumped(0.6)]]), routes[N_ID])
     # The nearer shape keeps the most trunk; the farther one is taken instead.
     best = _run_pass(
@@ -279,7 +284,7 @@ def test_a_shape_turning_nearer_the_pad_exit_than_the_ladder_is_not_taken() -> N
 @pytest.mark.parametrize("lead", [1.0, 2.0])
 def test_a_shape_turning_no_nearer_than_the_ladder_is_taken(lead: float) -> None:
     routes = {P_ID: _p([[F, HOST]]), N_ID: _n()}
-    reference = _outcome(_p([[F, _bumped(1.0)]]), routes[N_ID])
+    reference = _outcome(_p([[F, _bumped(1.0, span=4.0)]]), routes[N_ID])
     candidate = _outcome(_p([[F, _bumped(lead)]]), routes[N_ID])
     best = _run_pass(routes, reference, [(_NEAR, candidate, 0.97)])
     assert best[0] is candidate[0]
@@ -299,7 +304,7 @@ def test_the_standoff_bar_is_the_ladder_s_own_bumps() -> None:
 
 def test_the_bar_is_the_ladder_s_figure_not_the_shape_already_taken() -> None:
     routes = {P_ID: _p([[F, HOST]]), N_ID: _n()}
-    reference = _outcome(_p([[F, _bumped(1.0)]]), routes[N_ID])
+    reference = _outcome(_p([[F, _bumped(1.0, span=4.0)]]), routes[N_ID])
     taken = _outcome(_p([[F, _bumped(3.0)]]), routes[N_ID])
     later = _outcome(_p([[F, _bumped(2.0)]]), routes[N_ID])
     # The later shape keeps less trunk than the one taken, so it loses on trunk.
@@ -308,6 +313,86 @@ def test_the_bar_is_the_ladder_s_figure_not_the_shape_already_taken() -> None:
     # With more trunk it wins: 2.0 mm is still no nearer than the ladder's 1.0 mm.
     best = _run_pass(routes, reference, [(_NEAR, taken, 0.97), (_FAR, later, 0.98)])
     assert best[0] is later[0]
+
+
+def test_far_pad_regression_cannot_be_hidden_by_near_pad_improvement() -> None:
+    routes = {P_ID: _p([[F, HOST]]), N_ID: _n()}
+    reference = _outcome(_p([[F, _bumped(0.4)]]), routes[N_ID])
+    candidate = _outcome(_p([[F, _bumped(9.8)]]), routes[N_ID])
+    before = _corner_standoff(reference, _pair(), routes)
+    after = _corner_standoff(candidate, _pair(), routes)
+    far_pad = (P_ID, *tuning._vertex(*HOST[1]), F)
+    assert before[far_pad] == pytest.approx(10.0)
+    assert after[far_pad] == pytest.approx(0.6)
+    assert min(after.values()) > min(before.values())
+    assert _run_pass(routes, reference, [(_NEAR, candidate, 0.99)]) is reference
+
+
+def test_via_regression_cannot_be_hidden_by_another_end() -> None:
+    # A via terminates the F.Cu host and starts the B.Cu run.
+    back = (B, [(12.0, 0.0), (12.0, 5.0)])
+    routes = {P_ID: _p([(F, HOST), back], [(12.0, 0.0)]), N_ID: _n()}
+    reference = _outcome(_p([(F, _bumped(0.4)), back], [(12.0, 0.0)]), routes[N_ID])
+    candidate = _outcome(_p([(F, _bumped(9.8)), back], [(12.0, 0.0)]), routes[N_ID])
+    before = _corner_standoff(reference, _pair(), routes)
+    after = _corner_standoff(candidate, _pair(), routes)
+    for layer in (F, B):
+        via = (P_ID, *tuning._vertex(12.0, 0.0), layer)
+        assert before[via] == pytest.approx(10.0)
+        assert after[via] == pytest.approx(0.6)
+    assert _run_pass(routes, reference, [(_NEAR, candidate, 0.99)]) is reference
+
+
+def test_one_half_cannot_hide_the_other_halfs_regression() -> None:
+    routes = {P_ID: _p([(F, HOST)]), N_ID: _n()}
+
+    def negative_bump(lead):
+        return _n([(F, [(x, y + 1.0) for x, y in _bumped(lead)])])
+
+    reference = _outcome(_p([(F, _bumped(0.4, span=4.0))]), negative_bump(1.0))
+    candidate = _outcome(_p([(F, _bumped(0.6))]), negative_bump(0.8))
+    before = _corner_standoff(reference, _pair(), routes)
+    after = _corner_standoff(candidate, _pair(), routes)
+    assert min(after.values()) > min(before.values())
+    assert _run_pass(routes, reference, [(_NEAR, candidate, 0.99)]) is reference
+
+
+@pytest.mark.parametrize("other_layer", [False, True])
+def test_new_turn_at_an_existing_vertex_is_counted(other_layer: bool) -> None:
+    if other_layer:
+        runs = [(F, HOST), (B, [(0.6, -1.0), (0.6, 0.0), (1.6, 0.0)])]
+    else:
+        runs = [(F, [(0.0, 0.0), (0.6, 0.0), (12.0, 0.0)])]
+    routes = {P_ID: _p(runs), N_ID: _n()}
+
+    def bumped(lead):
+        return _outcome(_p([(F, _bumped(lead)), *runs[1:]]), routes[N_ID])
+
+    reference, candidate = bumped(1.0), bumped(0.6)
+    near_pad = (P_ID, *tuning._vertex(*HOST[0]), F)
+    assert _corner_standoff(candidate, _pair(), routes)[near_pad] == pytest.approx(0.6)
+    assert _run_pass(routes, reference, [(_NEAR, candidate, 0.99)]) is reference
+
+
+def test_closed_half_has_no_standoff_constraint() -> None:
+    p = _p([(F, [(0.0, 0.0), (28.5, 0.0), (28.5, 2.0), (0.0, 2.0), (0.0, 0.0)])])
+    n = _n([(F, [(0.0, -0.35), (62.2, -0.35)])])
+    for segment in p.segments + n.segments:
+        segment.width = 0.2
+    routes = {P_ID: p, N_ID: n}
+    with patch.object(tuning, "_corner_standoff", wraps=_corner_standoff) as measure:
+        tuned_p, tuned_n, result = tuning.tune_diff_pair_skew(
+            _pair(),
+            routes,
+            tolerance_mm=0.127,
+            intra_pair_clearance_mm=0.15,
+            fixed_segment_ids={id(segment) for segment in p.segments[1:]},
+        )
+    assert result.success, result.message
+    assert measure.call_count >= 1
+    assert tuned_p is not p and tuned_n is n
+    standoff = _corner_standoff((tuned_p, tuned_n, result), _pair(), routes)
+    assert not any(key[0] == P_ID for key in standoff)
 
 
 # ---------------------------------------------------------------------------
@@ -328,8 +413,59 @@ def test_rx1_retention_shape_turns_no_nearer_than_the_ladder() -> None:
         (ladder_p, ladder_n, ladder), pair, routes
     )
     reference = _corner_standoff((ladder_p, ladder_n, ladder), pair, routes)
-    assert math.isfinite(reference)
-    assert _corner_standoff((p, n, result), pair, routes) >= reference - 1e-9
+    assert any(math.isfinite(distance) for distance in reference.values())
+    candidate = _corner_standoff((p, n, result), pair, routes)
+    assert all(candidate[key] >= distance - 1e-9 for key, distance in reference.items())
+
+
+def test_rx1_time_budget_retains_trunk_without_regressing_any_end() -> None:
+    """The 06rf checker-driven tuner needs an alternative first placement."""
+    from kicad_tools.router.kicad_length import KicadLengthModel
+    from kicad_tools.router.pair_skew_target import resolve_pair_skew_target, skew_stackup
+    from kicad_tools.router.rules import net_class_map_from_path
+    from kicad_tools.router.skew_ledger import build_skew_ledger
+    from kicad_tools.schema.pcb import PCB
+
+    board = (
+        Path(__file__).resolve().parents[1]
+        / "boards/06-diffpair-test/regression-fixture/diffpair_test.kicad_pcb"
+    )
+    classes = net_class_map_from_path(board.parent / "net_class_map.json", pcb_path=board)
+    target = resolve_pair_skew_target(classes, "USB3_RX1+", "USB3_RX1-", skew_stackup(board, 4))
+    model = KicadLengthModel.from_pcb(PCB.load(str(board)))
+    routes = rx1._routes()
+    # The captured copper predates the PCB's translation to its local origin.
+    # Align it with the committed pads for the checker length measurement.
+    for route in routes.values():
+        for segment in route.segments:
+            segment.x1 -= 98.5
+            segment.x2 -= 98.5
+            segment.y1 -= 47.5
+            segment.y2 -= 47.5
+        for via in route.vias:
+            via.x -= 98.5
+            via.y -= 47.5
+
+    pair = rx1._pair()
+    kwargs = {
+        "tolerance_mm": target.tolerance_mm,
+        "skew_target": target,
+        "route_parts": model.route_length_parts,
+        "route_length": model.route_length,
+        "intra_pair_clearance_mm": rx1.GAP,
+        "ledger": build_skew_ledger(routes[rx1.P_ID], routes[rx1.N_ID]),
+        "extra_clearance_ok": rx1._usb3_class_gate(routes),
+    }
+    with _no_retention():
+        reference = tuning.tune_diff_pair_skew(pair, routes, **kwargs)
+    candidate = tuning.tune_diff_pair_skew(pair, routes, **kwargs)
+    assert reference[2].success and candidate[2].success
+    assert candidate[2].skew_after_ps <= target.budget_ps
+    assert _trunk_retention(reference, pair, routes) < COUPLED_TRUNK_RETENTION_MIN
+    assert _trunk_retention(candidate, pair, routes) >= COUPLED_TRUNK_RETENTION_MIN
+    before = _corner_standoff(reference, pair, routes)
+    after = _corner_standoff(candidate, pair, routes)
+    assert all(after[key] >= distance - 1e-9 for key, distance in before.items())
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +560,6 @@ def test_board06_tx2_keeps_the_ladder_s_bumps() -> None:
     candidates = [(_NEAR, retention, _TX2_RETENTION_KEPT)]
     assert _run_pass(routes, ladder, candidates) is ladder
     # Without the bar the tighter shape is taken, as it was on the red CI run.
-    with patch.object(tuning, "_corner_standoff", lambda outcome, pair, routes_by_net: math.inf):
+    with patch.object(tuning, "_standoff_preserved", return_value=True):
         best = _run_pass(routes, ladder, candidates)
     assert best[0] is retention[0]
