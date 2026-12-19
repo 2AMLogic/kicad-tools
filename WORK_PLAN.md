@@ -7,12 +7,12 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-08T18:13:51Z (snapshot; compare against live labels)_
+_Generated: 2026-12-17T17:29:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-_None._
+- **#11753**: chore: bump Repo Skills from 0.26.1 to 0.29.20 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -25,7 +25,6 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
-- **#11642**: Slow Tests scheduled run is failing
 
 ## Ready
 
@@ -55,7 +54,7 @@ _None._
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-_None._
+- **#11753**: chore: bump Repo Skills from 0.26.1 to 0.29.20 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -66,12 +65,8 @@ Issues carrying `loom:curated`.
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
-- **#11350**: Main verification CI has been red since 2026-11-09: make it green and make a red main visible *(curated)* *(held)*
-- **#11353**: Move the slowest non-required PR tests into the existing ci_extended lane (after main is green) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11635**: fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf *(curated)*
-- **#11642**: Slow Tests scheduled run is failing *(curated)*
-- **#11653**: Nightly bundle drift gate failed *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -87,15 +82,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 0 |
+| Operator merge-risk holds | 1 |
 | Very important | 0 |
-| Important | 2 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 7 |
 | PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 0 |
-| Curated | 11 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 7 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->

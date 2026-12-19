@@ -15,4 +15,11 @@
  * loader's discovery and the render-staging script so it is dropped uniformly.
  */
 // softstart is a local-only fixture whose sibling repository is not published.
-export const EXCLUDED_SLUGS = new Set(["chorus-test-revA", "softstart"]);
+// synthetic-mains-complete is an internal creepage regression fixture, and
+// 08-precision-acquisition is an unbuilt specification stub without PCB output.
+export const EXCLUDED_SLUGS = new Set([
+  "chorus-test-revA",
+  "softstart",
+  "synthetic-mains-complete",
+  "08-precision-acquisition",
+]);

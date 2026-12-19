@@ -8,7 +8,7 @@
     "warnings": 97,
     "infos": 282,
     "waived": 0,
-    "rules_checked": 95,
+    "rules_checked": 96,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -55,7 +55,7 @@
     "passed": true,
     "stale_waivers": 0,
     "orphan_waivers": 0,
-    "coverage_checked": 45,
+    "coverage_checked": 46,
     "coverage_skipped": 10,
     "coverage_unknown": [
       "mask_multi_segment",
@@ -225,10 +225,10 @@
       "rule_id": "diffpair_routing_continuity",
       "type": "diffpair_routing_continuity",
       "severity": "info",
-      "message": "Engaged differential pair USB_D+/USB_D- routing continuity 33.6% below threshold 70.0% (info only; see diffpair_uncoupled_length)",
+      "message": "Engaged differential pair USB_D+/USB_D- routing continuity 31.2% below threshold 70.0% (info only; see diffpair_uncoupled_length)",
       "location": null,
       "layer": null,
-      "actual_value": 0.3365,
+      "actual_value": 0.3122,
       "required_value": 0.7,
       "items": [
         "USB_D+",
@@ -246,7 +246,7 @@
       "status": "info",
       "waived": false,
       "key": "diffpair_routing_continuity|USB_D+,USB_D-|USB_D+,USB_D-|",
-      "evidence_hash": "ev4:ff8453e75fa61542"
+      "evidence_hash": "ev4:5dfa51fa88e2445a"
     },
     {
       "rule_id": "diffpair_routing_continuity",
@@ -54780,7 +54780,7 @@
       "schema_version": 1,
       "rule_id": "diffpair_routing_continuity",
       "severity": "info",
-      "message": "Engaged differential pair USB_D+/USB_D- routing continuity 33.6% below threshold 70.0% (info only; see diffpair_uncoupled_length)",
+      "message": "Engaged differential pair USB_D+/USB_D- routing continuity 31.2% below threshold 70.0% (info only; see diffpair_uncoupled_length)",
       "refs": [],
       "pads": [],
       "nets": [
@@ -61542,7 +61542,7 @@
   "meta_checks": {
     "drc": {
       "status": "PASSED",
-      "detail": "95 rules checked, 0 error(s), 97 warning(s)"
+      "detail": "96 rules checked, 0 error(s), 97 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -61723,6 +61723,12 @@
       "blocking": true
     },
     "isolated_copper": {
+      "status": "checked",
+      "state": "checked",
+      "reason": null,
+      "blocking": false
+    },
+    "led_drive_current": {
       "status": "checked",
       "state": "checked",
       "reason": null,

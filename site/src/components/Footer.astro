@@ -1,23 +1,14 @@
 ---
 /**
- * Footer — shared site chrome for the kicad-tools demo gallery (issue #3699).
+ * Footer — shared provenance + 2AM Logic triad chrome for kicad-tools.org.
  *
- * Rendered at the bottom of every page (index + each board detail). Carries
- * provenance + attribution: the build-time short git commit hash (linked to
- * the commit on GitHub), a copyright line, the KiCad trademark/unaffiliated
- * disclaimer, and a link to kicad.org. Styling reuses the global CSS custom
- * properties (`--muted`, `--border`, `--accent`) so it stays small + muted.
+ * IMPORTANT: `scripts/ci/site_drift.py` parses three exact patterns from this
+ * footer (`Site commit: ... <code>...</code>`, `Project version: <code>v...</code>`,
+ * and `Site built <time datetime="...">`). Keep those lines verbatim.
  */
 import { projectVersion, siteBuiltAt } from "../data/siteMetadata.ts";
 import { execSync } from "node:child_process";
 
-// Capture the short SHA at build time (this frontmatter runs in Node during
-// `astro build`, not in the browser). Fallback chain so `npm run build` NEVER
-// fails outside a git checkout:
-//   1. `git rev-parse --short HEAD` — local builds + deploys from the repo.
-//   2. `GITHUB_SHA` env var (40-char on GitHub Actions) sliced to 7 chars —
-//      CI where git history may be a shallow/unavailable clone.
-//   3. "unknown" — terminal fallback; the footer still renders correctly.
 let sha = "unknown";
 try {
   sha = execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
@@ -31,12 +22,45 @@ const commitUrl =
     ? `https://github.com/2AMLogic/kicad-tools/commit/${sha}`
     : "https://github.com/2AMLogic/kicad-tools";
 
-// Copyright year is captured at build time; edit the holder name below freely.
 const year = new Date(siteBuiltAt).getUTCFullYear();
 ---
 
 <footer class="site-footer">
-  <p class="line">
+  <div class="footer-brand-row">
+    <span class="footer-brand">
+      <a
+        class="brand-wordmark neon-orange"
+        href="https://2amlogic.com"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        2AM LOGIC
+      </a>
+      <span class="sep" aria-hidden="true">//</span>
+      <a class="domain-link" href="https://2amlogic.com" target="_blank" rel="noopener noreferrer">
+        2amlogic.com
+      </a>
+    </span>
+    <nav class="triad-links" aria-label="2AM Logic hardware tools">
+      <a href="https://github.com/2AMLogic/kicad-tools" target="_blank" rel="noopener noreferrer">
+        <code>kicad-tools</code>
+      </a>
+      <span class="sep" aria-hidden="true">·</span>
+      <a href="https://github.com/2AMLogic/openkonnect" target="_blank" rel="noopener noreferrer">
+        <code>openkonnect</code>
+      </a>
+      <span class="sep" aria-hidden="true">·</span>
+      <a href="https://github.com/2AMLogic/pcba-bench" target="_blank" rel="noopener noreferrer">
+        <code>pcba-bench</code>
+      </a>
+      <span class="sep" aria-hidden="true">·</span>
+      <a href="https://klayout-tools.org" target="_blank" rel="noopener noreferrer">
+        <code>klayout-tools.org</code>
+      </a>
+    </nav>
+  </div>
+
+  <p class="line mono-meta">
     Site commit:
     <a href={commitUrl} target="_blank" rel="noopener noreferrer">
       <code>{sha}</code>
@@ -44,18 +68,15 @@ const year = new Date(siteBuiltAt).getUTCFullYear();
     <span class="sep" aria-hidden="true">·</span>
     Project version: <code>v{projectVersion}</code>
   </p>
-  <p class="line">Site built <time datetime={siteBuiltAt}>{siteBuiltAt.replace("T", " ").replace(/\.\d+Z$/, " UTC")}</time>. Board and benchmark evidence dates are shown separately.</p>
-  <p class="line">© {year} Robb Walters / kicad-tools contributors</p>
+  <p class="line">
+    Site built <time datetime={siteBuiltAt}>{siteBuiltAt.replace("T", " ").replace(/\.\d+Z$/, " UTC")}</time>.
+    Board and benchmark evidence dates are shown separately.
+  </p>
+  <p class="line">© {year} 2AM Logic / Robb Walters &amp; kicad-tools contributors · MIT License</p>
   <p class="line disclaimer">
     KiCad is a registered trademark of its respective owners; this is an
     independent community project, not affiliated with or endorsed by the
     KiCad project.
-  </p>
-  <p class="line">
-    Sibling project for chip layout:
-    <a href="https://klayout-tools.org" target="_blank" rel="noopener noreferrer">
-      klayout-tools.org
-    </a>
   </p>
   <p class="line">
     <a href="https://www.kicad.org" target="_blank" rel="noopener noreferrer">
@@ -74,40 +95,88 @@ const year = new Date(siteBuiltAt).getUTCFullYear();
 
 <style>
   .site-footer {
-    max-width: 1200px;
+    max-width: 1240px;
     margin: 0 auto;
-    padding: 1.5rem 1.25rem 2rem;
+    padding: 1.75rem 1.25rem 2.5rem;
     border-top: 1px solid var(--border);
     color: var(--muted);
     font-size: 0.78rem;
     line-height: 1.6;
   }
 
+  .footer-brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.5rem;
+    padding-bottom: 1rem;
+    margin-bottom: 0.85rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .footer-brand {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.45rem;
+  }
+
+  .brand-wordmark {
+    font-weight: 700;
+    font-size: 0.78rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    text-decoration: none;
+  }
+
+  .domain-link {
+    font-family: var(--font-mono);
+    color: var(--neon-cyan) !important;
+    font-size: 0.78rem;
+  }
+
+  .triad-links {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
   .line {
     margin: 0.25rem 0;
   }
 
+  .mono-meta {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+
   .disclaimer {
-    max-width: 70ch;
+    max-width: 72ch;
   }
 
   .site-footer a {
-    color: var(--accent);
+    color: var(--neon-cyan);
     text-decoration: none;
   }
 
   .site-footer a:hover,
   .site-footer a:focus-visible {
     text-decoration: underline;
-
+    text-underline-offset: 0.25em;
   }
 
   .site-footer code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-mono);
+    color: var(--text-strong);
+  }
+
+  .triad-links a code {
+    color: var(--neon-cyan);
   }
 
   .sep {
-    margin: 0 0.4rem;
+    margin: 0 0.35rem;
     color: var(--border);
   }
 </style>

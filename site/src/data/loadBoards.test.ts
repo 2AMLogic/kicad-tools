@@ -175,11 +175,16 @@ describe("excluded slugs (#3696)", () => {
 
   it("emits no Board for an excluded slug", () => {
     mkdirSync(join(root, "external", "chorus-test-revA", "output"), { recursive: true });
+    mkdirSync(join(root, "synthetic-mains-complete"), { recursive: true });
+    mkdirSync(join(root, "08-precision-acquisition"), { recursive: true });
     writeBoardJson("00-simple-led", validBoard("00-simple-led"));
 
     const boards = loadBoards(root);
-    expect(boards.map((b) => b.slug)).not.toContain("chorus-test-revA");
-    expect(boards.map((b) => b.slug)).toContain("00-simple-led");
+    const slugs = boards.map((b) => b.slug);
+    expect(slugs).not.toContain("chorus-test-revA");
+    expect(slugs).not.toContain("synthetic-mains-complete");
+    expect(slugs).not.toContain("08-precision-acquisition");
+    expect(slugs).toContain("00-simple-led");
   });
 });
 

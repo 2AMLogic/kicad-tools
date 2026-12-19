@@ -1497,6 +1497,12 @@ jobs:
         if: steps.changed.outputs.ordinary_files != ''
         run: uv sync --frozen --extra dev
 
+      # The first silk-text worker has a 60 s geometry budget. Pulling its
+      # image on demand charges a cold runner's download against that budget.
+      - name: Pull pinned KiCad image for routed PCB checks
+        if: steps.changed.outputs.ordinary_files != ''
+        run: docker pull --platform linux/amd64 "$KICAD_IMAGE"
+
       - name: Run kct check on each modified routed PCB
         if: steps.changed.outputs.ordinary_files != ''
         # Issue #9706: the identity-allowance gate must judge mask_to_copper

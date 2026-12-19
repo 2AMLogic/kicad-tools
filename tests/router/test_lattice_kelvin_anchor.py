@@ -192,7 +192,12 @@ def test_lattice_connection_endpoints_report_the_kelvin_root() -> None:
     assert all(start == "R10.1" for start, _end in endpoints.values())
 
 
-def test_lattice_netset_ordinary_net_keeps_first_pad_anchor() -> None:
+def test_lattice_netset_ordinary_net_is_a_spanning_tree() -> None:
+    """Issue #11706: an ordinary multi-pad net is linked as a minimum tree.
+
+    ``Q2.2`` hangs off ``R20.1``, the pad nearest it, not off ``U1.5``: a
+    star at ``pads[0]`` runs every link through one pad's exit.
+    """
     pads = [
         _pad(25.0, 20.0, 2, ref="U1", pin="5", net_name="PWM_AH"),
         _pad(20.0, 20.0, 2, ref="R20", pin="1", net_name="PWM_AH"),
@@ -200,11 +205,9 @@ def test_lattice_netset_ordinary_net_keeps_first_pad_anchor() -> None:
     ]
     connections = _lattice_connections(pads)
 
-    assert len(connections) == 2
-    assert all((anchor.ref, anchor.pin) == ("U1", "5") for _k, anchor, _o, _c in connections)
-    assert [(other.ref, other.pin) for _k, _a, other, _c in connections] == [
-        ("R20", "1"),
-        ("Q2", "2"),
+    assert [((a.ref, a.pin), (b.ref, b.pin)) for _k, a, b, _c in connections] == [
+        (("U1", "5"), ("R20", "1")),
+        (("R20", "1"), ("Q2", "2")),
     ]
 
 

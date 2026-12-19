@@ -1,15 +1,10 @@
 ---
 /**
- * BoardCard — one gallery card per discovered board (issue #3680).
+ * BoardCard — Nocturnal-Neon instrument card per discovered board.
  *
- * Renders a thumbnail (with a 3D-front → PCB-front → static-placeholder
- * fallback chain), the board name + description, a status chip, and a set of
- * metric badges. Every optional field follows the data contract's
- * omit-when-absent rule: a badge is rendered only when its backing field is
- * defined (`field !== undefined`), never as "null" or "—".
- *
- * The whole card links to `/<slug>` — the per-board detail route built in
- * issue #3681. Until that page exists the link 404s, which is expected.
+ * IMPORTANT: `scripts/ci/site_drift.py` matches
+ * `<a class="card" href="/<slug>" data-status="<variant>">`.
+ * Preserve that exact opening tag signature.
  */
 import ReadinessProgress from "./ReadinessProgress.astro";
 import type { Board } from "../data/types.ts";
@@ -17,48 +12,46 @@ import { displayStatus, displayStatusLabel, boardDisplayName } from "../data/boa
 
 interface Props {
   board: Board;
-  /**
-   * Whether this board has a staged `.kicad_pcb` and therefore an interactive
-   * KiCanvas viewer on its detail page (#3691). Computed at build time by
-   * `index.astro` (same `existsSync` probe `[slug].astro` uses); defaults to
-   * false so boards without a PCB omit the affordance. Kept out of the `Board`
-   * schema intentionally — it is a presentation signal, not board data.
-   */
   hasPcb?: boolean;
+  hasSchematic?: boolean;
+  /** Optional staged copper plate fallback when `board.renders` was not emitted. */
+  fallbackPlateSrc?: string | null;
 }
 
-const { board, hasPcb = false } = Astro.props;
+const {
+  board,
+  hasPcb = false,
+  hasSchematic = false,
+  fallbackPlateSrc = null,
+} = Astro.props;
 
-/**
- * Resolve the thumbnail URL via the fallback chain. `board.renders` values are
- * paths relative to `board.json` (e.g. `renders/pcb-front.svg`); the prebuild
- * `copy-renders` step stages them at `site/public/boards/<slug>/renders/<file>`
- * so they are served from `/boards/<slug>/renders/<file>`.
- */
-function thumbnailFor(b: Board): { src: string; isPlaceholder: boolean } {
+function thumbnailFor(
+  b: Board,
+  fallback: string | null,
+): { src: string; isPlaceholder: boolean } {
   const renders = b.renders;
   const rel = renders?.["3d_front"] ?? renders?.["pcb_front"];
   if (rel) {
-    // Strip any leading "./" or "/" and re-root under the staged public path.
     const file = rel.replace(/^\.?\//, "");
     return { src: `/boards/${b.slug}/${file}`, isPlaceholder: false };
+  }
+  if (fallback) {
+    return { src: fallback, isPlaceholder: false };
   }
   return { src: "/placeholder-board.svg", isPlaceholder: true };
 }
 
-const thumb = thumbnailFor(board);
+const thumb = thumbnailFor(board, fallbackPlateSrc);
 const displayName = boardDisplayName(board);
 const href = `/${board.slug}`;
 
-// The displayed badge is derived from BOTH status and drc_violations so a
-// board with DRC violations never reads "Ready", regardless of a stale
-// `status` field (#3717).
 const statusVariant = displayStatus(board);
 const statusLabel = displayStatusLabel(board);
 ---
 
 <a class="card" href={href} data-status={statusVariant}>
   <div class="thumb">
+    <span class="slug-tag">{board.slug}</span>
     <img
       src={thumb.src}
       alt={thumb.isPlaceholder
@@ -72,23 +65,18 @@ const statusLabel = displayStatusLabel(board);
   </div>
 
   <div class="body">
-    <h2 class="name">{displayName}</h2>
+    <h3 class="name">{displayName}</h3>
     {board.description && <p class="desc">{board.description}</p>}
     <ReadinessProgress board={board} compact />
 
     <ul class="badges">
       {
-        /*
-         * Interactive-view affordance (#3691): a subtle pill signalling that the
-         * board's detail page has a live KiCanvas PCB viewer. Rendered only when
-         * `hasPcb` is true; boards without a staged `.kicad_pcb` omit it. The
-         * whole card already links to `/<slug>`, so the badge is informational —
-         * no extra link wrapping needed.
-         */
-        hasPcb && (
+        (hasPcb || hasSchematic) && (
           <li class="badge badge-interactive">
             <span class="badge-icon" aria-hidden="true">▦</span>
-            <span class="badge-value">Interactive view</span>
+            <span class="badge-value">
+              {hasPcb && hasSchematic ? "Copper ⇄ Sch" : "Interactive PCB"}
+            </span>
           </li>
         )
       }
@@ -102,7 +90,7 @@ const statusLabel = displayStatusLabel(board);
       }
       {
         board.drc_violations !== undefined && (
-          <li class:list={["badge", { "badge-warn": board.drc_violations > 0 }]}>
+          <li class:list={["badge", { "badge-drc-alert": board.drc_violations > 0 }]}>
             <span class="badge-label">{board.readiness?.metrics?.drc_violations !== undefined ? "DRC" : "Export DRC"}</span>
             <span class="badge-value">
               {board.drc_violations} violation{board.drc_violations === 1 ? "" : "s"}
@@ -113,7 +101,7 @@ const statusLabel = displayStatusLabel(board);
       {
         board.layer_count !== undefined && (
           <li class="badge">
-            <span class="badge-label">Layers</span>
+            <span class="badge-label">Stack</span>
             <span class="badge-value">{board.layer_count}L</span>
           </li>
         )
@@ -129,7 +117,7 @@ const statusLabel = displayStatusLabel(board);
       {
         typeof board.model_coverage?.percent === "number" && (
           <li class="badge">
-            <span class="badge-label">3D models</span>
+            <span class="badge-label">3D</span>
             <span class="badge-value">{board.model_coverage.percent}%</span>
           </li>
         )
@@ -138,7 +126,7 @@ const statusLabel = displayStatusLabel(board);
         board.cost?.per_board_usd !== undefined && (
           <li class="badge">
             <span class="badge-label">Cost</span>
-            <span class="badge-value">${board.cost.per_board_usd.toFixed(2)} ea</span>
+            <span class="badge-value">${board.cost.per_board_usd.toFixed(2)}</span>
           </li>
         )
       }
@@ -147,34 +135,48 @@ const statusLabel = displayStatusLabel(board);
 </a>
 
 <style>
+  /* Neon cuts, it does not fade: zero transitions on hover/focus */
   .card {
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border: 1px solid var(--border, #25303a);
-    border-radius: 12px;
-    background: var(--card-bg, #11171d);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--card-bg);
     color: inherit;
     text-decoration: none;
-    transition:
-      transform 0.15s ease,
-      border-color 0.15s ease,
-      box-shadow 0.15s ease;
   }
 
   .card:hover,
   .card:focus-visible {
-    transform: translateY(-3px);
-    border-color: var(--accent, #3fae7a);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    border-color: var(--neon-orange);
+    box-shadow:
+      0 0 0 1px rgb(255 160 40 / 0.35),
+      0 0 24px rgb(255 160 40 / 0.12);
     outline: none;
   }
 
   .thumb {
     position: relative;
     aspect-ratio: 4 / 3;
-    background: #0d1b14;
+    background: var(--night-950);
+    border-bottom: 1px solid var(--border);
     overflow: hidden;
+  }
+
+  .slug-tag {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    z-index: 1;
+    padding: 2px 7px;
+    border-radius: 2px;
+    background: rgb(11 14 19 / 0.88);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    color: var(--muted);
+    letter-spacing: 0.03em;
   }
 
   .thumb-img {
@@ -182,83 +184,77 @@ const statusLabel = displayStatusLabel(board);
     height: 100%;
     object-fit: contain;
     display: block;
+    padding: 0.35rem;
   }
 
   .thumb-img.is-placeholder {
     object-fit: cover;
+    padding: 0;
   }
 
   .chip {
     position: absolute;
-    top: 10px;
-    right: 10px;
-    padding: 3px 10px;
-    border-radius: 999px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    backdrop-filter: blur(4px);
+    top: 8px;
+    right: 8px;
+    z-index: 1;
+    padding: 2px 8px;
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    font-size: 0.67rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
   }
 
   .chip-ready {
-    background: rgba(63, 174, 122, 0.9);
-    color: #04150d;
+    background: rgb(11 14 19 / 0.92);
+    border: 1px solid var(--neon-cyan);
+    color: var(--neon-cyan);
   }
 
-  /* DRC-violation chip (#3717): a distinct red warn tone so a violating board
-     is never confused with the amber "Partial" or green "Ready" states. */
-  .chip-drc, .chip-blocked {
-    background: rgba(214, 84, 79, 0.92);
-    color: #1c0605;
-  }
-
-  .chip-partial {
-    background: rgba(224, 168, 0, 0.9);
-    color: #1a1300;
-  }
-
-  /* LVS-mismatch chip (#3749): the schematic and PCB disagree, so the board
-     will not function as designed even though it may be DRC-clean. We use a
-     warmer orange to distinguish it from amber "Partial" and red "DRC". */
+  /* neon-red strictly reserved for real DRC/LVS violations */
+  .chip-drc,
   .chip-lvs {
-    background: rgba(214, 130, 50, 0.92);
-    color: #1a0d00;
+    background: rgb(32 9 12 / 0.94);
+    border: 1px solid var(--neon-red);
+    color: var(--neon-red);
   }
 
-  /* LVS-not-run chip (#3749): neutral gray for "unknown" — visually similar
-     to no_artifacts so the message is "we have not verified" rather than "we
-     verified and it is a problem". Never reads as Ready. */
+  .chip-partial,
+  .chip-blocked {
+    background: rgb(28 19 8 / 0.94);
+    border: 1px solid var(--neon-orange);
+    color: var(--neon-orange);
+  }
+
   .chip-development,
-  .chip-blocked,
-  .chip-unverified {
-    background: rgb(120, 134, 148);
-    color: #0c1116;
-  }
-
+  .chip-unverified,
   .chip-no_artifacts {
-    background: rgb(120, 134, 148);
-    color: #0c1116;
+    background: rgb(16 20 27 / 0.94);
+    border: 1px solid var(--border);
+    color: var(--muted);
   }
 
   .body {
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    padding: 0.9rem 1rem 1.1rem;
+    padding: 0.95rem 1rem 1.1rem;
   }
 
   .name {
     margin: 0;
-    font-size: 1.05rem;
-    line-height: 1.25;
+    font-size: 1.02rem;
+    line-height: 1.28;
+    color: var(--text-strong);
     word-break: break-word;
   }
 
   .desc {
     margin: 0;
-    font-size: 0.85rem;
-    line-height: 1.4;
-    color: var(--muted, #9aa7b2);
+    font-size: 0.84rem;
+    line-height: 1.45;
+    color: var(--muted);
     display: -webkit-box;
     -webkit-line-clamp: 3;
     line-clamp: 3;
@@ -268,56 +264,59 @@ const statusLabel = displayStatusLabel(board);
 
   .badges {
     list-style: none;
-    margin: 0.25rem 0 0;
+    margin: 0.3rem 0 0;
     padding: 0;
     display: flex;
     flex-wrap: wrap;
-    gap: 0.4rem;
+    gap: 0.35rem;
   }
 
   .badge {
     display: inline-flex;
     align-items: baseline;
     gap: 0.35rem;
-    padding: 0.2rem 0.55rem;
-    border-radius: 6px;
-    background: var(--badge-bg, #1b2530);
-    border: 1px solid var(--border, #25303a);
-    font-size: 0.74rem;
+    padding: 0.18rem 0.5rem;
+    border-radius: 2px;
+    background: var(--badge-bg);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 0.71rem;
   }
 
-  .badge-warn {
-    border-color: rgba(224, 168, 0, 0.6);
-    background: rgba(224, 168, 0, 0.12);
+  .badge-drc-alert {
+    border-color: var(--neon-red);
+    background: rgb(255 77 77 / 0.1);
   }
 
-  /* Interactive-view affordance pill (#3691): tinted with the accent so it reads
-     as an action cue distinct from the neutral metric badges. */
+  .badge-drc-alert .badge-value {
+    color: var(--neon-red);
+  }
+
   .badge-interactive {
     align-items: center;
-    border-color: rgba(63, 174, 122, 0.6);
-    background: rgba(63, 174, 122, 0.12);
-    color: var(--accent, #3fae7a);
+    border-color: var(--neon-cyan-dim);
+    background: rgb(62 224 232 / 0.08);
+    color: var(--neon-cyan);
   }
 
   .badge-icon {
-    font-size: 0.8rem;
+    font-size: 0.75rem;
     line-height: 1;
   }
 
   .badge-interactive .badge-value {
-    color: var(--accent, #3fae7a);
+    color: var(--neon-cyan);
   }
 
   .badge-label {
-    color: var(--muted, #9aa7b2);
+    color: var(--muted);
     text-transform: uppercase;
-    letter-spacing: 0.04em;
-    font-size: 0.64rem;
+    letter-spacing: 0.05em;
+    font-size: 0.62rem;
   }
 
   .badge-value {
     font-weight: 600;
-    color: var(--text, #e6edf3);
+    color: var(--text-strong);
   }
 </style>

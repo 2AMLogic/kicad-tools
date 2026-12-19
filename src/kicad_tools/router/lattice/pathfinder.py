@@ -164,6 +164,27 @@ _GUIDE_WEIGHT = 1.0
 # grid pathfinder's 0.5x preferred discount as an admissible surcharge).
 _NON_PREFERRED_LAYER_SURCHARGE = 1.0
 
+# Issue #11706: the focused completion repair of a near-miss pass (see
+# :meth:`LatticePathfinder._repair_near_miss`).  A pass is a near miss when
+# at most ``_REPAIR_MAX_FAILED`` ordinary single-ended connections declined;
+# the repair is tried on at most ``_REPAIR_MAX_ATTEMPTS`` such passes of one
+# negotiation, always on a pass as complete as the best so far.  The
+# connections lifted for a declined one are those whose committed copper
+# lies within ``_REPAIR_REACH_MM`` of its clearance beyond the declined
+# connection's desired corridor (a wider reach is tried when the narrower
+# one cannot be re-routed), never more than ``_REPAIR_MAX_RIPPED`` of them.
+_REPAIR_MAX_FAILED = 2
+_REPAIR_MAX_ATTEMPTS = 4
+_REPAIR_MAX_RIPPED = 24
+_REPAIR_REACH_MM = (0.0, 0.5, 1.5)
+# The local negotiation of a declined connection and its lifted neighbours
+# gets at most ``_REPAIR_LOCAL_PASSES`` passes.  A repair may spend
+# ``_REPAIR_BUDGET_FRACTION`` of the time the negotiation has already taken,
+# but never less than ``_REPAIR_MIN_BUDGET_S``, and never past its deadline.
+_REPAIR_LOCAL_PASSES = 4
+_REPAIR_MIN_BUDGET_S = 120.0
+_REPAIR_BUDGET_FRACTION = 0.5
+
 
 # Issue #6703: at most this many fallback pairs per flush get the partner-aware
 # candidates and their partner-blind rollout of the later pairs; the rest keep
@@ -386,6 +407,9 @@ class LatticeNegotiationStats:
     # merits) in an early pass can carry it in a later truncated pass that
     # became the best pass (see :meth:`_route_netset_once`).
     attempted_keys: frozenset[object] = frozenset()
+    # Issue #11706: one note per declined connection a near-miss pass's
+    # focused completion repair closed (empty when none was repaired).
+    repairs: tuple[str, ...] = ()
 
     @property
     def completion(self) -> float:
@@ -432,6 +456,119 @@ class _PairResult:
     # where (``F.Cu->B.Cu at (x, y)`` per via pair, for the log line).
     via_pair_count: int = 0
     via_pair_note: str | None = None
+
+
+@dataclass(frozen=True)
+class _CopperShape:
+    """One connection's committed copper as segment and via lists (Issue #11706).
+
+    ``by_layer`` and ``segments`` carry ``(a, b, half_width)``; ``box`` is the
+    bounding box grown by the widest half-width, so two shapes whose boxes do
+    not overlap are apart on every layer.
+    """
+
+    by_layer: dict[int, list[tuple[Pt, Pt, float]]]
+    segments: tuple[tuple[Pt, Pt, float], ...]
+    vias: tuple[Pt, ...]
+    box: Rect
+
+
+@dataclass
+class _Commit:
+    """One connection's copper as it was committed in a negotiation pass.
+
+    ``runs`` are ``(layer, polyline, per-segment half-widths, net, clearance)``
+    and ``vias`` ``(point, net, clearance)`` -- the exact arguments
+    :class:`~kicad_tools.router.lattice.obstacles.CommittedCopper` received, so
+    the pass's copper can be rebuilt without any connection.
+    """
+
+    key: object
+    net: int
+    runs: list[tuple[int, list[Pt], list[float], int, float]]
+    vias: list[tuple[Pt, int, float]]
+    clearance: float
+    shape: _CopperShape | None = None
+
+    def apply(self, committed: CommittedCopper) -> None:
+        for layer, points, halves, net, clearance in self.runs:
+            committed.add_run_widths(layer, points, net, halves, clearance)
+        for point, net, clearance in self.vias:
+            committed.add_via(point, net, clearance)
+
+    def copper(self, via_radius: float) -> _CopperShape:
+        if self.shape is None:
+            self.shape = _copper_shape(
+                [(layer, pts, halves) for layer, pts, halves, _n, _c in self.runs],
+                [point for point, _n, _c in self.vias],
+                via_radius,
+            )
+        return self.shape
+
+
+def _copper_shape(
+    runs: Sequence[tuple[int, Sequence[Pt], Sequence[float]]],
+    vias: Sequence[Pt],
+    via_radius: float,
+) -> _CopperShape:
+    """Index ``runs`` and ``vias`` for :func:`_copper_gap`."""
+    by_layer: dict[int, list[tuple[Pt, Pt, float]]] = {}
+    segments: list[tuple[Pt, Pt, float]] = []
+    xs: list[float] = []
+    ys: list[float] = []
+    reach = via_radius
+    for layer, points, halves in runs:
+        for (a, b), half in zip(zip(points, points[1:], strict=False), halves, strict=False):
+            if dist(a, b) <= 1e-9:
+                continue
+            by_layer.setdefault(layer, []).append((a, b, half))
+            segments.append((a, b, half))
+            xs += (a[0], b[0])
+            ys += (a[1], b[1])
+            reach = max(reach, half)
+    for x, y in vias:
+        xs.append(x)
+        ys.append(y)
+    if not xs:
+        return _CopperShape({}, (), tuple(vias), (0.0, 0.0, 0.0, 0.0))
+    box: Rect = (min(xs) - reach, min(ys) - reach, max(xs) + reach, max(ys) + reach)
+    return _CopperShape(by_layer, tuple(segments), tuple(vias), box)
+
+
+def _copper_gap(a: _CopperShape, b: _CopperShape, via_radius: float, limit: float) -> float:
+    """Least edge-to-edge gap between two copper shapes, bounded by ``limit``.
+
+    Two shapes that share no layer are apart through their vias only.  Once a
+    gap below ``limit`` is found the search stops and returns it (any value
+    below ``limit`` answers the caller's question), so the result is the least
+    gap only when it is at least ``limit``.
+    """
+    (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = a.box, b.box
+    if ax1 + limit < bx0 or bx1 + limit < ax0 or ay1 + limit < by0 or by1 + limit < ay0:
+        return math.inf
+    best = math.inf
+    for layer, segs in a.by_layer.items():
+        for p, q, ha in segs:
+            for r, s, hb in b.by_layer.get(layer, ()):
+                best = min(best, seg_seg_dist(p, q, r, s) - ha - hb)
+                if best < limit:
+                    return best
+    for v in a.vias:
+        for r, s, hb in b.segments:
+            best = min(best, seg_pt_dist(r, s, v) - via_radius - hb)
+            if best < limit:
+                return best
+    for v in b.vias:
+        for p, q, ha in a.segments:
+            best = min(best, seg_pt_dist(p, q, v) - via_radius - ha)
+            if best < limit:
+                return best
+    for v in a.vias:
+        for w in b.vias:
+            best = min(best, dist(v, w) - 2.0 * via_radius)
+            if best < limit:
+                return best
+    return best
 
 
 @dataclass(frozen=True)
@@ -2962,6 +3099,30 @@ class LatticePathfinder:
         )
         return result.route if result is not None else None
 
+    @contextlib.contextmanager
+    def _kelvin_branch(self, start: Pad, end: Pad, committed: CommittedCopper) -> Iterator[None]:
+        """Apply the branch's Kelvin isolation to checks against committed copper."""
+        from ..kelvin import detect_kelvin_topology
+
+        pads = [pad for pad in self.pads if pad.net == start.net]
+        # Topology operates on electrical terminals, while obstacle geometry
+        # keeps every physical pad occurrence (including same-number arrays).
+        terminals = list({pad.key: pad for pad in pads}.values())
+        topology = detect_kelvin_topology(terminals)
+        previous = committed.kelvin_guard
+        if topology is not None:
+            from .kelvin import KelvinBranchGuard
+
+            root = terminals[topology.root_index]
+            target = end if start.key == root.key else start
+            committed.kelvin_guard = KelvinBranchGuard(
+                committed, pads, root, target, self._pad_layer_indices
+            )
+        try:
+            yield
+        finally:
+            committed.kelvin_guard = previous
+
     def _route_impl(
         self,
         start: Pad,
@@ -2984,23 +3145,7 @@ class LatticePathfinder:
         via_pairs: _ViaPairSpec | None = None,
     ) -> tuple[_RouteResult | None, str]:
         """Apply physical Kelvin isolation throughout every search stage."""
-        from ..kelvin import detect_kelvin_topology
-
-        pads = [pad for pad in self.pads if pad.net == start.net]
-        # Topology operates on electrical terminals, while obstacle geometry
-        # keeps every physical pad occurrence (including same-number arrays).
-        terminals = list({pad.key: pad for pad in pads}.values())
-        topology = detect_kelvin_topology(terminals)
-        previous = committed.kelvin_guard
-        if topology is not None:
-            from .kelvin import KelvinBranchGuard
-
-            root = terminals[topology.root_index]
-            target = end if start.key == root.key else start
-            committed.kelvin_guard = KelvinBranchGuard(
-                committed, pads, root, target, self._pad_layer_indices
-            )
-        try:
+        with self._kelvin_branch(start, end, committed):
             # Search and hop shortening must see the same foreign landings and Kelvin guard.
             active_plan = escape_plan if extra_clearance <= 0.0 and partner_net is None else None
             active_copper = (
@@ -3029,8 +3174,6 @@ class LatticePathfinder:
             if shorten_hop and result is not None:
                 result = self._shorten_pair_hop(result, net_class, active_copper)
             return result, reason
-        finally:
-            committed.kelvin_guard = previous
 
     def _route_staged(
         self,
@@ -8239,26 +8382,35 @@ class LatticePathfinder:
             return None, self_reason
         return result, "ok"
 
+    def _single_commit(self, item: Connection, result: _RouteResult) -> _Commit:
+        key, start, _end, net_class = item
+        # Use the emitted widths, including any tapered escape necks.
+        _half, clearance = self._conn_geometry(net_class, start.net)
+        return _Commit(
+            key,
+            start.net,
+            [
+                (layer, list(points), [w / 2 for w in widths], start.net, clearance)
+                for layer, points, widths in result.runs
+            ],
+            [(point, start.net, clearance) for point in result.via_points],
+            clearance,
+        )
+
     def _commit_single(
         self,
         item: Connection,
         result: _RouteResult,
         routes: dict[object, Route],
         committed: CommittedCopper,
+        journal: list[_Commit] | None = None,
     ) -> None:
         """Record ``result`` under ``item``'s key and commit its copper."""
-        key, start, _end, net_class = item
-        routes[key] = result.route
-        # Commit each segment at the width it was EMITTED at (issue
-        # #4293): the widened lattice body is spaced against 2.6 mm
-        # copper as 2.6 mm copper, and a tapered escape neck is spaced
-        # honestly as neck copper -- never the taper cheating the
-        # spacing model.  Clearance stays the class clearance (#4271).
-        _half, clr = self._conn_geometry(net_class, start.net)
-        for layer_idx, points, widths in result.runs:
-            committed.add_run_widths(layer_idx, points, start.net, [w / 2.0 for w in widths], clr)
-        for via_pt in result.via_points:
-            committed.add_via(via_pt, start.net, clr)
+        entry = self._single_commit(item, result)
+        entry.apply(committed)
+        routes[entry.key] = result.route
+        if journal is not None:
+            journal.append(entry)
 
     def _route_single_into(
         self,
@@ -8269,6 +8421,7 @@ class LatticePathfinder:
         history: dict[Resource, float],
         present: float,
         escape_plan: dict[int, EscapeChoice],
+        journal: list[_Commit] | None = None,
     ) -> str | None:
         """Route ONE single-ended connection and commit it (one pass).
 
@@ -8282,7 +8435,7 @@ class LatticePathfinder:
         )
         if result is None:
             return reason
-        self._commit_single(item, result, routes, committed)
+        self._commit_single(item, result, routes, committed, journal)
         return None
 
     def _partner_guide(self, result: _RouteResult, pc: CoupledConnection) -> PartnerGuide:
@@ -8876,6 +9029,7 @@ class LatticePathfinder:
         present: float,
         escape_plan: dict[int, EscapeChoice],
         deadline: float | None = None,
+        journal: list[_Commit] | None = None,
     ) -> list[dict[str, tuple[Connection, str | None]]]:
         """Route every deferred fallback pair's legs (#6373), skew-aware (#6703).
 
@@ -9002,6 +9156,8 @@ class LatticePathfinder:
                 res, reason = legs[pol]
                 if res is not None:
                     routes[items[pol][0]] = res.route
+                    if journal is not None:
+                        journal.append(self._single_commit(items[pol], res))
                     per[pol] = (items[pol], None)
                 else:
                     per[pol] = (items[pol], reason)
@@ -9272,6 +9428,279 @@ class LatticePathfinder:
         routes, stats = best
         return routes, replace(stats, lattice_builds=self.lattice_builds)
 
+    def _replay_commits(
+        self,
+        committed: CommittedCopper,
+        commits: Sequence[_Commit],
+        skip: frozenset[object] = frozenset(),
+    ) -> None:
+        """Commit every journaled connection of a pass except those keyed in ``skip``."""
+        for entry in commits:
+            if entry.key not in skip:
+                entry.apply(committed)
+
+    def _repair_near_miss(
+        self,
+        victims: Sequence[Connection],
+        reasons: Mapping[object, str],
+        iteration: int,
+        *,
+        singles: Mapping[object, Connection],
+        order: Mapping[object, int],
+        routes: Mapping[object, Route],
+        commits: Sequence[_Commit],
+        history: PhysicalHistory,
+        present: float,
+        present_growth: float,
+        deadline: float | None,
+        budget_s: float,
+    ) -> tuple[dict[object, Route], CommittedCopper, tuple[str, ...]] | None:
+        """Close the declined connections of a near-miss pass (Issue #11706).
+
+        For each declined connection, in pass order: probe the corridor it
+        wants on an empty board and lift every ordinary connection whose
+        committed copper lies on that corridor.  The wanted corridor is then
+        committed and the lifted connections are routed again -- shortest
+        first, as a pass does -- around it and everything that stayed, the one
+        that got stuck at the last reach going first.  A reach that leaves one
+        of them open widens to lift more of the corridor's neighbours; when
+        none re-routes, the declined connection and the widest lifted set are
+        negotiated alone (a few passes of the same history pressure,
+        everything else held fixed), so the declined connection can give up
+        part of what it wants.
+
+        Returns the completed routes, the copper model they were verified
+        against, and one note per closed connection; ``None`` when any declined
+        connection stays open or the budget runs out, leaving the pass as it
+        was. The wanted corridor must clear the retained copper before it
+        can be committed. A declined connection's own net is lifted too only
+        for a Kelvin sense net, whose branches are isolated from each other.
+        """
+        from ..kelvin import detect_kelvin_topology
+
+        stop = time.monotonic() + budget_s
+        if deadline is not None:
+            stop = min(stop, deadline)
+        via_radius = self.rules.via_diameter / 2.0
+        work = dict(routes)
+        kept = list(commits)
+        arena = self._fresh_committed()
+        notes: list[str] = []
+        isolated: dict[int, bool] = {}
+        for key, start, end, net_class in victims:
+            empty = self._fresh_committed()
+            if time.monotonic() >= stop:
+                return None
+            desired, _reason = self._search_single(
+                singles[key],
+                committed=empty,
+                history=history,
+                present=present,
+                escape_plan={},
+            )
+            if desired is None:
+                return None
+            _half, clr = self._conn_geometry(net_class, start.net)
+            wanted = _copper_shape(
+                [
+                    (layer, points, [w / 2.0 for w in widths])
+                    for layer, points, widths in desired.runs
+                ],
+                desired.via_points,
+                via_radius,
+            )
+            if start.net not in isolated:
+                terminals = list(
+                    {pad.key: pad for pad in self.pads if pad.net == start.net}.values()
+                )
+                isolated[start.net] = detect_kelvin_topology(terminals) is not None
+            candidates = [
+                entry
+                for entry in kept
+                if entry.key in singles
+                and entry.key != key
+                and (isolated[start.net] or entry.net != start.net)
+            ]
+            first: object | None = None
+            closed: str | None = None
+            widest: tuple[list[_Commit], float] | None = None
+            pairwise = self._pairwise.row(start.net) if self._pairwise is not None else {}
+            for reach in _REPAIR_REACH_MM:
+                lifted = []
+                for entry in candidates:
+                    need = max(clr, entry.clearance, pairwise.get(entry.net, 0.0)) + reach
+                    if _copper_gap(wanted, entry.copper(via_radius), via_radius, need) < need:
+                        lifted.append(entry)
+                lifted.sort(key=lambda entry: (entry.key != first, order[entry.key]))
+                if len(lifted) > _REPAIR_MAX_RIPPED:
+                    continue
+                widest = (lifted, reach)
+                skip = frozenset(entry.key for entry in lifted)
+                arena = self._fresh_committed()
+                self._replay_commits(arena, kept, skip)
+                with self._kelvin_branch(start, end, arena):
+                    clear = all(
+                        arena.seg_clear(a, b, layer, start.net, width / 2, clr)
+                        for layer, points, widths in desired.runs
+                        for a, b, width in zip(points[:-1], points[1:], widths, strict=True)
+                    ) and all(
+                        arena.via_clear(point, start.net, clr) for point in desired.via_points
+                    )
+                if not clear:
+                    continue
+                trial = {k: r for k, r in work.items() if k not in skip}
+                repair_commits: list[_Commit] = []
+                stuck: object | None = None
+                self._commit_single(singles[key], desired, trial, arena, repair_commits)
+                for entry in lifted:
+                    if time.monotonic() >= stop:
+                        return None
+                    reason = self._route_single_into(
+                        singles[entry.key],
+                        trial,
+                        committed=arena,
+                        history=history,
+                        present=present,
+                        escape_plan={},
+                        journal=repair_commits,
+                    )
+                    if reason is not None:
+                        stuck = entry.key
+                        break
+                how = (
+                    f"lifted {len(lifted)} connection(s) within {reach:g} mm of its corridor "
+                    f"and re-routed all of them"
+                )
+                if stuck is None:
+                    kept = [entry for entry in kept if entry.key not in skip] + repair_commits
+                    work = trial
+                    closed = how
+                    break
+                first = stuck
+            if closed is None:
+                # Issue #11706: no order of the lifted set re-routes behind
+                # the wanted corridor. Negotiate the declined connection
+                # with the widest set once, so it can give up part of what
+                # it wants instead of the pass giving up on it.
+                if widest is None or time.monotonic() >= stop:
+                    return None
+                lifted, reach = widest
+                skip = frozenset(entry.key for entry in lifted)
+                subset = sorted(
+                    (singles[key], *(singles[entry.key] for entry in lifted)),
+                    key=lambda item: order[item[0]],
+                )
+                settled = self._negotiate_local(
+                    subset,
+                    [entry for entry in kept if entry.key not in skip],
+                    present_growth,
+                    stop,
+                )
+                if settled is None:
+                    return None
+                kept = [entry for entry in kept if entry.key not in skip] + settled[1]
+                work.update(settled[0])
+                closed = (
+                    f"negotiated it with the {len(lifted)} connection(s) within {reach:g} mm "
+                    f"of its corridor, all re-routed"
+                )
+            arena = self._fresh_committed()
+            self._replay_commits(arena, kept)
+            notes.append(
+                f"pass {iteration}: {start.net_name} {start.ref}.{start.pin}->"
+                f"{end.ref}.{end.pin} declined {reasons.get(key, 'no-path')}; {closed}"
+            )
+        if time.monotonic() >= stop:
+            return None
+        return work, arena, tuple(notes)
+
+    def _negotiate_local(
+        self,
+        subset: Sequence[Connection],
+        held: Sequence[_Commit],
+        present_growth: float,
+        stop: float,
+    ) -> tuple[dict[object, Route], list[_Commit]] | None:
+        """Negotiate ``subset`` alone against the copper in ``held`` (Issue #11706).
+
+        The same passes as :meth:`_route_netset_once` -- each connection
+        routed shortest-first against the held copper and the pass's commits,
+        then history on the corridor every declined connection wants -- with
+        a history that starts empty and at most ``_REPAIR_LOCAL_PASSES``
+        passes.  Returns the routes of the first pass that routes every
+        connection and their commits; ``None`` when some connection still
+        declines or ``stop`` passes.
+        """
+        local = PhysicalHistory()
+        weight = 1.0
+        for _pass in range(_REPAIR_LOCAL_PASSES):
+            if time.monotonic() >= stop:
+                return None
+            journal: list[_Commit] = []
+            committed = self._fresh_committed()
+            self._replay_commits(committed, held)
+            routes: dict[object, Route] = {}
+            declined: list[Connection] = []
+            for item in subset:
+                if time.monotonic() >= stop:
+                    return None
+                if (
+                    self._route_single_into(
+                        item,
+                        routes,
+                        committed=committed,
+                        history=local,
+                        present=weight,
+                        escape_plan={},
+                        journal=journal,
+                    )
+                    is not None
+                ):
+                    declined.append(item)
+            if not declined:
+                return routes, journal
+            increment = self.rules.cost_congestion * weight
+            for _key, start, end, net_class in declined:
+                empty = self._fresh_committed()
+                if time.monotonic() >= stop:
+                    return None
+                desired, _reason = self._route_impl(
+                    start,
+                    end,
+                    net_class,
+                    committed=empty,
+                    history=local,
+                    present=weight,
+                )
+                if desired is None:
+                    continue
+                _half, clearance = self._conn_geometry(net_class)
+                for layer, points, widths in desired.runs:
+                    for a, b, width in zip(points[:-1], points[1:], widths, strict=True):
+                        local.add_segment(a, b, layer, start.net, width / 2, clearance, increment)
+                for point in desired.via_points:
+                    for layer in range(self.num_layers):
+                        local.add_segment(
+                            point,
+                            point,
+                            layer,
+                            start.net,
+                            self.rules.via_diameter / 2,
+                            clearance,
+                            increment,
+                        )
+                for resource in desired.resources:
+                    local[resource] = local.get(resource, 0.0) + increment
+            weight *= present_growth
+        return None
+
+    def _trace_negotiation_pass(
+        self,
+        iteration: int,
+        outcome: tuple[Mapping[object, Route], Mapping[object, str]] | None = None,
+    ) -> None:
+        """Diagnostic hook at pass start and after routes and declines are selected."""
+
     def _route_netset_once(
         self,
         connections: list[Connection],
@@ -9460,6 +9889,13 @@ class LatticePathfinder:
         pass_attempted: set[object] = set()
 
         deadline_hit = False
+        # Issue #11706: the near-miss repair's inputs -- which keys are
+        # ordinary single-ended connections, their pass order, how many passes
+        # have been offered a repair and what the best pass's repair closed.
+        single_items = {c[0]: c for c in connections}
+        pass_order = {item[0]: idx for idx, (_l, kind, item) in enumerate(items) if kind == 0}
+        repairs = 0
+        best_repairs: tuple[str, ...] = ()
         for it in range(max_iterations):
             # Issue #4472: abort before starting a fresh pass once the per-link
             # budget is spent; the best pass seen so far is returned below.
@@ -9475,7 +9911,9 @@ class LatticePathfinder:
                     link_history.record_cut(items, best_reasons, best_pair_outcomes)
                 break
             iterations_run = it + 1
+            self._trace_negotiation_pass(iterations_run)
             committed = self._fresh_committed()
+            pass_commits: list[_Commit] = []
             routes: dict[object, Route] = {}
             reasons: dict[object, str] = {}
             pass_attempted.clear()
@@ -9508,14 +9946,20 @@ class LatticePathfinder:
                 # Legs are EMITTED at the pair class width (#4270), so
                 # commit them at the same width + clearance (#4271) --
                 # emission and spacing must agree.
+                runs = []
                 for leg_net, layer_idx, points in pres.runs:
                     # Issue #6243: each leg stores its own authored side.
                     half, clr = self._conn_geometry(item.net_class, leg_net)
-                    committed.add_run(layer_idx, points, leg_net, half, clr)
+                    runs.append((layer_idx, list(points), [half] * (len(points) - 1), leg_net, clr))
                 # Issue #6444: a gateway's fan vias are pair-owned copper too.
+                vias = []
                 for via_net, site in pres.vias:
                     _half, clr = self._conn_geometry(item.net_class, via_net)
-                    committed.add_via(site, via_net, clr)
+                    vias.append((site, via_net, clr))
+                _half, pair_clr = self._conn_geometry(item.net_class)
+                entry = _Commit(item.key, item.pad_p_a.net, runs, vias, pair_clr)
+                entry.apply(committed)
+                pass_commits.append(entry)
 
             def pair_vias_used(item: Any) -> int:
                 # Issue #6834: vias per net already committed on the other
@@ -9634,7 +10078,7 @@ class LatticePathfinder:
                         legs = self._fallback_items(item)
                         for pol, route in zip(("P", "N"), alternative, strict=True):
                             leg = legs[pol]
-                            self._commit_single(leg, route, routes, committed)
+                            self._commit_single(leg, route, routes, committed, pass_commits)
                             attempted_keys.add(leg[0])
                             pass_attempted.add(leg[0])
                         deferred_fallback.remove(item)
@@ -9671,6 +10115,7 @@ class LatticePathfinder:
                     present=present,
                     escape_plan=escape_plan,
                     deadline=deadline,
+                    journal=pass_commits,
                 )
                 for legs in flushed:
                     legs_ok = 0
@@ -9828,6 +10273,7 @@ class LatticePathfinder:
                     history=history,
                     present=present,
                     escape_plan=escape_plan,
+                    journal=pass_commits,
                 )
                 if reason is not None:
                     reasons[key] = reason
@@ -9836,6 +10282,8 @@ class LatticePathfinder:
                 routed_items += 1
 
             flush_fallbacks()
+
+            self._trace_negotiation_pass(iterations_run, (routes, reasons))
 
             # Issue #9581: fold this pass's real decline reasons into the
             # cross-pass record -- a later truncated pass that becomes the
@@ -9884,12 +10332,78 @@ class LatticePathfinder:
                 best_fallback_pairs = len(fallback_pairs)
                 best_fallback_legs = fallback_legs
                 best_hybrid_pairs = hybrid_count
+                # Issue #11736: this pass is now the best one and no repair
+                # closed it, so an earlier repaired pass's notes must not be
+                # reported against its routes.
+                best_repairs = ()
 
             # Issue #4472: a deadline-truncated pass is NOT convergence -- some
             # items were never attempted, so ``failed`` is incomplete.  Record
             # the best-so-far above, then stop without claiming convergence.
-            if deadline_hit:
+            if deadline_hit or (failed and deadline is not None and time.monotonic() >= deadline):
+                deadline_hit = True
                 break
+
+            # Issue #11706: a pass that leaves one or two ordinary connections
+            # declined while everything else routed is a near miss -- the
+            # negotiation's history pressure moves the decliner between nets
+            # from pass to pass (board 05: 56/57 on six passes of twelve, each
+            # time a different net) without ever reaching all of them.  Repair
+            # such a pass directly: the declined connection takes the corridor
+            # it wants and the connections that sat on it are routed again
+            # around it.  Tried only on a pass as complete as the best so far,
+            # so an early pass never spends the budget a later, better one
+            # needs.
+            if (
+                0 < len(failed) <= _REPAIR_MAX_FAILED
+                and score == best_score
+                and repairs < _REPAIR_MAX_ATTEMPTS
+                and all(kind == 0 and item[0] in single_items for kind, item in failed)
+            ):
+                repairs += 1
+                repair = self._repair_near_miss(
+                    [item for _kind, item in failed],
+                    reasons,
+                    iterations_run,
+                    singles=single_items,
+                    order=pass_order,
+                    routes=routes,
+                    commits=pass_commits,
+                    history=history,
+                    present=present,
+                    present_growth=present_cost_growth,
+                    deadline=deadline,
+                    budget_s=max(
+                        _REPAIR_MIN_BUDGET_S,
+                        _REPAIR_BUDGET_FRACTION * (time.monotonic() - link_history.started),
+                    ),
+                )
+                if deadline is not None and time.monotonic() >= deadline:
+                    deadline_hit = True
+                    break
+                if repair is not None:
+                    routes, committed, pass_repairs = repair
+                    for _kind, item in failed:
+                        prior_decline_reasons.pop(item[0], None)
+                    routed_items += len(failed)
+                    reasons = {}
+                    failed = []
+                    score = (
+                        (routed_items, coupled_count, hybrid_count, fallback_legs)
+                        if uncoupled_fallback
+                        else (routed_items, 0, 0, 0)
+                    )
+                    best_score = score
+                    best_count = routed_items
+                    best_routes = routes
+                    best_reasons = reasons
+                    best_pair_outcomes = pair_outcomes
+                    best_pair_gateways = pass_gateways
+                    best_pair_via_pairs = pass_via_pairs
+                    best_fallback_pairs = len(fallback_pairs)
+                    best_fallback_legs = fallback_legs
+                    best_hybrid_pairs = hybrid_count
+                    best_repairs = pass_repairs
 
             # Issue #6373: a pair served by the uncoupled fallback is routed,
             # but not the outcome negotiation is aiming for.  When its coupled
@@ -10049,6 +10563,7 @@ class LatticePathfinder:
             elapsed_s=link_history.elapsed_s,
             budget_s=budget_s,
             attempted_keys=frozenset(attempted_keys),
+            repairs=best_repairs,
         )
         return best_routes, stats
 

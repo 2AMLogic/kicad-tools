@@ -435,3 +435,70 @@ def test_non_pinned_kicad_cli_refuses_with_exit_2(mod, monkeypatch, tmp_path):
     pcb.write_text("(kicad_pcb)")
     assert mod.main(["--work-dir", str(tmp_path / "w"), "--grade-only", str(pcb)]) == 2
     assert graded == []
+
+
+def test_advisory_mixed_and_inconsistent_kct_check_warning_reports(mod, monkeypatch, tmp_path):
+    """Issue #11703: advisory-only warnings pass while keeping raw counts visible;
+    gating, mixed, missing, or summary-inconsistent warning reports fail closed.
+    """
+    board = tmp_path / "routed.kicad_pcb"
+    board.write_text("(kicad_pcb)")
+    led_advisory = {
+        "rule_id": "led_drive_current",
+        "severity": "warning",
+        "items": ["D3", "R13"],
+    }
+    gating_warning = {
+        "rule_id": "silk_over_pad",
+        "severity": "warning",
+        "items": ["R11"],
+    }
+
+    def run_with_report(report_dict: dict | None) -> dict:
+        report_file = tmp_path / "kct-check.json"
+        if report_file.exists():
+            report_file.unlink()
+
+        def fake_run(_cmd, **_kwargs):
+            if report_dict is not None:
+                report_file.write_text(json.dumps(report_dict))
+            return None
+
+        monkeypatch.setattr(mod.subprocess, "run", fake_run)
+        return mod.run_kct_check(board, tmp_path)
+
+    # 1. Advisory-only warning passes both seed and --grade-only rows, keeping raw count = 1.
+    advisory_report = {"summary": {"errors": 0, "warnings": 1}, "violations": [led_advisory]}
+    advisory_row = run_with_report(advisory_report)
+    assert advisory_row["kct_check_warnings"] == 1
+    assert advisory_row["kct_check_unaccepted_warnings"] == []
+    assert json.loads((tmp_path / "kct-check.json").read_text()) == advisory_report
+    assert mod.gate_failures(clean_row(**advisory_row)) == []
+
+    grade_only_row = clean_row(**advisory_row)
+    for key in ("exit_code", "artifact", "cache_hit", "oracle_unverified"):
+        del grade_only_row[key]
+    assert mod.gate_failures(grade_only_row) == []
+
+    # 2. Mixed advisory + gating warning fails closed naming the non-advisory warning.
+    mixed_row = run_with_report(
+        {"summary": {"errors": 0, "warnings": 2}, "violations": [led_advisory, gating_warning]}
+    )
+    assert mixed_row["kct_check_warnings"] == 2
+    mixed_failures = mod.gate_failures(clean_row(**mixed_row))
+    assert any("silk_over_pad" in f for f in mixed_failures), mixed_failures
+
+    # 3. Inconsistent summary vs violations list fails closed even when only advisory is listed.
+    inconsistent_row = run_with_report(
+        {"summary": {"errors": 0, "warnings": 2}, "violations": [led_advisory]}
+    )
+    inconsistent_failures = mod.gate_failures(clean_row(**inconsistent_row))
+    assert any("summary reports 2 warning(s) but 1 are listed" in f for f in inconsistent_failures)
+
+    # 4. Missing report still fails closed.
+    missing_row = run_with_report(None)
+    base = clean_row()
+    del base["kct_check_errors"]
+    del base["kct_check_warnings"]
+    base.update(missing_row)
+    assert mod.gate_failures(base)

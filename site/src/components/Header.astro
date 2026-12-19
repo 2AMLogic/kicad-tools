@@ -1,11 +1,10 @@
 ---
 /**
- * Header — shared site chrome for the kicad-tools demo gallery (issue #3699).
+ * Header — 2AM Logic Nocturnal-Neon instrument chrome for kicad-tools.org.
  *
- * Rendered at the top of every page (index + each board detail) by importing
- * this component into `index.astro` and `[slug].astro`. Carries a "View on
- * GitHub" link back to the project repo. Styling reuses the global CSS custom
- * properties (`--accent`, `--border`, `--muted`) declared in the shared global stylesheet, so it inherits the dark theme.
+ * Rendered at the top of every page. Preserves `class="site-nav"`, skip-link,
+ * and `aria-current="page"` contracts tested by `tests/404.test.ts` and
+ * `tests/readme-anchors.test.ts`.
  */
 import "../styles/global.css";
 const path = Astro.url.pathname.replace(/\/$/, "") || "/";
@@ -14,18 +13,37 @@ const REPO = "https://github.com/2AMLogic/kicad-tools";
 
 <a class="skip-link" href="#main-content">Skip to main content</a>
 <header class="site-header">
-  <a class="site-title" href="/" aria-current={path === "/" ? "page" : undefined}>kicad-tools</a>
+  <div class="brand-lockup">
+    <a
+      class="brand-wordmark neon-orange"
+      href="https://2amlogic.com"
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="2AM Logic home (opens in new tab)"
+    >
+      2AM LOGIC
+    </a>
+    <span class="brand-sep" aria-hidden="true">//</span>
+    <a class="site-title" href="/" aria-current={path === "/" ? "page" : undefined}>
+      kicad-tools
+    </a>
+  </div>
+
   <nav class="site-nav" aria-label="Main navigation">
+    <a class="nav-link" href="/#demos">Hardware</a>
     <a class="nav-link" href="/#quick-start">Quick start</a>
-    <a class="nav-link" href={`${REPO}/blob/main/docs/README.md`}>Documentation</a>
-    <a class="nav-link" href="/benchmarks" aria-current={path === "/benchmarks" ? "page" : undefined}>Routing status</a>
+    <a class="nav-link" href="/#ecosystem">Stack</a>
+    <a class="nav-link" href="/benchmarks" aria-current={path === "/benchmarks" ? "page" : undefined}>
+      Routing status
+    </a>
+    <a class="nav-link" href={`${REPO}/blob/main/docs/README.md`}>Docs</a>
     <a
       class="repo-link"
       href={REPO}
       target="_blank"
       rel="noopener noreferrer"
     >
-      View on GitHub
+      GitHub ↗
     </a>
   </nav>
 </header>
@@ -36,14 +54,38 @@ const REPO = "https://github.com/2AMLogic/kicad-tools";
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
-    max-width: 1200px;
+    max-width: 1240px;
     margin: 0 auto;
-    padding: 0.75rem 1.25rem;
+    padding: 0.85rem 1.25rem;
     border-bottom: 1px solid var(--border);
+    background: rgb(11 14 19 / 0.92);
+  }
+
+  .brand-lockup {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .brand-wordmark {
+    font-weight: 700;
+    font-size: 0.82rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    text-decoration: none;
+  }
+
+  .brand-sep {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    color: var(--muted);
+    user-select: none;
   }
 
   .site-title {
-    color: var(--text);
+    font-family: var(--font-mono);
+    color: var(--text-strong);
     font-weight: 600;
     font-size: 0.95rem;
     letter-spacing: 0.01em;
@@ -54,29 +96,85 @@ const REPO = "https://github.com/2AMLogic/kicad-tools";
     display: flex;
     align-items: center;
     gap: 1rem;
+    flex-wrap: wrap;
   }
 
-  .nav-link,
-  .repo-link {
-    color: var(--accent);
-    font-size: 0.85rem;
+  .nav-link {
+    font-family: var(--font-mono);
+    color: var(--text);
+    font-size: 0.8rem;
+    letter-spacing: 0.02em;
     text-decoration: none;
+    padding: 0.2rem 0.1rem;
   }
 
   .nav-link:hover,
-  .nav-link:focus-visible,
+  .nav-link:focus-visible {
+    color: var(--neon-cyan);
+    text-decoration: underline;
+    text-underline-offset: 0.32em;
+  }
+
+  .repo-link {
+    font-family: var(--font-mono);
+    color: var(--neon-orange);
+    border: 1px solid var(--neon-orange-dim);
+    background: rgb(255 160 40 / 0.07);
+    padding: 0.28rem 0.62rem;
+    border-radius: 3px;
+    font-size: 0.78rem;
+    letter-spacing: 0.03em;
+    text-decoration: none;
+  }
+
   .repo-link:hover,
-  .repo-link:focus-visible,
+  .repo-link:focus-visible {
+    background: var(--neon-orange);
+    border-color: var(--neon-orange);
+    color: var(--night-950);
+  }
+
+  .brand-wordmark:hover,
+  .brand-wordmark:focus-visible,
   .site-title:hover,
   .site-title:focus-visible {
     text-decoration: underline;
-
+    text-underline-offset: 0.3em;
   }
-  .skip-link { position: absolute; top: 0.5rem; left: 1rem; z-index: 100; padding: 0.75rem 1rem; background: var(--text); color: var(--bg); transform: translateY(-200%); }
-  .skip-link:focus { transform: translateY(0); }
-  [aria-current="page"] { text-decoration: underline; text-underline-offset: 0.3em; }
-  @media (max-width: 600px) {
-    .site-header { flex-direction: column; align-items: flex-start; gap: 0.65rem; }
-    .site-nav { flex-wrap: wrap; gap: 0.75rem 1rem; }
+
+  .skip-link {
+    position: absolute;
+    top: 0.5rem;
+    left: 1rem;
+    z-index: 100;
+    padding: 0.65rem 0.95rem;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    background: var(--neon-orange);
+    color: var(--night-950);
+    font-weight: 700;
+    text-decoration: none;
+    transform: translateY(-200%);
+  }
+
+  .skip-link:focus {
+    transform: translateY(0);
+  }
+
+  [aria-current="page"] {
+    color: var(--neon-cyan);
+    text-decoration: underline;
+    text-underline-offset: 0.32em;
+  }
+
+  @media (max-width: 720px) {
+    .site-header {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.65rem;
+    }
+    .site-nav {
+      gap: 0.65rem 0.9rem;
+    }
   }
 </style>

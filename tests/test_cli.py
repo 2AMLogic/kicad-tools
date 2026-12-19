@@ -32,6 +32,19 @@ class TestCLIMain:
         captured = capsys.readouterr()
         assert __version__ in captured.out
 
+    def test_malformed_led_config_reports_error(self, tmp_path, monkeypatch, capsys):
+        from kicad_tools.cli import main
+
+        config_file = tmp_path / ".kicad-tools.toml"
+        config_file.write_text('[led]\ntarget_ma = "abc"\n')
+        monkeypatch.chdir(tmp_path)
+
+        assert main(["config", "--show"]) == 1
+        error = capsys.readouterr().err
+        assert "led.target_ma" in error
+        assert str(config_file) in error
+        assert "Traceback" not in error
+
     def test_unknown_command(self, capsys):
         """Test unknown command."""
         from kicad_tools.cli import main

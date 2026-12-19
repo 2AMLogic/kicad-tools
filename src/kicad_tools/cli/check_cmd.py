@@ -3043,24 +3043,30 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
         sch_path = _resolve_check_schematic(getattr(args, "schematic", None), pcb_path)
 
     # Run selected checks
+    from kicad_tools.config import ConfigError
+
     coverage: dict = {}
     check_scope = _resolve_check_scope(args, parser, pcb)
-    results = run_selected_checks(
-        checker,
-        only_set,
-        skip_set,
-        pad_grid_threshold=pad_grid_threshold,
-        pad_grid_auto_derive=pad_grid_auto_derive,
-        sch_path=sch_path,
-        sch_field_threshold=args.sch_field_threshold,
-        bypass_max_distance=args.bypass_max_distance,
-        bypass_max_return_length=args.bypass_max_return_length,
-        pcb_path=pcb_path,
-        layers=layers,
-        coverage=coverage,
-        drc_only=getattr(args, "drc_only", False),
-        opt_in={"model_coverage"} if getattr(args, "models_3d", False) else frozenset(),
-    )
+    try:
+        results = run_selected_checks(
+            checker,
+            only_set,
+            skip_set,
+            pad_grid_threshold=pad_grid_threshold,
+            pad_grid_auto_derive=pad_grid_auto_derive,
+            sch_path=sch_path,
+            sch_field_threshold=args.sch_field_threshold,
+            bypass_max_distance=args.bypass_max_distance,
+            bypass_max_return_length=args.bypass_max_return_length,
+            pcb_path=pcb_path,
+            layers=layers,
+            coverage=coverage,
+            drc_only=getattr(args, "drc_only", False),
+            opt_in={"model_coverage"} if getattr(args, "models_3d", False) else frozenset(),
+        )
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     # Issue #8942: the removed-pad scan ran inside the advisory drift
     # analysis above; record what it could evaluate ("unknown is not pass").
@@ -3417,6 +3423,7 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             path_ampacity_screenings=checker.path_ampacity_screenings,
             ampacity_reconciliation=checker.ampacity_reconciliation,
             bypass_returns=checker.bypass_returns,
+            led_evaluations=checker.led_evaluations,
         )
     elif args.format == "summary":
         output_summary(violations, results, pcb_path)
@@ -3442,6 +3449,12 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             print_meta_check_stanza(meta, args.verbose)
         if routing_quality is not None:
             print_routing_quality_stanza(routing_quality)
+        for led in checker.led_evaluations:
+            if led["current_ma"] is not None:
+                print(
+                    f"LED {led['reference']}: {led['current_ma']:g} mA, "
+                    f"Vf={led['vf_v']:g} V ({led['vf_source']})"
+                )
         # Issue #10803: under --verbose, show what each screened path was
         # judged at -- passing paths included, so a pass is never silent.
         if args.verbose:
@@ -3480,6 +3493,7 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             path_ampacity_screenings=checker.path_ampacity_screenings,
             ampacity_reconciliation=checker.ampacity_reconciliation,
             bypass_returns=checker.bypass_returns,
+            led_evaluations=checker.led_evaluations,
         )
 
     # Issue #4375: optionally emit DRC-constraint sidecars from the SAME
@@ -4522,6 +4536,7 @@ def run_selected_checks(
         "missing_plated_hole": checker.check_missing_plated_hole,
         "impedance": checker.check_impedance,
         "isolated_copper": checker.check_isolated_copper,
+        "led_drive_current": checker.check_led_drive_current,
         "match_group_length_skew": checker.check_match_group_length_skew,
         "model_coverage": _model_coverage_check,
         "package_envelope": _package_envelope_check,
@@ -5893,6 +5908,7 @@ def output_json(
     path_ampacity_screenings: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
     bypass_returns: list[dict] | None = None,
+    led_evaluations: list[dict] | None = None,
 ) -> None:
     """Output violations as JSON.
 
@@ -6016,6 +6032,8 @@ def output_json(
     # Issue #11307: additive; omitted when no decoupling cap was associated.
     if bypass_returns:
         data["bypass_returns"] = bypass_returns
+    if led_evaluations:
+        data["led_evaluations"] = led_evaluations
     print(json.dumps(data, indent=2))
 
 
@@ -6074,6 +6092,7 @@ def write_json_report(
     path_ampacity_screenings: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
     bypass_returns: list[dict] | None = None,
+    led_evaluations: list[dict] | None = None,
 ) -> None:
     """Write DRC results as a JSON report file.
 
@@ -6174,6 +6193,8 @@ def write_json_report(
     # Issue #11307: parity with ``output_json``.
     if bypass_returns:
         data["bypass_returns"] = bypass_returns
+    if led_evaluations:
+        data["led_evaluations"] = led_evaluations
     output_path.write_text(json.dumps(data, indent=2) + "\n")
 
 

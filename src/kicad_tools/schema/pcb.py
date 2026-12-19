@@ -2100,6 +2100,8 @@ class Footprint:
     )
     _copper_layer_count: int = field(default=2, init=False, repr=False, compare=False)
 
+    component_classes: tuple[str, ...] = ()
+
     # Set of attr-block tokens the parser models explicitly. Anything
     # else that appears as an atom child of ``(attr ...)`` is captured
     # in ``_attr_unknown_tokens`` and re-emitted verbatim.
@@ -2438,6 +2440,13 @@ class Footprint:
             fp.description = descr.get_string(0) or ""
         if tags := sexp.find_child("tags"):
             fp.tags = tags.get_string(0) or ""
+
+        if classes := sexp.find_child("component_classes"):
+            fp.component_classes = tuple(
+                class_name
+                for entry in classes.find_children("class")
+                if (class_name := entry.get_string(0))
+            )
 
         # Footprint-level zone connection default (issue #9796).  Direct
         # children only: pads carry their own ``(zone_connect ...)`` tokens.

@@ -1,10 +1,13 @@
 """Tests for the parts importer module."""
 
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from kicad_tools.core.sexp_file import load_symbol_lib
 from kicad_tools.parts.importer import (
     DatasheetDownloadError,
     DatasheetParseError,
@@ -218,6 +221,138 @@ class TestPartImporterImport:
             ExtractedPin(number="3", name="PA0", type="bidirectional"),
         ]
         return PinTable(pins=pins, package="LQFP48")
+
+    @pytest.fixture
+    def offline_importer(self, tmp_path, monkeypatch, mock_datasheet, mock_pin_table):
+        importer = PartImporter(tmp_path / "parts" / "test.kicad_sym")
+        monkeypatch.setattr(importer, "_search_datasheet", lambda *args: mock_datasheet)
+        monkeypatch.setattr(importer, "_download_datasheet", lambda *args: mock_datasheet)
+        monkeypatch.setattr(importer, "_parse_datasheet", lambda *args: mock_pin_table)
+        monkeypatch.setattr(importer, "_match_footprint", lambda *args: (None, 0.0))
+        return importer
+
+    @pytest.mark.parametrize("overwrite", [False, True])
+    def test_create_and_append_symbol(self, offline_importer, overwrite):
+        library = offline_importer.symbol_library
+        assert offline_importer.import_part("PartA").success
+        original = load_symbol_lib(library)
+        assert original["symbol"].get_string(0) == "PartA"
+
+        # A nested unit name in PartA is available as a top-level symbol name.
+        assert offline_importer.import_part("PartA_1_1", ImportOptions(overwrite=overwrite)).success
+        merged = load_symbol_lib(library)
+        assert [s.get_string(0) for s in merged.find_children("symbol")] == [
+            "PartA",
+            "PartA_1_1",
+        ]
+        assert [s.to_string() for s in merged.children[:-1]] == [
+            s.to_string() for s in original.children
+        ]
+
+    def test_refuse_duplicate_symbol(self, offline_importer):
+        assert offline_importer.import_part("PartA").success
+        library = offline_importer.symbol_library
+        before = library.read_bytes()
+        result = offline_importer.import_part("PartA", ImportOptions(description="New revision"))
+        assert not result.success
+        assert result.error_stage == ImportStage.SAVE
+        assert "PartA" in result.message and str(library) in result.message
+        assert library.read_bytes() == before
+
+    def test_overwrite_symbol_in_place(self, offline_importer):
+        results = offline_importer.import_parts(["PartA", "PartB"])
+        assert all(result.success for result in results)
+        library = offline_importer.symbol_library
+        sibling = load_symbol_lib(library).children[-1].to_string()
+
+        options = ImportOptions(overwrite=True, description="New revision")
+        assert offline_importer.import_part("PartA", options).success
+        first, second = load_symbol_lib(library).find_children("symbol")
+        assert first.get_string(0) == "PartA"
+        description = next(
+            p for p in first.find_all("property") if p.get_string(0) == "Description"
+        )
+        assert description.get_string(1) == "New revision"
+        assert second.to_string() == sibling
+
+    @pytest.mark.parametrize("contents", [b"(kicad_sch)", b'(kicad_symbol_lib (symbol "PartA")'])
+    def test_invalid_library_untouched(self, offline_importer, contents):
+        library = offline_importer.symbol_library
+        library.parent.mkdir()
+        library.write_bytes(contents)
+        result = offline_importer.import_part("PartB", ImportOptions(overwrite=True))
+        assert not result.success
+        assert result.error_stage == ImportStage.SAVE
+        assert library.read_bytes() == contents
+
+    @pytest.mark.parametrize("part", ["PartC", "PartA"])
+    def test_untouched_symbol_retains_kicad_escapes(self, offline_importer, part, tmp_path):
+        assert all(r.success for r in offline_importer.import_parts(["PartA", "PartB"]))
+        library = offline_importer.symbol_library
+        # KiCad decodes both escapes as the letter A.
+        escaped = rb'"Grade \x41 and \101"'
+        original = library.read_bytes()
+        assert b'"PartB IC"' in original
+        library.write_bytes(original.replace(b'"PartB IC"', escaped))
+        assert offline_importer.import_part(part, ImportOptions(overwrite=True)).success
+        assert escaped in library.read_bytes()
+
+        if cli := shutil.which("kicad-cli"):
+            decoded = tmp_path / "decoded.kicad_sym"
+            subprocess.run(
+                [cli, "sym", "upgrade", "--force", "-o", decoded, library],
+                check=True,
+                capture_output=True,
+            )
+            sibling = next(
+                s
+                for s in load_symbol_lib(decoded).find_children("symbol")
+                if s.get_string(0) == "PartB"
+            )
+            assert any(
+                p.get_string(0) == "Description" and p.get_string(1) == "Grade A and A"
+                for p in sibling.find_children("property")
+            )
+
+    def test_invalid_symbol_flag_untouched(self, offline_importer):
+        assert offline_importer.import_part("PartA").success
+        library = offline_importer.symbol_library
+        original = library.read_bytes()
+        assert b"(in_bom yes)" in original
+        invalid = original.replace(b"(in_bom yes)", b"(in_bom maybe)")
+        library.write_bytes(invalid)
+        result = offline_importer.import_part("PartB")
+        assert not result.success
+        assert result.error_stage == ImportStage.SAVE
+        assert library.read_bytes() == invalid
+
+    def test_read_only_library_untouched(self, offline_importer):
+        assert offline_importer.import_part("PartA").success
+        library = offline_importer.symbol_library
+        original = library.read_bytes()
+        library.chmod(0o444)
+        try:
+            result = offline_importer.import_part("PartB")
+            assert not result.success
+            assert result.error_stage == ImportStage.SAVE
+            assert library.read_bytes() == original
+        finally:
+            library.chmod(0o644)
+        assert offline_importer.import_part("PartB").success
+
+    def test_busy_library_can_be_retried(self, offline_importer):
+        assert offline_importer.import_part("PartA").success
+        library = offline_importer.symbol_library
+        before = library.read_bytes()
+        staged = library.with_name(f".{library.name}.import.tmp")
+        staged.write_bytes(b"in progress")
+        result = offline_importer.import_part("PartB")
+        assert not result.success
+        assert result.error_stage == ImportStage.SAVE
+        assert staged.read_bytes() == b"in progress"
+        assert library.read_bytes() == before
+        staged.unlink()
+        assert offline_importer.import_part("PartB").success
 
     @patch.object(PartImporter, "_search_datasheet")
     @patch.object(PartImporter, "_download_datasheet")

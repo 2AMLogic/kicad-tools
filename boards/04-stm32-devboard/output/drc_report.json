@@ -1,14 +1,14 @@
 {
   "file": "output/stm32_devboard_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "pcb_sha256": "b92288d10955caaf238f0d36bcce0b7e373046b25675185a397d3dd35e597a09",
+  "pcb_sha256": "88c3c9f411adfafdf5ef3f4c871d67f3560775dac7c3fadb6103919753bb1ce5",
   "layers": 0,
   "summary": {
     "errors": 0,
     "warnings": 4,
     "infos": 37,
     "waived": 0,
-    "rules_checked": 83,
+    "rules_checked": 84,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -41,8 +41,7 @@
       "spec_conformance_dimensions": 1,
       "spec_conformance_layers": 1,
       "spec_conformance_min_trace": 1,
-      "spec_conformance_min_via": 1,
-      "spec_conformance_min_drill": 1,
+      "spec_conformance_min_space": 1,
       "spec_conformance_target_fab": 1,
       "mask_negative_expansion": 1,
       "mask_multi_segment": 1
@@ -59,7 +58,7 @@
       "severity": "warning",
       "message": "Possible pour slot between [/OSC_IN] and [/OSC_OUT] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock).",
       "location": [
-        144.864,
+        144.495,
         88.993
       ],
       "layer": "F.Cu",
@@ -72,7 +71,7 @@
       ],
       "witnesses": [
         "df76680f-60b2-5609-bbe0-d9b9f0232fa7",
-        "c37bef08-4cd5-5e36-a13b-fa8428fd7924"
+        "d855eba4-ec49-59bf-8e88-e9c844f4f448"
       ],
       "same_net": null,
       "fab_band": null,
@@ -89,7 +88,7 @@
       "severity": "warning",
       "message": "Possible pour slot between [/OSC_OUT] and [/NRST] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
       "location": [
-        144.545,
+        144.495,
         89.507
       ],
       "layer": "F.Cu",
@@ -101,38 +100,8 @@
         "/NRST"
       ],
       "witnesses": [
-        "c37bef08-4cd5-5e36-a13b-fa8428fd7924",
+        "d855eba4-ec49-59bf-8e88-e9c844f4f448",
         "b16f7cad-2706-5cd8-ad68-db7a624db711"
-      ],
-      "same_net": null,
-      "fab_band": null,
-      "corner_class": null,
-      "margin_status": null,
-      "status": "warning",
-      "waived": false,
-      "key": "pour_slot||/NRST,/OSC_OUT|F.Cu",
-      "evidence_hash": null
-    },
-    {
-      "rule_id": "pour_slot",
-      "type": "unknown",
-      "severity": "warning",
-      "message": "Possible pour slot between [/OSC_OUT] and [/NRST] on F.Cu at a 0.337 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
-      "location": [
-        144.988,
-        89.482
-      ],
-      "layer": "F.Cu",
-      "actual_value": 0.3365,
-      "required_value": null,
-      "items": [],
-      "nets": [
-        "/OSC_OUT",
-        "/NRST"
-      ],
-      "witnesses": [
-        "c37bef08-4cd5-5e36-a13b-fa8428fd7924",
-        "d6fd2a29-88ad-5bf5-b841-ab92ab754674"
       ],
       "same_net": null,
       "fab_band": null,
@@ -161,8 +130,8 @@
         "/SWCLK"
       ],
       "witnesses": [
-        "97b18d0a-4ab0-5682-a1a1-7a2a55de8d82",
-        "2a8ca9fb-7335-4a2d-8e37-450a351d6c10"
+        "bf4fcb19-d340-5847-bc64-2c7f0bf39cc0",
+        "77602870-45d2-47c4-92cd-45c927ba76cd"
       ],
       "same_net": null,
       "fab_band": null,
@@ -339,6 +308,36 @@
       "status": "info",
       "waived": false,
       "key": "bypass_distance_unassociated|C3|+3.3V|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "led_drive_current",
+      "type": "unknown",
+      "severity": "warning",
+      "message": "LED D1 drive current 3.94 mA exceeds target 1 mA (\u00b150%, 0.5\u20131.5 mA): Vsupply=3.3 V (net '+3.3V', sunk by U2 on '/USER_LED'), Vf=2.0 V (default: unspecified colour), R=330 \u03a9 (R1), P_R=5.12 mW, P_LED=7.88 mW; suggest 1.3 k\u03a9 (E24) for ~1.00 mA",
+      "location": [
+        165.5,
+        79.5
+      ],
+      "layer": "F.Cu",
+      "actual_value": 3.939,
+      "required_value": 1.0,
+      "items": [
+        "D1",
+        "R1"
+      ],
+      "nets": [
+        "+3.3V",
+        "/LED_K"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "margin_status": null,
+      "status": "warning",
+      "waived": false,
+      "key": "led_drive_current|D1,R1|+3.3V,/LED_K|F.Cu",
       "evidence_hash": null
     },
     {
@@ -1225,7 +1224,7 @@
         "/OSC_OUT"
       ],
       "point": [
-        144.864,
+        144.495,
         88.993
       ],
       "bbox": null,
@@ -1244,27 +1243,8 @@
         "/NRST"
       ],
       "point": [
-        144.545,
+        144.495,
         89.507
-      ],
-      "bbox": null,
-      "layer": "F.Cu",
-      "waived": false
-    },
-    {
-      "schema_version": 1,
-      "rule_id": "pour_slot",
-      "severity": "warning",
-      "message": "Possible pour slot between [/OSC_OUT] and [/NRST] on F.Cu at a 0.337 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
-      "refs": [],
-      "pads": [],
-      "nets": [
-        "/OSC_OUT",
-        "/NRST"
-      ],
-      "point": [
-        144.988,
-        89.482
       ],
       "bbox": null,
       "layer": "F.Cu",
@@ -1407,6 +1387,28 @@
       ],
       "bbox": null,
       "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "led_drive_current",
+      "severity": "warning",
+      "message": "LED D1 drive current 3.94 mA exceeds target 1 mA (\u00b150%, 0.5\u20131.5 mA): Vsupply=3.3 V (net '+3.3V', sunk by U2 on '/USER_LED'), Vf=2.0 V (default: unspecified colour), R=330 \u03a9 (R1), P_R=5.12 mW, P_LED=7.88 mW; suggest 1.3 k\u03a9 (E24) for ~1.00 mA",
+      "refs": [
+        "D1",
+        "R1"
+      ],
+      "pads": [],
+      "nets": [
+        "+3.3V",
+        "/LED_K"
+      ],
+      "point": [
+        165.5,
+        79.5
+      ],
+      "bbox": null,
+      "layer": "F.Cu",
       "waived": false
     },
     {

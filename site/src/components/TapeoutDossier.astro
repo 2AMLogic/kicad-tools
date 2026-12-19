@@ -1,0 +1,1930 @@
+---
+/**
+ * TapeoutDossier — 4-Tab Nocturnal-Neon In-Browser Hardware Console.
+ *
+ *   01 // COPPER ⇄ SCHEMATIC  (#tab-copper)
+ *   02 // STACKUP & TIMING    (#tab-stackup)
+ *   03 // BOM & CPL INSPECTOR (#tab-bom)
+ *   04 // SIGN-OFF & REFEREE  (#tab-signoff)
+ *
+ * Hard-cut instrument switching (zero CSS fades), accessible WAI-ARIA tabs
+ * with keyboard arrow navigation and URL hash deep-linking.
+ */
+import type { Board } from "../data/types.ts";
+import type { BoardDossier } from "../data/loadBoardDossier.ts";
+import type { FleetRouterRow } from "../data/fleetReferee.ts";
+import { knownIssueHref } from "../data/boardStatus.ts";
+
+interface Props {
+  board: Board;
+  dossier: BoardDossier;
+}
+
+const { board, dossier } = Astro.props;
+const { stackupTiming: st, bomCpl: bc, signoff: so } = dossier;
+
+const verified = ["ready", "blocked"].includes(board.readiness?.status ?? "");
+const readinessChecks = verified ? board.readiness?.checks ?? [] : [];
+
+const CHECK_LABELS: Record<string, string> = {
+  native_erc_clean: "Electrical rules (ERC)",
+  native_drc: "Native KiCad DRC (zone refill)",
+  native_drc_geometry_clean: "Native geometry DRC",
+  label_lvs_clean: "Schematic net labels (LVS)",
+  copper_lvs_clean: "Copper pad connectivity (LVS)",
+  kct_check: "JLCPCB design & connectivity check",
+  artifacts: "Gerber / archive byte provenance",
+  bom: "JLCPCB BOM & CPL audit",
+  electrical: "Impedance, skew & load screen",
+  physical_geometry: "Footprint, pad & via span audit",
+  source_reconstruction: "Deterministic source reconstruction",
+  firmware: "Target firmware compile & host test",
+  smt_drill_clearance: "SMT land / drill overlap check",
+  drill_pad_overlap: "Drill-to-SMT-pad clearance",
+  "45_alignment": "45° / orthogonal track geometry",
+  manufacturing_export: "Manufacturing export",
+  manufacturing_release: "Manufacturing release",
+  manufacturer_rules_passed: "Manufacturer capability rules",
+  analytical_screen_passed: "Analytical screening",
+};
+
+const fmtCheckName = (name: string) => CHECK_LABELS[name] ?? name.replaceAll("_", " ");
+
+function fmtBytes(bytes?: number): string {
+  if (typeof bytes !== "number") return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function fmtRefereeConnections(row?: FleetRouterRow): string {
+  if (!row) return "—";
+  if (row.connectionsRouted === null || row.connectionsTotal === null) return "—";
+  return `${row.connectionsRouted}/${row.connectionsTotal}`;
+}
+
+function fmtRuleBreakdown(rules: Record<string, number>): string {
+  const entries = Object.entries(rules);
+  if (entries.length === 0) return "0 errors";
+  return entries.map(([rule, count]) => `${count} ${rule}`).join(", ");
+}
+
+const refereeRows: Array<{ label: string; row?: FleetRouterRow }> = so.referee
+  ? [
+      { label: "kct route (C++)", row: so.referee.kct },
+      { label: "TraceMaker", row: so.referee.tracemaker },
+      { label: "fastroute (DSN/SES)", row: so.referee.fastroute },
+    ]
+  : [];
+
+const hasTimingData =
+  st.layers.length > 0 ||
+  st.matchGroups.length > 0 ||
+  st.diffPairs.length > 0 ||
+  st.netClasses.length > 0;
+---
+
+<section class="dossier-console" aria-label="Tapeout Dossier hardware console" data-dossier>
+  <div class="console-chrome">
+    <span class="console-id">TAPEOUT DOSSIER // <code>{board.slug}</code></span>
+    <span class="console-telemetry">
+      {st.stackupCode && <span class="tele-item">{st.stackupCode}</span>}
+      <span class="tele-item">{st.copperLayers}L COPPER</span>
+      {bc.totalPlacements > 0 && <span class="tele-item">{bc.totalPlacements} PLACEMENTS</span>}
+      {so.lvs?.copperBoundPadCount && (
+        <span class="tele-item">{so.lvs.copperBoundPadCount} LVS PADS</span>
+      )}
+    </span>
+  </div>
+
+  <div class="dossier-tabs" role="tablist" aria-label="Tapeout dossier views">
+    <button
+      type="button"
+      role="tab"
+      id="tab-btn-copper"
+      aria-controls="tab-copper"
+      aria-selected="true"
+      data-tab-target="tab-copper"
+      class="dossier-tab is-active"
+    >
+      <span class="tab-num">01 //</span> COPPER ⇄ SCHEMATIC
+    </button>
+    <button
+      type="button"
+      role="tab"
+      id="tab-btn-stackup"
+      aria-controls="tab-stackup"
+      aria-selected="false"
+      tabindex="-1"
+      data-tab-target="tab-stackup"
+      class="dossier-tab"
+    >
+      <span class="tab-num">02 //</span> STACKUP &amp; TIMING
+    </button>
+    <button
+      type="button"
+      role="tab"
+      id="tab-btn-bom"
+      aria-controls="tab-bom"
+      aria-selected="false"
+      tabindex="-1"
+      data-tab-target="tab-bom"
+      class="dossier-tab"
+    >
+      <span class="tab-num">03 //</span> BOM &amp; CPL
+      {bc.totalPlacements > 0 && <span class="tab-count">{bc.totalPlacements}</span>}
+    </button>
+    <button
+      type="button"
+      role="tab"
+      id="tab-btn-signoff"
+      aria-controls="tab-signoff"
+      aria-selected="false"
+      tabindex="-1"
+      data-tab-target="tab-signoff"
+      class="dossier-tab"
+    >
+      <span class="tab-num">04 //</span> SIGN-OFF &amp; REFEREE
+    </button>
+  </div>
+
+  <!-- =====================================================================
+       TAB 01 // COPPER ⇄ SCHEMATIC
+       ===================================================================== -->
+  <div
+    id="tab-copper"
+    role="tabpanel"
+    aria-labelledby="tab-btn-copper"
+    class="dossier-panel is-active"
+    data-tab-panel="tab-copper"
+  >
+    <div class="copper-toolbar" role="toolbar" aria-label="Canvas and copper plate selector">
+      <div class="mode-group">
+        <span class="toolbar-tag">INTERACTIVE</span>
+        {dossier.hasPcb && (
+          <button
+            type="button"
+            class="plate-btn is-selected"
+            data-view-mode="live-pcb"
+          >
+            LIVE PCB
+          </button>
+        )}
+        {dossier.hasSchematic && (
+          <button
+            type="button"
+            class:list={["plate-btn", { "is-selected": !dossier.hasPcb }]}
+            data-view-mode="live-sch"
+            data-sch-src={dossier.schematicHref}
+          >
+            LIVE SCHEMATIC
+          </button>
+        )}
+      </div>
+
+      {dossier.plates.length > 0 && (
+        <div class="mode-group">
+          <span class="toolbar-tag">PLATES</span>
+          {dossier.plates.map((plate, idx) => (
+            <button
+              type="button"
+              class:list={[
+                "plate-btn",
+                {
+                  "is-selected":
+                    !dossier.hasPcb && !dossier.hasSchematic && idx === 0,
+                },
+              ]}
+              data-view-mode="plate"
+              data-plate-src={plate.src}
+              data-plate-label={plate.label}
+            >
+              {plate.id}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+
+    <div class="viewport-stage">
+      {dossier.hasPcb && dossier.pcbHref && (
+        <div id="pcb-viewer-placeholder" class="canvas-pane is-visible" data-pane="live-pcb">
+          <kicanvas-embed src={dossier.pcbHref} controls="full" class="pcb-viewer" />
+          <div class="viewer-loading" data-viewer-overlay role="status" aria-live="polite">
+            <span class="viewer-spinner" aria-hidden="true" />
+            <span class="viewer-loading-text">Loading interactive KiCanvas PCB…</span>
+          </div>
+        </div>
+      )}
+
+      {dossier.hasSchematic && dossier.schematicHref && (
+        <div
+          id="sch-viewer-placeholder"
+          class:list={["canvas-pane", { "is-visible": !dossier.hasPcb }]}
+          data-pane="live-sch"
+          data-sch-url={dossier.schematicHref}
+        >
+          <div class="viewer-loading" data-sch-overlay role="status" aria-live="polite">
+            <span class="viewer-spinner" aria-hidden="true" />
+            <span class="viewer-loading-text">Loading interactive KiCanvas schematic…</span>
+          </div>
+        </div>
+      )}
+
+      {dossier.plates.length > 0 && (
+        <figure
+          class:list={[
+            "canvas-pane",
+            "plate-pane",
+            { "is-visible": !dossier.hasPcb && !dossier.hasSchematic },
+          ]}
+          data-pane="plate"
+        >
+          <img
+            data-plate-img
+            src={dossier.plates[0].src}
+            alt={`${dossier.plates[0].label} for ${board.slug}`}
+            loading="lazy"
+            decoding="async"
+          />
+          <figcaption data-plate-caption>
+            PLATE // {dossier.plates[0].label}
+          </figcaption>
+        </figure>
+      )}
+
+      {!dossier.hasPcb && !dossier.hasSchematic && dossier.plates.length === 0 && (
+        <p class="viewer-unavailable">
+          Interactive view unavailable — no staged PCB, schematic, or copper plates for this board.
+        </p>
+      )}
+    </div>
+  </div>
+
+  <!-- =====================================================================
+       TAB 02 // STACKUP & TIMING
+       ===================================================================== -->
+  <div
+    id="tab-stackup"
+    role="tabpanel"
+    aria-labelledby="tab-btn-stackup"
+    class="dossier-panel"
+    data-tab-panel="tab-stackup"
+    hidden
+  >
+    {hasTimingData ? (
+      <div class="stackup-grid">
+        <div class="stackup-col">
+          <h3 class="sub-heading">
+            Dielectric Stackup
+            {st.stackupCode && <code class="code-pill">{st.stackupCode}</code>}
+          </h3>
+
+          <dl class="kv-strip">
+            <div>
+              <dt>Copper layers</dt>
+              <dd>{st.copperLayers}L</dd>
+            </div>
+            {st.totalThicknessMm !== null && (
+              <div>
+                <dt>Nominal thickness</dt>
+                <dd>{st.totalThicknessMm.toFixed(2)} mm</dd>
+              </div>
+            )}
+            {st.copperFinish && (
+              <div>
+                <dt>Surface finish</dt>
+                <dd>{st.copperFinish}</dd>
+              </div>
+            )}
+            {st.targetImpedanceOhm !== null && (
+              <div>
+                <dt>Target Z₀</dt>
+                <dd>
+                  {st.targetImpedanceOhm} Ω
+                  {st.impedanceTolerancePct !== null && ` ±${st.impedanceTolerancePct}%`}
+                  {st.diffPairs.length > 0 && st.matchGroups.length === 0 ? " diff" : ""}
+                </dd>
+              </div>
+            )}
+            {st.traceWidthMm !== null && (
+              <div>
+                <dt>Controlled width</dt>
+                <dd>{st.traceWidthMm.toFixed(3)} mm</dd>
+              </div>
+            )}
+            {(st.outerImpedanceOhm !== null || st.innerImpedanceOhm !== null) && (
+              <div>
+                <dt>Modeled Z₀</dt>
+                <dd>
+                  {st.outerImpedanceOhm !== null && `${st.outerImpedanceOhm} Ω outer`}
+                  {st.outerImpedanceOhm !== null && st.innerImpedanceOhm !== null && " / "}
+                  {st.innerImpedanceOhm !== null && `${st.innerImpedanceOhm} Ω inner`}
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          {st.layers.length > 0 ? (
+            <ol class="stackup-diagram" aria-label="Physical PCB layer cross-section">
+              {st.layers.map((layer) => (
+                <li class:list={["stack-row", `stack-${layer.kind}`]}>
+                  <span class="stack-name">{layer.name}</span>
+                  <span class="stack-spec">
+                    {layer.kind.toUpperCase()}
+                    {layer.material ? ` · ${layer.material}` : ""}
+                    {layer.epsilonR ? ` (εr ${layer.epsilonR})` : ""}
+                    {layer.role ? ` · ${layer.role}` : ""}
+                  </span>
+                  <span class="stack-thick">{layer.thicknessMm.toFixed(4)} mm</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p class="panel-note">
+              Standard {st.copperLayers}-layer construction. Explicit dielectric sublayers are not declared in this board's <code>.kicad_pcb</code> setup block.
+            </p>
+          )}
+
+          {st.netClasses.length > 0 && (
+            <div class="netclass-box">
+              <h4 class="mini-heading">Declared Routing Net Classes</h4>
+              <div class="table-wrap">
+                <table class="inst-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Class</th>
+                      <th scope="col">Nets</th>
+                      <th scope="col">Width</th>
+                      <th scope="col">Clearance</th>
+                      <th scope="col">Via</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {st.netClasses.map((nc) => (
+                      <tr>
+                        <th scope="row">
+                          <code>{nc.name}</code>
+                          {nc.coupled && <span class="tag-cyan">DIFF</span>}
+                        </th>
+                        <td>{nc.netCount}</td>
+                        <td>{nc.traceWidthMm !== null ? `${nc.traceWidthMm} mm` : "—"}</td>
+                        <td>{nc.clearanceMm !== null ? `${nc.clearanceMm} mm` : "—"}</td>
+                        <td>{nc.viaSizeMm !== null ? `${nc.viaSizeMm} mm` : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div class="timing-col">
+          {st.matchGroups.length > 0 && (
+            <div class="timing-block">
+              <h3 class="sub-heading">
+                Match-Group Length &amp; Skew Analysis
+                {st.clockReference && st.clockLengthMm !== null && (
+                  <code class="code-pill">
+                    {st.clockReference} = {st.clockLengthMm.toFixed(3)} mm
+                    {st.clockToleranceMm !== null && ` (±${st.clockToleranceMm} mm)`}
+                  </code>
+                )}
+              </h3>
+              <p class="panel-note">
+                Electrical trace lengths include vertical through-via travel between active copper layers (sourced from <code>readiness/validation.json</code> &amp; <code>sdram_constraints.json</code>).
+              </p>
+
+              {st.matchGroups.map((group) => (
+                <div class="skew-group">
+                  <div class="skew-group-head">
+                    <strong><code>{group.name}</code></strong>
+                    <span class:list={["skew-verdict", { "is-alert": !group.withinBudget }]}>
+                      Spread Δ {group.spreadMm.toFixed(3)} mm
+                      {group.budgetSkewMm !== null && ` / ${group.budgetSkewMm.toFixed(2)} mm max`}
+                      {" · "}
+                      {group.withinBudget ? "PASS" : "EXCEEDS"}
+                    </span>
+                  </div>
+                  <ul class="skew-bars" role="list">
+                    {group.nets.map((n) => (
+                      <li class="skew-row">
+                        <code class="skew-net">{n.net}</code>
+                        <div class="skew-track" aria-hidden="true">
+                          <span class="skew-fill" style={`width: ${n.barPct}%`} />
+                        </div>
+                        <span class="skew-val">
+                          {n.lengthMm.toFixed(2)} mm
+                          <span class="skew-delta">(+{n.deltaFromMinMm.toFixed(2)})</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {st.diffPairs.length > 0 && (
+            <div class="timing-block">
+              <h3 class="sub-heading">
+                Coupled Differential Pairs
+                {st.diffPairs[0]?.targetDiffOhm && (
+                  <code class="code-pill">{st.diffPairs[0].targetDiffOhm} Ω diff</code>
+                )}
+              </h3>
+              <p class="panel-note">
+                Routed copper lengths measured directly from <code>board.kicad_pcb</code> track segments paired via <code>net_class_map.json</code>.
+              </p>
+              <ul class="skew-bars" role="list">
+                {st.diffPairs.map((dp) => (
+                  <li class="diff-card">
+                    <div class="skew-group-head">
+                      <strong>
+                        <code>{dp.pairName}</code> ({dp.protocol}) · {dp.widthMm} mm / {dp.gapMm} mm gap
+                      </strong>
+                      <span class="skew-verdict">
+                        Intra-pair |ΔL| = {dp.skewMm.toFixed(3)} mm
+                      </span>
+                    </div>
+                    <div class="skew-row">
+                      <code class="skew-net">{dp.posNet}</code>
+                      <div class="skew-track" aria-hidden="true">
+                        <span class="skew-fill" style={`width: ${dp.barPct}%`} />
+                      </div>
+                      <span class="skew-val">{dp.posLengthMm.toFixed(2)} mm</span>
+                    </div>
+                    <div class="skew-row">
+                      <code class="skew-net">{dp.negNet}</code>
+                      <div class="skew-track" aria-hidden="true">
+                        <span
+                          class="skew-fill skew-fill-partner"
+                          style={`width: ${Math.max(
+                            4,
+                            Number(
+                              (
+                                (dp.negLengthMm / Math.max(dp.posLengthMm, dp.negLengthMm, 1)) *
+                                dp.barPct
+                              ).toFixed(1),
+                            ),
+                          )}%`}
+                        />
+                      </div>
+                      <span class="skew-val">{dp.negLengthMm.toFixed(2)} mm</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {st.matchGroups.length === 0 && st.diffPairs.length === 0 && (
+            <div class="timing-block">
+              <h3 class="sub-heading">Timing &amp; Length-Matching</h3>
+              <p class="panel-note">
+                This board uses standard net-class routing without high-speed match-group or coupled differential-pair skew constraints. Open{" "}
+                <a href="/07-matchgroup-test#tab-stackup">07-matchgroup-test</a> (6L 48 MHz SDRAM) or{" "}
+                <a href="/06-diffpair-test#tab-stackup">06-diffpair-test</a> (4L coupled LVDS) to inspect controlled-impedance length-matching dossiers.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    ) : (
+      <p class="viewer-unavailable">No stackup or net-class metadata available for this board.</p>
+    )}
+  </div>
+
+  <!-- =====================================================================
+       TAB 03 // BOM & CPL INSPECTOR
+       ===================================================================== -->
+  <div
+    id="tab-bom"
+    role="tabpanel"
+    aria-labelledby="tab-btn-bom"
+    class="dossier-panel"
+    data-tab-panel="tab-bom"
+    hidden
+  >
+    {bc.placements.length > 0 ? (
+      <>
+        <dl class="kv-strip">
+          <div>
+            <dt>Total placements</dt>
+            <dd>{bc.totalPlacements}</dd>
+          </div>
+          <div>
+            <dt>Unique BOM lines</dt>
+            <dd>{bc.uniqueBomLines}</dd>
+          </div>
+          <div>
+            <dt>Mount split</dt>
+            <dd>{bc.smtCount} SMT / {bc.thtCount} THT</dd>
+          </div>
+          <div>
+            <dt>Side split</dt>
+            <dd>{bc.topCount} Top / {bc.bottomCount} Bottom</dd>
+          </div>
+          {bc.manufacturer && (
+            <div>
+              <dt>Assembly profile</dt>
+              <dd><code>{bc.manufacturer}</code></dd>
+            </div>
+          )}
+        </dl>
+
+        <div class="bom-controls" data-bom-controls>
+          <label class="bom-search-label">
+            <span class="sr-only">Filter BOM and CPL rows</span>
+            <input
+              type="search"
+              class="bom-search"
+              placeholder="Filter ref, value, package or LCSC # (e.g. U1, 100nF, C84808)…"
+              data-bom-query
+            />
+          </label>
+          <div class="filter-pills" role="group" aria-label="Filter by PCB side">
+            <button type="button" class="pill-btn is-selected" data-bom-layer="all">ALL SIDES</button>
+            <button type="button" class="pill-btn" data-bom-layer="top">TOP ({bc.topCount})</button>
+            <button type="button" class="pill-btn" data-bom-layer="bottom">BOTTOM ({bc.bottomCount})</button>
+          </div>
+          <div class="filter-pills" role="group" aria-label="Filter by mount type">
+            <button type="button" class="pill-btn is-selected" data-bom-mount="all">ALL MOUNTS</button>
+            <button type="button" class="pill-btn" data-bom-mount="SMT">SMT ({bc.smtCount})</button>
+            <button type="button" class="pill-btn" data-bom-mount="THT">THT ({bc.thtCount})</button>
+          </div>
+          <span class="bom-count-readout" data-bom-count>
+            Showing {bc.totalPlacements} / {bc.totalPlacements}
+          </span>
+        </div>
+
+        <div class="table-wrap bom-scroll" tabindex="0" role="region" aria-label="JLCPCB BOM and CPL placement table">
+          <table class="inst-table" data-bom-table>
+            <thead>
+              <tr>
+                <th scope="col">Ref</th>
+                <th scope="col">Value / MPN</th>
+                <th scope="col">Package</th>
+                <th scope="col">LCSC #</th>
+                <th scope="col">Mount</th>
+                <th scope="col">Layer</th>
+                <th scope="col">Mid X</th>
+                <th scope="col">Mid Y</th>
+                <th scope="col">Rot°</th>
+              </tr>
+            </thead>
+            <tbody>
+              {bc.placements.map((row) => (
+                <tr
+                  data-bom-row
+                  data-layer={row.layer.toLowerCase()}
+                  data-mount={row.mountType}
+                  data-search={`${row.designator} ${row.value} ${row.shortPackage} ${row.lcsc ?? ""}`.toLowerCase()}
+                >
+                  <th scope="row"><code>{row.designator}</code></th>
+                  <td>{row.value}</td>
+                  <td title={row.footprint}><code>{row.shortPackage}</code></td>
+                  <td>
+                    {row.lcsc ? (
+                      <a
+                        href={`https://www.lcsc.com/product-detail/${row.lcsc}.html`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <code>{row.lcsc}</code>
+                      </a>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td>
+                    <span class:list={["mount-tag", `mount-${row.mountType.toLowerCase()}`]}>
+                      {row.mountType}
+                    </span>
+                  </td>
+                  <td>{row.layer}</td>
+                  <td class="num-cell">{row.midX}</td>
+                  <td class="num-cell">{row.midY}</td>
+                  <td class="num-cell">{row.rotation}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {bc.bundleHashes.length > 0 && (
+          <div class="hash-ledger">
+            <h3 class="mini-heading">Fabrication Bundle SHA-256 Provenance</h3>
+            <ul class="hash-list" role="list">
+              {bc.bundleHashes.map((h) => (
+                <li>
+                  <span class="hash-label">
+                    <strong>{h.label}</strong> (<code>{h.file}</code>
+                    {h.sizeBytes ? `, ${fmtBytes(h.sizeBytes)}` : ""})
+                  </span>
+                  <code class="hash-digest">{h.sha256}</code>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </>
+    ) : (
+      <p class="viewer-unavailable">
+        No exported JLCPCB BOM/CPL tables are published for this board yet.
+      </p>
+    )}
+  </div>
+
+  <!-- =====================================================================
+       TAB 04 // SIGN-OFF & ROUTER REFEREE
+       ===================================================================== -->
+  <div
+    id="tab-signoff"
+    role="tabpanel"
+    aria-labelledby="tab-btn-signoff"
+    class="dossier-panel"
+    data-tab-panel="tab-signoff"
+    hidden
+  >
+    <div class="signoff-grid">
+      <div class="signoff-col">
+        <h3 class="sub-heading">Sign-Off Verification Ledger</h3>
+        {board.readiness?.checked_at ? (
+          <p class="panel-note">
+            Evidence checked <code>{board.readiness.checked_at}</code>
+            {board.readiness.manufacturer && (
+              <>
+                {" "}against <code>{board.readiness.manufacturer}</code>
+              </>
+            )}
+            . Software verification does not replace bench bring-up on physical hardware.
+          </p>
+        ) : (
+          <p class="panel-note">No content-validated readiness receipt is recorded for this board.</p>
+        )}
+
+        {so.lvs && (
+          <div class="receipt-card">
+            <div class="receipt-head">
+              <span class="instrument-label">LAYOUT VS SCHEMATIC (LVS)</span>
+              <span class:list={["verdict-pill", so.lvs.clean ? "is-pass" : "is-fail"]}>
+                {so.lvs.clean ? "CLEAN" : "MISMATCH"}
+              </span>
+            </div>
+            <p class="receipt-copy">
+              {so.lvs.copperBoundPadCount !== null
+                ? `${so.lvs.copperBoundPadCount} copper-bound component pads verified`
+                : "Netlist & pad bindings checked"}{" "}
+              · {so.lvs.labelMismatches} label mismatches · {so.lvs.copperMismatches} copper mismatches.
+            </p>
+          </div>
+        )}
+
+        {readinessChecks.length > 0 && (
+          <ul class="check-ledger" role="list" aria-label="Sign-off check receipts">
+            {readinessChecks.map((chk) => (
+              <li class="check-item">
+                <div class="check-top">
+                  <strong>{fmtCheckName(chk.name)}</strong>
+                  <span
+                    class:list={[
+                      "verdict-pill",
+                      chk.status === "passed"
+                        ? "is-pass"
+                        : chk.status === "failed"
+                          ? "is-fail"
+                          : "is-muted",
+                    ]}
+                  >
+                    {chk.status === "not_run" ? "NOT RUN" : chk.status.toUpperCase()}
+                  </span>
+                </div>
+                {chk.detail && <p class="check-detail">{chk.detail}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {(so.firmwareArtifacts.length > 0 || so.firmwareNote) && (
+          <div class="receipt-card">
+            <div class="receipt-head">
+              <span class="instrument-label">FIRMWARE BUILD RECEIPT</span>
+              <span class="verdict-pill is-pass">COMPILED</span>
+            </div>
+            {so.firmwareNote && <pre class="fw-log"><code>{so.firmwareNote}</code></pre>}
+            {so.firmwareArtifacts.length > 0 && (
+              <ul class="fw-files" role="list">
+                {so.firmwareArtifacts.map((fw) => (
+                  <li>
+                    <code>{fw.path}</code> ({fmtBytes(fw.sizeBytes)}) ·{" "}
+                    <code class="hash-short">{fw.sha256.slice(0, 16)}…</code>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {board.readiness?.known_issues?.length ? (
+          <div class="receipt-card">
+            <div class="receipt-head">
+              <span class="instrument-label">DISCLOSED KNOWN ISSUES</span>
+              <span class="verdict-pill is-warn">{board.readiness.known_issues.length}</span>
+            </div>
+            <ul class="fw-files" role="list">
+              {board.readiness.known_issues.map((entry) => (
+                <li>
+                  <a href={knownIssueHref(entry.issue)}>#{entry.issue}</a>{" "}
+                  <strong>{entry.kind}</strong>: {entry.summary} ({entry.recorded})
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+
+      <div class="referee-col">
+        <h3 class="sub-heading">Frozen Fleet-Router Manufacturing Referee</h3>
+        {so.referee ? (
+          <>
+            <p class="panel-note">
+              Single predeclared run on stripped Board <code>{so.referee.boardId}</code> (600 s wall cap, 1 thread, seed 1;{" "}
+              <a href="/benchmarks#fleet-router-referee">full fleet table &amp; caveats →</a>).
+              <code>Clean pass</code> requires 100% completion, 0 <code>kicad-cli</code> DRC errors,{" "}
+              <strong>and</strong> 0 <code>kct check --mfr jlcpcb</code> manufacturing errors.
+            </p>
+
+            {so.referee.tracemaker &&
+              so.referee.tracemaker.drcErrors === 0 &&
+              so.referee.tracemaker.viaInPadErrors > 0 && (
+                <div class="referee-callout" role="note">
+                  <strong>Why two referees matter:</strong> on Board <code>{so.referee.boardId}</code>,{" "}
+                  <code>TraceMaker</code> finished with <strong>0 <code>kicad-cli</code> DRC errors</strong>,
+                  yet <code>kct check --mfr jlcpcb</code> caught{" "}
+                  <strong class="alert-text">
+                    {so.referee.tracemaker.viaInPadErrors} <code>via_in_pad</code> manufacturing defects
+                  </strong>{" "}
+                  (unplugged vias drilled into SMT lands) that stock KiCad DRC does not flag.
+                  <em> Note: <code>kct check</code> is this repository's own JLCPCB-profile checker (home-referee comparison).</em>
+                </div>
+              )}
+
+            <div class="table-wrap">
+              <table class="inst-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Router</th>
+                    <th scope="col">Outcome</th>
+                    <th scope="col">Conn.</th>
+                    <th scope="col">KiCad DRC</th>
+                    <th scope="col">kct check (JLCPCB)</th>
+                    <th scope="col">Clean</th>
+                    <th scope="col">Wall (s)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {refereeRows.map(({ label, row }) => (
+                    <tr>
+                      <th scope="row"><code>{label}</code></th>
+                      <td>
+                        {row?.outcome ?? "—"}
+                        {row && row.lostConstraintsCount > 0 && (
+                          <span class="muted-sub"> ({row.lostConstraintsCount} lost rules)</span>
+                        )}
+                      </td>
+                      <td>{fmtRefereeConnections(row)}</td>
+                      <td class:list={[{ "cell-alert": (row?.drcErrors ?? 0) > 0 }]}>
+                        {row?.drcErrors !== null && row?.drcErrors !== undefined
+                          ? row.drcErrors
+                          : "—"}
+                      </td>
+                      <td class:list={[{ "cell-alert": (row?.kctCheckErrors ?? 0) > 0 }]}>
+                        {row?.kctCheckErrors !== null && row?.kctCheckErrors !== undefined
+                          ? fmtRuleBreakdown(row.kctErrorsByRule)
+                          : "—"}
+                      </td>
+                      <td>
+                        {row?.cleanPass === true ? (
+                          <span class="verdict-pill is-pass">PASS</span>
+                        ) : row?.cleanPass === false ? (
+                          <span class="verdict-pill is-fail">FAIL</span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td class="num-cell">
+                        {row?.wallS !== null && row?.wallS !== undefined
+                          ? `${row.wallS.toFixed(2)}${row.timedOut ? " (T/O)" : ""}`
+                          : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <p class="panel-note">
+            No fleet-router referee record is bound to this project slug. See{" "}
+            <a href="/benchmarks#fleet-router-referee">the fleet-router referee archive</a>.
+          </p>
+        )}
+
+        {so.preflight.length > 0 && (
+          <div class="preflight-box">
+            <h4 class="mini-heading">Export Preflight Summary</h4>
+            <ul class="preflight-list" role="list">
+              {so.preflight.map((pf) => (
+                <li>
+                  <span
+                    class:list={[
+                      "pf-dot",
+                      pf.status === "OK"
+                        ? "is-ok"
+                        : pf.status === "FAIL"
+                          ? "is-fail"
+                          : "is-warn",
+                    ]}
+                  >
+                    {pf.status}
+                  </span>
+                  <code>{pf.name}</code> — {pf.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </div>
+  </div>
+</section>
+
+<script is:inline>
+(() => {
+  var root = document.querySelector("[data-dossier]");
+  if (!root) return;
+
+  // --- 1. 4-Tab switching + keyboard navigation + URL hash sync ------------
+  var tabs = Array.prototype.slice.call(root.querySelectorAll("[role='tab']"));
+  var panels = Array.prototype.slice.call(root.querySelectorAll("[data-tab-panel]"));
+
+  function activateTab(targetId, focusTab, updateHash) {
+    var found = false;
+    tabs.forEach(function (btn) {
+      var match = btn.getAttribute("data-tab-target") === targetId;
+      if (match) found = true;
+    });
+    if (!found) return;
+
+    tabs.forEach(function (btn) {
+      var active = btn.getAttribute("data-tab-target") === targetId;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.setAttribute("tabindex", active ? "0" : "-1");
+      if (active && focusTab) btn.focus();
+    });
+
+    panels.forEach(function (panel) {
+      var active = panel.getAttribute("data-tab-panel") === targetId;
+      panel.classList.toggle("is-active", active);
+      if (active) panel.removeAttribute("hidden");
+      else panel.setAttribute("hidden", "");
+    });
+
+    if (updateHash && window.history && window.history.replaceState) {
+      window.history.replaceState(null, "", "#" + targetId);
+    }
+  }
+
+  tabs.forEach(function (btn, idx) {
+    btn.addEventListener("click", function () {
+      var id = btn.getAttribute("data-tab-target");
+      if (id) activateTab(id, false, true);
+    });
+    btn.addEventListener("keydown", function (ev) {
+      var nextIdx = null;
+      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = tabs.length - 1;
+      if (nextIdx !== null) {
+        ev.preventDefault();
+        var nextId = tabs[nextIdx].getAttribute("data-tab-target");
+        if (nextId) activateTab(nextId, true, true);
+      }
+    });
+  });
+
+  function syncFromHash() {
+    var h = (window.location.hash || "").replace(/^#/, "");
+    if (h && /^tab-(copper|stackup|bom|signoff)$/.test(h)) {
+      activateTab(h, false, false);
+    }
+  }
+  syncFromHash();
+  window.addEventListener("hashchange", syncFromHash);
+
+  // --- 2. KiCanvas PCB + lazy Schematic + Copper Plate switcher ------------
+  function bootKiCanvasEmbed(embedEl, overlayEl, isBoard) {
+    if (!embedEl) return;
+    var settled = false;
+    var pollTimer = null;
+    function stop() {
+      if (pollTimer) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+    function zoomBoard() {
+      if (!isBoard) return;
+      try {
+        var sr = embedEl.renderRoot || embedEl.shadowRoot;
+        var app = sr && sr.querySelector("kc-board-app");
+        var viewer = app && app.viewer;
+        if (viewer && typeof viewer.zoom_to_board === "function") {
+          viewer.zoom_to_board();
+          if (typeof viewer.draw === "function") viewer.draw();
+        }
+      } catch (e) {}
+    }
+    function reveal() {
+      if (settled) return;
+      settled = true;
+      stop();
+      zoomBoard();
+      try {
+        if (overlayEl && overlayEl.parentNode) overlayEl.remove();
+      } catch (e) {}
+    }
+    function fail() {
+      if (settled) return;
+      settled = true;
+      stop();
+      if (!overlayEl) return;
+      try {
+        overlayEl.classList.add("viewer-error");
+        overlayEl.innerHTML =
+          '<span class="viewer-loading-text">Interactive canvas unavailable — switch to any copper plate button above.</span>';
+      } catch (e) {
+        try { overlayEl.style.display = "none"; } catch (e2) {}
+      }
+    }
+    window.setTimeout(function () {
+      if (embedEl && embedEl.loaded) reveal();
+      else fail();
+    }, 8000);
+    if (embedEl.loaded) {
+      reveal();
+      return;
+    }
+    pollTimer = window.setInterval(function () {
+      if (settled) {
+        stop();
+        return;
+      }
+      if (embedEl.loaded) reveal();
+    }, 150);
+  }
+
+  var pcbHolder = document.getElementById("pcb-viewer-placeholder");
+  if (pcbHolder) {
+    bootKiCanvasEmbed(
+      pcbHolder.querySelector("kicanvas-embed"),
+      pcbHolder.querySelector("[data-viewer-overlay]"),
+      true
+    );
+  }
+
+  var schHolder = document.getElementById("sch-viewer-placeholder");
+  var schMounted = false;
+  function ensureSchematicMounted() {
+    if (schMounted || !schHolder) return;
+    var url = schHolder.getAttribute("data-sch-url");
+    if (!url) return;
+    schMounted = true;
+    var el = document.createElement("kicanvas-embed");
+    el.setAttribute("src", url);
+    el.setAttribute("controls", "full");
+    el.className = "pcb-viewer";
+    schHolder.insertBefore(el, schHolder.firstChild);
+    bootKiCanvasEmbed(el, schHolder.querySelector("[data-sch-overlay]"), false);
+  }
+
+  // Auto-mount schematic if there is no PCB on this board
+  if (!pcbHolder && schHolder) {
+    ensureSchematicMounted();
+  }
+
+  var viewBtns = Array.prototype.slice.call(root.querySelectorAll("[data-view-mode]"));
+  var panes = Array.prototype.slice.call(root.querySelectorAll("[data-pane]"));
+  var plateImg = root.querySelector("[data-plate-img]");
+  var plateCaption = root.querySelector("[data-plate-caption]");
+
+  viewBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var mode = btn.getAttribute("data-view-mode");
+      viewBtns.forEach(function (b) { b.classList.toggle("is-selected", b === btn); });
+      panes.forEach(function (p) {
+        p.classList.toggle("is-visible", p.getAttribute("data-pane") === mode);
+      });
+      if (mode === "live-sch") {
+        ensureSchematicMounted();
+      } else if (mode === "plate") {
+        var src = btn.getAttribute("data-plate-src");
+        var lbl = btn.getAttribute("data-plate-label") || "";
+        if (plateImg && src) {
+          plateImg.setAttribute("src", src);
+          plateImg.setAttribute("alt", lbl);
+        }
+        if (plateCaption) {
+          plateCaption.textContent = "PLATE // " + lbl;
+        }
+      }
+    });
+  });
+
+  // --- 3. Interactive BOM & CPL filter -------------------------------------
+  var bomControls = root.querySelector("[data-bom-controls]");
+  if (bomControls) {
+    var queryInput = bomControls.querySelector("[data-bom-query]");
+    var layerBtns = Array.prototype.slice.call(bomControls.querySelectorAll("[data-bom-layer]"));
+    var mountBtns = Array.prototype.slice.call(bomControls.querySelectorAll("[data-bom-mount]"));
+    var countEl = bomControls.querySelector("[data-bom-count]");
+    var rows = Array.prototype.slice.call(root.querySelectorAll("[data-bom-row]"));
+    var activeLayer = "all";
+    var activeMount = "all";
+
+    function applyBomFilter() {
+      var q = ((queryInput && queryInput.value) || "").trim().toLowerCase();
+      var shown = 0;
+      rows.forEach(function (tr) {
+        var rowLayer = tr.getAttribute("data-layer") || "";
+        var rowMount = tr.getAttribute("data-mount") || "";
+        var hay = tr.getAttribute("data-search") || "";
+        var okLayer = activeLayer === "all" || rowLayer === activeLayer;
+        var okMount = activeMount === "all" || rowMount === activeMount;
+        var okQuery = !q || hay.indexOf(q) !== -1;
+        var visible = okLayer && okMount && okQuery;
+        if (visible) {
+          tr.removeAttribute("hidden");
+          shown += 1;
+        } else {
+          tr.setAttribute("hidden", "");
+        }
+      });
+      if (countEl) {
+        countEl.textContent = "Showing " + shown + " / " + rows.length;
+      }
+    }
+
+    if (queryInput) queryInput.addEventListener("input", applyBomFilter);
+    layerBtns.forEach(function (b) {
+      b.addEventListener("click", function () {
+        activeLayer = b.getAttribute("data-bom-layer") || "all";
+        layerBtns.forEach(function (x) { x.classList.toggle("is-selected", x === b); });
+        applyBomFilter();
+      });
+    });
+    mountBtns.forEach(function (b) {
+      b.addEventListener("click", function () {
+        activeMount = b.getAttribute("data-bom-mount") || "all";
+        mountBtns.forEach(function (x) { x.classList.toggle("is-selected", x === b); });
+        applyBomFilter();
+      });
+    });
+  }
+})();
+</script>
+
+<style>
+  .dossier-console {
+    margin-top: 2rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--card-bg);
+    overflow: hidden;
+  }
+
+  .console-chrome {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    padding: 0.55rem 1rem;
+    background: var(--night-950);
+    border-bottom: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.07em;
+    color: var(--muted);
+  }
+
+  .console-id {
+    color: var(--neon-orange);
+    font-weight: 700;
+  }
+
+  .console-id code {
+    color: var(--text-strong);
+    font-weight: 600;
+  }
+
+  .console-telemetry {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .tele-item {
+    padding: 0.1rem 0.45rem;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--card-bg);
+    color: var(--text);
+  }
+
+  /* Hard-step 4-tab bar */
+  .dossier-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-bottom: 1px solid var(--border);
+    background: var(--night-900);
+  }
+
+  .dossier-tab {
+    appearance: none;
+    border: 0;
+    border-right: 1px solid var(--border);
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    padding: 0.8rem 0.75rem;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .dossier-tab:last-child {
+    border-right: 0;
+  }
+
+  .dossier-tab:hover {
+    color: var(--text-strong);
+    background: var(--card-bg);
+  }
+
+  .dossier-tab.is-active {
+    background: var(--card-bg);
+    color: var(--neon-orange);
+    border-bottom-color: var(--neon-orange);
+  }
+
+  .tab-num {
+    color: var(--muted);
+    font-weight: 400;
+  }
+
+  .dossier-tab.is-active .tab-num {
+    color: var(--neon-orange);
+  }
+
+  .tab-count {
+    margin-left: auto;
+    padding: 0.05rem 0.4rem;
+    border-radius: 2px;
+    background: var(--night-950);
+    border: 1px solid var(--border);
+    font-size: 0.68rem;
+    color: var(--neon-cyan);
+  }
+
+  .dossier-panel {
+    padding: 1.15rem;
+  }
+
+  .dossier-panel[hidden] {
+    display: none;
+  }
+
+  /* --- Tab 01: Copper & Schematic --- */
+  .copper-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem 1.1rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .mode-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .toolbar-tag {
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin-right: 0.2rem;
+  }
+
+  .plate-btn,
+  .pill-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--night-950);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    padding: 0.32rem 0.6rem;
+    cursor: pointer;
+  }
+
+  .plate-btn:hover,
+  .pill-btn:hover {
+    border-color: var(--neon-cyan-dim);
+    color: var(--text-strong);
+  }
+
+  .plate-btn.is-selected,
+  .pill-btn.is-selected {
+    background: rgb(62 224 232 / 0.14);
+    border-color: var(--neon-cyan);
+    color: var(--neon-cyan);
+  }
+
+  .viewport-stage {
+    position: relative;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--night-950);
+    overflow: hidden;
+  }
+
+  .canvas-pane {
+    display: none;
+    position: relative;
+  }
+
+  .canvas-pane.is-visible {
+    display: block;
+  }
+
+  .pcb-viewer {
+    display: block;
+    width: 100%;
+    height: clamp(340px, 50vw, 600px);
+    touch-action: none;
+  }
+
+  .plate-pane {
+    margin: 0;
+  }
+
+  .plate-pane img {
+    display: block;
+    width: 100%;
+    max-height: 600px;
+    aspect-ratio: 16 / 10;
+    object-fit: contain;
+    background: var(--night-950);
+    padding: 0.75rem;
+  }
+
+  .plate-pane figcaption {
+    padding: 0.45rem 0.85rem;
+    border-top: 1px solid var(--border);
+    background: var(--night-900);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.06em;
+    color: var(--neon-cyan);
+  }
+
+  .viewer-loading {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    padding: 1rem;
+    text-align: center;
+    background: var(--night-950);
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+  }
+
+  .viewer-loading.viewer-error .viewer-spinner {
+    display: none;
+    animation: none;
+  }
+
+  .viewer-spinner {
+    width: 24px;
+    height: 24px;
+    border: 2px solid var(--border);
+    border-top-color: var(--neon-cyan);
+    border-radius: 50%;
+    animation: viewer-spin 0.8s linear infinite;
+  }
+
+  @keyframes viewer-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .viewer-spinner {
+      animation: none;
+    }
+  }
+
+  .viewer-unavailable {
+    margin: 0;
+    padding: 2.25rem 1rem;
+    text-align: center;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+  }
+
+  /* --- Shared panel typography & key-value strip --- */
+  .sub-heading {
+    margin: 0 0 0.75rem;
+    font-size: 0.98rem;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .mini-heading {
+    margin: 1.15rem 0 0.55rem;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .code-pill {
+    padding: 0.12rem 0.48rem;
+    border: 1px solid var(--neon-orange-dim);
+    border-radius: 2px;
+    background: rgb(255 160 40 / 0.09);
+    color: var(--neon-orange);
+    font-size: 0.74rem;
+    font-weight: 600;
+  }
+
+  .panel-note {
+    margin: 0 0 0.9rem;
+    font-size: 0.84rem;
+    color: var(--muted);
+    max-width: 72ch;
+  }
+
+  .panel-note a {
+    color: var(--neon-cyan);
+  }
+
+  .kv-strip {
+    margin: 0 0 1rem;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 0.5rem;
+  }
+
+  .kv-strip > div {
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--night-950);
+  }
+
+  .kv-strip dt {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .kv-strip dd {
+    margin: 0.2rem 0 0;
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--text-strong);
+  }
+
+  /* --- Tab 02: Stackup & Skew Bars --- */
+  .stackup-grid,
+  .signoff-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 1.25rem;
+    align-items: start;
+  }
+
+  .stackup-diagram {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+
+  .stack-row {
+    display: grid;
+    grid-template-columns: minmax(5.5rem, max-content) 1fr max-content;
+    gap: 0.6rem;
+    align-items: center;
+    padding: 0.42rem 0.7rem;
+    border-bottom: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+  }
+
+  .stack-row:last-child {
+    border-bottom: 0;
+  }
+
+  .stack-copper {
+    background: rgb(255 160 40 / 0.12);
+    border-left: 3px solid var(--neon-orange);
+  }
+
+  .stack-copper .stack-name {
+    color: var(--neon-orange);
+    font-weight: 700;
+  }
+
+  .stack-prepreg,
+  .stack-core {
+    background: var(--night-950);
+    border-left: 3px solid var(--night-700);
+    color: var(--muted);
+  }
+
+  .stack-spec {
+    color: var(--muted);
+    font-size: 0.7rem;
+  }
+
+  .stack-thick {
+    color: var(--text-strong);
+    text-align: right;
+  }
+
+  .tag-cyan {
+    margin-left: 0.35rem;
+    padding: 0.05rem 0.32rem;
+    border: 1px solid var(--neon-cyan-dim);
+    border-radius: 2px;
+    font-size: 0.62rem;
+    color: var(--neon-cyan);
+  }
+
+  .skew-group,
+  .diff-card {
+    margin-bottom: 0.85rem;
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--night-950);
+  }
+
+  .skew-group-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-bottom: 0.55rem;
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+  }
+
+  .skew-verdict {
+    color: var(--neon-cyan);
+    font-size: 0.72rem;
+  }
+
+  .skew-verdict.is-alert {
+    color: var(--neon-red);
+  }
+
+  .skew-bars {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.32rem;
+  }
+
+  .skew-row {
+    display: grid;
+    grid-template-columns: 4.8rem 1fr 8.8rem;
+    gap: 0.55rem;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+  }
+
+  .skew-net {
+    color: var(--text-strong);
+  }
+
+  .skew-track {
+    height: 7px;
+    background: var(--night-800);
+    border: 1px solid var(--border);
+    border-radius: 1px;
+    overflow: hidden;
+  }
+
+  .skew-fill {
+    display: block;
+    height: 100%;
+    background: var(--neon-cyan);
+  }
+
+  .skew-fill-partner {
+    background: var(--neon-orange);
+  }
+
+  .skew-val {
+    text-align: right;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .skew-delta {
+    color: var(--muted);
+    font-size: 0.67rem;
+  }
+
+  /* --- Tab 03: BOM & CPL Table --- */
+  .bom-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .bom-search-label {
+    flex: 1 1 240px;
+  }
+
+  .bom-search {
+    width: 100%;
+    padding: 0.42rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--night-950);
+    color: var(--text-strong);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+  }
+
+  .bom-search:focus {
+    border-color: var(--neon-cyan);
+    outline: none;
+  }
+
+  .filter-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+
+  .bom-count-readout {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    color: var(--muted);
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--night-950);
+  }
+
+  .bom-scroll {
+    max-height: 440px;
+    overflow-y: auto;
+  }
+
+  .inst-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+
+  .inst-table th,
+  .inst-table td {
+    text-align: left;
+    padding: 0.45rem 0.65rem;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+
+  .inst-table thead th {
+    position: sticky;
+    top: 0;
+    background: var(--night-900);
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 0.68rem;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+
+  .inst-table tbody tr:last-child th,
+  .inst-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .inst-table a {
+    color: var(--neon-cyan);
+    text-decoration: none;
+  }
+
+  .inst-table a:hover {
+    text-decoration: underline;
+  }
+
+  .num-cell {
+    text-align: right !important;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mount-tag {
+    padding: 0.08rem 0.36rem;
+    border-radius: 2px;
+    font-size: 0.66rem;
+    font-weight: 700;
+  }
+
+  .mount-smt {
+    border: 1px solid var(--neon-cyan-dim);
+    color: var(--neon-cyan);
+  }
+
+  .mount-tht {
+    border: 1px solid var(--neon-orange-dim);
+    color: var(--neon-orange);
+  }
+
+  .hash-ledger {
+    margin-top: 1rem;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--night-950);
+  }
+
+  .hash-ledger .mini-heading {
+    margin-top: 0;
+  }
+
+  .hash-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.4rem;
+    font-size: 0.76rem;
+  }
+
+  .hash-list li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.35rem 1rem;
+    border-bottom: 1px dashed var(--border);
+    padding-bottom: 0.35rem;
+  }
+
+  .hash-list li:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .hash-digest {
+    color: var(--neon-cyan);
+    font-size: 0.72rem;
+    word-break: break-all;
+  }
+
+  /* --- Tab 04: Sign-Off & Router Referee --- */
+  .receipt-card,
+  .check-item {
+    padding: 0.7rem 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--night-950);
+    margin-bottom: 0.6rem;
+  }
+
+  .receipt-head,
+  .check-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .receipt-copy,
+  .check-detail {
+    margin: 0.35rem 0 0;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+
+  .check-ledger {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .verdict-pill {
+    display: inline-block;
+    padding: 0.1rem 0.45rem;
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+  }
+
+  .verdict-pill.is-pass {
+    border: 1px solid var(--neon-cyan);
+    color: var(--neon-cyan);
+    background: rgb(62 224 232 / 0.1);
+  }
+
+  .verdict-pill.is-fail {
+    border: 1px solid var(--neon-red);
+    color: var(--neon-red);
+    background: rgb(255 77 77 / 0.1);
+  }
+
+  .verdict-pill.is-warn {
+    border: 1px solid var(--neon-orange);
+    color: var(--neon-orange);
+    background: rgb(255 160 40 / 0.1);
+  }
+
+  .verdict-pill.is-muted {
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+
+  .fw-log {
+    margin: 0.45rem 0 0;
+    padding: 0.5rem;
+    background: var(--night-900);
+    border: 1px solid var(--border);
+    font-size: 0.72rem;
+    overflow-x: auto;
+  }
+
+  .fw-files,
+  .preflight-list {
+    list-style: none;
+    margin: 0.45rem 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.3rem;
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+
+  .fw-files a {
+    color: var(--neon-cyan);
+  }
+
+  .hash-short {
+    color: var(--muted);
+  }
+
+  .referee-callout {
+    margin: 0 0 0.85rem;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid var(--neon-orange-dim);
+    border-left: 3px solid var(--neon-orange);
+    border-radius: 3px;
+    background: rgb(255 160 40 / 0.07);
+    font-size: 0.82rem;
+    color: var(--text);
+  }
+
+  .alert-text,
+  .cell-alert {
+    color: var(--neon-red) !important;
+    font-weight: 700;
+  }
+
+  .muted-sub {
+    color: var(--muted);
+    font-size: 0.68rem;
+  }
+
+  .pf-dot {
+    display: inline-block;
+    min-width: 2.5rem;
+    text-align: center;
+    margin-right: 0.4rem;
+    padding: 0.05rem 0.3rem;
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 700;
+  }
+
+  .pf-dot.is-ok {
+    border: 1px solid var(--neon-cyan-dim);
+    color: var(--neon-cyan);
+  }
+
+  .pf-dot.is-warn {
+    border: 1px solid var(--neon-orange-dim);
+    color: var(--neon-orange);
+  }
+
+  .pf-dot.is-fail {
+    border: 1px solid var(--neon-red);
+    color: var(--neon-red);
+  }
+
+  @media (max-width: 920px) {
+    .dossier-tabs {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .dossier-tab:nth-child(2) {
+      border-right: 0;
+    }
+    .dossier-tab:nth-child(1),
+    .dossier-tab:nth-child(2) {
+      border-bottom: 1px solid var(--border);
+    }
+    .stackup-grid,
+    .signoff-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .dossier-tabs {
+      grid-template-columns: 1fr;
+    }
+    .dossier-tab {
+      border-right: 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .pcb-viewer {
+      height: 320px;
+    }
+    .skew-row {
+      grid-template-columns: 3.8rem 1fr 7.6rem;
+    }
+  }
+</style>

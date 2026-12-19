@@ -1,50 +1,20 @@
 ---
 /**
- * External autorouter benchmarks page (Epic #4932 Phase 3, issue #4952;
- * re-labeled as an archived historical snapshot by Epic #5278 Phase 1,
- * issue #5279 — see that issue for why: the two committed August 2026
- * attempts never produced routed output, so presenting them as a live
- * competitive comparison misrepresented both the headline numbers and the
- * runtimes).
+ * Routing status & router referee page (`/benchmarks`).
  *
- * This page is an **archived, dated engineering snapshot**, not a live
- * competitive comparison. It reports what happened when this repository's
- * router was pointed at boards DeepPCB publishes its own numbers for
- * (https://deeppcb.ai/benchmarks/) — STRF (mixed-signal RF), PocketBeagle,
- * and BeagleConnect Freedom — at a specific pinned tool commit, on a
- * specific date. Neither committed attempt reached routing.
+ * Combines:
+ *   1. Frozen Fleet-Router Manufacturing Referee (`benchmarks/external/fleet_routers/results.json`,
+ *      issue #6335): `kct route` vs `TraceMaker` vs `fastroute` scored under BOTH
+ *      `kicad-cli` DRC and `kct check --mfr jlcpcb` (surfacing `via_in_pad` manufacturing
+ *      defects missed by stock KiCad DRC, alongside transparent `kct` timeouts).
+ *   2. Dated External-Board Routing Attempts (`loadBenchmarkRuns()`).
+ *   3. Preserved August Historical Archive (`loadBenchmarks()`).
  *
- * Data sources (both read at build time, never fetched client-side):
- *   - `loadBenchmarks()` — the committed schema-v1 JSON reports under
- *     `benchmarks/external/results/` (currently PocketBeagle and
- *     BeagleConnect Freedom, both zero-touch, both recorded 2026-08-25; see
- *     that directory's README for why STRF has no committed report yet, and
- *     for the full "why these numbers don't mean what a bare percentage
- *     implies" writeup this page mirrors).
- *   - `DEEP_PCB_REFERENCE` — DeepPCB's own published numbers, hand-mirrored
- *     from `benchmarks/external/boards.toml`. These are a **separate,
- *     external, unverified** measurement — a different environment, board
- *     revision pin, and toolchain — never a same-footing comparison with
- *     this repo's own numbers until that is independently established.
- *
- * Honesty rules carried over from the CLI renderer
- * (`src/kicad_tools/benchmark/external/render.py`) and this epic's stated
- * risk register:
- *   - A board with no committed report renders as "no committed report",
- *     never silently omitted and never backfilled with a guessed number.
- *   - Zero-touch and tuned results are never merged into one row — DeepPCB's
- *     STRF case study involved manual netclass setup, while its
- *     PocketBeagle/BeagleConnect numbers were zero-touch; conflating the two
- *     would misrepresent both.
- *   - Explicit outcome/artifact fields are authoritative. Legacy reports
- *     remain unknown in those columns; archived notes apply only to the
- *     two documented August attempts, never inferred from zero copper alone.
- *   - A board that did not route 100% is annotated with its filed
- *     generic-router-capability issue, described as a **historical,
- *     dated observation** — never as an evergreen claim about whether that
- *     issue is still open today.
+ * Preserves all existing `<BenchmarkRun>` articles and historical table markup
+ * tested by `site/tests/benchmark-runs.test.ts`.
  */
 import BenchmarkRun from "../components/BenchmarkRun.astro";
+import { loadFleetReferee, type FleetRouterRow } from "../data/fleetReferee.ts";
 import { loadBenchmarkRuns, EXPECTED_CASES } from "../data/benchmarkRuns.ts";
 import { loadBenchmarks } from "../data/loadBenchmarks.ts";
 import { DEEP_PCB_REFERENCE, deepPcbReferenceFor } from "../data/deepPcbReference.ts";
@@ -67,6 +37,7 @@ import {
 import SiteHeader from "../components/Header.astro";
 import SiteFooter from "../components/Footer.astro";
 
+const fleetReferee = loadFleetReferee();
 const reports = loadBenchmarks();
 const runs = loadBenchmarkRuns();
 const runtimeNotes = [...new Set(runs.flatMap(run => run.context?.runtime ? [run.context.runtime] : []))];
@@ -78,20 +49,22 @@ const EPIC_URL = "https://github.com/2AMLogic/kicad-tools/issues/4932";
 const RELABEL_EPIC_URL = "https://github.com/2AMLogic/kicad-tools/issues/5278";
 const REPO = "https://github.com/2AMLogic/kicad-tools";
 const RESULTS_README_URL = `${REPO}/blob/main/benchmarks/external/results/README.md`;
+const FLEET_VERDICT_URL = `${REPO}/blob/main/benchmarks/external/fleet_routers/verdict.md`;
+const FLEET_JSON_URL = `${REPO}/blob/main/benchmarks/external/fleet_routers/results.json`;
 
-/** Absolute link to the exact committed JSON this row renders. */
 function rawReportUrl(report: (typeof reports)[number]): string {
   return `${REPO}/blob/main/benchmarks/external/results/${report.board_id}.${report.protocol}.json`;
 }
 
-// Reports matching the documented August attempts, without explicit provenance.
+function fmtFleetRules(row: FleetRouterRow): string {
+  if (row.kctCheckErrors === null) return "—";
+  if (row.kctCheckErrors === 0) return "0";
+  const parts = Object.entries(row.kctErrorsByRule).map(([k, v]) => `${v} ${k}`);
+  return parts.length > 0 ? `${row.kctCheckErrors} (${parts.join(", ")})` : String(row.kctCheckErrors);
+}
+
 const noOutputReports = reports.filter(isHistoricalStoppedAttempt);
 
-// Historical snapshot metadata, derived entirely from the committed reports
-// (never hand-typed, so it can't go stale independently of the JSON):
-//   - snapshot date range: earliest/latest `generated_at` across all reports
-//   - tested tool commit(s): distinct `tool_commit` values across all reports
-// Distinct from the site BUILD date below, which changes on every deploy.
 const generatedDates = reports.map((r) => r.generated_at).sort();
 const snapshotDateEarliest = generatedDates[0] ? fmtDateOnly(generatedDates[0]) : null;
 const snapshotDateLatest = generatedDates[generatedDates.length - 1]
@@ -106,12 +79,6 @@ const snapshotDateLabel =
 const toolCommits = [...new Set(reports.map((r) => r.tool_commit))];
 const buildDateLabel = fmtDateOnly(new Date().toISOString());
 
-// Per-board historical context for boards that stopped before routing
-// (results/README.md). Both committed 2026-08-25 attempts refused to route
-// zero-touch — filed as generic router-capability issues, never
-// board-specific patches. `summary` describes what was observed in THIS
-// snapshot; it deliberately makes no claim about whether the linked issue
-// is still open today — follow the link for current status.
 const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: string }> = {
   pocketbeagle: {
     issue: "#4945",
@@ -133,16 +100,119 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>kicad-tools.org — external-board routing status</title>
+    <title>kicad-tools.org — routing status &amp; manufacturing referee</title>
     <meta
       name="description"
-      content="Recorded external-board routing attempts, their outcomes and measured artifacts, with a separate August archive. Vendor figures are external references, not a competitive comparison."
+      content="Frozen fleet-router manufacturing referee (kct route vs TraceMaker vs fastroute) and dated external-board routing evidence."
     />
   </head>
   <body>
     <SiteHeader />
     <main id="main-content" tabindex="-1">
+      {fleetReferee && (
+        <section class="fleet-referee" id="fleet-router-referee" aria-labelledby="fleet-referee-heading">
+          <p class="instrument-label">01 // FROZEN DEMO-FLEET REFEREE (ISSUE #6335)</p>
+          <h2 id="fleet-referee-heading">
+            Why stock DRC is not enough: <code>kicad-cli</code> DRC vs <code>kct check --mfr jlcpcb</code>
+          </h2>
+          <p class="section-copy">
+            Single predeclared run per board/tool on the stripped demo fleet (fixed placement,{" "}
+            <strong>{fleetReferee.wallCapS} s</strong> wall cap, {fleetReferee.threads} thread, seed{" "}
+            {fleetReferee.seed}; <code>kct</code> <code>{fleetReferee.kctRevision}</code> C++ backend,{" "}
+            <code>TraceMaker</code> <code>{fleetReferee.tracemakerCommit}</code> CPU-only,{" "}
+            <code>fastroute</code> <code>{fleetReferee.fastrouteCommit}</code>,{" "}
+            <code>kicad-cli</code> {fleetReferee.kicadCliVersion}, manifest{" "}
+            <code>{fleetReferee.manifestSha256}</code>). A <strong>Clean pass</strong> requires 100%
+            routed connections, 0 <code>kicad-cli</code> DRC errors, and 0{" "}
+            <code>kct check --mfr jlcpcb</code> manufacturing errors.
+          </p>
+
+          <div class="referee-highlight" role="note">
+            <strong>Manufacturing defect gap (<code>via_in_pad</code>):</strong> on mid-size and dense
+            boards (<code>02</code>, <code>04</code>, <code>05</code>, <code>06</code>),{" "}
+            <code>TraceMaker</code> connects 100% of nets with <strong>0 <code>kicad-cli</code> DRC errors</strong>,
+            yet <code>kct check --mfr jlcpcb</code> flags{" "}
+            <strong class="alert">3, 6, 15 and 10 <code>via_in_pad</code> errors</strong> (plus 30 on{" "}
+            <code>03</code> and 29 on partial <code>09</code>) where unplugged vias were drilled into SMT
+            pads. <strong>Scope &amp; caveats:</strong> <code>kct check</code> is this repository's own
+            JLCPCB-profile checker (a home-referee comparison); <code>TraceMaker</code> is faster on{" "}
+            <code>02</code>/<code>04</code>/<code>06</code> and completes dense Board <code>05</code>{" "}
+            (220.4 s) where <code>kct route</code> times out at the {fleetReferee.wallCapS} s cap (<code>05</code>,{" "}
+            <code>07</code>, <code>09</code>). Every <code>fastroute</code> row is{" "}
+            <code>non-comparable</code> due to DSN/SES rule-translation losses and does not establish{" "}
+            <code>fastroute</code> routing quality. Single seed, single run: read{" "}
+            <a href={FLEET_VERDICT_URL} target="_blank" rel="noopener noreferrer">verdict.md</a> and{" "}
+            <a href={FLEET_JSON_URL} target="_blank" rel="noopener noreferrer">results.json</a>.
+          </div>
+
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Fleet-router referee table, scroll horizontally">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Board</th>
+                  <th scope="col">Tool</th>
+                  <th scope="col">Outcome</th>
+                  <th scope="col">Connections</th>
+                  <th scope="col">kicad-cli DRC</th>
+                  <th scope="col">kct check (jlcpcb)</th>
+                  <th scope="col">Vias</th>
+                  <th scope="col">Wirelength (mm)</th>
+                  <th scope="col">Clean pass</th>
+                  <th scope="col">Wall (s)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fleetReferee.boards.flatMap((b) =>
+                  (["kct", "tracemaker", "fastroute"] as const).map((toolKey) => {
+                    const row = b[toolKey];
+                    if (!row) return null;
+                    return (
+                      <tr>
+                        <th scope="row"><code>{b.boardId}</code></th>
+                        <td><code>{row.tool}</code></td>
+                        <td class:list={[{ muted: row.outcome !== "success" }]}>
+                          {row.outcome}
+                          {row.lostConstraintsCount > 0 && ` (${row.lostConstraintsCount} lost)`}
+                        </td>
+                        <td>
+                          {row.connectionsRouted !== null && row.connectionsTotal !== null
+                            ? `${row.connectionsRouted}/${row.connectionsTotal}`
+                            : "—"}
+                        </td>
+                        <td class:list={[{ alert: (row.drcErrors ?? 0) > 0 }]}>
+                          {row.drcErrors !== null ? row.drcErrors : "—"}
+                        </td>
+                        <td class:list={[{ alert: (row.kctCheckErrors ?? 0) > 0 }]}>
+                          {fmtFleetRules(row)}
+                        </td>
+                        <td>{row.viaCount !== null ? row.viaCount : "—"}</td>
+                        <td>{row.wirelengthMm !== null ? row.wirelengthMm.toFixed(2) : "—"}</td>
+                        <td>
+                          {row.cleanPass === true ? (
+                            <span class="pill-pass">True</span>
+                          ) : row.cleanPass === false ? (
+                            <span class="pill-fail">False</span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td>
+                          {row.wallS !== null
+                            ? `${row.wallS.toFixed(2)}${row.timedOut ? " (TIMEOUT)" : ""}`
+                            : "—"}
+                        </td>
+                      </tr>
+                    );
+                  }),
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <section class="current-runs" aria-labelledby="routing-status">
+        <p class="instrument-label">02 // EXTERNAL-BOARD ROUTING EVIDENCE</p>
         <h1 id="routing-status">External-board routing status</h1>
         <p class="tagline">Each run records what happened on a pinned board and tool version.
           Input connectivity, newly routed connections and measured output are separate evidence.
@@ -340,7 +410,7 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
                           </>
                         )}
                       </td>
-                      <td class:list={[{ warn: !report.kct_check.passed }]}>
+                      <td class:list={[{ alert: !report.kct_check.passed }]}>
                         {fmtKctCheck(report)}
                       </td>
                       <td>{fmtCliDrc(report)}</td>
@@ -499,17 +569,68 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   </body>
 </html>
 
-
-
 <style>
   main {
-    max-width: 1200px;
+    max-width: 1240px;
     margin: 0 auto;
     padding: 2rem 1.25rem 4rem;
   }
 
+  .fleet-referee {
+    margin-top: 0;
+    margin-bottom: 2.5rem;
+    border-color: var(--neon-orange-dim);
+  }
+
+  .referee-highlight {
+    margin: 0 0 1.15rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--neon-orange-dim);
+    border-left: 3px solid var(--neon-orange);
+    border-radius: 3px;
+    background: rgb(255 160 40 / 0.07);
+    color: var(--text);
+    font-size: 0.88rem;
+  }
+
+  .referee-highlight a {
+    color: var(--neon-cyan);
+  }
+
+  .referee-highlight .alert,
+  td.alert {
+    color: var(--neon-red);
+    font-weight: 700;
+  }
+
+  td.muted {
+    color: var(--muted);
+  }
+
+  .pill-pass,
+  .pill-fail {
+    display: inline-block;
+    padding: 0.08rem 0.42rem;
+    border-radius: 2px;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 700;
+  }
+
+  .pill-pass {
+    border: 1px solid var(--neon-cyan);
+    color: var(--neon-cyan);
+    background: rgb(62 224 232 / 0.1);
+  }
+
+  .pill-fail {
+    border: 1px solid var(--neon-red);
+    color: var(--neon-red);
+    background: rgb(255 77 77 / 0.1);
+  }
+
   .page-header {
-    margin-bottom: 2rem;
+    margin: 2.5rem 0 2rem;
   }
 
   .snapshot-bar {
@@ -517,32 +638,32 @@ uv run kct bench external --board strf --tuned`}</code></pre>
     padding: 0.6rem 0.9rem;
     background: var(--badge-bg);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 3px;
     color: var(--muted);
     font-size: 0.85rem;
-    max-width: 75ch;
+    max-width: 78ch;
   }
 
   .outcome-banner {
     margin: 1rem 0 0;
     padding: 0.75rem 1rem;
-    background: rgba(224, 168, 0, 0.12);
-    border: 1px solid #e0a800;
-    border-radius: 6px;
+    background: rgb(255 160 40 / 0.08);
+    border: 1px solid var(--neon-orange-dim);
+    border-radius: 3px;
     color: var(--text);
     font-size: 0.9rem;
-    max-width: 75ch;
+    max-width: 78ch;
   }
 
   h1 {
-    margin: 0 0 0.6rem;
+    margin: 0.25rem 0 0.6rem;
     font-size: clamp(1.6rem, 4vw, 2.4rem);
   }
 
   .tagline {
     margin: 0;
     color: var(--muted);
-    font-size: 1rem;
+    font-size: 0.96rem;
     max-width: 75ch;
   }
 
@@ -551,8 +672,9 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   .annotation-list a,
   .repro-list a,
   .snapshot-bar a,
-  .outcome-banner a {
-    color: var(--accent);
+  .outcome-banner a,
+  .pending-runs a {
+    color: var(--neon-cyan);
     text-decoration: none;
   }
 
@@ -561,28 +683,29 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   .annotation-list a:hover,
   .repro-list a:hover,
   .snapshot-bar a:hover,
-  .outcome-banner a:hover {
+  .outcome-banner a:hover,
+  .pending-runs a:hover {
     text-decoration: underline;
   }
 
   section {
-    margin-top: 2.5rem;
-    padding: 1.5rem;
+    margin-top: 2.25rem;
+    padding: 1.4rem;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 4px;
     background: var(--card-bg);
   }
 
   section h2 {
-    margin: 0 0 0.75rem;
-    font-size: 1.3rem;
+    margin: 0.2rem 0 0.75rem;
+    font-size: 1.25rem;
   }
 
   .section-copy {
     margin: 0 0 1rem;
     color: var(--muted);
-    font-size: 0.92rem;
-    max-width: 75ch;
+    font-size: 0.9rem;
+    max-width: 78ch;
   }
 
   .section-copy:last-child {
@@ -604,56 +727,60 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   .annotation-list li,
   .repro-list li {
     color: var(--muted);
-    font-size: 0.92rem;
+    font-size: 0.9rem;
   }
 
   .protocol-list strong,
   .annotation-list strong {
-    color: var(--text);
+    color: var(--text-strong);
     font-weight: 600;
   }
 
   code {
     background: var(--badge-bg);
     padding: 0.05rem 0.3rem;
-    border-radius: 4px;
+    border-radius: 2px;
     font-size: 0.85em;
-    color: var(--text);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--text-strong);
+    font-family: var(--font-mono);
   }
 
   .table-scroll {
     overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--night-950);
   }
 
   table {
     width: 100%;
     border-collapse: collapse;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    overflow: hidden;
     min-width: 900px;
+    font-family: var(--font-mono);
   }
 
   th,
   td {
     text-align: left;
-    padding: 0.6rem 0.9rem;
+    padding: 0.55rem 0.8rem;
     border-bottom: 1px solid var(--border);
-    font-size: 0.85rem;
+    font-size: 0.78rem;
     white-space: nowrap;
   }
 
   thead th {
     color: var(--muted);
-    font-weight: 500;
-    background: var(--badge-bg);
+    font-weight: 600;
+    background: var(--night-900);
+    font-size: 0.7rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
   }
 
   thead th[scope="colgroup"] {
     text-align: center;
-    font-weight: 600;
-    color: var(--text);
+    font-weight: 700;
+    color: var(--text-strong);
   }
 
   .th-sub {
@@ -666,11 +793,12 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   td sup,
   th sup {
     cursor: help;
-    color: var(--accent);
+    color: var(--neon-cyan);
   }
 
   tbody th {
     font-weight: 600;
+    color: var(--text-strong);
   }
 
   tbody tr:last-child th,
@@ -679,7 +807,7 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   }
 
   td.warn {
-    color: #e0a800;
+    color: var(--neon-orange);
     font-weight: 600;
   }
 
@@ -705,24 +833,55 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   }
 
   .table-note .warn {
-    color: #e0a800;
+    color: var(--neon-orange);
     font-style: normal;
   }
 
   .repro-cmd {
     margin: 0 0 1rem;
     padding: 1rem 1.1rem;
-    background: var(--bg);
+    background: var(--night-950);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 3px;
     overflow-x: auto;
   }
 
   .repro-cmd code {
     background: none;
     padding: 0;
-    font-size: 0.85rem;
+    font-size: 0.82rem;
     white-space: pre;
+  }
+
+  .current-runs {
+    margin-bottom: 2.5rem;
+  }
+
+  .current-runs p,
+  .pending-runs {
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+
+  .methodology {
+    margin-top: 1.5rem;
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--card-bg);
+  }
+
+  .methodology summary {
+    cursor: pointer;
+    color: var(--neon-cyan);
+    font-family: var(--font-mono);
+    font-size: 0.92rem;
+  }
+
+  summary:focus-visible,
+  .table-scroll:focus-visible {
+    outline: 2px solid var(--neon-cyan);
+    outline-offset: 4px;
   }
 
   @media (max-width: 640px) {
@@ -730,12 +889,4 @@ uv run kct bench external --board strf --tuned`}</code></pre>
       padding: 1.1rem;
     }
   }
-</style>
-
-<style>
-.current-runs { margin-bottom: 3rem; }
-.current-runs h1 { font-size: clamp(1.8rem, 4vw, 2.8rem); line-height: 1.15; }
-.current-runs p, .pending-runs { color: var(--muted); }
-.methodology summary { cursor: pointer; color: var(--accent); font-size: 1.2rem; }
-summary:focus-visible, .table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 </style>

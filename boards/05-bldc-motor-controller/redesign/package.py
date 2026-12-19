@@ -21,6 +21,7 @@ from kicad_tools.drc.report_binding import sha256_file
 from kicad_tools.export.project_identity import archived_member, project_identity
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sidecars import net_class_map_sidecar_names
+from kicad_tools.validate.known_warnings import unaccepted_report_warnings
 
 
 def verify_placements(routed, placement_refs):
@@ -75,6 +76,21 @@ def complete_editable_project(output, routed, net_class_map):
             if archive.read(name) != archived_member(source, source.read_bytes(), identity, None):
                 raise ValueError(f"Board 05 project archive differs from the checked source {name}")
     return map_member
+
+
+def final_report_failed(report, checked, inputs):
+    """True when the completed package's ``kct check`` report fails Board 05's gate."""
+    return (
+        report["pcb_sha256"] != checked
+        or any(sha256_file(path) != digest for path, digest in inputs.items())
+        or bool(report["summary"]["errors"])
+        or bool(report["summary"]["waived"])
+        or bool(unaccepted_report_warnings(report, {}))
+        or any(
+            report["meta_checks"][gate]["status"] != "PASSED"
+            for gate in ("drc", "erc", "lvs", "manifest")
+        )
+    )
 
 
 def export_package(output):
@@ -213,15 +229,7 @@ def export_package(output):
         check=True,
     )
     report = json.loads(report_path.read_bytes())
-    if (
-        report["pcb_sha256"] != checked
-        or any(sha256_file(path) != digest for path, digest in inputs.items())
-        or any(report["summary"][key] for key in ("errors", "warnings", "waived"))
-        or any(
-            report["meta_checks"][gate]["status"] != "PASSED"
-            for gate in ("drc", "erc", "lvs", "manifest")
-        )
-    ):
+    if final_report_failed(report, checked, inputs):
         raise RuntimeError("Board 05 final manufacturer or package manifest check failed")
     for name in ("kct-check.json", "check-report.json"):
         shutil.copy2(report_path, destination / name)
