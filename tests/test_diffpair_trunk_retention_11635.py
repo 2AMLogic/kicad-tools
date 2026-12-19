@@ -130,6 +130,19 @@ def test_pair_is_closed_and_only_the_shorter_half_is_rebuilt() -> None:
     assert p is not routes[rx1.P_ID]
 
 
+def test_preserving_skew_bumps_keeps_the_ladder_geometry() -> None:
+    with _no_retention():
+        _, ladder_p, ladder_n, ladder_result = _tune()
+
+    with patch.object(tuning, "_keep_coupled_trunk") as retention:
+        _, p, n, result = _tune(retain_coupled_trunk=False)
+
+    retention.assert_not_called()
+    assert result.success and result == ladder_result
+    assert p.segments == ladder_p.segments
+    assert n.segments == ladder_n.segments
+
+
 def test_bumps_are_gated_chamfered_plain_copper() -> None:
     """Every gate the ladder's bumps pass, the retention shape's pass too."""
     routes, p, _n, result = _tune()

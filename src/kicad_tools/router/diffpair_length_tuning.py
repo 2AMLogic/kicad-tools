@@ -413,6 +413,7 @@ def tune_diff_pair_skew(
     skew_target: PairSkewTarget | None = None,
     route_parts: Callable[[Route], NetLengthParts] | None = None,
     rollback_on_failure: bool = False,
+    retain_coupled_trunk: bool = True,
 ) -> tuple[Route, Route, DiffPairTuneResult]:
     """Tune the skew of a detected diff pair by serpentining the shorter half.
 
@@ -538,6 +539,9 @@ def tune_diff_pair_skew(
     figure no higher (:func:`_keep_coupled_trunk`); when none reaches it, the
     ladder's bumps stand.
 
+    Set ``retain_coupled_trunk=False`` when a downstream repair depends on
+    the geometry of the ladder's tuned route.
+
     Returns:
         ``(p_route, n_route, result)`` where ``p_route`` and ``n_route`` are
         the (possibly tuned) Route references for the positive and negative
@@ -599,7 +603,7 @@ def tune_diff_pair_skew(
     if reference[2].reason in _UNTOUCHED_REASONS:
         return reference
     if reference[2].success:
-        if gated_bumps:
+        if gated_bumps and retain_coupled_trunk:
             return _keep_coupled_trunk(reference, once, pair, routes_by_net, tried)
         return reference
     # Without a spacing or an uncoupled limit no plain bump is ever tried
