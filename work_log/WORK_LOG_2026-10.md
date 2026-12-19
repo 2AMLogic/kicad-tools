@@ -2,6 +2,560 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-19
+
+- **PR #7535**: feat(router): write diff-pair skew bumps as KiCad tuning patterns (#7521)
+- **PR #7531**: chore(loom): resync installed Loom to v0.19.1191
+- **PR #7527**: fix: fsync atomic-write tmp files through a writable handle (Windows PCB.save EBADF)
+- **PR #7525**: fix(dsn): export circle, oval, rotated and custom pad copper as real shapes
+- **PR #7524**: fix: skip pad net_name unpersisted-edit check for number-only net nodes
+- **PR #7522**: docs: add diff-pair skew compensation note and enforce research index coverage
+- **PR #7515**: fix(board03): keep fresh-route tracks off C11.2's lower thermal spoke
+- **PR #7514**: fix: make JTAG header, UCC27211 driver and USB ESD blocks build with defaults
+- **PR #7513**: fix: anchor schematic block ports to real pins/wires, drop phantom aliases
+- **PR #7504**: fix: point board 03 via-in-pad exception at its open follow-up issue
+- **PR #7502**: fix(router): gap-tightening never worsens pair skew or uncoupled length
+- **PR #7500**: feat(check): declared spec currents make ampacity coverage unknown until mapped to nets
+- **PR #7494**: fix: detect versioned Windows KiCad 9/10 installs
+- **Issue #7520** (closed): docs/research: add diff-pair skew-compensation note and a README index for all research notes
+- **Issue #7519** (closed): PCB.save() falsely refuses an unedited board whose pads use nameless numbered nets (net N)
+- **Issue #7508** (closed): Schematic blocks: fix DebugHeader jtag and UCC27211 defaults, wire USB ESD TVS
+- **Issue #7507** (closed): Schematic blocks: fix phantom ports in CAN ESD, I2CPullups, gpio pull resistor, BackToBackFETPair
+- **Issue #7498** (closed): board 03: fresh native-clearance lattice plan replays LVS-clean but leaves one starved_thermal on C11.2 (GND, F.Cu)
+- **Issue #7484** (closed): DSN export: `custom` pads are written as their anchor rectangle only (primitives ignored); round, oval and rotated pads also collapse to an axis-aligned rectangle
+- **Issue #7480** (closed): Windows: `find_kicad_cli()` and `detect_kicad_library_path()` only probe KiCad 7.0/8.0 install paths, so KiCad 9 and 10 are not found
+- **Issue #7478** (closed): `atomic_write_text` fsyncs a read-only handle: every `PCB.save` fails on Windows with `OSError: [Errno 9]` (0.22.0, 0.23.0)
+- **Issue #7206** (closed): Spec-declared currents never reach the ampacity gate: board 05 motor phase necked to 0.2 mm passes check, audit and readiness
+- **PR #7512**: fix: anchor GateDriverBlock ports to real driver pins
+- **Issue #7509** (closed): Schematic blocks: GateDriverBlock ports match no pin and add no wires
+- **PR #7511**: fix: clamp BarrelJackInput P-FET Vgs with a gate resistor and Zener
+- **Issue #7489** (closed): BarrelJackInput: 12 V default exceeds the Si2301 P-FET's gate-source rating (gate tied straight to ground)
+- **PR #7495**: fix: polygonize Edge.Cuts into a valid DSN boundary with cutout keepouts
+- **Issue #7482** (closed): DSN export: board boundary is built from Edge.Cuts `gr_line` endpoints in file order, giving a self-intersecting outline (and arcs, circles and polygons are ignored)
+- **PR #7499**: fix: write pad geometry through to the S-expression tree and refuse unpersisted edits on save
+- **Issue #7479** (closed): `Pad.size` / `Pad.drill` assignments are not written back: `PCB.save()` silently keeps the old values
+- **PR #7497**: fix: export NPTH holes as DSN image keepouts and drop non-copper pads
+- **Issue #7483** (closed): DSN export: `np_thru_hole` pads fall into the SMD branch and are written as a square pad on layer `*.Cu`; Freerouting rejects the layer, so mounting holes are no obstacle
+- **PR #7496**: fix(export): place DSN pins on their KiCad pads for rotated and back-side parts
+- **Issue #7481** (closed): DSN export: pins of ±90° footprints and of back-side footprints land in the wrong place in Freerouting (y not negated, rotation sense not converted)
+- **PR #7476**: fix: surface pair via-parity failures in kct route and align the audit with kct check
+- **Issue #7425** (closed): Surface pair via-parity failures in kct route summary/JSON; align audit pair set with kct check (#7421 follow-up, #7093 AC1)
+- **PR #7490**: fix(blocks): reverse-polarity P-FET drain on the input; VoltageDividerSense over VoltageDivider
+- **Issue #7399** (closed): Schematic blocks: 10 stock factories fail on real KiCad 10 libs (stale symbol IDs, fictional mock pins); add a real-symbol smoke test
+- **PR #7493**: fix: number DSN structure layers by stack order
+- **Issue #7485** (closed): DSN export writes `(property (index 0))` for every layer instead of the layer's stack position
+- **PR #7501**: fix(boards): include THT rows in board 04/06 JLCPCB packages; retire board 04 manual BOM
+- **Issue #7268** (closed): Regenerate JLCPCB packages of boards 02-07 with THT rows (follow-up to #7239)
+- **PR #7457**: fix: widen board 03 usb_geometry launch window for via-in-pad launches
+- **PR #7469**: fix(check): add board 04 courtyards (Y1 moved to clear C2) and flag courtyard-less footprints as courtyard_missing
+- **Issue #7084** (closed): router: routing board 03 under jlcpcb-tier1 collapses the USB_D In2.Cu common run to 1.4 mm (arm C under jlcpcb keeps 4.1 mm)
+- **Issue #7204** (closed): DFA false-PASS: courtyard check silently skips courtyard-less footprints (boards 00/01/04 signed off with 0 courtyards) and AssemblyCapabilities is never enforced (board 07 double-sided CPL unflagged)
+- **PR #7486**: fix(boards): refresh board 05 report via its producer, keep reviewed net-class rules
+- **PR #7465**: fix: delete stale board 04 native-drc.json and check for unbound DRC reports
+- **PR #7439**: fix(export): place THT parts at pad-bbox centre in JLCPCB CPL
+- **Issue #7464** (closed): Stale unbound native-drc.json copies in boards/*/output/ (board 04 top-level dated 2026-09-10); delete or bind
+- **Issue #7433** (closed): JLCPCB CPL exports THT pin headers at pin 1 instead of body centre (~8.9 mm off on 1x8); affects boards 02-07 THT rows
+- **Issue #7391** (closed): Board 05: refresh report.md/pdf via its producer (still says THT parts excluded from CPL; #7241/#7383 follow-up)
+- **PR #7455**: fix(readiness): give board 04 drc_targets so refresh re-pins its native-drc.json
+- **Issue #7435** (closed): refresh_readiness: board 04 has no drc_targets, so nothing re-pins its native-drc.json
+- **PR #7473**: ci: restore import-not-found nanobind entry in mypy baseline
+- **Issue #7472** (closed): main red: mypy-baseline.txt dropped the nanobind import-not-found line, failing test_baseline_keeps_both_nanobind_signatures
+- **PR #7470**: fix: measure escape-via mask-dam distance in the pad's rotated frame
+- **Issue #7467** (closed): Router escape mask-dam gate ignores residual pad rotation
+- **PR #7462**: fix(router): equal vias for crossed lattice fallback diff-pair legs (#7093)
+- **Issue #7322** (closed): Stitcher and pour-repair/escape via placement ignore the mask-dam floor (follow-up to #7296)
+- **PR #7459**: fix: keep stitch and escape vias out of the SMD mask-dam zone
+- **PR #7452**: build(deps-dev): Bump cmake from 4.4.3 to 4.4.4
+- **PR #7451**: build(deps): Bump the uv-minor-patch group across 1 directory with 4 updates
+- **PR #7438**: refactor(boards): run board 03 readiness receipt in-process via readiness_cmd.main
+- **PR #7428**: fix(blocks): wire OpAmpBlock and multi-channel ESD array to real pins
+- **Issue #7410** (closed): Gate regenerate_boards_03_04_6076.py's board-03 readiness.json promotion (#7358 allowlist)
+- **PR #7454**: build(deps-dev): Bump the npm-minor-patch group across 1 directory with 2 updates
+- **PR #7448**: fix: compare pin-header pin count in LCSC package guard
+- **PR #7447**: test: pin board 06's reviewed PZ254V header sourcing (fix main red)
+- **PR #7443**: feat: show per-run decline reasons in gap tightening and refresh board 07 sidecar
+- **PR #7432**: fix(router): give lattice hybrid legs a via-parity (mirrored) search (#7093)
+- **PR #7308**: fix(router): refuse vias in the mask-dam zone beside SMD pads; clear boards 02/05/06
+- **Issue #7445** (closed): main red: board 06 BOM/LCSC tests fail since #7426 (PZ254V headers C492401/C492407)
+- **Issue #7220** (closed): DFM: kct check is blind to thermal asymmetry its own solid-connect repair creates (13 passives, 4 PTH pins) and to via drills at SMD pad edges
+- **Issue #7296** (closed): Router: refuse pad-edge vias (mask-dam floor) and move existing ones on boards 02/05/06 (split from #7220, PR3)
+- **Issue #7446** (closed): LCSC package guard: pin-header row x pin count is not compared (2-pin part on 8-pin header passes)
+- **PR #7430**: test(readiness): verify every committed-ready board still verifies ready
+- **PR #7434**: fix(router): keep the shortest workable gateway combo; reject pass-under polarity crossings (#7362)
+- **PR #7429**: fix(board03): keep thermal relief on the six GND pads flagged thermal_asymmetry
+- **PR #7426**: fix(boards): swap board 06 Samtec headers for LCSC-stocked PZ254V headers
+- **PR #7417**: fix: forward the export's schematic to the report ERC audit
+- **Issue #7355** (closed): kct readiness --verify doesn't honour board 04's recorded #6269 exception: blocks on 24 paid-drill via errors while the committed record says ready
+- **Issue #7441** (closed): Board 03 tier-1 route: USB_D length regressed to 19.8 mm after #7101 (usb_geometry 16 mm bound)
+- **Issue #7422** (closed): Board 06: substitute LCSC-stocked connectors for Samtec J1–J3 so JLCPCB can assemble them (#7268 Q2 ruling)
+- **Issue #7362** (closed): main regression from #7324: board 03 fresh route USB_D 16.3→19.7 mm after 0.22 mm In2.Cu net class; tier-1 common-run test red
+- **Issue #7275** (closed): board 03: fix the 6 real thermal_asymmetry findings via recipe and drop the pinned allowance
+- **Issue #7153** (closed): kct export bundle inconsistencies: JLCPCB Gerbers omit paste layers for SMT bundles; board 04 manifest says DRC OK while report says FAIL/NOT_READY; report ERC falsely 'skipped by user request'
+- **PR #7424**: refactor: stop pintype annotator writing native-drc.json evidence
+- **Issue #7409** (closed): Gate annotate_pintypes_6025.py's native-drc.json writes through repin_staged (#7358 allowlist)
+- **PR #7421**: fix(router): report every diff pair committed with unequal via counts (#7093)
+- **PR #7419**: fix: re-pin board 04 exception with its 24 error identities
+- **PR #7406**: test: ratchet board evidence producers onto the gated re-pin path
+- **Issue #7358** (closed): Evidence producers: gate-parity ratchet test, one registered re-pin path per ready board (#7353 step 4)
+- **PR #7361**: feat: honour an exact errors allowance on exception known issues in kct readiness
+- **PR #7350**: feat(router): length-aware choice among via-parity fallback leg pairs (#7093)
+- **PR #7413**: test: pin historical board 05 ERC error budget at 0
+- **PR #7408**: fix(ci): lower board 07 copper-safety DRC floor to 0
+- **PR #7396**: fix: key known_issues warning allowances by finding identity
+- **Issue #7389** (closed): Key readiness known_issues warning/error allowances by finding identity, not per-rule counts (#7359 follow-up, #7270 Q3)
+- **PR #7394**: feat: tighten diff-pair gaps in board 06/07 recipes, lower impedance caps
+- **PR #7404**: fix(blocks): build stock schematic blocks on KiCad 10 libs; add real-symbol smoke test
+- **PR #7395**: fix: clamp init netclass template values to manufacturer floors
+- **Issue #7392** (closed): kct init --design-type writes netclass values below the fab floor (oshpark/seeed Default clearance 0.15 < 0.1524 mm)
+- **PR #7400**: fix: route stock MCUBlock and OscillatorBlock copper clear of foreign pads
+- **Issue #7393** (closed): Audit MCUBlock/OscillatorBlock stock copper for foreign-pad clearance (#7062 follow-up)
+- **PR #7397**: fix(router): let a capped match-group member top up from the unused ceiling (board 07 re-measure after #7375)
+- **PR #7364**: fix(boards): share one saved-vs-refilled fill check across readiness producers
+- **Issue #7356** (closed): Evidence producers: one shared saved-vs-refilled fill-identity gate for every producer (#7353 step 2)
+- **PR #7388**: fix: rule writers keep stricter authored .kicad_pro rules (#7385)
+- **PR #7379**: refactor(geometry): delegate private point-to-segment distance copies to core (PR2 of #7224)
+- **Issue #7385** (closed): Rule files may only tighten on rewrite: kct mfr apply-rules (.kicad_pro), fab-rules apply and kct init bypass the #6191 max() policy and loosen authored rules
+- **Issue #7390** (closed): Backlog consolidation 2026-10-18: close #7199 (done), unblock #7268, clear stale building on #6554/#7153, retire #7220 with #7296
+- **Issue #7224** (closed): hermit: re-consolidate point-in-polygon (8 copies) and point-to-segment distance (2 canonical + 7 private); footprint_outside_board misjudges top/right-edge origins
+- **Issue #7062** (closed): LDOBlock internal routing shorts foreign pads and crosses itself on real SOT-23-5 geometry
+- **PR #7288**: fix: route stock LDOBlock copper clear of foreign pads
+- **Issue #7339** (closed): Board 07 seed-42 re-route: DDR_DATA_BYTE_0 match-group skew 16.7 mm (tol 0.100) exceeds MATCHGROUP_VIOLATION_BASELINE once DQ0 routes
+- **PR #7340**: ci: key board 07 match-group allowance to named groups (adds DDR_DATA_BYTE_0)
+- **Issue #7383** (closed): kct export rewrites the routed .kicad_dru and drops the managed keepout-rule block (loosens board 05 rules)
+- **PR #7387**: fix(dru): kct init merges instead of clobbering .kicad_dru; report keepout-block removal
+- **Issue #7357** (closed): Board 04: retire the three regenerate_board_04 one-off evidence scripts into a refresh_bundles BundleConfig (#7353 step 3)
+- **PR #7381**: refactor: route board 04 evidence refresh through refresh_bundles_6404
+- **Issue #7199** (closed): Committed fleet CPLs still in the pre-#7059 frame — regenerate packages + add a frame-consistency test
+- **Issue #7365** (closed): Board 02 readiness.json is stale on main: README.md edited by #7342 without re-pin
+- **PR #7371**: chore(boards): re-pin board 02 readiness evidence after README edit
+- **Issue #7359** (closed): Replace count-based CI allowances with identity-keyed exceptions (#7270 Q3 ruling): diffpair/matchgroup impedance caps, known_issues warning counts
+- **PR #7366**: fix(ci): key synthetic-board impedance allowances by net, not count
+- **PR #7386**: fix(route): one post-route pipeline for all four kct route tails (--length-match-diffpairs on the default path)
+- **Issue #7241** (closed): Boards 05 and 07: committed CPLs still in the old frame; refresh producers refuse on evidence drift (split from #7199)
+- **PR #7382**: fix(boards): put board 05 and 07 CPLs in the Gerber frame; refresh 07 routed sidecar
+- **Issue #7374** (closed): main red after #7317: board-04 tombstoning/pintype tests stale, board-04 repair deepcopy timeouts, order-dependent diffpair shadow spy
+- **PR #7378**: test: clear main's board-04 and diff-pair reds left by #7317
+- **PR #7375**: fix: visit match-group members by descending deficit
+- **Issue #7353** (closed): Consolidate board evidence producers onto one shared gate pipeline (refresh_bundles copy, 5 fill-identity impls, board-04 one-offs)
+- **PR #7363**: refactor: route refresh_bundle through refresh_readiness.repin_staged
+
+### 2026-10-18
+
+- **PR #7372**: chore(boards): regenerate 05/06/07 DRC evidence with report_sources
+- **Issue #7283** (closed): Regenerate boards 05/06/07 DRC evidence so report binding records provenance
+- **PR #7360**: feat(router): opt-in diff-pair gap tightening post-pass (--tighten-diffpair-gap)
+- **Issue #7344** (closed): Router: coupled pair trunks do not tighten to the solved intra_pair_clearance (113-125 ohm on boards 06/07)
+- **PR #7370**: test: update board 03 USB impedance test for in-band pair (#7368)
+- **Issue #7368** (closed): test: test_checker_judges_board_03_usb_pair_on_both_branches fails after board 03 USB pair narrowed to 90 ohm
+- **PR #7369**: test: drop stale board 03 Power-class and board 07 netclass allowances
+- **PR #7343**: fix(readiness): scope orphaned known-issues scan; re-save board 04 native fill
+- **Issue #7351** (closed): test_committed_pcb_drc_state (extended) fails on main: new impedance finding on unchanged board 03
+- **Issue #7337** (closed): Fleet re-verify: #7328 orphan check makes kct readiness --verify block ready boards 02/05; board 04 saved copper
+- **Issue #7312** (closed): Board 06 regression fixture: coupled USB pairs miss declared 90 ohm differential impedance (5 errors)
+- **PR #7352**: fix(boards): unpack gate_native_drc tuple in refresh_bundles_6404
+- **Issue #7348** (closed): refresh_bundles_6404.py: gate_native_drc now returns (errors, raw) since #7341; drc_violations metric becomes a tuple
+- **PR #7347**: fix: cap known impedance findings on board-07 Match-Group baseline
+- **Issue #7332** (closed): Board 07 re-route: ImpedanceRule flags MIPI_DAT1 and TMDS_D1 at 122-125 ohm on unchanged copper
+- **PR #7345**: docs: correct seven stale doc/comment claims
+- **Issue #7342** (closed): Correct 7 stale doc and comment claims left by the 2026-10-18 THT-in-CPL, assembly-tier, spec-repair, thermal-ladder and known-issue merges
+- **Issue #7323** (closed): known_issues follow-ups: refresher resolve flags, orphaned known-issues.json detection, re-pin board 03 after #7306 (#7316 follow-up)
+- **PR #7324**: fix(board03): re-size USB diff pair to 90 ohm and declare target_diff_impedance
+- **Issue #7250** (closed): kct check never compares project.kct requirements to the routed board, and records diff-pair impedance as checked without evaluating it
+- **Issue #7294** (closed): board 03: re-size USB diff pairs to 90 ohm and declare target_diff_impedance (#7250 PR-D)
+- **PR #7341**: fix: refresh_readiness writes the staged DRC report and records report_sources
+- **PR #7338**: fix: grade coupled-microstrip gap panels from strip edge to remove finite-thickness bias
+- **Issue #7164** (closed): coupled_microstrip BEM finite-thickness reads 0.5-2.5% high vs field solve
+- **PR #7334**: fix(boards): derive board 05 CPL row check from placed parts; refresh 04/05 readiness
+- **Issue #7333** (closed): main CI red (remaining): board 05 package.py asserts 36 CPL rows after #7242 THT; boards 04/05 readiness stale after #7310
+- **PR #7285**: fix: bind readiness-fallback reports to producing PCB and hash full schematic hierarchy
+- **Issue #7277** (closed): Report binding: readiness.json fallback accepts stale reports after re-run; ERC binding ignores sub-sheets (#7267 follow-up)
+- **PR #7331**: fix(board07): size the DQS pair like MIPI/HDMI and gate re-route reach
+- **Issue #7319** (closed): Board 07 fixture: #7163 field solve narrows the synthesized DQS pair to 0.175 mm, dropping DQ0 (30/31 to 29/31) and tripling Match-Group gate time
+- **PR #7328**: fix(readiness): refresher known-issue flags and orphaned known-issues.json detection
+- **PR #7326**: docs(ci): record measured gap behind Board 06 fixture impedance cap
+- **PR #7317**: fix(boards): re-fill boards 00/01/04 under the thermal-spoke ladder
+- **PR #7289**: fix(boards): gate readiness refresh on a per-board known-warning list
+- **Issue #7295** (closed): Fill repair: try narrower thermal spokes before forcing solid connections (split from #7220, PR2)
+- **Issue #7273** (closed): Board 04/05 evidence refresh refuses on main (#7220 warnings); boards 00/01/02 lack refresh configs
+- **PR #7329**: ci: gate Windows Smoke on main runs and warn on Test job time budget
+- **Issue #7327** (closed): CI: Windows Smoke never runs on main verification (== 'push' gate); Test job worst case 74.3 min vs 75 min timeout
+- **PR #7321**: fix(check): fixture folders never adopt parent board project.kct
+- **Issue #7320** (closed): main CI: Match-Group gate fails spec_conformance — fixture PCB picks up parent board's 6-layer project.kct (#7303 regression)
+- **Issue #7325** (closed): test_board_04_drill_clearance_regen fails: manufacturing-requirements.json missing from regen tmp dir (manufacturing_process.py:637)
+- **PR #7316**: feat(readiness): record known issues in readiness.json; open defects block ready
+- **Issue #7261** (closed): Ready claims omit known open defects: add readiness known_issues (via --ack-warnings sibling) surfaced by fleet status and site; drop stale board 04 status prose
+- **PR #7286**: fix: apply Hammerstad-Jensen 1980 thickness terms to microstrip Z0
+- **Issue #7076** (closed): Microstrip Z0 with copper thickness reads 1.6-3.7 % low (docstring claims 0.2 %)
+- **PR #7315**: feat(cli): one sign-off exit gate with JSON verdict/exit_code (Part B of #7230)
+- **Issue #7230** (closed): One sign-off exit-code contract: kct drc --net/--type/--category exits 0 on DRC errors, kct check JSON says passed while exiting 2, exit 2 means four things
+- **PR #7287**: feat(pcb): add waypoints and internal_pad stubs to PCBLayout.route
+- **Issue #7064** (closed): PCBLayout.route() draws a straight port-to-port line that crosses foreign pads and never reaches a pad
+- **PR #7306**: fix: judge differential-pair impedance on coupled segments
+- **Issue #7293** (closed): kct check: evaluate differential-pair impedance targets on coupled segments instead of recording impedance checked (#7250 PR-C)
+- **PR #7310**: fix(boards): accept only exact known #7220 warnings on board 04/05 gates (main CI red, #7298)
+- **Issue #7298** (closed): main CI red: #7232 thermal_asymmetry/via_at_pad_edge warnings fail board 04 gates (3 jobs + extended test) and Board 05 Routing Regression
+- **PR #7311**: fix(zones): read KiCad-saved thermal_bridge_width in starved-pad ladder
+- **Issue #7309** (closed): Regression (#7302): starved-pad repair loops forever after KiCad re-saves thermal_width as thermal_bridge_width — pads never go solid, starved_thermal ships
+- **Issue #7239** (closed): Include THT parts in JLCPCB assembly output (operator decision; JLCPCB now offers THT PCBA)
+- **PR #7242**: feat: include through-hole parts in JLCPCB CPL and BOM
+- **PR #7302**: feat: try narrower per-pad thermal spokes before forcing solid pad connections
+- **PR #7304**: feat(check): detect thin silk text, off-board silk text and obscured refdes
+- **Issue #7228** (closed): Silkscreen false-PASS: kct misses text stroke width, off-board silk and refdes under body (board 03: 6), and readiness skips text height
+- **PR #7303**: feat: add spec_conformance check comparing project.kct to the routed board
+- **Issue #7292** (closed): kct check: spec_conformance category compares project.kct requirements to the routed board (#7250 PR-B)
+- **Issue #7284** (closed): router regression from #7255: mirrored fallback leg trades unbounded skew/length for via parity (board 03 tier-1 USB_D- 15.9→20.1 mm, skew 0.54→4.57)
+- **PR #7291**: fix(router): bound the skew/length a via-parity fallback leg pair may cost
+- **Issue #7075** (closed): transmission_line.py: CPWG impedance reads 53-233 % high, and microstrip/CPWG dielectric loss is too large by a factor of eps_eff
+- **PR #7282**: fix: correct CPWG impedance and dielectric loss formulas
+- **Issue #7276** (closed): MCP export/check tools can't select fab tiers (jlcpcb-tier1) — boards 03/04 unexportable via MCP strict default (#7266 follow-up)
+- **PR #7280**: fix: accept registry manufacturer/tier ids in MCP export and DRC tools
+- **PR #7301**: test: write board-00 DRC/ERC reports in tmp_path for #7260 preflight tests (main CI red)
+- **PR #7281**: fix: measure routed intra-pair gap in ImpedanceRule instead of assuming 0.15 mm
+- **PR #7251**: fix(audit,skills): sign-off skills refuse bad boards; kct audit runs ERC on .kicad_pcb
+- **PR #7245**: fix(boards): put board 02 and 03 CPLs in the Gerber frame and add a fleet frame test
+- **Issue #7300** (closed): Main CI red: TestExportAssemblyPreflight7260 copies board-00 drc/erc reports deleted by #7190
+- **Issue #7299** (closed): main CI red: TestExportAssemblyPreflight7260 copies board-00 drc_report.json/erc_report.json that #7267 deleted
+- **Issue #7136** (closed): kct sign-off skills don't refuse bad boards: Gate 1 exits 2 on every board, kicad-cli gate exits 0 on errors, export never gets the DRC report, audit ERC never runs
+- **Issue #7079** (closed): ImpedanceRule judges every detected differential pair at a 0.15 mm gap, whatever the routed spacing
+- **PR #7279**: fix(router): post-route short check ignores input copper the writer drops
+- **Issue #7270** (closed): board 03 thermal_asymmetry: classify the findings and replace #7259's count-based allowance with a narrow one or a fix
+- **PR #7274**: test(board03): pin thermal_asymmetry allowance to the six classified pads
+- **PR #7254**: fix(boards): retune board 03 USB_D and board 07 ADDR_BUS skew in place
+- **PR #7267**: fix(export): bind auto-discovered DRC/ERC reports to board content
+- **PR #7266**: fix(mcp): route get_drc_violations and export_assembly through kct check/export gates
+- **PR #7265**: fix(boards): make board specs validate; read fab tier via load_spec
+- **Issue #7260** (closed): Consolidate MCP sign-off tools onto CLI helpers: export_assembly skips all export preflight, get_drc_violations checks every board as 4-layer
+- **Issue #7190** (closed): Fleet re-verify: no ready claim falsified, but kct export --strict-preflight passes a 6-error board on a stale committed drc_report.json; board 01 lacks kicad_tools_pwr sidecar
+- **PR #7263**: fix: invalidate routing cache on kicad_tools code and router extension changes
+- **PR #7255**: feat(router): mirrored partner-leg search for asymmetric lattice fallback legs (#7093)
+- **PR #7248**: fix: compare effective zone clearance in mfr validate
+- **Issue #7258** (closed): kct route cache key ignores router code: router changes silently replay old cached copper (needs --no-cache)
+- **Issue #7246** (closed): kct mfr validate: zone clearance should use effective clearance (board 04 false 0.100 mm errors); 7188 upgrade note layer list (#7191 follow-ups)
+- **PR #7259**: fix: unbreak main after #7220 PR1 (MFR001 lint, board 03 thermal_asymmetry)
+- **PR #7252**: fix(drc): parity NOT RUN when no schematic resolves
+- **PR #7243**: fix(export): ship JLCPCB paste Gerbers and flag DRC reports built for another mfr
+- **PR #7235**: fix(board03): move six refdes out from under their part bodies
+- **Issue #7257** (closed): test_committed_pcb_drc_state (extended tier) fails on main: #7232 thermal_asymmetry flags unchanged board 03
+- **Issue #7253** (closed): test: manufacturer-propagation lint fails on main (explain/checks/via.py:28 _no_via_in_pad_rules)
+- **Issue #7237** (closed): test flake: test_real_kicad_cli_no_schematic_is_not_run fails on Test job
+- **PR #7154**: fix: seed creepage detour from both shapes and bridge sub-X cutouts
+- **PR #7157**: feat(validate): compare component values in validate --sync; fix board 04 J1 value
+- **Issue #7058** (closed): kct creepage overstates creepage around a slot: the detour is computed between the straight-line nearest points, and narrow gaps are not bridged
+- **PR #7191**: fix(drc): one blocking-findings definition across DRC entry points
+- **PR #7244**: docs: fix six unreleased changelog upgrade fragments
+- **Issue #7188** (closed): One DRC blocking-verdict helper: kicad-drc-summary, kct mfr validate and Project.check_drc() pass boards kicad-cli fails
+- **Issue #7240** (closed): Release notes: fix 6 upgrade-fragment defects (7077 vs 7170 --mfr contradiction; missing 7198/7206 upgrade notes; 7209/7213/7230 inaccuracies)
+- **Issue #7150** (closed): board 04 J1 value SWD-6 vs SWD (schematic vs PCB) + kct validate --sync should flag value mismatches (#7147 Part B)
+- **PR #7232**: feat(check): thermal_asymmetry and via_at_pad_edge warnings; detect-mistakes reuses them (#7220)
+- **PR #7221**: fix(validate): resolve board 05 phase paths and flag zone-only ampacity nets
+- **PR #7231**: refactor(geometry): shared point_in_polygon; footprint_outside_board accepts boundary origins (PR1 of #7224)
+- **PR #7229**: fix(export): fail 008004 chips and judge LFCSP by pin pitch in assembly preflight
+- **PR #7217**: feat(export): fail preflight when stackup copper differs from the fab order
+- **Issue #7210** (closed): ampacity: path_ampacity can't resolve board 05 phase paths; zone-only nets read 'checked' vacuously (#7206 follow-ups)
+- **Issue #7227** (closed): assembly-tier preflight gaps: 008004 chips pass silently; LFCSP judged as BGA; report vs preflight bottom-side count (#7226 follow-up)
+- **Issue #7209** (closed): board 05 ampacity relies on 1 oz inner copper the fab order never requests (JLCPCB default 0.5 oz → 1186 inner segments under-width)
+- **PR #7215**: ci: print skip and xfail reasons in the pytest short summary
+- **PR #7218**: fix(pcb): keep Library:Footprint lib ID in PCB.add_footprint
+- **PR #7234**: fix(drc,validate,check): view filters never change a verdict (Part A of #7230)
+- **Issue #7214** (closed): ci: add -rs to the bulk Test step so skipped tests and reasons are visible (#7196 follow-up)
+- **Issue #7213** (closed): PCB.add_footprint drops the library nickname: fix at source, delete 3 per-board workarounds, clear board 07's 43 parity warnings
+- **PR #7226**: feat(export): enforce JLCPCB Economic/Standard PCBA tiers in preflight (#7204 part C)
+- **PR #7225**: style: ruff format board 00 generate_design.py
+- **PR #7216**: fix(boards): emit stock F.Fab body for board 00 LED so pin1 rule sees the real outline
+- **PR #7203**: fix(boards): apply JLC rotation profile and Gerber frame to board 04/06 CPLs
+- **PR #7194**: fix: flush C++ unmarks on escape rollback and give each escape strategy its own budget
+- **PR #7163**: fix(physics): solve edge-coupled Zdiff by field solve, not an empirical coupling factor
+- **Issue #7223** (closed): ci: ruff format check fails on main (boards/00-simple-led/generate_design.py)
+- **Issue #7211** (closed): Board 00 D1: pin1_marker_obscured is a courtyard-proxy artifact; emit the stock F.Fab body so the rule sees the real 5 mm LED outline
+- **Issue #7200** (closed): Boards 04/06 CPLs: frame regen also changes Rotation (JLC rotation profile missing) — needs orientation review (split from #7199)
+- **Issue #7192** (closed): router escape follow-ups: flush deferred C++ unmarks after rollback; full-reorder never kept under default cap (#7171)
+- **Issue #7060** (closed): CoupledLines overstates differential impedance of tightly coupled pairs (+17 % microstrip, +12 % stripline)
+- **PR #7196**: test: run live pcbnew oracle + 10.0.6 keepout baseline in CI; show slow-suite skips
+- **Issue #7193** (closed): test: two live-KiCad oracle tests skip in every CI job despite the tool being present (rotation pcbnew oracle, keepout 10.0.1 baseline); slow suite hides skip reasons
+- **PR #7202**: fix(drc): skip kct keepout DRU rules on KiCad >= 10.0.6
+- **Issue #7198** (closed): keepout DRU rule may double-report on KiCad 10.0.6 (native DRC now catches the #6039 gap)
+- **PR #7212**: fix(pcb,patterns): unify trace-width calculators on IPC-2221 (Part A of #7206)
+- **PR #7208**: fix(boards): add F.CrtYd courtyards to boards 00 and 01 footprints
+- **PR #7205**: fix(mcp): share one session store and make restore_checkpoint restore
+- **Issue #7121** (closed): MCP sessions: one session store for start_session/get_session_context/record_decision, and checkpoints that actually restore (#7115 Part 2)
+- **PR #7179**: feat(cli): finish lib create-symbol-lib/create-footprint-lib/generate-footprint and estimate cost --bom CSV
+- **PR #7197**: fix(board-01): ship sym-lib-table and kicad_tools_pwr symbol library
+- **Issue #7175** (closed): Finish 4 stubbed CLI capabilities advertised in kct --help: lib create-symbol-lib / create-footprint-lib / generate-footprint (deps landed, #85/#87/#88 closed) and estimate cost --bom CSV
+- **PR #7171**: perf(router): make negotiated escape strategies transactional and cap their reroutes
+- **Issue #7071** (closed): router: negotiated oscillation escape burns ~27 s (≈40% of board-02 wall) on four non-transactional strategies, then is rolled back (P1 of #7053 note, mislabelled 'perturbation pass')
+- **PR #7183**: test(dru): model post-#4600 Max Hole Size rule in legacy sidecar fixture
+- **PR #7182**: fix(preflight): check .kct-assigned parts and SO lead pitch in LCSC guard
+- **PR #7177**: test: narrow route --lint-gate contract variant and return it to required tier
+- **PR #7174**: fix(drc): fail kct drc on error-severity unconnected items
+- **PR #7172**: fix(parts): look up LCSC parts via list endpoint with exact-code match
+- **PR #7162**: fix(router): match-group tuner clears foreign preserved copper
+- **PR #7142**: test(mcp): smoke test calling every registered tool
+- **Issue #7180** (closed): Part/footprint check misses .kct-assigned parts (boards 00/01/02/06) and SOIC vs TSSOP pitch (#7166 follow-up)
+- **Issue #7178** (closed): test: TestDruManagedBlockMerge legacy sidecar tests fail on main after Max Hole Size rule
+- **Issue #7169** (closed): kct parts lookup: JLCPCB selectSmtComponentDetail returns 404; migrate anonymous detail lookup
+- **Issue #7159** (closed): Route-time match-group tuner meanders through preserved foreign-net vias (board 07: 16 kicad-cli errors with --length-match-groups)
+- **Issue #7129** (closed): test flake: format_json_stdout_contract[route --lint-gate] still times out at 100s under CI load (follow-up to #6744)
+- **Issue #7123** (closed): MCP: parametrized smoke test calling every registered tool through MCPServer.call_tool (#7115 Part 3)
+- **Issue #7096** (closed): kct drc reports DRC PASSED / exit 0 on an unrouted board: unconnected items (opens) are never counted
+- **PR #7181**: fix(drc,erc): kct drc --mfr never drops a violation; delete dead phantom wire filter
+- **PR #7176**: fix(readiness,preflight): stop calling unchecked LCSC parts verified
+- **PR #7160**: fix(router): keep a match-group member's commits when a later attempt fails
+- **PR #7133**: fix(boards): run package_release producers on pinned toolchain and refresh board 01 readiness
+- **PR #6838**: perf(router): raise flag-off coupled iteration budget to 1.4M (700k/phase) with PCIE_TX/PCIE_RX/LVDS exceptions
+- **Issue #7170** (closed): kct drc --mfr silently drops unhandled DRC types and exits 0 on kicad-cli errors; delete dead phantom wire_dangling filter
+- **Issue #7166** (closed): Part-footprint sign-off false-PASS: kct readiness ignores bom_lcsc_values, preflight counts LCSC cache misses as checked, no IC package/pin-count check
+- **Issue #6893** (closed): router: 06rf USB3_RX1 skew regresses 1.365 → 5.823 mm at the 700k flag-off coupled budget on current main (blocks #6838)
+- **Issue #6835** (closed): router: raise flag-off coupled iteration budget to 350k/phase (700k total) so Board07 couples 6/7 pairs; soften endpoint-tolerance comment (#6826 follow-up)
+- **Issue #6404** (closed): boards 00-07: refill saved zones and refresh hash-bound bundles/readiness after #6390's sidecar update
+- **PR #7137**: test: move route --lint-gate JSON-contract variant to extended tier
+- **PR #7165**: fix(export): emit CPL in the Gerber/drill frame (aux origin, Y up)
+- **Issue #7161** (closed): kct erc reports PASS (exit 0) where kicad-cli reports errors: cross-sheet global-label name-count filter drops true isolated_pin_label findings; power-pin sibling filter is inert on KiCad 10
+- **Issue #7059** (closed): kct export CPL coordinates are relative to the Edge.Cuts top-left with Y down, while the gerbers use the drill/place origin with Y up
+- **PR #7168**: fix(erc): stop kct erc dropping true isolated_pin_label findings on hierarchical designs
+- **PR #7081**: fix(cli): add optimize-traces -v help; sync cli.md/machine-output.md with parser; add docs drift test
+- **PR #7156**: fix(optim): pick largest Edge.Cuts contour as board outline
+- **Issue #7155** (closed): extract_board_outline returns an Edge.Cuts cutout (gr_rect/gr_poly) instead of the outer gr_line outline
+- **Issue #7070** (closed): docs: CLI reference gaps after #7069 (parts import, optimize-traces -v/--length-match, sch validate options, stats.per_net)
+- **PR #7152**: fix(optimize-placement): handle gr_rect/gr_poly/gr_arc outlines in no-Shapely fallback
+- **PR #7151**: fix(drc): run schematic parity on _routed boards by staging the schematic
+- **PR #7146**: docs: record tuner budget counters for board 07m SDRAM groups
+- **PR #7145**: feat(dru): enforce manufacturer max hole size in generate_dru
+- **PR #7135**: test: fail JSON contract on stale-API crashes and cover --help for every CLI node
+- **Issue #7148** (closed): kct optimize-placement no-Shapely fallback ignores gr_rect board outlines (falls back to footprints+10mm box, can place parts off-board)
+- **Issue #7147** (closed): Fleet re-eval: board 04 J1 sch/PCB value drift passes validate --sync; kct drc parity NOT RUN on every _routed fleet board
+- **Issue #7132** (closed): generate_dru does not emit a max hole size rule (max_hole_diameter_mm is display-only)
+- **Issue #7126** (closed): kct argv shims ignore leading global flags (kct -q footprint generate, kct --verbose erc <report> fail) + harden CLI smoke contract
+- **PR #7143**: fix(drc): tolerate reports lacking schematic_parity in apply_waivers_to_report
+- **PR #7140**: fix(project): merge collinear grid-step segments in Project.route()
+- **PR #7134**: fix(placement): shift hierarchical fallback outline into origin-relative frame
+- **PR #7103**: fix: rank lattice fallback pair legs by P/N via-count parity
+- **Issue #7141** (closed): main red: test_check_evidence_waivers_5946 AttributeError schematic_parity after #7077
+- **Issue #7138** (closed): Project.route() saves one segment per grid step (no collinear merge)
+- **Issue #7124** (closed): Two more placement outline fallbacks miss the board-origin shift (bottom_up_placement.py, optimize_placement_cmd.py) — latent #7106 off-board write
+- **PR #7130**: fix(cli): skip leading global options in footprint-generate and erc argv shims
+- **PR #7128**: feat: warn when a placement move clusters heat sources
+- **PR #7122**: fix(mcp): merge collinear segments in route_net before saving
+- **PR #7117**: fix: generate kct init DRU via generate_dru
+- **Issue #7120** (closed): MCP route_net writes one 0.1mm segment per grid cell (no collinear merge on saved copper)
+- **Issue #7116** (closed): kct init DRU template uses wrong constraint types (silkscreen width as silk_clearance; hole-to-edge as hole_to_hole)
+- **PR #7127**: fix(mcp): placement_suggestions, zipped Gerber count, board_view small sizes
+- **PR #7108**: fix(board03): re-derive copper from a class-clean lattice route (#6394)
+- **Issue #7045** (closed): Finish PredictiveAnalyzer._check_thermal: wire analysis/thermal.py into per-move predictive warnings
+- **Issue #7115** (closed): MCP tool smoke sweep: 5 more registered tools broken (placement_suggestions ImportError, export_gerbers zip false-failure, checkpoint/context no-ops, board_view blank) + call-every-tool test
+- **Issue #6824** (closed): board 03: fresh lattice routes fail routing_plan.usb_geometry (USB_D common run not on In2.Cu, MCU launch > 4 mm) — blocks #6394
+- **Issue #6394** (closed): board 03: 13 copper violations of the router's own Power class (0.2 mm) exposed by #6390
+- **PR #7109**: fix(optim): keep placement outline in the origin-relative component frame
+- **PR #7119**: fix(mcp): route_net saves routed nets via the real merge_routes_into_pcb API
+- **PR #7104**: docs: record tscircuit upstream defect outcomes (#5878)
+- **PR #7101**: test(router): pin board 03 tier-1 USB_D In2.Cu coupled run
+- **Issue #7106** (closed): PlacementOptimizer.from_pcb: outline in absolute frame but components origin-relative (every in-board part flagged outside)
+- **Issue #7114** (closed): MCP route_net never saves a routed net: calls merge_routes_into_pcb with a nonexistent signature (TypeError on net_map) since #505
+- **Issue #5878** (closed): File the 6 tscircuit upstream defects found by the interop gate (needs a credential with issue-write outside rjwalters/*)
+- **PR #7113**: fix(mcp): sync tools.md with server, register get_drc_violations, route_net stops overwriting input
+- **PR #7086**: fix(drc): match B.Silkscreen in silkscreen width/height rules
+- **PR #6874**: ci(board-07): move copper-safety DRC ratchet to scheduled slow-tests
+- **PR #6900**: ci: add Windows smoke job and skip RSS positivity test without resource
+- **PR #7110**: fix(optim,export): compute query_move routing impact and PnP rotation-correction count
+- **Issue #7111** (closed): MCP tools.md promises tools/params the server lacks (get_drc_violations unregistered, analyze_board renamed, route_net layer/width rejected)
+- **Issue #7078** (closed): Generated .kicad_dru silkscreen width/height rules apply to F.Silkscreen only
+- **Issue #6894** (closed): ci: add a Windows smoke job; skip test_peak_rss_bytes_positive where resource is unavailable
+- **Issue #7107** (closed): MCP responses report placeholders as measurements (query_move routing_impact, export_assembly rotation_corrections)
+- **PR #7090**: fix(drc): report when kicad-cli could not run schematic parity (#7077)
+- **PR #7100**: fix(export): safety floor and DRC preflight count opens and reject other-board reports
+- **PR #7095**: feat(creepage): add insulation-type input (basic/supplementary/reinforced), default basic
+- **PR #7102**: fix(optim): query_move before-state snapshot gives real score_delta and violations
+- **Issue #7077** (closed): kct drc reports a clean result when kicad-cli could not run the schematic parity checks
+- **Issue #7091** (closed): kct export safety floor and DRC preflight pass unrouted boards: unconnected items never read since #4498, and a report for a different PCB is trusted
+- **Issue #7082** (closed): kct creepage/audit: add an insulation-type input (basic vs reinforced, IEC 60664-1 5.2.5) to the derived clearance/creepage
+- **Issue #7099** (closed): Fix PlacementSession.query_move before-state snapshot: score_delta always 0 and violations always empty in MCP query_move/apply_move
+- **PR #7098**: fix: validators no longer read clean when they didn't check (#7094)
+- **PR #7092**: docs: measure board 07 match-group spread after per-bump meander placement
+- **PR #7089**: fix(audit): un-run ERC or crashed sync check caps verdict at WARNING
+- **PR #7055**: fix!: deprecate --batch-routing (no-op that claimed GPU acceleration) and remove the unwired GPU batch-routing kernel
+- **Issue #7094** (closed): Three validators read clean when they didn't check: kct validate --lvs --min-confidence, kct erc --sheet/--type filters, kct sch validate with ERC not run
+- **Issue #7083** (closed): kct audit reports READY FOR MANUFACTURING when ERC never ran (kicad-cli off PATH on macOS, ERC timeout) or the sync check crashed
+- **Issue #7051** (closed): Remove no-op `kct route --batch-routing` and the orphaned 1,111-line BatchPathfinder GPU kernel (flag only prints 'GPU-accelerated')
+- **PR #7087**: fix(route): warn when --region-parallel is ignored; drop speedup claims
+- **PR #7085**: fix(cost): price unlisted layer counts at next tier and charge finish fee once
+- **PR #7068**: fix(board04): use global labels for power nets to clear same_local_global_label
+- **PR #7052**: fix(pcb): rotate PCBBlock in KiCad's footprint convention at 90/270
+- **PR #7050**: feat(pcb): apply PCBLayout to a real board through the PCB model
+- **Issue #7080** (closed): Cost estimator prices unlisted layer counts as 2-layer and multiplies the per-order finish fee by quantity
+- **Issue #7072** (closed): kct route --region-parallel is a silent no-op on the escape/two-phase/other paths: warn when ignored, drop the speedup claims
+- **Issue #7063** (closed): board 04: KiCad 10.0.7 ERC reports 3 same_local_global_label warnings (power symbol vs local label)
+- **Issue #7046** (closed): PCBBlock rotation at 90/270 deg disagrees with KiCad's footprint rotation: block traces miss their pads
+- **Issue #7022** (closed): Finish pcb/exporter.py: working PCBLayout → real .kicad_pcb bridge on the PCB model
+- **PR #7054**: chore(board-03): refresh readiness evidence after #7036 (main CI red, #7042)
+- **PR #7074**: fix(creepage): key IEC 60664-1 clearance on rated impulse voltage, not working-voltage peak
+- **PR #7061**: fix(placement): honour align --tolerance, count real moves, reject bad axis/reference
+- **PR #7069**: fix: make four documented-but-dead CLI flags real or honest
+- **Issue #7042** (closed): main red: #7036 changed board-03 routing_plan.py without refreshing readiness.json
+- **Issue #7057** (closed): kct creepage --standard iec60664: required clearance is looked up in Table F.2 by peak working voltage, so mains clearance comes out 0.2 mm instead of 1.5 mm
+- **Issue #7056** (closed): kct placement align --tolerance is a no-op: align_components ignores tolerance_mm, overcounts moves, silently centres on mismatched --reference
+- **Issue #7065** (closed): Finish or make honest four CLI flags whose documented behaviour is never implemented
+- **PR #7049**: fix: Project.create builds .kicad_pcb via PCB.create (KiCad 10 failed to load the old board, #7047)
+- **PR #7066**: docs: GPU/batched routing design note (profile-first)
+- **PR #7015**: test: resolve 10 never-running tests left behind by #3133
+- **PR #7044**: docs: measure match-group meander room after #6972/#6979 and compare with KRT (#6969)
+- **Issue #7047** (closed): Project.create: build the .kicad_pcb via PCB.create instead of a drifted 70-line f-string template
+- **Issue #7053** (closed): Design: genuine GPU-accelerated / batched routing (profile first; successor to removed BatchPathfinder)
+- **Issue #7012** (closed): Resolve 10 tests that can never run: 9 skipped since #3133 closed (May), 1 self-skipping (~325 LOC dead)
+- **Issue #6969** (closed): match-group tuner: meanders find no DRC room on dense kct copper, and all-or-nothing rollback discards partial progress
+- **PR #7048**: feat: place match-group meander bumps individually when a whole trombone is rejected
+- **PR #7032**: fix: kct bom errors on missing or unparseable root schematic
+- **PR #7039**: feat: add kct route --native-zone-clearance for board-03 pour links
+- **PR #7020**: feat(router): one guarded search-radius rule for Python and C++ A*, rip-up and CoupledPathfinder (#6994)
+- **PR #7040**: fix: honour layers/include_drill/create_zip in preset Gerber export (#7023)
+- **PR #7037**: fix(cli): pass kct route argv straight to route_cmd.main; delete outer route parser and forwarding shim
+- **PR #7027**: docs: fix rejected kct commands in manufacturing export example
+- **PR #7036**: fix: store net names in board-03 routing plan and reject numeric net ids
+- **PR #7035**: refactor(router): route lattice pad-entry check through kernel_adapter (main CI red, #7024)
+- **PR #7007**: fix: replay committed coupled diff pairs on routing-cache hit
+- **Issue #7043** (closed): match-group tuner: per-bump meander placement to find room on dense copper (KRT comparison, board 07)
+- **Issue #7028** (closed): kct bom on a missing schematic prints a CSV header and exits 0 (silent failure)
+- **Issue #6994** (closed): [Epic #5509] Phase 4e slice 4: one search-radius rounding rule (guarded) for Python and C++ A*, rip-up and CoupledPathfinder
+- **Issue #7023** (closed): PCB.export_gerbers silently ignores layers/include_drill/create_zip for jlcpcb (the default), pcbway, oshpark
+- **Issue #7017** (closed): Collapse the kct route three-hop parser: pass argv straight to route_cmd (delete ~1,775-line outer parser + ~605-line forwarding shim)
+- **Issue #7025** (closed): docs: example 09 prints kct export invocations the CLI rejects (--manufacturer, gerbers/pnp subcommands)
+- **Issue #7033** (closed): board 03: routing_plan.save_plan() stores numeric (net N) refs that apply_plan() cannot resolve
+- **Issue #7024** (closed): main CI red: test_clearance_kernel_parity rejects lattice/coupled.py clearance_kernel import (from #6978)
+- **Issue #7003** (closed): router cache: a cache hit on board 06b returns different copper (230 vs 254 items) than the fresh route
+- **PR #7034**: fix: route the board-03 experiment row under jlcpcb-tier1 sidecars
+- **PR #7031**: docs: fix stale import_lcsc_part snippet in manufacturing-export example
+- **PR #7030**: fix: unify schematic wire endpoint bucketing on micron rounding
+- **Issue #7029** (closed): examples/09: help text references nonexistent kicad_tools.parts.import_lcsc_part
+- **Issue #7009** (closed): Unify kct sch wire endpoint bucketing on rounded micron
+- **PR #7021**: docs: fix stale kct command names in lcsc guide and mfg example
+- **PR #7016**: fix(router): key the routing cache on the native router build (#7014)
+- **PR #7013**: test: consolidate sch_validate S-expression builder helpers
+- **Issue #7019** (closed): docs: two references to nonexistent kct subcommands (kct pcb render, kct mfr check)
+- **Issue #7014** (closed): router cache key omits native BUILD_VERSION and PYTHONHASHSEED (stale copper after a C++ rebuild; follow-up #7003)
+- **Issue #7011** (closed): Consolidate 11 copy-pasted S-expression builder helpers across test_sch_validate_* tests (~700 LOC)
+
+### 2026-10-17
+
+- **PR #7010**: refactor: consolidate copy-pasted sch wire helpers into sch_wire_common
+- **Issue #7008** (closed): Consolidate copy-pasted wire/grid helpers across kct sch CLI modules (9x _snap, 4x _point_on_wire_midpoint, 4x _find_wires_at_point)
+- **PR #7006**: fix: hold match-group meanders to max(group, neighbour) class clearance
+- **PR #7005**: refactor: remove unused MCPTools registry (mcp/util.py)
+- **PR #7002**: fix(router): diffpair partner-via keep-outs use the trace/via floor (#6963)
+- **PR #7001**: chore(loom): resync installed Loom to v0.19.1182
+- **PR #7000**: refactor(router): remove unreferenced router helper methods (#6984)
+- **PR #6999**: refactor: remove dead SExp-tree symbol edit family from modify_schematic
+- **PR #6998**: chore: remove orphaned DRCFixer (drc/fixer.py)
+- **PR #6995**: refactor: remove orphan cli/sch_list_symbols.py duplicate
+- **PR #6993**: fix(router): run the pour stage on KiCad-10 name-only boards
+- **PR #6992**: fix(lattice): keep pair centrelines from reversing onto an end stub (#6975)
+- **PR #6991**: refactor(router): route diffpair _remark_route_cells halo through routed_halo_radius_cells (#6982)
+- **PR #6990**: refactor(retune): drop _rekey_name_only_routes; record name-only vs numbered --preserve-existing parity
+- **PR #6988**: refactor(router): one A* search-radius helper for the 21 hand-computed sites
+- **PR #6987**: feat: add opt-in bottom-up seed individual to evolutionary placement
+- **PR #6980**: ci: run boards 01-05 on main verification runs only (#5743 item 4)
+- **PR #6978**: fix(router): end lattice coupled-pair legs where they enter their pad
+- **PR #6977**: fix(router): exempt a diff pair's nets from its own gateway-envelope reservations
+- **PR #6976**: feat(readiness): produce native evidence on a pinned KiCad toolchain
+- **PR #6974**: fix(route): run --length-match-groups on the layer-escalation path
+- **PR #6973**: fix(router): load KiCad-10 name-only existing copper under its real net id
+- **PR #6972**: fix: keep DRC-clean meanders for improved match groups and honour net-class clearance
+- **PR #6971**: fix: retune-lengths tunes KiCad 10 name-only boards; split board 07 group spread by finished members
+- **PR #6967**: refactor(router): extract negotiated-loop budget selectors from Autorouter
+- **Issue #7004** (closed): Remove orphaned MCPTools registry (mcp/util.py): parallel drift with TOOL_REGISTRY, incompatible with RegistrySDKServer
+- **Issue #6997** (closed): Remove 5 never-called SExp-tree symbol editors in cli/modify_schematic.py (parallel drift with the *_text family)
+- **Issue #6996** (closed): Remove orphaned DRCFixer (drc/fixer.py): destructive repairer superseded by ClearanceRepairer, no production caller
+- **Issue #6989** (closed): auto-pour stage ignores KiCad-10 name-only boards: no pour auto-skip or plane-via reservation, so routed copper differs from the numbered twin
+- **Issue #6986** (closed): follow-up #6970: delete _rekey_name_only_routes and verify --preserve-existing parity on name-only vs numbered boards
+- **Issue #6985** (closed): Wire up or remove optim/bottom_up_placement.py: 594-line placer with no production caller (#2721 follow-ups never filed)
+- **Issue #6984** (closed): router: remove 22 unreferenced methods in pathfinder.py, grid.py, optimizer/trace.py, layers.py (incl. orphaned _batch_negotiated_costs)
+- **Issue #6983** (closed): Remove cli/sch_list_symbols.py: orphan duplicate of cli/symbols.py whose tests cover the copy instead of 'kct symbols'
+- **Issue #6982** (closed): refactor(router): route the last routed-halo site (diffpair_routing.py) through routed_halo_radius_cells (#5509, after #5858)
+- **Issue #6979** (closed): match-group tuner: replace #6972's global strictest-class clamp with per-neighbour max(class) clearance
+- **Issue #6975** (closed): lattice: trimmed pair centrelines all fail polarity-twist at the goal anchor (follow-up #6964/#6958)
+- **Issue #6970** (closed): router loader files KiCad-10 name-only copper under net 0 when loading existing routes
+- **Issue #6968** (closed): route: --length-match-groups never tunes on the default layer-escalation path (and board 07 gates it off twice more)
+- **Issue #6963** (closed): [Epic #5509] Phase 4e slice 3: diffpair partner-via keep-outs use trace_clearance, not the trace/via floor the exact gate enforces
+- **Issue #6962** (closed): Standardise KiCad footprint-library config so native DRC evidence is host-independent (board 03 gained 37 lib_footprint_issues from a missing global fp-lib-table)
+- **Issue #6960** (closed): [Epic #5509] Phase 4e slice 2: one A* search-radius helper (Python and C++ A* size the same net at different radii)
+- **Issue #6959** (closed): lattice: coupled pair legs run to pad centres, so board 03 USB_MCU_D launch is 4.328 mm against the 4.0 mm usb_geometry bound
+- **Issue #6956** (closed): lattice: board 03 USB_D[1] In2.Cu gateway is blocked by U2 via-site reservations (#6401 GND U2.2, #6697 VBUS U2.5); exempt the pair's own nets
+- **Issue #5802** (closed): router/core.py: extract the negotiated budget selectors from Autorouter into router/negotiated_budget.py (god-class slice 1; core.py is 24,738 lines)
+- **Issue #5743** (closed): ci: 54% of CI time is board jobs with zero failures — one duplicated routing pass, one binary path filter, and an inverted cadence
+- **PR #6966**: refactor(router): single routed_halo_radius_cells helper for routed-copper halos (#5858)
+- **PR #6965**: fix(lattice): space a route's own vias at the hole-to-hole floor
+- **PR #6964**: fix(lattice): trim end overshoot reversal before pair offsetting
+- **PR #6961**: ci: verify main on an hourly schedule instead of every merge
+- **PR #6955**: chore(loom): record baseline hyperparameters block in config.json
+- **PR #6953**: fix(boards): refresh board 03 readiness evidence and guard all boards' recorded hashes
+- **PR #6952**: fix: Judge follow-ups for grid_limits hint, iter_unquoted docstring, PairOutcome edge cases (#6948)
+- **PR #6951**: fix: accept manufacturer aliases in standalone --mfr parsers
+- **PR #6949**: docs: index research and diagnostics notes, add docs reachability test
+- **Issue #6958** (closed): lattice: pair-offset-degenerate fires when the fat centreline doubles back on its last edge (board 03 USB_D[0])
+- **Issue #6957** (closed): lattice: A* never checks a via against its own path's earlier vias (board 03 VBUS same-net hole_to_hole 0.266 mm)
+- **Issue #6948** (closed): cleanup: Judge follow-ups from #6877/#6886/#6890 (grid_limits memory+hint, iter_unquoted docstring, PairOutcome edge cases)
+- **Issue #6947** (closed): docs: index subfolder docs (research/, mcp/, diagnostics/) from docs/README.md and guard against drift
+- **Issue #6946** (closed): kct drc --mfr advertises aliases (jlc, osh, ...) that the inner kicad-drc parser rejects
+- **Issue #6945** (closed): board 03: readiness.json hashes stale for net_class_map.json and routed .kicad_dru since #6876
+- **Issue #5986** (closed): CI: run the main-branch suite on the newest main on a schedule instead of every merge (~935 job-min/day on main)
+- **Issue #5914** (closed): [Epic #5508] Phase 3b: coupled first-leg/departure selection against the access map
+- **Issue #5858** (closed): [Epic #5509] Phase 4e: hermit pass — delete duplicate clearance arithmetic
+- **Issue #5845** (closed): chore(loom): adopt + baseline the hyperparameters config block (loom#9698)
+- **PR #6944**: fix: scope fleet bench drift check to selected boards
+- **Issue #6941** (closed): fleet bench: run.py drift check blocks single-board runs; README board 00 row stale (follow-up #6765)
+- **Issue #6850** (closed): Live-verify #6842 gateway offer on boards 03/06b/06rf/07rf
+- **Issue #6765** (closed): DSN exporter does not represent JLCPCB fab-floor .kicad_dru rules (fastroute stays non-comparable on board 00)
+- **PR #6937**: feat(router): name the blocker in gateway pair-pad-attach declines
+- **Issue #6935** (closed): router: gateway pass-under pad-attach declines for board 03 USB_D[1] U2.4->R4.1
+- **Issue #6932** (closed): Lattice pair gateway-first decline reason is discarded; board 03 USB_D common run still on F.Cu
+- **PR #6933**: fix(router): print gateway-first decline reason when pair routes planar
+- **PR #6931**: test(board05): pin committed fully-routed, zero-short, manufacturer-check evidence
+- **PR #6910**: feat(router): lattice pairs try the gateway on a preferred layer before planar
+- **PR #6926**: refactor(router): pairplan attach and anchor-shift candidate generators (#6837 slice)
+- **Issue #6930** (closed): [Epic #4410] Phase 4: route PWM_BH/PWM_CH through the DRV8301 QFN stage and prove board-05 regen is manufacturable
+- **Issue #6883** (closed): Lattice coupled pairs never leave the pad layer for a preferred, opted-in plane layer
+- **Issue #6837** (closed): [Epic #6441] Phase 2c: extract engine-free router/pairplan/ package + structured outcomes
+- **PR #6921**: fix(router): try lattice pair gateway before planar run for non-pad preferred layers
+- **PR #6918**: feat: refuse SES import when board changed since DSN export
+- **PR #6917**: feat: add screenshot baseline save/compare with renderer-identity check
+- **PR #6907**: fix(router): gate kct optimize-traces against joining Kelvin branches (#6889)
+- **PR #6891**: feat(router): add kct retune-lengths for selected groups on a routed PCB
+- **Issue #6915** (closed): feat: bind SES import to the DSN revision it was routed from
+- **Issue #6912** (closed): feat: visual baseline record/compare for rendered schematics and boards
+- **Issue #6889** (closed): router: kct optimize-traces can merge Kelvin sense branches (gate only covers kct route's optimizer; follow-up #5398)
+- **Issue #6885** (closed): Retune selected diffpair/match groups on an existing routed PCB while preserving reviewed copper
+- **PR #6922**: feat(router): one-ended hybrid trunk + legs for declined lattice diff pairs
+- **PR #6905**: fix: rewrite relative markdown links when copying board docs into bundles
+- **Issue #6899** (closed): packaging: design-source README copies in manufacturing bundles keep relative links that break (boards 03/04/07)
+- **PR #6920**: test: guard MCP schemas against unread params and reject unknown arguments
+- **PR #6919**: fix: stop MCP export/validation tools reporting success on empty results
+- **PR #6916**: docs: classify Konnect v0.8-v0.13 ideas and refresh its registry entry
+- **PR #6909**: test: stub real routing in guide-route probe deadline test
+- **PR #6906**: docs: refresh README What's New, --format json claim and docs index
+- **PR #6904**: fix: build kct check --only/--skip help from CHECK_CATEGORIES
+- **PR #6903**: fix: accept run-DRC options on kct drc and deprecate kicad-drc --rules/--compare
+- **PR #6902**: test: assert every standalone export flag is forwarded by kct export
+- **PR #6890**: refactor(router): structured PairOutcome records in router/pairplan (#6837 slice 2c-ii)
+- **PR #6888**: fix(router): keep the trace optimizer from joining Kelvin branches (#5398)
+- **PR #6884**: feat(router): per-net-class allow_plane_layers opt-in honoured by every layer path
+- **Issue #6914** (closed): test: CI guard that MCP tool schemas advertise only parameters that are used
+- **Issue #6913** (closed): chore: audit kct mcp and kct check responses against a truth contract
+- **Issue #6911** (closed): Re-explore Konnect v0.8–v0.13 (mixelpixx): placement scoring, visual baselines, Specctra round-trip, truth contract
+- **Issue #6908** (closed): test flake: test_guide_route_probe_receives_deadline timeout and test_escape_strategy_without_install_would_intrude on CI Test job
+- **Issue #6898** (closed): cli: kct drc lacks the standalone kicad-drc's --compare / --rules
+- **Issue #6897** (closed): docs: stale README What's New (v0.21.1), unverified --format json claim, drc/ vs validate/ disagreement, 8 unindexed docs
+- **Issue #6896** (closed): cli: kct check --only help lists 4 categories but the code accepts ~39
+- **Issue #6895** (closed): test: assert every kct export flag reaches export_cmd (pass-through, not just parser parity; follow-up #6881)
+- **Issue #6876** (closed): router: per-net-class allow_plane_layers opt-in honoured by grid, C++, lattice and coupled paths (board 03 USB_D on In2.Cu)
+- **Issue #5943** (closed): Benchmark TraceMaker and fastroute vs kct route on the demo fleet under one kicad-cli referee
+- **Issue #5942** (closed): Benchmark kct route on PCBWorld D3-A/B (Clean Pass vs Freerouting 0.80/0.78, KiCadRoutingTools 0.74/0.20)
+- **Issue #5398** (closed): [Epic #4410] Complete stranded Kelvin sense nets through generic routing and batch rescue
+- **PR #6892**: chore: restore the board renders .gitignore rule dropped in #6879
+- **PR #6886**: fix(router): find S-expression tokens outside quoted strings (#6873)
+- **Issue #6873** (closed): router: (footprint/(module/(zone inside quoted strings crash load_pcb_for_routing or skip zone removal (follow-up #6740)
+- **PR #6880**: test(router): give the sub-grid keepout tests an off-grid pitch (#6878)
+- **Issue #6878** (closed): test_escape_strategy_without_install_would_intrude fails on main: subgrid route now emits no copper (control test, #6059)
+- **PR #6877**: fix(route): report the grid pitch used, cap explicit grids, surface coarsening (#6875)
+- **Issue #6875** (closed): route: record grid pitch used, add explicit-grid cell ceiling, stop silent coarsening in route-auto/route_pcb/MCP (follow-up #6741)
+- **PR #6865**: fix(router): --matrix layer hints never overwrite an authored preferred_layers
+
 ### 2026-10-16
 
 - **Issue #6694** (closed): kct route: no routing-plan sidecar for the board saved on the deadline/partial-save exit
