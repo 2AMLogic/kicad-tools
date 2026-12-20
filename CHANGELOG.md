@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-20
+
+### Fixed
+
+- **`kct route` keeps at least 95% of a diff pair's coupled trunk when its skew bumps would cost more** (Issue #11635). When the gated skew tuner's chamfer ladder closes a pair but leaves the half it bumped under 95% of its untuned `coupled_trunk_mm`, the cascade re-runs at the other bump shapes (the tighter ladder rungs, and 0.55-, 0.25- and 0.15-width crowns on 0.02 mm feet) and the shape that reaches the target with the most trunk kept replaces the ladder's bumps, provided it also closes the pair and leaves the pair's uncoupled figure no higher; when no shape reaches the target the ladder's bumps stand. On 06rf lattice seed 42 `USB3_RX1` goes from 94.1% to 98.0% retention (56.99 → 59.34 of 60.56 mm, 20.81 → 15.99 mm uncoupled) with the same 3.6 ps skew and one insert instead of two, `USB3_TX1` (96.0%) is unchanged, and on 07rf `DQS` goes from 94.9% to 97.4% (30.11 → 30.89 of 31.73 mm).
+
 ## [0.35.0] - 2026-12-16
 
 ### Fixed
@@ -21818,6 +21824,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.35.1]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.35.1
 [0.35.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.35.0
 [0.34.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.34.0
 [0.33.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.33.0
