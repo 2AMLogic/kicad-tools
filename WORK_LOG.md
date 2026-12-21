@@ -19,6 +19,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-19
 
+- **Issue #11759** (closed): Re-derive the 07rf DQS retention figure under the per-end corner-standoff bar (#11756)
 - **PR #11666**: fix(router): keep >= 95% coupled trunk when diff-pair skew bumps cost more
 - **Issue #11635** (closed): fix(router): preserve >= 95% coupled trunk when tuning high-skew USB3_RX1 on 06rf
 
@@ -4000,3 +4001,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 ## 2026-12-16 — v0.35.0 release cut
 
 - v0.35.0 release PR opened by the automated daily release workflow (`release-pr.yml`, #5776); PRs merged since the previous tag: #11715, #11748, #11747, #11746, #11744, #11738, #11743, #11742, #11741, #11740, #11739, #11737, #11735, #11714, #11730, #11734, #11731, #11729, #11728, #11727, #11726, #11725, #11724, #11722, #11721, #11718, #11717, #11716, #11713, #11712, #11710, #11708, #11709.
+
+## 2026-12-20 — v0.35.1 release cut
+
+- v0.35.1 release PR opened by the automated daily release workflow (`release-pr.yml`, #5776); PRs merged since the previous tag: #11760, #11757, #11666, #11753, #11755, #11754, #11752, #11751, #11750.
