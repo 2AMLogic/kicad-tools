@@ -1115,6 +1115,37 @@ def test_verdict_incomplete_and_allow_incomplete(monkeypatch):
     assert v3.verdict == "pass" and v3.fab_dfm_parity is None
 
 
+def test_drc_only_table_closes_incomplete_for_an_uncovered_row(tmp_path, capsys, monkeypatch):
+    """Issue #11816: the ``--drc-only`` closing line must agree with the verdict.
+
+    The parity leg takes the same ``--drc-only`` path as a DFM-table gap: the
+    verdict is ``incomplete`` and the exit code 2, but the table used to close
+    with ``DRC PASSED``.  Same synthetic uncovered, danger-capable row as the
+    verdict test above, through the normal CLI path.
+    """
+    from kicad_tools.cli.check_cmd import main
+    from kicad_tools.schema.pcb import PCB
+
+    table = (fdp.ParityRow("synthetic_danger", (), "not_covered", True, note="test table"),)
+    real_evaluate = fdp.evaluate_parity
+    monkeypatch.setattr(fdp, "evaluate_parity", lambda mfr, **kw: real_evaluate(mfr, table, **kw))
+
+    board = tmp_path / "b.kicad_pcb"
+    PCB.create(width=10, height=10, layers=2).save(board)
+    args = [str(board), "--drc-only", "--mfr", "jlcpcb", "--skip", "mask_to_copper"]
+
+    rc = main(args)
+    closing = capsys.readouterr().out.rstrip().splitlines()[-1]
+    assert rc == 2
+    assert closing.startswith("DRC INCOMPLETE - ") and "synthetic_danger" in closing
+
+    # --allow-incomplete: the label stays truthful, the exit code is waived.
+    rc = main([*args, "--allow-incomplete"])
+    closing = capsys.readouterr().out.rstrip().splitlines()[-1]
+    assert rc == 0
+    assert closing.startswith("DRC INCOMPLETE - ")
+
+
 def test_fab_category_rules_covers_every_row():
     """The mapping and the table describe the same category set."""
     assert set(FAB_CATEGORY_RULES) == set(ROWS)

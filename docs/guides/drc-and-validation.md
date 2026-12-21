@@ -783,6 +783,7 @@ stackup's `dfm_thresholds` entry (issue #11608):
 | Via | `(diameter - drill) / 2` | below `annular_ring_via` `danger_mm` | `error` |
 | Via | `(diameter - drill) / 2` | below `annular_ring_via` `warning_mm`, where the entry records one | `warning` |
 | Plated through-hole pad | `(min(pad size x, y) - drill) / 2` (both drill axes for a slot) | below `annular_ring_pth` `danger_mm` | `error` |
+| Plated `roundrect` pad with a chamfered corner | the lesser of the row above and the copper the cut leaves (issue #11782) | below `annular_ring_pth` `danger_mm` | `error` |
 
 Both edges are inclusive: a ring exactly at an edge is clean. The via warning
 band exists only where a stackup entry records one -- 0.15 mm on 4-layer 2 oz
@@ -799,6 +800,21 @@ have no ring. A pad the rule cannot measure -- `custom`, `trapezoid`, a drill
 offset from the pad centre, or a `padstack` whose per-layer copper the nominal
 size does not describe -- is listed as `annular_ring_incomplete` at *info*
 (unjudged, not cleared) instead of being guessed from its bounding box.
+
+A chamfered corner can be the closest copper to the drill, so a `roundrect`
+pad's ring is the lesser of the bounding formula and the straight cut of each
+`(chamfer ...)` corner (issue #11782). The cut runs `chamfer_ratio * min(w, h)`
+in from the corner along both edges, and a centred drill meets it
+`(w/2 + h/2 - cut) / sqrt(2)` from the pad centre (a slot's end toward the cut
+first). A 1.6 mm square pad with a 1.0 mm drill and `(chamfer_ratio 0.5)
+(chamfer top_left)` therefore has a 0.0657 mm ring where the bounding formula
+alone says 0.3000 mm, and the finding names the chamfered corner. The result is
+the same at any pad or footprint rotation. It matches `kicad-cli` 10.0.6 on the
+pinned image to the fourth decimal wherever the cut is the nearest copper; where
+the cut is under about 0.009 mm nearer than a straight edge, `kicad-cli` still
+reports the edge and `kct check` the cut. The measurement covers `roundrect`
+pads with a centred round or oval drill; the two older rule ids below still
+grade the bounding formula.
 
 The error floor here is the floor the `dimensions` category
 (`dimension_annular_ring`) and `solder_mask` category (`pth_annular_ring`)

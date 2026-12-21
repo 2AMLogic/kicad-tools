@@ -16,7 +16,10 @@ from pathlib import Path
 from packaging.version import Version
 
 from kicad_tools.cli.runner import find_kicad_cli
-from kicad_tools.validate.mask_copper_geometry import QUALIFIED_NATIVE_VERSIONS
+from kicad_tools.validate.mask_copper_geometry import (
+    QUALIFIED_NATIVE_VERSIONS,
+    native_cli_matches_build,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = (
@@ -77,12 +80,14 @@ def probe(directory: Path) -> dict:
     # validate/mask_copper_geometry.py itself (imported, never re-typed here):
     # a newer image must be qualified there -- by running this suite under it
     # and confirming the native/oracle comparison still agrees -- before this
-    # dedicated gate can pass.
-    native_release = native.split()[:1]
+    # dedicated gate can pass. Admission matches pcbnew's whole build token;
+    # kicad-cli prints only the release for the same install, so the pairing
+    # is the checker's own rule too, not a second token comparison (#11795).
+    native_build = native.split()[:1]
     if (
-        not native_release
-        or native_release[0] not in QUALIFIED_NATIVE_VERSIONS
-        or cli_version.split()[:1] != native_release
+        not native_build
+        or native_build[0] not in QUALIFIED_NATIVE_VERSIONS
+        or not native_cli_matches_build(cli_version, native_build[0])
     ):
         raise ValueError(
             "Native mask checks require a matching KiCad CLI/pcbnew pair at a qualified "

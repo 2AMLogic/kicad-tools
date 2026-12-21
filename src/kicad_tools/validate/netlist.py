@@ -498,6 +498,7 @@ class NetlistValidator:
         # Schematic object, it fell back to root-sheet enumeration and the
         # caller was warned.
         pcb_refs: dict[str, dict] = {}
+        schematic_required_refs: set[str] = set()
         for fp in self.pcb.footprints:
             if fp.reference and not fp.reference.startswith("#"):
                 pcb_refs[fp.reference] = {
@@ -505,6 +506,8 @@ class NetlistValidator:
                     "footprint": fp.name,
                     "position": fp.position,
                 }
+                if "board_only" not in fp.attr_flags:
+                    schematic_required_refs.add(fp.reference)
 
         # Find missing (in schematic but not on PCB)
         for ref in sorted(set(sch_refs.keys()) - set(pcb_refs.keys())):
@@ -523,7 +526,7 @@ class NetlistValidator:
             )
 
         # Find orphaned (on PCB but not in schematic)
-        for ref in sorted(set(pcb_refs.keys()) - set(sch_refs.keys())):
+        for ref in sorted(schematic_required_refs - sch_refs.keys()):
             result.add(
                 SyncIssue(
                     severity="warning",
