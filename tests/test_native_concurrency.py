@@ -29,6 +29,10 @@ from kicad_tools import native_concurrency
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# CI installs the gate globally before collection, so subprocess.Popen may
+# already be _GatedPopen. Patch its base to exercise the wrapper itself.
+_STANDARD_POPEN = native_concurrency._GatedPopen.__bases__[0]
+
 FAKE_NATIVE = """\
 #!{python}
 import fcntl, os, sys, time
@@ -1096,20 +1100,23 @@ def test_only_a_meaningful_child_credit_is_recorded(
     tmp_path, monkeypatch, request, reported_wait, recorded
 ):
     """An idle gate reports waits of microseconds; those are not worth a record."""
-    real_wait = subprocess.Popen.wait
+    real_wait = _STANDARD_POPEN.wait
 
     def wait_after_reporting(self, timeout=None):
         time.sleep(reported_wait + 0.05)  # the wait falls inside this call
         _report(self, reported_wait)
         return real_wait(self, timeout)
 
-    monkeypatch.setattr(subprocess.Popen, "wait", wait_after_reporting)
     handles = _arm_child_credit(tmp_path, monkeypatch, request)
     try:
         with _own_the_alarm(10.0):
             with native_concurrency._GatedPopen([sys.executable, "-c", "pass"]) as child:
-                child.wait(timeout=30)
-            credits = [r for r in _records(tmp_path / "records") if r["event"] == "child_credit"]
+                with monkeypatch.context() as patch:
+                    patch.setattr(_STANDARD_POPEN, "wait", wait_after_reporting)
+                    child.wait(timeout=30)
+                credits = [
+                    r for r in _records(tmp_path / "records") if r["event"] == "child_credit"
+                ]
             # Offered once, whoever consumed it.
             assert child._kct_report.poll() == 0.0
     finally:
@@ -1218,7 +1225,7 @@ def test_final_child_report_is_credited_before_the_call_returns(
         with native_concurrency._GatedPopen(
             [sys.executable, "-c", "input()"], stdin=subprocess.PIPE
         ) as child:
-            real_wait = subprocess.Popen.wait
+            real_wait = _STANDARD_POPEN.wait
 
             def wait_after_reporting(self, timeout=None):
                 # Report only once the worker is already inside its call.
@@ -1227,16 +1234,18 @@ def test_final_child_report_is_credited_before_the_call_returns(
                 self.stdin.close()
                 return real_wait(self, 10)
 
-            monkeypatch.setattr(subprocess.Popen, "wait", wait_after_reporting)
-            if method == "communicate":
-                monkeypatch.setattr(
-                    subprocess.Popen,
-                    "_communicate",
-                    lambda self, *_: (wait_after_reporting(self), (None, None))[1],
-                )
-            getattr(child, method)()
-            monkeypatch.undo()
-            credited = child._kct_granted
+            with monkeypatch.context() as patch:
+                patch.setattr(_STANDARD_POPEN, "wait", wait_after_reporting)
+                # Only the final poll can consume this report, even on a slow worker.
+                patch.setattr(native_concurrency, "_CHILD_POLL_SECONDS", 60.0)
+                if method == "communicate":
+                    patch.setattr(
+                        _STANDARD_POPEN,
+                        "_communicate",
+                        lambda self, *_: (wait_after_reporting(self), (None, None))[1],
+                    )
+                getattr(child, method)()
+                credited = child._kct_granted
     assert credited == pytest.approx(0.1, abs=0.01)
 
 
