@@ -39,14 +39,14 @@ def xy(x: float, y: float) -> SExp:
     return SExp.list("xy", fmt(x), fmt(y))
 
 
-def at(x: float, y: float, rotation: float = 0) -> SExp:
+def at(x: float, y: float, rotation: float = 0, *, digits: int = 2) -> SExp:
     """Build an (at X Y ROTATION) position node.
 
     Always includes rotation angle (required by KiCad GUI for symbols,
     properties, labels, etc.). KiCad-cli is lenient but GUI parser fails
     without explicit angle.
     """
-    return SExp.list("at", fmt(x), fmt(y), int(rotation))
+    return SExp.list("at", fmt(x, digits), fmt(y, digits), int(rotation))
 
 
 def stroke(width: float = 0, stroke_type: str = "default") -> SExp:

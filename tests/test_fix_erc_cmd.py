@@ -397,7 +397,7 @@ class TestPowerPinNotDriven:
     """power_pin_not_driven violations should produce PWR_FLAG insertions."""
 
     def test_pwr_flag_coordinates(self, tmp_path):
-        """PWR_FLAG should be placed at pos_y + 2.54mm offset."""
+        """PWR_FLAG should be placed on the power pin the violation reports."""
         violations = [_power_pin_not_driven_at(100.0, 50.0)]
         report = _make_report(violations)
         sch_file = _write_schematic(tmp_path, power_in=[(100.0, 50.0)])
@@ -409,7 +409,7 @@ class TestPowerPinNotDriven:
         action = result.actions[0]
         assert action.action == "insert_pwr_flag"
         assert action.x == 100.0
-        assert action.y == pytest.approx(52.54, abs=0.01)
+        assert action.y == pytest.approx(50.0, abs=0.01)
 
     def test_multiple_pwr_flags(self, tmp_path):
         """Multiple power_pin_not_driven violations each get a PWR_FLAG."""
