@@ -145,6 +145,38 @@ class PipelineResult:
     reasons: list[str] = field(default_factory=list)
 
 
+#: The board-side files a sign-off gate reads that ``kct export`` rewrites:
+#: the board itself and the DRC-constraint siblings it emits beside the board.
+_GATE_INPUT_SUFFIXES = (".kicad_pcb", ".kicad_pro", ".kicad_dru")
+
+
+def _gate_inputs(pcb_file: Path) -> tuple[str | None, ...]:
+    """Digests of the board and its rule siblings; ``None`` for a file that is not there."""
+    from kicad_tools.core.package_publication import sha256_file
+
+    digests: list[str | None] = []
+    for suffix in _GATE_INPUT_SUFFIXES:
+        try:
+            digests.append(sha256_file(pcb_file.with_suffix(suffix)))
+        except OSError:
+            digests.append(None)
+    return tuple(digests)
+
+
+@dataclass
+class _GateDocument:
+    """A sign-off gate's parsed JSON document, kept for the run's summary (Issue #11839).
+
+    ``inputs`` digests the board-side files the gate read (:func:`_gate_inputs`),
+    so the summary can tell whether the document still describes the board on
+    disk once REPORT and EXPORT have run.
+    """
+
+    command: str  # ``audit`` or ``check``
+    data: dict
+    inputs: tuple[str | None, ...]
+
+
 @dataclass
 class PipelineContext:
     """Context for pipeline execution."""
@@ -177,6 +209,7 @@ class PipelineContext:
     hv_threshold: float = 30.0
     erc_error_count: int = 0
     _check_data: dict | None = None  # cached kct check --format json result
+    _gate: _GateDocument | None = None  # the audit step's document, for the summary to reuse
 
     @property
     def layer_count(self) -> int:
@@ -206,6 +239,20 @@ class PipelineContext:
         if self.layers is None or self.layers == "auto":
             return []
         return ["--layers", str(self.layer_count)]
+
+    def reusable_gate(self, command: str) -> dict | None:
+        """The audit step's ``command`` document for the summary to reuse, or ``None``.
+
+        ``None`` when the step did not run ``command`` or printed nothing
+        parseable, or when the board or its rule siblings were rewritten after
+        the step: REPORT and EXPORT run in between, and ``kct export`` rewrites
+        the board and the ``.kicad_pro`` / ``.kicad_dru`` beside it.  The
+        caller then runs the command as before (Issue #11839).
+        """
+        gate = self._gate
+        if gate is None or gate.command != command or gate.inputs != _gate_inputs(self.pcb_file):
+            return None
+        return gate.data
 
 
 def _has_routing_segments(pcb_file: Path) -> tuple[bool, int]:
@@ -1946,19 +1993,19 @@ def _check_reasons(data: dict) -> list[str]:
 
 
 def _classify_gate(
-    cmd_name: str, returncode: int | None, stdout: object, stderr: object
+    cmd_name: str, returncode: int | None, data: dict | None, stderr: object
 ) -> PipelineResult:
     """The audit step result for one run of ``kct audit`` / ``kct check``.
 
-    The classification comes from the verdict in the command's JSON
-    document (Issue #11813).  A failing verdict is still a soft result --
+    ``data`` is the command's parsed JSON document, ``None`` when it printed
+    none.  The classification comes from the verdict in that document
+    (Issue #11813).  A failing verdict is still a soft result --
     ``success`` stays ``True`` and the run's exit code is unchanged
     (Issue #1403) -- but the step says NOT READY or WARNING and why.  Without
     a verdict the exit code is all there is: 0 passes, 2 is the sign-off
     commands' code for a failing verdict they could not explain, anything
     else is a tool error and fails the step.
     """
-    data = _parse_gate_document(stdout)
     verdict = _gate_verdict(cmd_name, data)
     if data is None or verdict is None:
         if returncode not in (0, 2):
@@ -2003,6 +2050,10 @@ def _run_step_audit(ctx: PipelineContext, console: Console) -> PipelineResult:
     export keep running and the exit code is unchanged (Issue #1403) -- but
     the step line, the summary verdict and the JSON run document all say
     NOT READY and why.
+
+    The document is kept on the context: the summary reuses it in place of
+    a second run of this command, for as long as the board is unchanged
+    (Issue #11839).
     """
     # Use project-level audit if we have a .kicad_pro, else PCB-level check
     if ctx.is_project and ctx.project_file:
@@ -2042,7 +2093,11 @@ def _run_step_audit(ctx: PipelineContext, console: Console) -> PipelineResult:
         _run_subprocess_step(cmd, ctx.pcb_file.parent, verbose=True)
 
     returncode, stdout, stderr = _run_gate_document([*cmd, "--format", "json"], ctx.pcb_file.parent)
-    return _classify_gate(cmd_name, returncode, stdout, stderr)
+    data = _parse_gate_document(stdout)
+    ctx._gate = (
+        _GateDocument(cmd_name, data, _gate_inputs(ctx.pcb_file)) if data is not None else None
+    )
+    return _classify_gate(cmd_name, returncode, data, stderr)
 
 
 def _run_step_report(ctx: PipelineContext, console: Console) -> PipelineResult:
@@ -2766,8 +2821,15 @@ def run_pipeline(
             console.print("  Sync:       N/A (dry run)")
             console.print("  Verdict:    N/A (dry run)")
         else:
-            check_data = _fetch_check_results(ctx)
-            audit_data = _fetch_audit_results(ctx)
+            # The audit step already ran one of these commands and kept its
+            # document; the summary reuses it while the board is unchanged
+            # (Issue #11839).
+            check_data = ctx.reusable_gate("check")
+            if check_data is None:
+                check_data = _fetch_check_results(ctx)
+            audit_data = ctx.reusable_gate("audit")
+            if audit_data is None:
+                audit_data = _fetch_audit_results(ctx)
             ctx._check_data = check_data  # cache for _build_commit_message
             _print_final_summary(
                 ctx,

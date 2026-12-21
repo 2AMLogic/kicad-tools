@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -6072,3 +6073,222 @@ class TestErcConfirmationAfterFixErc:
         run_pipeline(ctx, [PipelineStep.ERC, PipelineStep.FIX_ERC])
 
         assert ctx.erc_error_count == 1
+
+
+# =========================================================================
+# SUMMARY REUSES THE AUDIT STEP'S GATE DOCUMENT (Issue #11839)
+# =========================================================================
+
+
+def _gate_commands(mock_run) -> list[str]:
+    """The ``check`` / ``audit`` subcommands a mocked ``subprocess.run`` ran, in order."""
+    names: list[str] = []
+    for call in mock_run.call_args_list:
+        cmd = call.args[0]
+        if len(cmd) > 3 and cmd[1:3] == ["-m", "kicad_tools.cli"] and cmd[3] in ("check", "audit"):
+            names.append(cmd[3])
+    return names
+
+
+def _answer_gates(check=None, audit=None, *, on_export=None):
+    """A ``subprocess.run`` side effect answering each gate command.
+
+    ``check`` and ``audit`` are the document(s) successive runs of that
+    command print -- one document for every run, or a list whose last entry
+    repeats -- and ``None`` means the command printed nothing parseable.
+    Every other command succeeds with no output.  ``on_export`` runs just
+    before ``kct export`` is answered, standing in for what the export writes
+    between the audit step and the summary.
+    """
+
+    def successive(answer) -> list:
+        return list(answer) if isinstance(answer, list) else [answer]
+
+    pending = {"check": successive(check), "audit": successive(audit)}
+
+    def side_effect(cmd, **kwargs):
+        if "export" in cmd and on_export is not None:
+            on_export()
+        for name, documents in pending.items():
+            if name in cmd:
+                document = documents.pop(0) if len(documents) > 1 else documents[0]
+                return _audit_subprocess(document, 0)
+        return _audit_subprocess(None, 0)
+
+    return side_effect
+
+
+class TestSummaryReusesGateDocument:
+    """The summary reuses the audit step's gate document instead of running the gate again."""
+
+    # The audit step and the two steps a full run executes after it: theirs
+    # are the writes that could leave the step's document describing a board
+    # that is no longer on disk.
+    FROM_AUDIT = [PipelineStep.AUDIT, PipelineStep.REPORT, PipelineStep.EXPORT]
+
+    @pytest.fixture(autouse=True)
+    def _stable_models(self):
+        """The export step's model ladder reads the host's libraries; keep the board's bytes fixed."""
+        with patch("kicad_tools.pcb.models3d.ensure_models") as ensure:
+            ensure.return_value = MagicMock(dangling_in_library=[])
+            yield
+
+    @staticmethod
+    def _pcb_ctx(pcb_file: Path, **kwargs) -> PipelineContext:
+        return PipelineContext(pcb_file=pcb_file, **{"quiet": False, **kwargs})
+
+    @staticmethod
+    def _project_ctx(project_with_pcb, **kwargs) -> PipelineContext:
+        pro_file, pcb_file = project_with_pcb
+        return PipelineContext(
+            pcb_file=pcb_file, project_file=pro_file, is_project=True, **{"quiet": False, **kwargs}
+        )
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_full_project_run_runs_audit_once(
+        self, mock_run, project_with_pcb, monkeypatch, capsys
+    ):
+        """Project mode: the summary reuses the step's kct audit document and still fetches kct check."""
+        monkeypatch.setenv("COLUMNS", "200")
+        audit_doc = _audit_document("ready", sync={"pcb_only_count": 2})
+        mock_run.side_effect = _answer_gates(_check_document("pass"), audit_doc)
+
+        results = run_pipeline(self._project_ctx(project_with_pcb))
+
+        assert len(results) == len(ALL_STEPS)
+        assert _gate_commands(mock_run) == ["audit", "check"]
+        output = capsys.readouterr().out
+        # The sync counts the summary reads come from the step's document
+        assert "2 PCB-only" in _summary_line(output, "Sync")
+        assert "sync drift" in _summary_line(output, "Verdict")
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_full_pcb_run_runs_check_once(self, mock_run, routed_pcb: Path, monkeypatch, capsys):
+        """PCB-only mode: the summary reuses the step's kct check document and still fetches kct audit."""
+        monkeypatch.setenv("COLUMNS", "200")
+        check_doc = _check_document("fail", errors=3)
+        check_doc["violations"] = [
+            {"type": "clearance", "severity": "error", "message": "v1"},
+            {"type": "silk_overlap", "severity": "error", "message": "v2"},
+            {"type": "clearance", "severity": "error", "message": "v3"},
+        ]
+        mock_run.side_effect = _answer_gates(check_doc, _audit_document("ready"))
+        ctx = self._pcb_ctx(routed_pcb)
+
+        results = run_pipeline(ctx)
+
+        assert len(results) == len(ALL_STEPS)
+        assert _gate_commands(mock_run) == ["check", "audit"]
+        assert ctx._check_data == check_doc
+        output = capsys.readouterr().out
+        assert "3 errors (2 clearance, 1 silk_overlap)" in _summary_line(output, "DRC")
+        # The commit message reads the same reused document
+        assert "3 DRC errors" in _build_commit_message(ctx, results, check_data=ctx._check_data)
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_verbose_run_keeps_the_text_report_and_runs_the_gate_twice(
+        self, mock_run, project_with_pcb
+    ):
+        """--verbose keeps its text run; with the document reused the gate runs twice, not three times."""
+        mock_run.side_effect = _answer_gates(_check_document("pass"), _audit_document("ready"))
+
+        run_pipeline(self._project_ctx(project_with_pcb, verbose=True), self.FROM_AUDIT)
+
+        assert _gate_commands(mock_run) == ["audit", "audit", "check"]
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_fetches_when_the_audit_step_did_not_run(self, mock_run, routed_pcb: Path):
+        """Without an audit step there is no document to reuse: the summary fetches both."""
+        mock_run.side_effect = _answer_gates(_check_document("pass"), _audit_document("ready"))
+
+        run_pipeline(self._pcb_ctx(routed_pcb), [PipelineStep.REPORT, PipelineStep.EXPORT])
+
+        assert _gate_commands(mock_run) == ["check", "audit"]
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_fetches_when_the_step_printed_no_document(self, mock_run, project_with_pcb):
+        """A step that printed nothing parseable leaves nothing to reuse: the summary fetches again."""
+        mock_run.side_effect = _answer_gates(
+            _check_document("pass"), [None, _audit_document("ready")]
+        )
+
+        run_pipeline(self._project_ctx(project_with_pcb), self.FROM_AUDIT)
+
+        assert _gate_commands(mock_run) == ["audit", "check", "audit"]
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_fetches_check_again_when_export_rewrote_the_board(
+        self, mock_run, routed_pcb: Path
+    ):
+        """A board rewritten after the audit step is not the one the step described."""
+
+        def refill() -> None:
+            routed_pcb.write_text(ROUTED_PCB.replace('"VIN"', '"VIN2"'))
+
+        mock_run.side_effect = _answer_gates(
+            _check_document("pass"), _audit_document("ready"), on_export=refill
+        )
+
+        run_pipeline(self._pcb_ctx(routed_pcb), self.FROM_AUDIT)
+
+        assert _gate_commands(mock_run) == ["check", "check", "audit"]
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_fetches_audit_again_when_export_rewrote_the_board(
+        self, mock_run, project_with_pcb
+    ):
+        """Project mode holds the same way for the step's kct audit document."""
+        pro_file, pcb_file = project_with_pcb
+
+        def refill() -> None:
+            pcb_file.write_text(ROUTED_PCB.replace('"VIN"', '"VIN2"'))
+
+        mock_run.side_effect = _answer_gates(
+            _check_document("pass"), _audit_document("ready"), on_export=refill
+        )
+
+        run_pipeline(self._project_ctx(project_with_pcb), self.FROM_AUDIT)
+
+        assert _gate_commands(mock_run) == ["audit", "check", "audit"]
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_fetches_again_when_export_wrote_a_rule_sibling(
+        self, mock_run, routed_pcb: Path
+    ):
+        """kct export emits the board's .kicad_dru, a DRC input the step's check never saw."""
+        dru = routed_pcb.with_suffix(".kicad_dru")
+
+        mock_run.side_effect = _answer_gates(
+            _check_document("pass"),
+            _audit_document("ready"),
+            on_export=lambda: dru.write_text(
+                '(rule "clearance" (constraint clearance (min 0.2mm)))'
+            ),
+        )
+
+        run_pipeline(self._pcb_ctx(routed_pcb), self.FROM_AUDIT)
+
+        assert _gate_commands(mock_run) == ["check", "check", "audit"]
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_reuses_across_a_byte_identical_rewrite_of_the_rule_siblings(
+        self, mock_run, project_with_pcb
+    ):
+        """kct export rewrites .kicad_pro / .kicad_dru on every run: identical bytes are no change."""
+        pro_file, pcb_file = project_with_pcb
+        dru = pcb_file.with_suffix(".kicad_dru")
+        dru.write_text('(rule "clearance" (constraint clearance (min 0.2mm)))')
+
+        def rewrite_identically() -> None:
+            for path in (pro_file, dru):
+                path.write_text(path.read_text())
+                stamp = path.stat().st_mtime + 10
+                os.utime(path, (stamp, stamp))
+
+        mock_run.side_effect = _answer_gates(
+            _check_document("pass"), _audit_document("ready"), on_export=rewrite_identically
+        )
+
+        run_pipeline(self._project_ctx(project_with_pcb), self.FROM_AUDIT)
+
+        assert _gate_commands(mock_run) == ["audit", "check"]
