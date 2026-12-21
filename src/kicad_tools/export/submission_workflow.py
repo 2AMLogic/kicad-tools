@@ -27,7 +27,9 @@ invalidates both.
 
 A third, advisory record (issue #8841), ``tapeout.fab_dfm``, holds the operator's
 attested JLCDFM per-category danger/warning/good counts next to the kct per-rule
-counts they were compared against, plus ``mismatches`` (fab danger, kct nothing).
+counts and per-category attributed counts (the checker's own parity-table
+attribution, issue #11777) they were compared against, plus ``mismatches`` (fab
+danger, no kct finding attributed to the category).
 It lives in the manifest, never in the hash-pinned ``readiness.json``; it binds the
 board and gerber sha256 like the sign-offs, is recommended before ``fab-review``
 but not required by it, and never gates anything.
@@ -60,6 +62,7 @@ from ..cli.board_readiness import (
     validate_source_pcb,
 )
 from ..parts.jlcpcb_api import JLCCredentials, JLCNoInventorySourceError
+from ..validate.fab_dfm_parity import PARITY_TABLE, finding_attribution_key
 from .submission_plan import (
     FactorySettings,
     InventorySource,
@@ -469,23 +472,35 @@ def _check_declared_submission_sources(
 
 SIGNOFF_STAGES = ("release", "fab-review", "fab-dfm")
 
-#: JLCDFM categories (epic #8838 table) -> kct rule ids covering them. A category
-#: mapped to ``()`` has no kct rule today and is counted as kct 0 (never skipped).
+#: The JLCDFM categories an attestation covers (the epic #8838 table).
+DFM_CATEGORIES: tuple[str, ...] = (
+    "trace_spacing",
+    "pad_spacing",
+    "solder_mask_opening_exposing_trace",
+    "tht_to_smd",
+    "silkscreen_to_pad",
+    "silkscreen_to_hole",
+    "annular_ring",
+    "negative_soldermask_expansion",
+    "soldermask_opening_multiple_segments",
+    "unconnected_trace_end",
+    "sharp_trace_corner",
+    "missing_plated_through_hole",
+    "silkscreen_line_width",
+    "fiducial",
+)
+_PARITY_ROWS = {row.category: row for row in PARITY_TABLE}
+
+#: JLCDFM categories -> the kct finding-attribution keys that cover them. These
+#: are the ``count_rule_ids`` of the checker's own parity table
+#: (:data:`kicad_tools.validate.fab_dfm_parity.PARITY_TABLE`), read from it
+#: rather than copied so the sign-off cannot attribute a finding differently
+#: from ``kct check`` (issue #11777). A saved finding counts toward a category
+#: when its attribution key -- ``rule_id``, or ``rule_id#fab_band`` /
+#: ``rule_id#corner_class`` when the saved finding carries the qualifier --
+#: is one of them. A category with no key would count as kct 0 (never skipped).
 DFM_CATEGORY_RULES: dict[str, tuple[str, ...]] = {
-    "trace_spacing": (),
-    "pad_spacing": (),
-    "solder_mask_opening_exposing_trace": ("mask_to_copper",),
-    "tht_to_smd": (),
-    "silkscreen_to_pad": ("silk_over_copper",),
-    "silkscreen_to_hole": (),
-    "annular_ring": (),
-    "negative_soldermask_expansion": (),
-    "soldermask_opening_multiple_segments": (),
-    "unconnected_trace_end": ("track_dangling",),
-    "sharp_trace_corner": ("sharp_trace_corner",),
-    "missing_plated_through_hole": ("missing_plated_hole",),
-    "silkscreen_line_width": ("min_text_thickness",),
-    "fiducial": ("fiducials",),
+    cat: _PARITY_ROWS[cat].count_rule_ids for cat in DFM_CATEGORIES
 }
 _DFM_LEVELS = ("danger", "warning", "good")
 
@@ -523,10 +538,10 @@ def parse_dfm_counts(raw: Any) -> dict[str, dict[str, int]]:
     return out
 
 
-def kct_rule_counts(report: Any, board_sha: str | None = None) -> dict[str, int]:
-    """Per-rule violation counts (all severities) from a ``kct check --output`` report.
+def _report_findings(report: Any, board_sha: str | None) -> list[dict[str, Any]]:
+    """Validate a ``kct check --output`` report and return its ``violations`` entries.
 
-    With ``board_sha`` the report must carry a matching ``pcb_sha256`` so the
+    With ``board_sha`` the report must carry a matching ``pcb_sha256`` so its
     counts cannot come from another board or revision.
     """
     if not isinstance(report, dict) or not isinstance(report.get("violations"), list):
@@ -536,22 +551,62 @@ def kct_rule_counts(report: Any, board_sha: str | None = None) -> dict[str, int]
             "kct check report is not for this --board: its pcb_sha256 "
             f"({report.get('pcb_sha256')!r}) does not match the board's sha256"
         )
+    return [v for v in report["violations"] if isinstance(v, dict)]
+
+
+def kct_rule_counts(report: Any, board_sha: str | None = None) -> dict[str, int]:
+    """Per-rule violation counts (all severities) from a ``kct check --output`` report.
+
+    With ``board_sha`` the report must carry a matching ``pcb_sha256`` so the
+    counts cannot come from another board or revision.
+    """
     counts: dict[str, int] = {}
-    for v in report["violations"]:
-        if isinstance(v, dict):
-            rule = str(v.get("rule_id") or "unknown")
-            counts[rule] = counts.get(rule, 0) + 1
+    for v in _report_findings(report, board_sha):
+        rule = str(v.get("rule_id") or "unknown")
+        counts[rule] = counts.get(rule, 0) + 1
     return dict(sorted(counts.items()))
 
 
+def kct_category_counts(report: Any, board_sha: str | None = None) -> dict[str, int]:
+    """Per-JLCDFM-category kct finding counts (all severities) from a ``kct check`` report.
+
+    Every attested category is present. A saved finding is assigned to the
+    category whose :data:`DFM_CATEGORY_RULES` keys hold its attribution key,
+    the checker's own rule (:func:`kicad_tools.validate.fab_dfm_parity
+    .finding_attribution_key`), so a trace-band gap cannot clear
+    ``pad_spacing`` and a junction corner cannot clear ``sharp_trace_corner``.
+    A finding no attested category claims is in no count here; it stays in
+    :func:`kct_rule_counts` for inspection. ``board_sha`` as in
+    :func:`kct_rule_counts`.
+    """
+    owner = {key: cat for cat, keys in DFM_CATEGORY_RULES.items() for key in keys}
+    counts = dict.fromkeys(DFM_CATEGORY_RULES, 0)
+    for v in _report_findings(report, board_sha):
+        key = finding_attribution_key(
+            str(v.get("rule_id") or "unknown"),
+            v.get("fab_band") or None,
+            v.get("corner_class") or None,
+        )
+        cat = owner.get(key)
+        if cat is not None:
+            counts[cat] += 1
+    return counts
+
+
 def dfm_mismatches(
-    counts: dict[str, dict[str, int]], kct_counts: dict[str, int]
+    counts: dict[str, dict[str, int]], kct_by_category: dict[str, int]
 ) -> list[dict[str, Any]]:
-    """Categories where the fab reports danger and kct's mapped rules found nothing."""
+    """Categories where the fab reports danger and no kct finding was attributed.
+
+    ``kct_by_category`` is :func:`kct_category_counts` over the saved report.
+    Findings at every severity count (issue #8841's criterion: fab danger,
+    kct found nothing in the category), unlike the parity stanza, which
+    compares errors only.
+    """
     out = []
     for cat, row in counts.items():
         rules = DFM_CATEGORY_RULES[cat]
-        kct_n = sum(kct_counts.get(r, 0) for r in rules)
+        kct_n = kct_by_category.get(cat, 0)
         if row["danger"] > 0 and kct_n == 0:
             out.append(
                 {"category": cat, "fab_danger": row["danger"], "kct_rules": list(rules), "kct": 0}
@@ -588,10 +643,11 @@ def sign_off_bundle(
     gerber zip, and writes ``tapeout.fab_review_signoff``.
 
     ``stage="fab-dfm"`` records the attested JLCDFM counts (``dfm_counts``) with
-    the kct per-rule counts from ``kct_report`` (a parsed ``kct check`` report)
-    and the resulting ``mismatches`` as ``tapeout.fab_dfm`` (issue #8841). It
-    needs a valid release sign-off, is advisory (nothing requires it) and never
-    touches ``readiness.json``.
+    the kct per-rule counts and per-category attributed counts from
+    ``kct_report`` (a parsed ``kct check`` report) and the resulting
+    ``mismatches`` as ``tapeout.fab_dfm`` (issue #8841). It needs a valid
+    release sign-off, is advisory (nothing requires it) and never touches
+    ``readiness.json``.
 
     All bind the gerber zip sha256. Re-running is idempotent apart from
     ``signed_at``. The reviewer is never invented: a blank name is refused.
@@ -626,6 +682,7 @@ def sign_off_bundle(
         # Validate input before any manifest change.
         counts = parse_dfm_counts(dfm_counts)
         kct_counts = kct_rule_counts(kct_report, board_sha)
+        kct_by_category = kct_category_counts(kct_report, board_sha)
         tapeout = manifest.get("tapeout")
         release = tapeout.get("human_signoff") if isinstance(tapeout, dict) else None
         if not isinstance(release, dict):
@@ -642,8 +699,9 @@ def sign_off_bundle(
             "source": "JLCDFM, manual attestation",
             "counts": counts,
             "kct_counts": kct_counts,
+            "kct_by_category": kct_by_category,
             "kct_report_pcb_sha256": board_sha,
-            "mismatches": dfm_mismatches(counts, kct_counts),
+            "mismatches": dfm_mismatches(counts, kct_by_category),
         }
     elif stage == "fab-review":
         tapeout = manifest.get("tapeout")
@@ -740,6 +798,9 @@ def preflight(bundle_root: Path, board: Path) -> Preflight:
         _check_signoff_binding(tapeout, fab_review, board_sha, gerber_sha, "fab_review_signoff")
     fab_dfm = tapeout.get("fab_dfm")
     if fab_dfm is not None:
+        # ``kct_by_category`` arrived with issue #11777; a record written before
+        # it is still readable, so the key is checked only when present.
+        by_category = fab_dfm.get("kct_by_category", {}) if isinstance(fab_dfm, dict) else {}
         if (
             not isinstance(fab_dfm, dict)
             or not str(fab_dfm.get("reviewer", "")).strip()
@@ -753,6 +814,8 @@ def preflight(bundle_root: Path, board: Path) -> Preflight:
                 isinstance(m, dict) and {"category", "fab_danger", "kct_rules"} <= set(m)
                 for m in fab_dfm["mismatches"]
             )
+            or not isinstance(by_category, dict)
+            or not all(isinstance(n, int) for n in by_category.values())
         ):
             raise WorkflowError("Malformed tapeout.fab_dfm in the manifest")
         _check_signoff_binding(tapeout, fab_dfm, board_sha, gerber_sha, "fab_dfm")

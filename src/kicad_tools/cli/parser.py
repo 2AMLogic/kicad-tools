@@ -18,7 +18,10 @@ from kicad_tools import __version__
 # ``kicad_tools`` -- measured, and well under 1% of CLI startup.
 from kicad_tools.benchmark.cases import Difficulty
 from kicad_tools.cli.check_categories import CHECK_CATEGORIES
-from kicad_tools.cli.check_scope_options import add_check_scope_arguments
+from kicad_tools.cli.check_options import (
+    add_check_layers_argument,
+    add_check_scope_arguments,
+)
 from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
@@ -1077,7 +1080,10 @@ def _add_check_parser(subparsers) -> None:
             "JLCPCB-family --mfr only; malformed input is an error."
         ),
     )
-    check_parser.add_argument("--layers", "-l", type=int, default=2, help="Number of layers")
+    # Issue #11802: shared definition with check_cmd.py -- an int with a None
+    # default, so an explicit ``--layers 2`` is distinguishable from an
+    # omitted flag (which detects the count from the board).
+    add_check_layers_argument(check_parser)
     # Issue #5810: shared definition with check_cmd.py -- a raw string with a
     # None default, so the keyed form (outer=2,inner=0.5) parses and an
     # omitted flag defers to the board stackup / profile default.

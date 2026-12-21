@@ -1351,13 +1351,21 @@ exhaustive only for default-applied checks. `fab_dfm_parity.incomplete_categorie
 names the danger-capable JLCDFM categories with no kct rule (static table data)
 plus, since #9234, the categories whose kct check did not complete this run
 (`solder_mask_opening_exposing_trace` whenever a default-applied
-`mask_to_copper` assessment is incomplete).
+`mask_to_copper` assessment is incomplete). With `--fab-dfm-result`, a category
+whose kct check did not complete is unmeasured in `fab_dfm_parity.comparison`:
+`kct_errors` and `kct_warnings` are `null` and `fab_only_danger` is `false`, the
+same form a category with no kct rule has, and its stanza row reads
+`kct n/a (not measured)`. The recorded fab counts are still reported (#11803).
 
 Exit codes: `0` pass (or `incomplete` with `--allow-incomplete`); `2` the check
 ran and the board fails (DRC errors, warnings with `--strict`, an ERC/LVS/manifest
 sub-check FAILED) or is incomplete (a sub-check NOT RUN); `1` the tool could not
-run (file not found, parse error, usage error). `--drc-only` has no incomplete
-state. See [Sign-off exit codes](#sign-off-exit-codes).
+run (file not found, parse error, usage error). `--drc-only` skips the
+ERC/LVS/manifest sub-checks, so none of them can be NOT RUN. It does not gate on
+a default-applied `mask_to_copper` check that did not complete either, but it
+reports it: `verdict` is `incomplete` with `exit_code: 0`, and the table's
+closing line reads `DRC INCOMPLETE` (#11794). See
+[Sign-off exit codes](#sign-off-exit-codes).
 
 | Option | Description |
 |--------|-------------|
@@ -1395,6 +1403,11 @@ Exit codes: `0` in sync (warnings allowed without `--strict`), `1` errors (or
 the tool could not run), `2` warnings with `--strict`. `--format json` carries
 top-level `verdict` (`pass`|`fail`) and `exit_code` (#7230). See
 [Sign-off exit codes](#sign-off-exit-codes).
+
+`kct validate --consistency` treats `--errors-only` the same way: the exit
+code (`1` on errors, `2` on warnings with `--strict`) reflects all findings,
+and `--format json` reports what the filter hid in
+`summary.hidden_by_view_filter` (#11805).
 
 Each footprint's `LCSC`, `MPN` and `Manufacturer` is compared with its
 symbol's: a different value is an error and a missing one is a warning, both
@@ -5021,7 +5034,7 @@ against it.
 | `kct erc` | `drc` | 1 | 2 | — | 1 |
 | `kct validate --sync` | `drc` | 1 | 2 | — | 1 |
 | `kct sch validate` | `sch` | 1 | 1 | 1 (a requested check did not run) | 1 |
-| `kct check` (meta rollup and `--drc-only`) | `check` | 2 | 2 | 2 (a sub-check NOT RUN; 0 with `--allow-incomplete`; none under `--drc-only`) | 1 |
+| `kct check` (meta rollup and `--drc-only`) | `check` | 2 | 2 | 2 (a sub-check NOT RUN; 0 with `--allow-incomplete`; `--drc-only` runs no sub-checks, and exits 0 with `verdict: "incomplete"` when the default mask check did not complete) | 1 |
 | `kct audit` | `check` | 2 | 2 | — (a could-not-verify gate reads as `warning`: 0, or 2 with `--strict`) | 1 |
 | `kct readiness` | — | 1 (`blocked`) | — | 1 (`unverified`) | 2 |
 | `kct fleet status` | — | 2 (any board not ship-ready, or no boards found) | — | — | — |

@@ -179,6 +179,18 @@ class PipelineContext:
         except ValueError:
             return 2
 
+    @property
+    def check_layers_argv(self) -> list[str]:
+        """``--layers N`` for a ``kct check`` subprocess, or nothing.
+
+        Issue #11802: ``kct check`` honors every explicit ``--layers``, so the
+        2 that :attr:`layer_count` falls back to for 'auto' / None must not be
+        passed as one -- with no count given the check detects the board's.
+        """
+        if self.layers is None or self.layers == "auto":
+            return []
+        return ["--layers", str(self.layer_count)]
+
 
 def _has_routing_segments(pcb_file: Path) -> tuple[bool, int]:
     """Detect whether a PCB has any top-level routed traces.
@@ -1657,7 +1669,7 @@ def _run_step_audit(ctx: PipelineContext, console: Console) -> PipelineResult:
     ]
 
     if cmd_name == "check":
-        cmd.extend(["--layers", str(ctx.layer_count)])
+        cmd.extend(ctx.check_layers_argv)
 
     success, message = _run_subprocess_step(cmd, ctx.pcb_file.parent, ctx.verbose)
 
@@ -1879,8 +1891,7 @@ def _fetch_check_results(ctx: PipelineContext) -> dict | None:
                 str(ctx.pcb_file),
                 "--mfr",
                 ctx.mfr,
-                "--layers",
-                str(ctx.layer_count),
+                *ctx.check_layers_argv,
                 "--format",
                 "json",
             ],

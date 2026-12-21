@@ -340,7 +340,11 @@ def run_check_command(args) -> int:
     # subparser default is None, mirroring check_cmd.py's None sentinel.
     if args.mfr is not None:
         sub_argv.extend(["--mfr", args.mfr])
-    if args.layers != 2:
+    # Issue #11802: forward every explicit --layers.  The subparser default
+    # is None, so an omitted flag stays omitted and check_cmd detects the
+    # count from the board; the old ``!= 2`` guard also dropped an explicit
+    # ``--layers 2``, letting the detected count override it.
+    if args.layers is not None:
         sub_argv.extend(["--layers", str(args.layers)])
     # Issue #5810: --copper is a raw string (scalar "2" or keyed
     # "outer=2,inner=0.5") with a None default, forwarded verbatim whenever

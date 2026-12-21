@@ -54,7 +54,7 @@ def test_create_parser_does_not_load_engines():
 def test_moved_names_stay_importable_from_their_original_modules():
     from kicad_tools.cli import (
         check_cmd,
-        check_scope_options,
+        check_options,
         repair_plane_split_cmd,
         repair_plane_split_options,
         transient_pair_stress_options,
@@ -62,7 +62,8 @@ def test_moved_names_stay_importable_from_their_original_modules():
     from kicad_tools.creepage import transient_stress
     from kicad_tools.drc import repair_plane_split
 
-    assert check_cmd.add_check_scope_arguments is check_scope_options.add_check_scope_arguments
+    for name in ("add_check_layers_argument", "add_check_scope_arguments"):
+        assert getattr(check_cmd, name) is getattr(check_options, name)
     assert (
         repair_plane_split_cmd.add_repair_plane_split_args
         is repair_plane_split_options.add_repair_plane_split_args
