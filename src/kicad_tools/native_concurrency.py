@@ -75,6 +75,33 @@ accepted (Issue #6716): a test that starts queueing with less budget left than
 the time between two credits -- the slot probes of one poll pass, well under
 one ``_MAX_POLL_SECONDS`` interval, since each sleep is credited before it is
 taken -- can still be killed inside the wait.
+
+Child processes (Issue #11817)
+------------------------------
+The credit is taken by whoever runs ``_acquire``. When a test starts a ``kct``
+child and *that* child launches ``kicad-cli``, the wait happens in a process
+with no pytest timer, so nothing was credited and the queue time counted in
+full against the launching test (measured in PR #11766: "Child waited 9.08 s,
+credited 0 s"; with a 61 s hold the test died at its 60 s cap with its child
+still queued). So a pytest worker that, with an armed deadline, launches a
+non-native child tells that child where to report its permit waits
+(``KCT_NATIVE_SLOT_CREDIT_LOG``, a path list, so a nested ``pytest`` reports to
+every launcher up the tree): the gate in the child appends its ordinary permit
+records there, ``waiting`` heartbeats included. While the worker is blocked in
+``wait()`` or ``communicate()`` -- sliced at ``_CHILD_POLL_SECONDS`` so it can
+poll -- it credits whatever queue time the tree has newly reported, through
+the same ``_credit_wait`` path and per-test cap as an in-process wait. The
+same conditions leave it inert as today: no bound, no armed deadline,
+crediting disabled, or a launch from another thread. ``subprocess`` timeouts
+still measure the child's wall clock and are never extended.
+
+The credit is as late as the report. A child writes its first heartbeat one
+second after it starts queueing and the worker sees it on its next poll, so a
+test with less than about 1.25 s of budget left when its child starts queueing
+can still be killed -- the child-side counterpart of the #6716 window above.
+Concurrently queued launches in the tree are summed, as concurrent in-process
+waiters are, so such a test is credited the sum rather than the wall-clock
+union; the cap bounds the difference.
 """
 
 from __future__ import annotations
@@ -98,6 +125,7 @@ except ImportError:  # pragma: no cover - Windows has no flock
     fcntl = None  # type: ignore[assignment]
 
 __all__ = [
+    "ENV_CREDIT_LOG",
     "ENV_CREDIT_SECONDS",
     "ENV_HELD",
     "ENV_LIMIT",
@@ -126,6 +154,12 @@ ENV_WAIT_SECONDS = "KCT_NATIVE_SLOT_WAIT_SECONDS"
 ENV_CREDIT_SECONDS = "KCT_NATIVE_SLOT_CREDIT_SECONDS"
 #: Optional directory for append-only JSONL permit records.
 ENV_LOG = "KCT_NATIVE_SLOT_LOG"
+#: Set by the gate in a child launched from a pytest worker whose deadline is
+#: armed (Issue #11817): an ``os.pathsep`` list of directories to which that
+#: child -- and, by inheritance, its own children -- append their permit
+#: records, so the launching worker can credit their queue time to its
+#: deadline. Not meant to be set by hand.
+ENV_CREDIT_LOG = "KCT_NATIVE_SLOT_CREDIT_LOG"
 #: ``scripts/ci/native_observer.py`` exports this to the workload it supervises.
 #: Defaulting to it puts permit records beside that group's process samples, so
 #: the gate is only ever logging under the same explicit diagnostics opt-in.
@@ -135,6 +169,12 @@ DEFAULT_WAIT_SECONDS = 120.0
 DEFAULT_CREDIT_SECONDS = 120.0
 _MIN_POLL_SECONDS = 0.005
 _MAX_POLL_SECONDS = 0.05
+#: How often a worker blocked in ``wait()``/``communicate()`` re-reads the
+#: permit records its children reported (Issue #11817).
+_CHILD_POLL_SECONDS = 0.25
+#: A child credit smaller than this is applied but not recorded: an idle gate
+#: reports waits of tens of microseconds, one record each.
+_CREDIT_RECORD_MIN_SECONDS = 0.01
 
 # Kept in exact agreement with ``scripts/ci/native_observer.category`` by
 # ``tests/test_native_concurrency.py`` so the gate and the independent /proc
@@ -309,30 +349,44 @@ def total_waited_seconds() -> float:
     return _total_waited_seconds
 
 
-def _extend_armed_deadline(seconds: float) -> float:
-    """Push an armed pytest-timeout ``SIGALRM`` deadline out by ``seconds``.
+def _armed_deadline_remaining() -> float | None:
+    """Seconds left on an armed pytest-timeout ``SIGALRM`` deadline, or ``None``.
 
-    Deliberately conservative: it touches ``ITIMER_REAL`` only when a live
-    Python ``SIGALRM`` handler owns it and a one-shot deadline is actually
-    counting down, and only from the main thread (``setitimer`` is rejected
-    elsewhere). Every other configuration -- pytest-timeout's thread method, a
-    repeating itimer, no timer at all, a non-pytest process -- returns ``0.0``
-    and changes nothing, so a missing credit is always a lost mitigation rather
-    than a corrupted deadline.
+    Deliberately conservative: ``ITIMER_REAL`` counts only when a live Python
+    ``SIGALRM`` handler owns it and a one-shot deadline is actually counting
+    down, and only from the main thread (``setitimer`` is rejected elsewhere).
+    Every other configuration -- pytest-timeout's thread method, a repeating
+    itimer, no timer at all, a non-pytest process -- reads as ``None``.
     """
-    if seconds <= 0 or not hasattr(signal, "setitimer"):  # pragma: no cover - Windows
-        return 0.0
+    if not hasattr(signal, "setitimer"):  # pragma: no cover - Windows
+        return None
     if threading.current_thread() is not threading.main_thread():
-        return 0.0
+        return None
     if not callable(signal.getsignal(signal.SIGALRM)):
         # SIG_DFL would kill the process and SIG_IGN would swallow the alarm:
         # in neither case is there a deadline of ours to extend.
-        return 0.0
+        return None
     try:
         remaining, interval = signal.getitimer(signal.ITIMER_REAL)
-        if remaining <= 0 or interval:
-            return 0.0
-        signal.setitimer(signal.ITIMER_REAL, remaining + seconds, interval)
+    except (OSError, ValueError):  # pragma: no cover - platform/thread guard
+        return None
+    if remaining <= 0 or interval:
+        return None
+    return remaining
+
+
+def _extend_armed_deadline(seconds: float) -> float:
+    """Push an armed pytest-timeout ``SIGALRM`` deadline out by ``seconds``.
+
+    Returns ``seconds`` when it did, and ``0.0`` whenever no armed deadline
+    was found (see :func:`_armed_deadline_remaining`), so a missing credit is
+    always a lost mitigation rather than a corrupted deadline.
+    """
+    remaining = _armed_deadline_remaining()
+    if seconds <= 0 or remaining is None:
+        return 0.0
+    try:
+        signal.setitimer(signal.ITIMER_REAL, remaining + seconds, 0)
     except (OSError, ValueError):  # pragma: no cover - platform/thread guard
         return 0.0
     return seconds
@@ -383,39 +437,207 @@ def _owner_id(value: str | None) -> str | None:
     return value
 
 
+def _record_directories() -> list[str]:
+    """Directories permit records are appended to, in write order.
+
+    The explicit ``KCT_NATIVE_SLOT_LOG`` (or observer output) comes first and
+    keeps working unchanged; the credit directories a launcher handed down
+    (Issue #11817) follow, so a child reports to each of them.
+    """
+    directories: list[str] = []
+    explicit = os.environ.get(ENV_LOG) or os.environ.get(ENV_OBSERVER_OUTPUT)
+    if explicit:
+        directories.append(explicit)
+    for directory in (os.environ.get(ENV_CREDIT_LOG) or "").split(os.pathsep):
+        if directory and directory not in directories:
+            directories.append(directory)
+    return directories
+
+
 def _record(event: dict[str, Any], time_ns: int | None = None) -> None:
     """Append one permit record; diagnostics must never break a workload.
 
     ``time_ns`` lets a caller stamp the moment something *happened* rather than
     the moment this (slower: mkdir + open + write) function ran.
     """
-    directory = os.environ.get(ENV_LOG) or os.environ.get(ENV_OBSERVER_OUTPUT)
-    if not directory:
+    directories = _record_directories()
+    if not directories:
         return
-    with suppress(OSError, ValueError):
-        path = Path(directory)
-        path.mkdir(parents=True, exist_ok=True)
+    line = (
+        json.dumps(
+            {
+                "time_ns": time.time_ns() if time_ns is None else time_ns,
+                "pid": os.getpid(),
+                "worker": os.environ.get("PYTEST_XDIST_WORKER"),
+                "owner": _owner_id(os.environ.get("PYTEST_CURRENT_TEST")),
+                **event,
+            }
+        )
+        + "\n"
+    )
+    for directory in directories:
         # One writer per file, flushed per record, so an abrupt worker death
         # still leaves every record written before it as durable history.
-        with (path / f"slots-{os.getpid()}.jsonl").open("a") as stream:
-            stream.write(
-                json.dumps(
-                    {
-                        "time_ns": time.time_ns() if time_ns is None else time_ns,
-                        "pid": os.getpid(),
-                        "worker": os.environ.get("PYTEST_XDIST_WORKER"),
-                        "owner": _owner_id(os.environ.get("PYTEST_CURRENT_TEST")),
-                        **event,
-                    }
-                )
-                + "\n"
-            )
+        with suppress(OSError, ValueError):
+            path = Path(directory)
+            path.mkdir(parents=True, exist_ok=True)
+            with (path / f"slots-{os.getpid()}.jsonl").open("a") as stream:
+                stream.write(line)
 
 
 def _notice(message: str) -> None:
     # A closed or full stderr must not become a second failure.
     with suppress(Exception):
         print(f"native concurrency gate: {message}", file=sys.stderr, flush=True)
+
+
+_credit_root_dir: Path | None = None
+
+
+def _credit_root() -> Path:
+    """This process's private tree of per-item report directories, removed at exit."""
+    global _credit_root_dir
+    if _credit_root_dir is None:
+        import atexit
+        import shutil
+        import tempfile
+
+        root = Path(tempfile.mkdtemp(prefix="kct-native-credit-"))
+        creator = os.getpid()
+
+        def discard() -> None:
+            # A forked copy of this process inherits the registration but must
+            # not remove the original's tree.
+            if os.getpid() == creator:
+                shutil.rmtree(root, ignore_errors=True)
+
+        atexit.register(discard)
+        _credit_root_dir = root
+    return _credit_root_dir
+
+
+class _ChildWaits:
+    """Queue time the children of the item being run have reported, as a total.
+
+    One instance per process (``_child_waits``). :meth:`register` runs when an
+    eligible child is launched and names the directories it should report to;
+    :meth:`poll` runs while the worker waits on a child and credits whatever
+    the tree has reported since the previous poll (Issue #11817).
+    """
+
+    def __init__(self) -> None:
+        self._owner: str | None = None
+        self._directory: Path | None = None
+        #: record file -> ``[complete lines read, finished waits, in-flight wait]``
+        self._files: dict[Path, list[Any]] = {}
+        self._reported = 0.0
+        self._offered = 0.0
+
+    @property
+    def directory(self) -> Path | None:
+        """Where the children of the current item report, once one does."""
+        return self._directory
+
+    @property
+    def reported(self) -> float:
+        """Queue seconds the tree has reported so far, credited or not."""
+        return self._reported
+
+    def register(self) -> list[str]:
+        """Start (or reuse) the current item's report directory; ``[]`` if impossible.
+
+        Directories this process was itself handed (``KCT_NATIVE_SLOT_CREDIT_LOG``
+        in its own environment, i.e. it is a nested ``pytest``) come first, so
+        every launcher up the tree is told as well.
+        """
+        owner = _deadline_owner(os.environ)
+        if owner is None:
+            return []
+        try:
+            if owner != self._owner or self._directory is None:
+                directory = _credit_root() / hashlib.sha256(owner.encode()).hexdigest()[:16]
+                directory.mkdir(parents=True, exist_ok=True)
+                self._owner, self._directory, self._files = owner, directory, {}
+                self._reported = self._offered = 0.0
+            inherited = [
+                entry for entry in (os.environ.get(ENV_CREDIT_LOG) or "").split(os.pathsep) if entry
+            ]
+            return [*inherited, str(self._directory)]
+        except OSError:
+            # No report directory means no child credit: a lost mitigation, never
+            # a failed launch.
+            return []
+
+    def active(self) -> bool:
+        """Whether a poll could credit anything for the item being run now."""
+        return (
+            self._directory is not None
+            and self._owner == _deadline_owner(os.environ)
+            and threading.current_thread() is threading.main_thread()
+        )
+
+    def poll(self) -> float:
+        """Credit queue time newly reported since the last poll; return it."""
+        directory = self._directory
+        if directory is None or not self.active():
+            return 0.0
+        try:
+            paths = sorted(directory.glob("slots-*.jsonl"))
+        except OSError:
+            return 0.0
+        reported = 0.0
+        for path in paths:
+            lines, finished, in_flight = self._files.setdefault(path, [0, 0.0, 0.0])
+            try:
+                data = path.read_bytes()
+            except OSError:
+                data = b""
+            # A torn tail (the child appends while we read) is left for the
+            # next poll.
+            complete = data[: data.rfind(b"\n") + 1].decode("utf-8", "replace").split("\n")[:-1]
+            for raw in complete[lines:]:
+                lines += 1
+                try:
+                    record = json.loads(raw)
+                except ValueError:
+                    continue
+                event = record.get("event")
+                waited = record.get("waited_s")
+                waited = float(waited) if isinstance(waited, (int, float)) else 0.0
+                if event in ("acquire", "unbounded"):
+                    finished += waited
+                    in_flight = 0.0
+                elif event == "waiting":
+                    in_flight = waited
+                elif event == "release":
+                    in_flight = 0.0
+            self._files[path] = [lines, finished, in_flight]
+            reported += finished + in_flight
+        self._reported = reported
+        fresh = reported - self._offered
+        if fresh <= 0:
+            return 0.0
+        self._offered = reported
+        return _credit_wait(fresh, os.environ)
+
+
+_child_waits = _ChildWaits()
+
+
+def _child_credit_directories() -> list[str]:
+    """Directories a child should report permit waits to; ``[]`` when inert.
+
+    Non-empty only when every condition for crediting a reported wait holds at
+    launch time: the bound is set, crediting is enabled, this is a pytest
+    item's main thread, and its deadline is armed.
+    """
+    if configured_limit() is None or fcntl is None:
+        return []
+    if _credit_ceiling(os.environ) <= 0 or _deadline_owner(os.environ) is None:
+        return []
+    if _armed_deadline_remaining() is None:
+        return []
+    return _child_waits.register()
 
 
 class _Permit:
@@ -580,23 +802,29 @@ class _GatedPopen(subprocess.Popen):
 
     def __init__(self, args: Any, *rest: Any, **kwargs: Any) -> None:
         permit: _Permit | None = None
+        extra: dict[str, str] = {}
         limit = configured_limit()
-        if (
-            limit is not None
-            and fcntl is not None
-            and not os.environ.get(ENV_HELD)
-            and is_native_launch(args, kwargs.get("executable"))
-        ):
+        native = is_native_launch(args, kwargs.get("executable"))
+        if limit is not None and fcntl is not None and not os.environ.get(ENV_HELD) and native:
             permit = _acquire(limit, os.environ)
             if permit.bounded:
                 # Charge the whole subtree once: a native descendant of a
                 # permitted child reuses this permit instead of deadlocking
                 # behind it.
-                source = kwargs.get("env")
-                kwargs["env"] = {
-                    **(os.environ if source is None else source),
-                    ENV_HELD: "1",
-                }
+                extra[ENV_HELD] = "1"
+        elif not native:
+            # This child may launch ``kicad-cli`` itself, in a process with no
+            # pytest deadline to credit its queue time (Issue #11817): have its
+            # tree report its waits back to this worker.
+            directories = _child_credit_directories()
+            if directories:
+                extra[ENV_CREDIT_LOG] = os.pathsep.join(directories)
+        if extra:
+            source = kwargs.get("env")
+            kwargs["env"] = {
+                **(os.environ if source is None else source),
+                **extra,
+            }
         self._kct_permit = permit
         try:
             super().__init__(args, *rest, **kwargs)
@@ -609,6 +837,37 @@ class _GatedPopen(subprocess.Popen):
         if permit is not None:
             permit.release()
 
+    def _kct_settle(self, granted: float) -> None:
+        """Record what waiting on this child credited, once it was worth a record."""
+        if granted >= _CREDIT_RECORD_MIN_SECONDS:
+            _record(
+                {
+                    "event": "child_credit",
+                    "child": self.pid,
+                    "waited_s": round(_child_waits.reported, 6),
+                    "credited_s": round(granted, 6),
+                }
+            )
+
+    def _kct_blocking(self) -> bool:
+        """Whether this call is the one that slices and polls for reported waits.
+
+        ``communicate()`` ends in ``wait()``, so a nested call defers to the
+        outer one, which is already polling and keeps the record whole.
+        """
+        if getattr(self, "_kct_waiting", False) or not _child_waits.active():
+            return False
+        self._kct_waiting = True
+        return True
+
+    def _kct_done(self, outer: bool, granted: float) -> None:
+        """Close a blocking call: record its credit and return a spent permit."""
+        if outer:
+            self._kct_waiting = False
+            self._kct_settle(granted)
+        if self.returncode is not None:
+            self._kct_release()
+
     def poll(self) -> int | None:
         code = super().poll()
         if code is not None:
@@ -616,18 +875,65 @@ class _GatedPopen(subprocess.Popen):
         return code
 
     def wait(self, timeout: float | None = None) -> int:
+        granted = 0.0
+        outer = self._kct_blocking()
         try:
-            return super().wait(timeout)
+            if not outer:
+                return super().wait(timeout)
+            started = time.monotonic()
+            while True:
+                granted += _child_waits.poll()
+                elapsed = time.monotonic() - started
+                if timeout is not None and elapsed >= timeout:
+                    raise subprocess.TimeoutExpired(self.args, timeout)
+                slice_ = (
+                    _CHILD_POLL_SECONDS
+                    if timeout is None
+                    else min(timeout - elapsed, _CHILD_POLL_SECONDS)
+                )
+                try:
+                    # Only the caller's own ``timeout`` ends the wait; a slice
+                    # that ran out is just the cue to poll again.
+                    return super().wait(slice_)
+                except subprocess.TimeoutExpired:
+                    continue
         finally:
-            if self.returncode is not None:
-                self._kct_release()
+            self._kct_done(outer, granted)
 
-    def communicate(self, *args: Any, **kwargs: Any) -> Any:
+    def communicate(self, input: Any = None, timeout: float | None = None) -> Any:
+        granted = 0.0
+        outer = self._kct_blocking()
         try:
-            return super().communicate(*args, **kwargs)
+            if not outer:
+                return super().communicate(input, timeout)
+            started = time.monotonic()
+            expired: subprocess.TimeoutExpired | None = None
+            while True:
+                granted += _child_waits.poll()
+                elapsed = time.monotonic() - started
+                if timeout is not None and elapsed >= timeout:
+                    if expired is None:
+                        raise subprocess.TimeoutExpired(self.args, timeout)
+                    raise subprocess.TimeoutExpired(
+                        self.args, timeout, output=expired.stdout, stderr=expired.stderr
+                    ) from None
+                slice_ = (
+                    _CHILD_POLL_SECONDS
+                    if timeout is None
+                    else min(timeout - elapsed, _CHILD_POLL_SECONDS)
+                )
+                try:
+                    return super().communicate(input, slice_)
+                except subprocess.TimeoutExpired as exc:
+                    if expired is not None and exc.stdout is None and exc.stderr is None:
+                        # A later slice expired inside its final wait(); keep the
+                        # partial output an earlier slice had already collected.
+                        exc.stdout, exc.stderr = expired.stdout, expired.stderr
+                    expired = exc
+                    # The first call took ownership of ``input``; a retry resumes it.
+                    input = None
         finally:
-            if self.returncode is not None:
-                self._kct_release()
+            self._kct_done(outer, granted)
 
     def __exit__(self, *exc: Any) -> Any:
         try:

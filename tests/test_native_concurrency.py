@@ -17,6 +17,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -843,6 +844,379 @@ def test_wait_ceiling_fallback_still_credits_and_records(tmp_path, monkeypatch):
     fallback = [record for record in records if record["event"] == "unbounded"]
     assert [record["reason"] for record in fallback] == ["wait_ceiling"]
     assert fallback[0]["credited_s"] >= 0.5
+
+
+# --- Issue #11817: a permit wait taken inside a launched child process -------
+#
+# The tests above credit a wait the worker makes itself. A ``kct`` child makes
+# its own ``kicad-cli`` launches in a process with no pytest timer, so its
+# queue time used to be charged in full to the launching test (PR #11766:
+# "Child waited 9.08 s, credited 0 s"). The worker now credits the permit
+# waits its children report back while it is blocked in ``wait()`` /
+# ``communicate()``.
+
+#: A stand-in for a ``kct`` child. It installs the gate, signals that the
+#: gated launch is next, and makes that launch one level deeper (a grandchild
+#: with the gate installed too), as a ``kct`` child's own script would.
+CHILD_LAUNCHER = """\
+import subprocess, sys
+from kicad_tools.native_concurrency import install_from_environment
+
+install_from_environment()
+open(sys.argv[2], "w").close()
+sys.exit(subprocess.run([sys.executable, sys.argv[3], sys.argv[1]], check=False).returncode)
+"""
+
+GRANDCHILD_LAUNCHER = """\
+import os, subprocess, sys
+from kicad_tools.native_concurrency import install_from_environment
+
+install_from_environment()
+print(os.getpid(), flush=True)
+sys.exit(subprocess.run([sys.argv[1]], check=False).returncode)
+"""
+
+
+def _arm_child_credit(tmp_path, monkeypatch, request, *, limit="2", credit=None):
+    """Bound the gate, run "inside a test", and hold every slot as a peer would."""
+    slots = tmp_path / "slots"
+    handles = _hold_every_slot(slots, 2)
+    monkeypatch.setenv(native_concurrency.ENV_SLOT_DIR, str(slots))
+    monkeypatch.setenv(native_concurrency.ENV_WAIT_SECONDS, "30")
+    monkeypatch.setenv(native_concurrency.ENV_LOG, str(tmp_path / "records"))
+    monkeypatch.delenv(native_concurrency.ENV_OBSERVER_OUTPUT, raising=False)
+    monkeypatch.delenv(native_concurrency.ENV_CREDIT_LOG, raising=False)
+    if credit is None:
+        monkeypatch.delenv(native_concurrency.ENV_CREDIT_SECONDS, raising=False)
+    else:
+        monkeypatch.setenv(native_concurrency.ENV_CREDIT_SECONDS, credit)
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", f"tests/t.py::{request.node.name} (call)")
+    if limit is None:
+        monkeypatch.delenv(native_concurrency.ENV_LIMIT, raising=False)
+    else:
+        monkeypatch.setenv(native_concurrency.ENV_LIMIT, limit)
+    # A private report tree per test, under the test's own tmp_path.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(native_concurrency, "_credit_root_dir", None)
+    monkeypatch.setattr(native_concurrency, "_child_waits", native_concurrency._ChildWaits())
+    return handles
+
+
+def _launch_child(fake_native, tmp_path, ready):
+    launcher, grandchild = tmp_path / "child.py", tmp_path / "grandchild.py"
+    launcher.write_text(CHILD_LAUNCHER)
+    grandchild.write_text(GRANDCHILD_LAUNCHER)
+    return native_concurrency._GatedPopen(
+        [sys.executable, str(launcher), str(fake_native), str(ready), str(grandchild)],
+        env={
+            **os.environ,
+            "FAKE_NATIVE_LOG": str(tmp_path / "native.log"),
+            "PYTHONPATH": os.pathsep.join(
+                filter(None, [str(REPO_ROOT / "src"), os.environ.get("PYTHONPATH")])
+            ),
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+
+
+def _reap(child, handles):
+    """Kill the whole launched tree (it may still be queued) and free the slots."""
+    if child is not None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+        child.wait(timeout=30)
+    for handle in handles:
+        handle.close()
+
+
+def _await_file(path: Path, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path.name} never appeared"
+        time.sleep(0.01)
+
+
+def _records(directory: Path) -> list[dict]:
+    return [
+        json.loads(line)
+        for path in sorted(Path(directory).glob("slots-*.jsonl"))
+        for line in path.read_text().splitlines()
+    ]
+
+
+@pytest.mark.parametrize("limit", ["2", None])
+def test_child_permit_wait_is_credited_to_the_waiting_tests_deadline(
+    fake_native, tmp_path, monkeypatch, request, limit
+):
+    """Issue #11817: the deadline measures the test's work, not its child's queue."""
+    handles = _arm_child_credit(tmp_path, monkeypatch, request, limit=limit)
+    # The budget is shorter than the hold, so without the credit the alarm
+    # fires while the child is still queued; it is longer than one heartbeat
+    # plus one poll, the window in which the worker has not heard yet.
+    budget, hold = 3.0, 4.0
+    child = timer = None
+    try:
+        with _own_the_alarm(30.0):
+            signal.signal(signal.SIGALRM, _kill_on_alarm)
+            child = _launch_child(fake_native, tmp_path, tmp_path / "ready")
+            if limit is not None:
+                # The children's start-up is the test's own work: time the
+                # budget from the moment the gated launch is about to queue.
+                _await_file(tmp_path / "ready", 20)
+                signal.setitimer(signal.ITIMER_REAL, budget)
+                timer = _release_after(handles, hold)
+            started = time.monotonic()
+            stdout, stderr = child.communicate(timeout=30)
+            elapsed = time.monotonic() - started
+            remaining, _ = signal.getitimer(signal.ITIMER_REAL)
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            if limit is not None:
+                timer.cancel()
+    finally:
+        _reap(child, handles)
+    assert child.returncode == 0, stderr
+    if limit is None:
+        # Inert: no report tree, no records, nothing to poll.
+        assert native_concurrency._child_waits.active() is False
+        assert not (tmp_path / "records").exists()
+        assert list(tmp_path.glob("kct-native-credit-*")) == []
+        return
+    records = _records(tmp_path / "records")
+    (acquire,) = [record for record in records if record["event"] == "acquire"]
+    # The launch was made by the child's own child, in a process with no timer.
+    assert acquire["pid"] == int(stdout)
+    assert acquire["credited_s"] == 0.0
+    assert acquire["waited_s"] >= hold - 1.5
+    (credit,) = [record for record in records if record["event"] == "child_credit"]
+    assert credit["pid"] == os.getpid()
+    assert credit["child"] == child.pid
+    assert credit["credited_s"] == pytest.approx(acquire["waited_s"], abs=0.01)
+    # The deadline was pushed out by exactly the queue time the tree reported.
+    assert remaining == pytest.approx(budget + credit["credited_s"] - elapsed, abs=0.2)
+    assert remaining > 1.0
+    # What the worker read is the tree's own record stream, reported back
+    # beside the explicit log: one process, its heartbeats while queued, then
+    # the grant -- only the worker's credit record is log-only.
+    report = Path(native_concurrency._child_waits.directory)
+    reported = _records(report)
+    assert {record["pid"] for record in reported} == {int(stdout)}
+    assert [record["event"] for record in reported[-2:]] == ["acquire", "release"]
+    heartbeats = reported[:-2]
+    assert 1 <= len(heartbeats) <= 4
+    assert {record["event"] for record in heartbeats} == {"waiting"}
+
+
+def test_child_credit_still_ends_at_the_cap_and_the_test_still_times_out(
+    fake_native, tmp_path, monkeypatch, request
+):
+    """Hang detection stays bounded when the queue time was a child's."""
+    handles = _arm_child_credit(tmp_path, monkeypatch, request, credit="0.5")
+    child = None
+    try:
+        with _own_the_alarm(30.0):
+            signal.signal(signal.SIGALRM, _kill_on_alarm)
+            child = _launch_child(fake_native, tmp_path, tmp_path / "ready")
+            _await_file(tmp_path / "ready", 20)
+            signal.setitimer(signal.ITIMER_REAL, 3.0)
+            timer = _release_after(handles, 8.0)
+            started = time.monotonic()
+            with pytest.raises(_TimedOut):
+                child.wait(timeout=30)
+            elapsed = time.monotonic() - started
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            timer.cancel()
+    finally:
+        _reap(child, handles)
+    # Killed at ~3.0 s budget + 0.5 s cap, well before the slot frees up.
+    assert 3.3 <= elapsed < 6.5
+    records = _records(tmp_path / "records")
+    assert not [record for record in records if record["event"] == "acquire"]
+    (credit,) = [record for record in records if record["event"] == "child_credit"]
+    assert credit["credited_s"] == pytest.approx(0.5, abs=0.01)
+
+
+def test_reported_child_waits_are_credited_as_they_arrive(tmp_path, monkeypatch, request):
+    """The poller reads the gate's ordinary record stream, incrementally."""
+    handles = _arm_child_credit(tmp_path, monkeypatch, request)
+    try:
+        with _own_the_alarm(10.0):
+            report = Path(native_concurrency._child_credit_directories()[-1])
+            tree_records = report / "slots-4242.jsonl"
+
+            def reported(**event):
+                with tree_records.open("a") as stream:
+                    stream.write(
+                        json.dumps({"time_ns": time.time_ns(), "pid": 4242, **event}) + "\n"
+                    )
+
+            poll = native_concurrency._child_waits.poll
+            assert poll() == 0.0
+            reported(event="waiting", waited_s=1.0)
+            assert poll() == pytest.approx(1.0)
+            reported(event="waiting", waited_s=2.5)
+            # A torn tail (the child appends while the worker reads) waits.
+            with tree_records.open("a") as stream:
+                stream.write('{"event": "waiting", "waited_s": 3.0')
+            assert poll() == pytest.approx(1.5)
+            with tree_records.open("a") as stream:
+                stream.write("}\n")
+            assert poll() == pytest.approx(0.5)
+            reported(event="acquire", waited_s=3.4, credited_s=0.0)
+            assert poll() == pytest.approx(0.4)
+            reported(event="release", slot=0)
+            assert poll() == 0.0
+            # A second process of the tree: an unbounded launch reports its wait.
+            (report / "slots-4243.jsonl").write_text(
+                json.dumps({"time_ns": 0, "pid": 4243, "event": "unbounded", "waited_s": 0.5})
+                + "\n"
+            )
+            assert poll() == pytest.approx(0.5)
+            remaining, _ = signal.getitimer(signal.ITIMER_REAL)
+            assert remaining == pytest.approx(10.0 + 3.9, abs=0.1)
+            # Nothing of it is offered again, under this item or the next.
+            monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/t.py::test_next_item (call)")
+            assert native_concurrency._child_waits.active() is False
+            assert poll() == 0.0
+            assert native_concurrency._child_credit_directories()[-1] != str(report)
+            assert poll() == 0.0
+    finally:
+        for handle in handles:
+            handle.close()
+
+
+@pytest.mark.parametrize(("reported_wait", "recorded"), [(0.005, False), (0.5, True)])
+def test_only_a_meaningful_child_credit_is_recorded(
+    tmp_path, monkeypatch, request, reported_wait, recorded
+):
+    """An idle gate reports waits of microseconds; those are not worth a record."""
+    handles = _arm_child_credit(tmp_path, monkeypatch, request)
+    try:
+        with _own_the_alarm(10.0):
+            report = Path(native_concurrency._child_credit_directories()[-1])
+            (report / "slots-4242.jsonl").write_text(
+                json.dumps(
+                    {"time_ns": 0, "pid": 4242, "event": "acquire", "waited_s": reported_wait}
+                )
+                + "\n"
+            )
+            with native_concurrency._GatedPopen([sys.executable, "-c", "pass"]) as child:
+                child.wait(timeout=30)
+            credits = [r for r in _records(tmp_path / "records") if r["event"] == "child_credit"]
+            # Offered once, whoever consumed it.
+            assert native_concurrency._child_waits.poll() == 0.0
+    finally:
+        for handle in handles:
+            handle.close()
+    assert bool(credits) is recorded
+    if recorded:
+        assert credits[0]["credited_s"] == pytest.approx(0.5)
+        assert credits[0]["waited_s"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("missing", ["bound", "credit", "owner", "deadline"])
+def test_child_waits_are_reported_only_when_a_credit_is_possible(
+    tmp_path, monkeypatch, request, missing
+):
+    """Inert as today: no bound, crediting off, no item, or no armed deadline."""
+    handles = _arm_child_credit(tmp_path, monkeypatch, request)
+    try:
+        with _own_the_alarm(10.0):
+            directories = native_concurrency._child_credit_directories()
+            assert len(directories) == 1 and Path(directories[0]).is_dir()
+            # The same item keeps its directory; a launcher higher up the tree
+            # (a nested pytest) is told as well, outermost first.
+            monkeypatch.setenv(native_concurrency.ENV_CREDIT_LOG, str(tmp_path / "outer"))
+            assert native_concurrency._child_credit_directories() == [
+                str(tmp_path / "outer"),
+                directories[0],
+            ]
+            if missing == "bound":
+                monkeypatch.delenv(native_concurrency.ENV_LIMIT, raising=False)
+            elif missing == "credit":
+                monkeypatch.setenv(native_concurrency.ENV_CREDIT_SECONDS, "0")
+            elif missing == "owner":
+                monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+            else:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            assert native_concurrency._child_credit_directories() == []
+    finally:
+        for handle in handles:
+            handle.close()
+
+
+def test_child_waits_are_not_polled_off_the_main_thread(tmp_path, monkeypatch, request):
+    """``setitimer`` is main-thread only, so a poll elsewhere must do nothing."""
+    handles = _arm_child_credit(tmp_path, monkeypatch, request)
+    try:
+        with _own_the_alarm(10.0):
+            report = Path(native_concurrency._child_credit_directories()[-1])
+            (report / "slots-4242.jsonl").write_text(
+                json.dumps({"time_ns": 0, "pid": 4242, "event": "waiting", "waited_s": 2.0}) + "\n"
+            )
+            polled: list[float] = []
+            worker = threading.Thread(
+                target=lambda: polled.append(native_concurrency._child_waits.poll())
+            )
+            worker.start()
+            worker.join(timeout=10)
+            assert polled == [0.0]
+            remaining, _ = signal.getitimer(signal.ITIMER_REAL)
+            assert remaining <= 10.0
+            assert native_concurrency._child_waits.poll() == pytest.approx(2.0)
+    finally:
+        for handle in handles:
+            handle.close()
+
+
+def test_record_directories_keep_an_explicit_log_and_add_credit_directories(tmp_path, monkeypatch):
+    """An explicit ``KCT_NATIVE_SLOT_LOG`` / observer configuration keeps working."""
+    monkeypatch.delenv(native_concurrency.ENV_LOG, raising=False)
+    monkeypatch.delenv(native_concurrency.ENV_OBSERVER_OUTPUT, raising=False)
+    monkeypatch.delenv(native_concurrency.ENV_CREDIT_LOG, raising=False)
+    outer, explicit, observer = (tmp_path / name for name in ("outer", "explicit", "observer"))
+    assert native_concurrency._record_directories() == []
+    monkeypatch.setenv(native_concurrency.ENV_CREDIT_LOG, str(outer))
+    assert native_concurrency._record_directories() == [str(outer)]
+    monkeypatch.setenv(native_concurrency.ENV_LOG, str(explicit))
+    assert native_concurrency._record_directories() == [str(explicit), str(outer)]
+    monkeypatch.delenv(native_concurrency.ENV_LOG, raising=False)
+    monkeypatch.setenv(native_concurrency.ENV_OBSERVER_OUTPUT, str(observer))
+    assert native_concurrency._record_directories() == [str(observer), str(outer)]
+    native_concurrency._record({"event": "probe"})
+    expected = [f"slots-{os.getpid()}.jsonl"]
+    assert sorted(path.name for path in observer.iterdir()) == expected
+    assert sorted(path.name for path in outer.iterdir()) == expected
+    assert not explicit.exists()
+
+
+def test_child_credit_never_extends_subprocess_timeouts(tmp_path, monkeypatch, request):
+    """``subprocess`` timeouts measure the child's wall clock, as decided in #5572."""
+    handles = _arm_child_credit(tmp_path, monkeypatch, request)
+    child = None
+    try:
+        with _own_the_alarm(10.0):
+            report = Path(native_concurrency._child_credit_directories()[-1])
+            (report / "slots-4242.jsonl").write_text(
+                json.dumps({"time_ns": 0, "pid": 4242, "event": "waiting", "waited_s": 20.0}) + "\n"
+            )
+            child = native_concurrency._GatedPopen(
+                [sys.executable, "-c", "import time; time.sleep(20)"],
+                start_new_session=True,
+            )
+            for blocked in (child.wait, child.communicate):
+                started = time.monotonic()
+                with pytest.raises(subprocess.TimeoutExpired) as excinfo:
+                    blocked(timeout=0.5)
+                assert excinfo.value.timeout == 0.5
+                assert time.monotonic() - started < 2.0
+            # The pytest deadline was credited all the same.
+            remaining, _ = signal.getitimer(signal.ITIMER_REAL)
+            assert remaining > 20.0
+    finally:
+        _reap(child, handles)
 
 
 def _write_group(root: Path, name: str, *, samples, events):

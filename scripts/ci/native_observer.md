@@ -170,6 +170,7 @@ integer, so local runs, releases and every other CI job are unaffected.
 | `KCT_NATIVE_SLOT_WAIT_SECONDS` | Fail-open ceiling on one wait (default 120 s). |
 | `KCT_NATIVE_SLOT_CREDIT_SECONDS` | Per-test cap on wait time credited back to an armed pytest-timeout deadline (default 120 s; `0` disables). |
 | `KCT_NATIVE_SLOT_LOG` | Permit-record directory; defaults to `KCT_NATIVE_OBSERVER_OUTPUT`. |
+| `KCT_NATIVE_SLOT_CREDIT_LOG` | Set by the gate in a child launched from a timed pytest worker (path list): the child's tree also reports its permit records there, so the worker can credit the child's queue time (Issue #11817). Not set by hand. |
 
 `flock` is released by the kernel when the holding fd closes *or* the holding
 process dies, so a killed worker cannot strand a permit. A wait past the
@@ -198,6 +199,31 @@ worst case for a genuinely hung test is its own timeout plus that cap — and
 only tests that queued pay anything. Each permit record carries `credited_s`,
 and `analyze_native_observations.py` reports
 `timeout_credit_seconds_total` / `timeout_credit_seconds_max_test` per group.
+
+#### Waits taken by a child process (Issue #11817)
+
+The credit above is taken by the process that waits for the permit. When a
+test starts a `kct` child and *that* child launches `kicad-cli`, the wait
+happens where no pytest timer is armed, so nothing was credited and the queue
+time counted in full against the launching test (PR #11766 measured 9.08 s
+queued and 0 s credited; with a 61 s hold the test died at its 60 s cap with
+its child still queued). A pytest worker whose deadline is armed now tells
+every non-native child it launches where to report (`KCT_NATIVE_SLOT_CREDIT_LOG`,
+a private per-test directory; a path list, so a nested `pytest` reports to each
+launcher up the tree), and while it is blocked in `wait()` / `communicate()` it
+credits what the child's tree has reported, through the same per-test cap. The
+tree reports with the ordinary permit records — `waiting` heartbeats while
+queued, then `acquire` — and the worker adds a `child_credit` record (`child`,
+`waited_s`, `credited_s`) once a blocking call has credited at least 10 ms. An
+explicit `KCT_NATIVE_SLOT_LOG` / observer directory keeps receiving every
+record as before.
+
+The credit is as late as the report: a child's first heartbeat comes one
+second after it starts queueing and the worker sees it on its next poll
+(0.25 s), so a test with less than about 1.25 s of budget left when its child
+starts queueing can still be killed (measured 1.25-1.26 s on an idle host).
+`subprocess` timeouts are not extended by this credit: a child's own
+`timeout=` still measures its wall clock.
 
 ### Auditing and choosing the bound
 
