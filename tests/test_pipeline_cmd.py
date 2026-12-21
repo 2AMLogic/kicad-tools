@@ -3967,6 +3967,63 @@ class TestMaxDisplacementPassThrough:
         assert cmd_args[disp_idx + 1] == "0.75"
 
 
+class TestPipelineCheckLayersArgv:
+    """Issue #11802: the pipeline hands ``kct check`` only a count it knows.
+
+    ``PipelineContext.layer_count`` falls back to 2 for ``--layers auto``.
+    ``kct check`` used to drop an explicit ``--layers 2``, which hid that
+    fallback; now that it honors every explicit count, the pipeline must
+    omit the flag instead so the check keeps detecting the board's count.
+    """
+
+    @staticmethod
+    def _check_layers(mock_run) -> list[str | None]:
+        """The ``--layers`` value of every ``kct check`` subprocess call."""
+        values: list[str | None] = []
+        for call in mock_run.call_args_list:
+            argv = call[0][0]
+            if "check" not in argv:
+                continue
+            values.append(argv[argv.index("--layers") + 1] if "--layers" in argv else None)
+        return values
+
+    @pytest.mark.parametrize(
+        ("layers_cli", "expected"),
+        [
+            (["--layers", "auto"], None),
+            ([], "4"),
+            (["--layers", "2"], "2"),
+            (["--layers", "4-sig"], "4"),
+        ],
+        ids=["auto-defers-to-check", "omitted-detects-4", "explicit-2", "qualified-4"],
+    )
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_audit_step(self, mock_run, four_layer_pcb: Path, layers_cli, expected):
+        """The audit step's ``kct check`` argv on a four-layer board."""
+        mock_run.return_value = MagicMock(returncode=0, stderr="", stdout="")
+
+        main(["--step", "audit", *layers_cli, str(four_layer_pcb), "--quiet"])
+
+        seen = self._check_layers(mock_run)
+        assert seen, "the audit step never ran kct check"
+        assert set(seen) == {expected}, seen
+
+    @pytest.mark.parametrize(
+        ("layers", "expected"),
+        [("auto", None), ("2", "2"), ("4", "4"), ("4-all", "4")],
+        ids=["auto", "explicit-2", "explicit-4", "qualified-4"],
+    )
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_fetch_check_results(self, mock_run, routed_pcb: Path, layers, expected):
+        """The summary's ``kct check --format json`` argv follows the same rule."""
+        mock_run.return_value = MagicMock(returncode=0, stdout="{}", stderr="")
+
+        ctx = PipelineContext(pcb_file=routed_pcb, mfr="jlcpcb", layers=layers, quiet=True)
+        _fetch_check_results(ctx)
+
+        assert self._check_layers(mock_run) == [expected]
+
+
 class TestFetchCheckResults:
     """Tests for _fetch_check_results helper."""
 
@@ -4022,8 +4079,12 @@ class TestFetchCheckResults:
         assert result is None
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
-    def test_uses_context_layers_default(self, mock_run, routed_pcb: Path):
-        """Falls back to 2 layers when ctx.layers is None."""
+    def test_omits_layers_when_context_has_none(self, mock_run, routed_pcb: Path):
+        """Passes no ``--layers`` when ctx.layers is None, so the check detects it.
+
+        This used to pin ``--layers 2``, which ``kct check`` dropped before
+        Issue #11802 and would now apply as an explicit two-layer override.
+        """
         import json
 
         mock_run.return_value = MagicMock(
@@ -4034,8 +4095,7 @@ class TestFetchCheckResults:
         _fetch_check_results(ctx)
 
         cmd_args = mock_run.call_args[0][0]
-        layers_idx = cmd_args.index("--layers")
-        assert cmd_args[layers_idx + 1] == "2"
+        assert "--layers" not in cmd_args, cmd_args
 
 
 class TestPrintFinalSummary:

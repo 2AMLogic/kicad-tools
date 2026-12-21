@@ -1076,7 +1076,12 @@ def _add_check_parser(subparsers) -> None:
             "JLCPCB-family --mfr only; malformed input is an error."
         ),
     )
-    check_parser.add_argument("--layers", "-l", type=int, default=2, help="Number of layers")
+    from .check_cmd import add_check_layers_argument, add_check_scope_arguments
+
+    # Issue #11802: shared definition with check_cmd.py -- an int with a None
+    # default, so an explicit ``--layers 2`` is distinguishable from an
+    # omitted flag (which detects the count from the board).
+    add_check_layers_argument(check_parser)
     # Issue #5810: shared definition with check_cmd.py -- a raw string with a
     # None default, so the keyed form (outer=2,inner=0.5) parses and an
     # omitted flag defers to the board stackup / profile default.
@@ -1091,8 +1096,6 @@ def _add_check_parser(subparsers) -> None:
         dest="skip_checks",
         help=f"Skip specific checks (comma-separated: {', '.join(CHECK_CATEGORIES)})",
     )
-    from .check_cmd import add_check_scope_arguments
-
     add_check_scope_arguments(check_parser)
     check_parser.add_argument(
         "--emit-dru",
