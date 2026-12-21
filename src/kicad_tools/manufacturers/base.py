@@ -1503,6 +1503,36 @@ class ManufacturerProfile:
                 return entry
         return self.dfm_thresholds.lookup(layers, outer_oz, inner_oz)
 
+    def dfm_lookup_weights(
+        self,
+        layers: int,
+        outer_oz: float | None,
+        inner_oz: float | None,
+        *,
+        preset_oz: float,
+    ) -> tuple[float, float, bool]:
+        """``(outer_oz, inner_oz, assumed)`` to key :meth:`get_dfm_entry` with.
+
+        The one home of the copper-weight defaults for a DFM-table lookup
+        (Issue #11814): ``kct check`` and the export receipt both call it, so a
+        changed default reaches both.  ``outer_oz`` / ``inner_oz`` are the
+        stackup's declared weights, ``None`` where it declares none.
+        ``preset_oz`` is the outer weight the caller selects its design-rule
+        preset with: it stands in for an undeclared outer weight (1 oz when it
+        is zero), and that preset supplies the inner weight a multilayer
+        stackup leaves undeclared.  A board of at most two layers has no inner
+        copper.  ``assumed`` is true when either weight was defaulted.
+        """
+        outer = outer_oz if outer_oz is not None else (preset_oz if preset_oz else 1.0)
+        assumed = outer_oz is None or (layers > 2 and inner_oz is None)
+        if layers <= 2:
+            inner = 0.0
+        elif inner_oz is not None:
+            inner = inner_oz
+        else:
+            inner = self.get_design_rules(layers, preset_oz).inner_copper_oz
+        return outer, inner, assumed
+
     def design_rules_key(
         self, layers: int = 4, copper_oz: float = 1.0, *, strict: bool = False
     ) -> str:
