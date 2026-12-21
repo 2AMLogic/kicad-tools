@@ -16,7 +16,7 @@ from fractions import Fraction
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
     from kicad_tools.analysis.detour_ratio import DetourConnectionRecord
@@ -24173,7 +24173,6 @@ class Autorouter:
         foreign_clearance_gate: Callable[..., bool] | None = None,
         foreign_clearance_host_tolerant: bool = False,
         quantized_lengths: bool = False,
-        preserve_skew_bumps_for: Collection[tuple[str, str]] = (),
     ) -> dict[tuple[str, str], DiffPairTuneResult]:
         """Apply per-pair length-match (skew) tuning to detected diff pairs.
 
@@ -24223,9 +24222,6 @@ class Autorouter:
                 off-angle segment with a longer dogleg), for recipes that
                 quantize the written board after tuning.  Without it a leg
                 full of off-angle segments grows past the tuned figure.
-            preserve_skew_bumps_for: Positive and negative net names of
-                pairs whose downstream repairs require the ladder's tuned
-                geometry. These pairs skip the coupled-trunk retention pass.
 
         Returns:
             ``{(p_net_name, n_net_name): DiffPairTuneResult}`` for each
@@ -24395,7 +24391,6 @@ class Autorouter:
                 skew_target=skew_target,
                 route_parts=route_parts,
                 rollback_on_failure=is_uncoupled_fallback,
-                retain_coupled_trunk=(p_name, n_name) not in preserve_skew_bumps_for,
             )
             if (
                 engage == "checker_skew_limit"

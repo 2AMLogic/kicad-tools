@@ -110,6 +110,7 @@ if TYPE_CHECKING:
     from .diffpair_own_copper import OwnCopperRule
     from .grid import RoutingGrid
     from .kicad_length import NetLengthParts
+    from .layers import Layer
     from .pair_skew_target import PairSkewTarget
     from .primitives import Route, Segment
     from .skew_ledger import SkewLedger
@@ -535,8 +536,9 @@ def tune_diff_pair_skew(
     ``coupled_trunk_mm`` the diff-pair bench reports).  Under that, the other
     shapes of :data:`SKEW_BUMP_RETENTION_SHAPES` run the same cascade, and the
     one that reaches the target with the most trunk kept replaces the ladder's
-    bumps, provided it closes the pair too and leaves the pair's uncoupled
-    figure no higher (:func:`_keep_coupled_trunk`); when none reaches it, the
+    bumps, provided it closes the pair too, leaves the pair's uncoupled
+    figure no higher and turns no nearer a route end than the ladder's bumps
+    (:func:`_corner_standoff`, Issue #11756); when none reaches it, the
     ladder's bumps stand.
 
     Set ``retain_coupled_trunk=False`` when a downstream repair depends on
@@ -733,9 +735,10 @@ def _keep_coupled_trunk(
     pair's untouched routes.  A shape replaces the ladder's bumps only when it
     closes the pair too, reaches the target, and leaves the pair's uncoupled
     figure no higher than the ladder's (trunk is never traded for uncoupled
-    copper, the bar of :func:`_asymmetric_chamfers_win`); of those the one
-    keeping the most trunk wins and ties keep the earlier result.  When no
-    shape reaches the target the ladder's bumps stand.
+    copper, the bar of :func:`_asymmetric_chamfers_win`) and turns no nearer
+    any route end than the ladder's bumps do (:func:`_corner_standoff`); of
+    those the one keeping the most trunk wins and ties keep the earlier
+    result.  When no shape reaches the target the ladder's bumps stand.
     """
     from kicad_tools.validate.rules.diffpair_uncoupled_length import UNCOUPLED_EPSILON_MM
 
@@ -744,20 +747,171 @@ def _keep_coupled_trunk(
     if kept is None or kept >= target - 1e-9:
         return reference
     figure = _pair_uncoupled_mm(reference[0], reference[1])
+    standoff = _corner_standoff(reference, pair, routes_by_net)
+
+    def viable(outcome: tuple[Route, Route, DiffPairTuneResult], best_kept: float) -> float | None:
+        if not outcome[2].success:
+            return None
+        retained = _trunk_retention(outcome, pair, routes_by_net)
+        if retained is None or retained < target - 1e-9 or retained <= best_kept + 1e-9:
+            return None
+        if _pair_uncoupled_mm(outcome[0], outcome[1]) > figure + UNCOUPLED_EPSILON_MM:
+            return None
+        return retained
+
     best, best_kept = reference, kept
     for shape in SKEW_BUMP_RETENTION_SHAPES:
         if shape in tried:
             continue
         outcome = once(plain_chamfer_widths=shape[0], plain_foot_chamfer_mm=shape[1])
-        if not outcome[2].success:
+        retained = viable(outcome, best_kept)
+        if retained is None:
             continue
-        retained = _trunk_retention(outcome, pair, routes_by_net)
-        if retained is None or retained < target - 1e-9 or retained <= best_kept + 1e-9:
-            continue
-        if _pair_uncoupled_mm(outcome[0], outcome[1]) > figure + UNCOUPLED_EPSILON_MM:
-            continue
+        candidate = _corner_standoff(outcome, pair, routes_by_net)
+        if not _standoff_preserved(candidate, standoff):
+            # The original nearest-end bar already refused some shapes
+            # (notably Board 06 TX2). Preserve that rejection. For a shape
+            # that cleared it but failed the stricter per-end test, try to
+            # place its bumps within every ladder distance.
+            if (
+                min(candidate.values(), default=math.inf)
+                < min(standoff.values(), default=math.inf) - 1e-9
+            ):
+                continue
+            # A legal first insert can strand the rest of the cascade. Retry
+            # from untouched copper at the next legal first placement, within
+            # the existing per-insert host search budget.
+            for first_placement in range(MAX_HOST_CANDIDATES):
+                skip = first_placement
+
+                def placement_ok(net_id: int, route: Route) -> bool:
+                    nonlocal skip
+                    distances = _half_standoff(routes_by_net[net_id], route)
+                    if not all(
+                        distance >= standoff[(net_id, key[0], key[1], key[2])] - 1e-9
+                        for key, distance in distances.items()
+                    ):
+                        return False
+                    if skip:
+                        skip -= 1
+                        return False
+                    return True
+
+                outcome = once(
+                    plain_chamfer_widths=shape[0],
+                    plain_foot_chamfer_mm=shape[1],
+                    retention_placement_ok=placement_ok,
+                )
+                if outcome[2].success or not outcome[2].inserts_applied:
+                    break
+            retained = viable(outcome, best_kept)
+            if retained is None or not _standoff_preserved(
+                _corner_standoff(outcome, pair, routes_by_net), standoff
+            ):
+                continue
         best, best_kept = outcome, retained
     return best
+
+
+#: Segment ends this close (mm) are one vertex when a route's ends and
+#: corners are read off its segments (as ``skew_ledger._JOIN_MM``).
+_VERTEX_JOIN_MM = 1e-4
+
+#: Two of a vertex's segments this close to parallel (the sine of the angle
+#: between them) do not turn there.
+_COLLINEAR_SIN = 1e-9
+
+
+def _vertex(x: float, y: float) -> tuple[int, int]:
+    """A vertex as counted: segment ends within :data:`_VERTEX_JOIN_MM` are one."""
+    return (round(x / _VERTEX_JOIN_MM), round(y / _VERTEX_JOIN_MM))
+
+
+def _route_ends(untuned: Route) -> dict[tuple[int, int, Layer], tuple[float, float]]:
+    """Vertices exactly one of the untuned route's segments touches, per layer."""
+    touches: dict[tuple[int, int, Layer], int] = {}
+    at: dict[tuple[int, int, Layer], tuple[float, float]] = {}
+    for s in untuned.segments:
+        for x, y in ((s.x1, s.y1), (s.x2, s.y2)):
+            key = (*_vertex(x, y), s.layer)
+            at.setdefault(key, (x, y))
+        for key in {(*_vertex(s.x1, s.y1), s.layer), (*_vertex(s.x2, s.y2), s.layer)}:
+            touches[key] = touches.get(key, 0) + 1
+    return {key: at[key] for key, count in touches.items() if count == 1}
+
+
+def _route_corners(route: Route) -> dict[tuple[int, int, Layer], tuple[float, float]]:
+    """Vertices with nonparallel incident segments on the same copper layer."""
+    at: dict[tuple[int, int, Layer], list[tuple[float, float]]] = {}
+    where: dict[tuple[int, int, Layer], tuple[float, float]] = {}
+    for s in route.segments:
+        dx, dy = s.x2 - s.x1, s.y2 - s.y1
+        length = math.hypot(dx, dy)
+        if length <= 0.0:
+            continue
+        for x, y in ((s.x1, s.y1), (s.x2, s.y2)):
+            key = (*_vertex(x, y), s.layer)
+            at.setdefault(key, []).append((dx / length, dy / length))
+            where.setdefault(key, (x, y))
+    # Directions are compared unsigned, so reversing stored segments has
+    # no effect. A split in a straight host is not a corner.
+    return {
+        key: where[key]
+        for key, runs in at.items()
+        if any(
+            abs(a[0] * b[1] - a[1] * b[0]) > _COLLINEAR_SIN
+            for i, a in enumerate(runs)
+            for b in runs[i + 1 :]
+        )
+    }
+
+
+def _added_corners(untuned: Route, tuned: Route) -> list[tuple[float, float]]:
+    """Vertices where the tuned route gained a turn on that copper layer."""
+    before = _route_corners(untuned)
+    return [xy for key, xy in _route_corners(tuned).items() if key not in before]
+
+
+def _half_standoff(untuned: Route, tuned: Route) -> dict[tuple[int, int, Layer], float]:
+    """Distance from each original end to the closest added corner."""
+    corners = _added_corners(untuned, tuned) if tuned is not untuned else []
+    return {
+        key: min((math.hypot(x - ex, y - ey) for x, y in corners), default=math.inf)
+        for key, (ex, ey) in _route_ends(untuned).items()
+    }
+
+
+def _corner_standoff(
+    outcome: tuple[Route, Route, DiffPairTuneResult],
+    pair: DetectedPair,
+    routes_by_net: dict[int, Route],
+) -> dict[tuple[int, int, int, Layer], float]:
+    """Nearest cascade-added corner to each untuned pad exit or via.
+
+    End identity includes the half and copper layer. A half with no ends
+    has no constraint; an end with no added corners has infinite standoff.
+    Keeping each distance prevents an improvement at one end from hiding
+    a regression at another (Issue #11756).
+    """
+    nearest = {}
+    for net_id, tuned in (
+        (pair.pair.positive.net_id, outcome[0]),
+        (pair.pair.negative.net_id, outcome[1]),
+    ):
+        untuned = routes_by_net.get(net_id)
+        if untuned is not None:
+            nearest.update(
+                {(net_id, *key): dist for key, dist in _half_standoff(untuned, tuned).items()}
+            )
+    return nearest
+
+
+def _standoff_preserved(
+    candidate: dict[tuple[int, int, int, Layer], float],
+    reference: dict[tuple[int, int, int, Layer], float],
+) -> bool:
+    """Every corresponding route end must be at least as far from new turns."""
+    return all(candidate[key] >= distance - 1e-9 for key, distance in reference.items())
 
 
 def _trunk_retention(
@@ -846,6 +1000,7 @@ def _tune_diff_pair_skew_once(
     own_copper: OwnCopperRule | None = None,
     tail_fold: bool = False,
     escape_segment_ids: set[int] | None = None,
+    retention_placement_ok: Callable[[int, Route], bool] | None = None,
 ) -> tuple[Route, Route, DiffPairTuneResult]:
     """One :func:`tune_diff_pair_skew` cascade with plain bumps chamfered at
     ``plain_chamfer_widths`` trace widths (issue #7521), their feet at
@@ -1247,6 +1402,11 @@ def _tune_diff_pair_skew_once(
                     host_segments=_replaced_segments(current_shorter, cand_route),
                 )
             ):
+                if retention_placement_ok is not None and not retention_placement_ok(
+                    shorter_id, cand_route
+                ):
+                    generator_failure = "retention placement reduces corner standoff"
+                    continue
                 candidate_route = cand_route
                 break
             drc_rejected = True
