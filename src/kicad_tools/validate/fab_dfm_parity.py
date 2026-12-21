@@ -37,6 +37,9 @@ Rules for editing the table:
   ``count_rule_ids`` adds no parity *claim*; re-keying an existing row's
   attribution (as #8972 did) changes the row's content, which moves
   :data:`TABLE_VERSION` (and the stanza header) with it automatically.
+  The tapeout fab-DFM attestation (``kct tapeout-sign-off --stage
+  fab-dfm``) reads the same keys to assign saved findings to categories
+  (issue #11777), so a re-keying moves both comparisons.
 * Every rule named in ``kct_rules`` of a ``covered`` / ``partial`` row must be
   something ``kct check`` can actually emit -- a real category
   (``cli/check_categories.py``) or a finer rule id registered in
@@ -595,6 +598,24 @@ def applies_to(manufacturer: str | None) -> bool:
     return m == _MFR_FAMILY or m.startswith(_MFR_FAMILY + "-")
 
 
+def finding_attribution_key(
+    rule_id: str, fab_band: str | None = None, corner_class: str | None = None
+) -> str:
+    """The finding-attribution key for a finding's saved fields.
+
+    The same key :func:`attribution_key` builds for a live
+    :class:`DRCViolation`, from the three fields a saved ``kct check`` report
+    carries (``rule_id``, ``fab_band``, ``corner_class``), so a consumer that
+    reads findings back from a report -- the tapeout DFM attestation, issue
+    #11777 -- attributes them exactly as the parity stanza does.
+    """
+    if fab_band:
+        return f"{rule_id}#{fab_band}"
+    if corner_class:
+        return f"{rule_id}#{corner_class}"
+    return rule_id
+
+
 def attribution_key(v: DRCViolation) -> str:
     """The finding-attribution key a ``count_rule_ids`` entry matches against.
 
@@ -608,11 +629,7 @@ def attribution_key(v: DRCViolation) -> str:
     id, and so ``DRCViolation.key`` / every ``.kct_waivers.json`` entry, is
     unchanged.
     """
-    if v.fab_band:
-        return f"{v.rule_id}#{v.fab_band}"
-    if v.corner_class:
-        return f"{v.rule_id}#{v.corner_class}"
-    return v.rule_id
+    return finding_attribution_key(v.rule_id, v.fab_band, v.corner_class)
 
 
 def evaluate_parity(
