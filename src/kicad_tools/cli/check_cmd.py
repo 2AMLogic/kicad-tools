@@ -109,6 +109,7 @@ from kicad_tools.validate.violations import (
 if TYPE_CHECKING:
     from kicad_tools.erc import ERCReport
     from kicad_tools.erc.violation import ERCViolation
+    from kicad_tools.validate.fab_dfm_parity import ParityReport
     from kicad_tools.validate.rules.waivers import Waivers
 
 # Issue #3750: meta-check status set.  ``NOT RUN`` is rendered with a space
@@ -3457,11 +3458,18 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             # Issue #11794: under --drc-only this table's closing line is the
             # only verdict a human sees (no meta stanza follows it), so it
             # must say ``incomplete`` when the JSON verdict does.  On the
-            # meta path the ``Overall:`` line already carries it.
-            incomplete_note=(
-                _DRC_ONLY_MASK_INCOMPLETE_NOTE
-                if drc_only and verdict == "incomplete" and check_verdict.mask_incomplete
-                else None
+            # meta path the ``Overall:`` line already carries it.  Issue
+            # #11816: that covers every incomplete cause, not only the mask
+            # one -- a missing DFM-table entry and an uncovered fab DFM
+            # parity row exit 2 and used to close with ``DRC PASSED``.
+            incomplete_note=_drc_only_incomplete_note(
+                verdict,
+                check_verdict.fab_dfm_parity,
+                drc_only=drc_only,
+                mfr=effective_mfr,
+                dfm_incomplete=dfm_incomplete,
+                copper_weights=copper_weights,
+                mask_incomplete=check_verdict.mask_incomplete,
             ),
         )
         if meta is not None:
@@ -3562,6 +3570,44 @@ class CheckVerdict:
 _DRC_ONLY_MASK_INCOMPLETE_NOTE = (
     "Default mask_to_copper check did not complete (not gated under --drc-only)"
 )
+
+
+def _drc_only_incomplete_note(
+    verdict: str,
+    fab_dfm_parity: "ParityReport | None",
+    *,
+    drc_only: bool,
+    mfr: str,
+    dfm_incomplete: bool,
+    copper_weights: dict | None,
+    mask_incomplete: bool,
+) -> str | None:
+    """The table's closing-line note for a ``--drc-only`` run (Issues #11794, #11816).
+
+    Under ``--drc-only`` no ``Overall:`` line follows the table, so its closing
+    line is the only verdict a human sees.  ``None`` unless that verdict is
+    ``incomplete``; otherwise every cause :func:`evaluate_check_verdict` honours
+    is named, in the order that function ranks them -- a stackup with no
+    DFM-table entry, an uncovered danger-capable fab DFM parity row, then the
+    default mask check -- so the line cannot read ``DRC PASSED`` beside the
+    exit code 2 those two cause, and simultaneous gaps are never reported as
+    one.  On the meta path the ``Overall:`` line already carries the verdict.
+    """
+    if not drc_only or verdict != "incomplete":
+        return None
+    causes: list[str] = []
+    if dfm_incomplete:
+        stackup = (copper_weights or {}).get("dfm_table", {}).get("stackup") or "this stackup"
+        causes.append(f"no {mfr} DFM threshold entry for {stackup}")
+    if fab_dfm_parity is not None and fab_dfm_parity.table_incomplete:
+        categories = fab_dfm_parity.table_incomplete_categories
+        causes.append(
+            f"kct has no rule for {len(categories)} danger-capable fab DFM parity "
+            f"categor{'y' if len(categories) == 1 else 'ies'}: " + ", ".join(categories)
+        )
+    if mask_incomplete:
+        causes.append(_DRC_ONLY_MASK_INCOMPLETE_NOTE)
+    return "; ".join(causes) if causes else None
 
 
 def evaluate_check_verdict(
@@ -5205,7 +5251,7 @@ def output_table(
     Issue #11794: ``incomplete_note`` names why the run's verdict is
     ``incomplete``; the closing line then reads ``DRC INCOMPLETE - <note>``
     unless there are errors (a failure is never reported as incomplete).
-    ``None`` -- every caller but the ``--drc-only`` mask case -- leaves the
+    ``None`` -- every caller but the ``--drc-only`` path -- leaves the
     closing line as it was.
     """
     error_count = sum(1 for v in violations if v.is_error)
