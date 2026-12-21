@@ -90,13 +90,30 @@ def _run_serve(args) -> int:
         return 1
 
 
+def _console_script(python: str | None, name: str) -> str | None:
+    """``name`` as pip installs it beside ``python`` (``name.exe`` on Windows).
+
+    ``None`` when no such launcher sits next to that interpreter.
+    """
+    if not python:
+        return None
+    for candidate in (f"{name}.exe", name):
+        script = Path(python).parent / candidate
+        if script.is_file() and os.access(script, os.X_OK):
+            return str(script)
+    return None
+
+
 def _find_kct_command() -> tuple[str, list[str]]:
     """Find the best way to invoke 'kct mcp serve'.
 
     Priority order:
     1. uv run (if in a uv-managed project) — most portable for dev installs
-    2. Global kct binary (if on PATH and not inside a .venv)
-    3. python -m fallback
+    2. The ``kct`` console script beside the interpreter running setup
+    3. python -m fallback with that same interpreter
+
+    Every launcher belongs to the installation running setup (issue #11778):
+    a ``kct`` found earlier on PATH may come from a different install.
 
     Returns:
         Tuple of (command, args) for the MCP server config.
@@ -107,14 +124,13 @@ def _find_kct_command() -> tuple[str, list[str]]:
     if uv_path and project_root:
         return (uv_path, ["run", "--project", str(project_root), "kct", "mcp", "serve"])
 
-    # 2. Check if kct is globally installed (not in a .venv)
-    kct_path = shutil.which("kct")
-    if kct_path and ".venv" not in kct_path:
-        return (kct_path, ["mcp", "serve"])
+    # 2. The console script installed beside the running interpreter
+    kct_script = _console_script(sys.executable, "kct")
+    if kct_script:
+        return (kct_script, ["mcp", "serve"])
 
     # 3. Fall back to python -m
-    python_path = sys.executable
-    return (python_path, ["-m", "kicad_tools.mcp.server"])
+    return (sys.executable, ["-m", "kicad_tools.mcp.server"])
 
 
 def _find_project_root() -> Path | None:

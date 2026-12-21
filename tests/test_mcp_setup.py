@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -64,35 +65,62 @@ class TestFindKctCommand:
             assert "mcp" in args
             assert "serve" in args
 
-    def test_global_kct_when_no_uv(self):
-        """If kct is globally installed but uv is not, use kct directly."""
-        with patch(
-            "shutil.which", side_effect=lambda cmd: "/usr/local/bin/kct" if cmd == "kct" else None
-        ):
-            command, args = _find_kct_command()
-            assert command == "/usr/local/bin/kct"
-            assert args == ["mcp", "serve"]
+    def test_wheel_install_registers_its_own_console_script(self, tmp_path, monkeypatch):
+        """A wheel install registers the kct beside its interpreter, not the first on PATH."""
+        bin_a, bin_b = tmp_path / "env-a" / "bin", tmp_path / "env-b" / "bin"
+        for bin_dir in (bin_a, bin_b):
+            bin_dir.mkdir(parents=True)
+            script = bin_dir / "kct"
+            script.write_text("#!/bin/sh\n")
+            script.chmod(0o755)
+        monkeypatch.setattr(sys, "executable", str(bin_a / "python"))
+        monkeypatch.setattr(
+            mcp_cmd.shutil, "which", lambda cmd: str(bin_b / "kct") if cmd == "kct" else None
+        )
 
-    def test_venv_kct_skipped(self):
-        """kct inside a .venv should not be used directly."""
+        command, args = _find_kct_command()
 
-        def mock_which(cmd):
-            if cmd == "kct":
-                return "/some/project/.venv/bin/kct"
-            return None
+        assert command == str(bin_a / "kct")
+        assert args == ["mcp", "serve"]
 
-        with patch("shutil.which", side_effect=mock_which):
-            command, args = _find_kct_command()
-            # Should fall back to python -m, not use the .venv kct
-            assert command != "/some/project/.venv/bin/kct"
-            assert args == ["-m", "kicad_tools.mcp.server"]
+    def test_console_script_on_windows(self, tmp_path, monkeypatch):
+        """The launcher beside the interpreter is ``kct.exe`` on Windows."""
+        scripts = tmp_path / "Scripts"
+        scripts.mkdir()
+        (scripts / "kct.exe").write_bytes(b"MZ")
+        (scripts / "kct.exe").chmod(0o755)
+        monkeypatch.setattr(sys, "executable", str(scripts / "python.exe"))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: None)
 
-    def test_python_module_fallback(self):
+        command, args = _find_kct_command()
+
+        assert command == str(scripts / "kct.exe")
+        assert args == ["mcp", "serve"]
+
+    @pytest.mark.parametrize("path_kct", ["/usr/local/bin/kct", "/some/project/.venv/bin/kct"])
+    def test_kct_on_path_is_not_registered(self, tmp_path, monkeypatch, path_kct):
+        """A kct that is not the running installation's launcher is never registered."""
+        python = tmp_path / "env-a" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        monkeypatch.setattr(sys, "executable", str(python))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: path_kct if cmd == "kct" else None)
+
+        command, args = _find_kct_command()
+
+        assert command == str(python)
+        assert args == ["-m", "kicad_tools.mcp.server"]
+
+    def test_python_module_fallback(self, tmp_path, monkeypatch):
         """If neither kct nor uv is available, fall back to python -m."""
-        with patch("shutil.which", return_value=None):
-            command, args = _find_kct_command()
-            assert "python" in command.lower() or command.endswith("python3")
-            assert args == ["-m", "kicad_tools.mcp.server"]
+        python = tmp_path / "env-a" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        monkeypatch.setattr(sys, "executable", str(python))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: None)
+
+        command, args = _find_kct_command()
+
+        assert command == str(python)
+        assert args == ["-m", "kicad_tools.mcp.server"]
 
 
 # ---------------------------------------------------------------------------

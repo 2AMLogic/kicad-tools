@@ -88,6 +88,13 @@ This auto-detects the correct `kct` binary path and writes the
 appropriate MCP config file. It handles development installs (uv),
 global installs (pip/pipx), and virtual environments.
 
+The launcher it registers always belongs to the installation that ran setup
+(issue #11778): a development checkout registers `uv run --project <root> kct
+mcp serve`; any other install registers its own `kct` console script (the one
+beside the interpreter running setup) or, when it has none, `<python> -m
+kicad_tools.mcp.server`. A `kct` from a different install that sits earlier on
+`PATH` is never registered.
+
 Every client is merged, never overwritten: other MCP servers and settings in
 the file are kept, and re-running when the entry is already current is a
 no-op. An existing file that cannot be parsed is left alone and reported as
