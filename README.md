@@ -966,7 +966,7 @@ shared, so every harness gets the same skills.
 |---|---|---|---|
 | Claude Code | `kct mcp setup --client claude-code` | `kct skills install` (`.claude/commands/kct/`) | `/kct:<name>`, e.g. `/kct:tapeout <board-path>` |
 | Codex CLI | `kct mcp setup --client codex` | `kct skills install --harness codex` (`.agents/skills/kct-<name>/`) | Codex skills: `$kct-<name>`, e.g. `$kct-tapeout <board-path>` |
-| opencode | `kct mcp setup --client opencode` | `kct skills install --harness opencode` once opencode rendering lands (#5951) | `/kct/<name>` |
+| opencode | `kct mcp setup --client opencode` | `kct skills install --harness opencode` (`.opencode/commands/kct/`) | `/kct/<name>` |
 
 Add `--user` to `kct skills install` to install for every project. Then start
 the agent with the primer:
