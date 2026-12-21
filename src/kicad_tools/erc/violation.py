@@ -220,6 +220,9 @@ class ERCViolation:
 
     Includes both schematic-level position (pos_x, pos_y) and optional file-level
     source position (file:line:column) for precise error reporting.
+
+    ``pos_x`` / ``pos_y`` are sheet millimetres, or both ``None`` when the
+    report gives the violation no usable position (issue #11811).
     """
 
     type: ERCViolationType
@@ -227,8 +230,8 @@ class ERCViolation:
     severity: Severity
     description: str
     sheet: str = ""
-    pos_x: float = 0
-    pos_y: float = 0
+    pos_x: float | None = None
+    pos_y: float | None = None
     items: list[str] = field(default_factory=list)
     excluded: bool = False
 
@@ -237,6 +240,29 @@ class ERCViolation:
 
     # Fix suggestions (populated by FixSuggestionGenerator)
     suggestions: list[str] = field(default_factory=list)
+
+    item_positions: list[tuple[float, float]] = field(default_factory=list)
+
+    @property
+    def has_position(self) -> bool:
+        """Whether the report places this violation on the sheet."""
+        return self.pos_x is not None and self.pos_y is not None
+
+    @property
+    def position(self) -> tuple[float, float] | None:
+        """The violation's sheet position in mm, or ``None``."""
+        if self.pos_x is None or self.pos_y is None:
+            return None
+        return (self.pos_x, self.pos_y)
+
+    @property
+    def positions(self) -> list[tuple[float, float]]:
+        """Every sheet position the violation points at, without repeats."""
+        found: list[tuple[float, float]] = []
+        for candidate in [self.position, *self.item_positions]:
+            if candidate is not None and candidate not in found:
+                found.append(candidate)
+        return found
 
     @property
     def is_error(self) -> bool:
@@ -273,11 +299,13 @@ class ERCViolation:
     @property
     def location_str(self) -> str:
         """Format location for display."""
+        position = self.position
+        if position is None:
+            return self.sheet
+        coordinates = f"({position[0]:.1f}, {position[1]:.1f})"
         if self.sheet:
-            return f"{self.sheet} at ({self.pos_x:.1f}, {self.pos_y:.1f})"
-        elif self.pos_x or self.pos_y:
-            return f"({self.pos_x:.1f}, {self.pos_y:.1f})"
-        return ""
+            return f"{self.sheet} at {coordinates}"
+        return coordinates
 
     def to_dict(self) -> dict:
         """Convert to dictionary."""
@@ -288,7 +316,8 @@ class ERCViolation:
             "severity": self.severity.value,
             "description": self.description,
             "sheet": self.sheet,
-            "position": {"x": self.pos_x, "y": self.pos_y},
+            "position": ({"x": self.pos_x, "y": self.pos_y} if self.has_position else None),
+            "item_positions": [{"x": x, "y": y} for x, y in self.item_positions],
             "items": self.items,
             "excluded": self.excluded,
             "suggestions": self.suggestions,

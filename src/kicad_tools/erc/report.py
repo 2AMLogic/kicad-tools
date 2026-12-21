@@ -12,6 +12,11 @@ from .violation import ERCViolation, ERCViolationType, Severity
 if TYPE_CHECKING:
     from kicad_tools.validate.filters import ViolationFilter
 
+_KICAD_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_ITEM_POS_IN_MM_FROM = (10, 0, 7)
+_MM_PER_HUNDREDTH = 100.0
+_POSITION_DECIMALS = 6
+
 
 @dataclass
 class ERCReport:
@@ -173,6 +178,66 @@ class ERCReport:
             return parse_text_report(content, str(path))
 
 
+def item_position_scale(kicad_version: str) -> float:
+    """Sheet millimetres per unit of an ERC JSON item ``pos`` (issue #11811).
+
+    ``kicad-cli sch erc --format json`` writes no violation-level ``pos``; each
+    item under ``items`` carries one instead, and the unit of that position
+    changed between releases while the report kept saying
+    ``"coordinate_units": "mm"``.  Established by running kicad-cli on a
+    schematic of known coordinates, per release:
+
+    ========  =======================================================
+    Release   Item ``pos`` for the pin end at schematic (160.02, 90.17)
+    ========  =======================================================
+    8.0.9     (1.6002, 0.9017)
+    9.0.9     (1.6002, 0.9017)
+    10.0.5    (1.6002, 0.9017)
+    10.0.6    (1.6002, 0.9017)
+    10.0.7    (160.02, 90.17)
+    10.0.8    (160.02, 90.17)
+    ========  =======================================================
+
+    10.0.6 is the pinned evidence release.
+
+    Only those six releases were measured.  Any other release is read with
+    the scale of the side of 10.0.7 it falls on: ``100.0`` before it, ``1.0``
+    from it on.  A report whose ``kicad_version`` is missing or does not read
+    as ``major.minor.patch`` is taken at face value.
+
+    Args:
+        kicad_version: The report's ``kicad_version`` (``""`` when absent).
+
+    Returns:
+        ``100.0`` for releases before 10.0.7, else ``1.0``.
+    """
+    match = _KICAD_VERSION.search(kicad_version or "")
+    if match is None:
+        return 1.0
+    if tuple(int(part) for part in match.groups()) < _ITEM_POS_IN_MM_FROM:
+        return _MM_PER_HUNDREDTH
+    return 1.0
+
+
+def _reported_position(pos: object) -> tuple[float, float] | None:
+    """The ``(x, y)`` of a report ``pos`` object, or ``None``."""
+    if not isinstance(pos, dict):
+        return None
+    x, y = pos.get("x"), pos.get("y")
+    if isinstance(x, bool) or isinstance(y, bool):
+        return None
+    if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+        return None
+    return (float(x), float(y))
+
+
+def _in_mm(position: tuple[float, float], scale: float) -> tuple[float, float]:
+    return (
+        round(position[0] * scale, _POSITION_DECIMALS),
+        round(position[1] * scale, _POSITION_DECIMALS),
+    )
+
+
 def parse_json_report(content: str, source_file: str = "") -> ERCReport:
     """Parse KiCad ERC JSON report.
 
@@ -200,6 +265,11 @@ def parse_json_report(content: str, source_file: str = "") -> ERCReport:
                 }
             ]
         }
+
+    A violation's position is its ``pos`` when it has one, else the ``pos`` of
+    its first item converted to sheet millimetres (see
+    :func:`item_position_scale`); with neither, the violation has no position
+    (issue #11811).
     """
     data = json.loads(content)
 
@@ -211,6 +281,7 @@ def parse_json_report(content: str, source_file: str = "") -> ERCReport:
     recorded_hash = data.get("schematic_sha256")
     if isinstance(recorded_hash, str) and recorded_hash.strip():
         report.schematic_sha256 = recorded_hash.strip()
+    item_scale = item_position_scale(report.kicad_version)
 
     # Parse violations from all sheets
     for sheet_data in data.get("sheets", []):
@@ -218,21 +289,24 @@ def parse_json_report(content: str, source_file: str = "") -> ERCReport:
 
         for item in sheet_data.get("violations", []):
             type_str = item.get("type", "unknown")
-            violation = ERCViolation(
-                type=ERCViolationType.from_string(type_str),
-                type_str=type_str,
-                severity=Severity.from_string(item.get("severity", "error")),
-                description=item.get("description", ""),
-                sheet=sheet_path,
-                pos_x=item.get("pos", {}).get("x", 0),
-                pos_y=item.get("pos", {}).get("y", 0),
-                items=[i.get("description", "") for i in item.get("items", [])],
-                excluded=item.get("excluded", False),
+            entries = item.get("items") or []
+            item_positions = [
+                _in_mm(position, item_scale)
+                for entry in entries
+                if (position := _reported_position(entry.get("pos"))) is not None
+            ]
+            violation = _build_violation(
+                {
+                    "type_str": type_str,
+                    "severity": Severity.from_string(item.get("severity", "error")),
+                    "description": item.get("description", ""),
+                    "sheet": sheet_path,
+                    "pos": _reported_position(item.get("pos")),
+                    "item_positions": item_positions,
+                    "items": [i.get("description", "") for i in entries],
+                    "excluded": item.get("excluded", False),
+                }
             )
-            # Generate fix suggestions
-            from kicad_tools.feedback import generate_erc_suggestions
-
-            violation.suggestions = generate_erc_suggestions(violation)
             report.violations.append(violation)
 
     return report
@@ -280,8 +354,8 @@ def parse_text_report(content: str, source_file: str = "") -> ERCReport:
                 "description": violation_match.group(2),
                 "severity": Severity.ERROR,
                 "sheet": "",
-                "pos_x": 0,
-                "pos_y": 0,
+                "pos": None,
+                "item_positions": [],
                 "items": [],
                 "excluded": False,
             }
@@ -293,8 +367,9 @@ def parse_text_report(content: str, source_file: str = "") -> ERCReport:
         # Location line: @(x mm, y mm): description
         loc_match = re.match(r"\s+@\s*\(\s*([\d.]+)\s*mm\s*,\s*([\d.]+)\s*mm\s*\):\s*(.+)", line)
         if loc_match:
-            current_violation["pos_x"] = float(loc_match.group(1))
-            current_violation["pos_y"] = float(loc_match.group(2))
+            current_violation["item_positions"].append(
+                (float(loc_match.group(1)), float(loc_match.group(2)))
+            )
             current_violation["items"].append(loc_match.group(3))
             continue
 
@@ -325,8 +400,18 @@ def parse_text_report(content: str, source_file: str = "") -> ERCReport:
 
 
 def _build_violation(data: dict) -> ERCViolation:
-    """Build an ERCViolation from parsed data."""
+    """Build an ERCViolation from parsed data.
+
+    ``pos`` is the violation's own reported position and ``item_positions``
+    those of its items, all in sheet millimetres; the violation sits at the
+    former, else at the first item's, else nowhere (issue #11811).
+    """
     from kicad_tools.feedback import generate_erc_suggestions
+
+    item_positions = list(data.get("item_positions", []))
+    position = data.get("pos")
+    if position is None and item_positions:
+        position = item_positions[0]
 
     violation = ERCViolation(
         type=ERCViolationType.from_string(data["type_str"]),
@@ -334,10 +419,11 @@ def _build_violation(data: dict) -> ERCViolation:
         severity=data["severity"],
         description=data["description"],
         sheet=data.get("sheet", ""),
-        pos_x=data.get("pos_x", 0),
-        pos_y=data.get("pos_y", 0),
+        pos_x=position[0] if position is not None else None,
+        pos_y=position[1] if position is not None else None,
         items=data.get("items", []),
         excluded=data.get("excluded", False),
+        item_positions=item_positions,
     )
     # Generate fix suggestions
     violation.suggestions = generate_erc_suggestions(violation)
