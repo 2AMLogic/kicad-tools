@@ -6,15 +6,18 @@ of the `src/kicad_tools` package.
 ## Running the suite
 
 ```bash
-uv run pytest                 # full suite (coverage on by default)
+uv run pytest                 # full suite (coverage is opt-in, see below)
 uv run pytest -m "not slow"   # fast subset (skip slow tests)
 uv run pytest -m benchmark    # A/B benchmarks (skipped by default)
+pnpm test:cov                 # full suite with coverage
 pnpm check:ci                 # pytest + ruff + mypy (the full gate)
 ```
 
 Configuration lives in `pyproject.toml` under `[tool.pytest.ini_options]`:
-`testpaths = ["tests"]`, `pythonpath = ["src"]`, and coverage flags
-(`--cov=kicad_tools`) are applied automatically.
+`testpaths = ["tests"]` and `pythonpath = ["src"]` are applied automatically.
+Coverage is opt-in (Issue #11826): pass `--cov=kicad_tools
+--cov-report=term-missing` (or run `pnpm test:cov`) to collect it. A bare run
+traces nothing and writes no `.coverage` file or `htmlcov/`.
 
 ## Markers
 

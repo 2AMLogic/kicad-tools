@@ -1,0 +1,21 @@
+ERC report (2026-12-21T19:32:00, Encoding UTF8)
+Report includes: Errors, Warnings, Exclusions
+
+***** Sheet /
+[pin_not_connected]: Pin not connected
+    ; error
+    @(160.02 mm, 90.17 mm): Symbol J2 Pin 1 [Pin_1, Passive, Line]
+[pin_not_connected]: Pin not connected
+    ; error
+    @(160.02 mm, 92.71 mm): Symbol J2 Pin 2 [Pin_2, Passive, Line]
+[lib_symbol_issues]: The current configuration does not include the symbol library 'Conn_Generic'
+    ; warning
+    @(165.10 mm, 90.17 mm): Symbol J2 [Conn_01x02]
+
+ ** ERC messages: 3  Errors 2  Warnings 1
+
+ ** Ignored checks:
+    - Global label only appears once in the schematic
+    - Four connection points are joined together
+    - SPICE model issue
+    - Assigned footprint doesn't match footprint filters
