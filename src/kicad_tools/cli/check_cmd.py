@@ -1471,6 +1471,22 @@ def _warn_unevaluated_routing_policy(
         )
 
 
+def add_check_layers_argument(parser: argparse.ArgumentParser) -> None:
+    """Register ``--layers`` / ``-l`` for ``kct check`` (Issue #11802).
+
+    Shared by this module's parser and the unified ``kct check`` subparser.
+    The ``None`` default is the sentinel that makes :func:`main` detect the
+    count from the board (#1263); every explicit count, 2 included, wins.
+    """
+    parser.add_argument(
+        "--layers",
+        "-l",
+        type=int,
+        default=None,
+        help="Number of copper layers (auto-detected from board if not specified)",
+    )
+
+
 def add_check_scope_arguments(parser: argparse.ArgumentParser) -> None:
     """Register ``--bbox`` / ``--refs`` / ``--nets`` (Issue #8016)."""
     parser.add_argument(
@@ -1790,14 +1806,8 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             "FAILED (issue #3920)."
         ),
     )
-    parser.add_argument(
-        "--layers",
-        "-l",
-        type=int,
-        default=None,
-        help="Number of copper layers (auto-detected from board if not specified)",
-    )
-    # Issue #5810: shared with the unified ``kct check`` subparser.
+    # Issues #11802 / #5810: shared with the unified ``kct check`` subparser.
+    add_check_layers_argument(parser)
     add_check_copper_argument(parser)
     parser.add_argument(
         "--emit-dru",
@@ -4966,16 +4976,14 @@ def _dfm_stackup_args(
 
     The one stackup-resolution path for the DFM threshold table (#8839), shared
     by :func:`_apply_dfm_table` (floors) and the fab-view gap-band resolution
-    (#8938), so both always agree on which entry applies.
+    (#8938), so both always agree on which entry applies.  The weight defaults
+    are the profile's (``dfm_lookup_weights``), which the export receipt also
+    uses (#11814); only the layer-count fallback is decided here.
     """
     n_layers = layers if layers is not None else n_layers_fallback
-    base = profile.get_design_rules(n_layers, preset_oz)
-    eff_outer = outer if outer is not None else (preset_oz if preset_oz else 1.0)
-    assumed = outer is None or (n_layers > 2 and inner is None)
-    if n_layers <= 2:
-        eff_inner = 0.0
-    else:
-        eff_inner = inner if inner is not None else base.inner_copper_oz
+    eff_outer, eff_inner, assumed = profile.dfm_lookup_weights(
+        n_layers, outer, inner, preset_oz=preset_oz
+    )
     return n_layers, eff_outer, eff_inner, assumed
 
 

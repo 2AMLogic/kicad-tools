@@ -7,8 +7,9 @@ Two attestations, in the order the work happens:
 * ``--stage fab-review``: "I looked at the fab's rendering of the uploaded
   bytes (gerber viewer / DFM result)". Required before the cart is saved.
 * ``--stage fab-dfm`` (#8841, advisory): record the JLCDFM per-category counts you
-  read off the fab's DFM tool, next to kct's per-rule counts. Lists every category
-  where the fab reports danger and kct found nothing. Records only; never gates.
+  read off the fab's DFM tool, next to kct's per-rule counts and the per-category
+  counts its parity table attributes them to. Lists every category where the fab
+  reports danger and no kct finding was attributed. Records only; never gates.
 
 Order: release -> upload/preview at fab -> run JLCDFM, ``--stage fab-dfm`` ->
 ``--stage fab-review`` -> cart. fab-dfm is recommended before fab-review, not required.
@@ -44,8 +45,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--kct-report",
-        help="--stage fab-dfm: the `kct check --output` JSON report for this board "
-        "(e.g. <board>/output/readiness-verification/kct-check.json)",
+        help="--stage fab-dfm: the whole-board `kct check --output` JSON report for this board "
+        "(e.g. <board>/output/readiness-verification/kct-check.json); a report scoped "
+        "with --bbox/--refs/--nets is refused",
     )
     parser.add_argument(
         "--readiness",

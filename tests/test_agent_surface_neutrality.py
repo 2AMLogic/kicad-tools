@@ -297,13 +297,19 @@ def test_marked_note_is_exempt_but_plain_text_is_not() -> None:
         ("{{skills-readme}}", "opencode", ".opencode/commands/kct/README.md"),
         ("{{agent-guide}}", "opencode", "AGENTS.md"),
         ("**Arguments**: `$ARGUMENTS`", "opencode", "**Arguments**: `$ARGUMENTS`"),
+        # The harness id, for commands that take --harness (#11790).
+        ("--harness {{harness}}", "claude-code", "--harness claude-code"),
+        ("--harness {{harness}}", "codex", "--harness codex"),
+        ("--harness {{harness}}", "opencode", "--harness opencode"),
     ],
 )
 def test_render(text: str, harness: str, expected: str) -> None:
     assert render(text, harness) == expected
 
 
-@pytest.mark.parametrize("text", ["{{skil:tapeout}}", "{{skills-dir:x}}", "{{skill}}"])
+@pytest.mark.parametrize(
+    "text", ["{{skil:tapeout}}", "{{skills-dir:x}}", "{{skill}}", "{{harness:codex}}"]
+)
 def test_render_rejects_unknown_placeholders(text: str) -> None:
     from kicad_tools.agent_surfaces import UnknownPlaceholderError
 

@@ -15,19 +15,22 @@ Fixtures are synthetic multi-sheet schematics built in this file — the
 chorus design referenced by the issue is local-only and unavailable in CI.
 """
 
+import shutil
 from pathlib import Path
 
 import pytest
 
-from kicad_tools.cli.export_netlist import Net, Netlist, NetNode
+from kicad_tools.cli.export_netlist import Net, Netlist, NetNode, export_netlist, load_netlist
 from kicad_tools.cli.runner import find_kicad_cli
 from kicad_tools.cli.sch_fix_annotation import (
     _extract_all_symbols,
     _is_flag_symbol,
     _is_power_symbol,
     _needs_reassignment,
+    _run_net_gate,
     build_rename_plan,
     diff_net_membership,
+    main,
     run_fix_annotation,
 )
 
@@ -401,6 +404,87 @@ class TestDiffNetMembership:
         ref_rename = {"#PWR40": "#PWR41"}
         assert diff_net_membership(before, after, ref_rename) == []
 
+    def test_power_symbol_without_hash_rename_is_neutral(self):
+        # A power symbol whose reference lacks the ``#`` (``GNDD``) is written
+        # to the netlist like a real part.  Renamed to ``#PWR01`` it leaves the
+        # netlist, as every ``#`` symbol does.  Its own node is not
+        # real-component connectivity, so the repair is net-neutral.
+        before = Netlist(nets=[_net("GND", ("GNDD", "1"), ("J1", "1"), ("R1", "1"))])
+        after = Netlist(nets=[_net("GND", ("J1", "1"), ("R1", "1"))])
+        assert diff_net_membership(before, after, {"GNDD": "#PWR01"}) == []
+        # Only the rename makes it neutral: an unexplained missing node is a diff.
+        assert diff_net_membership(before, after, {}) != []
+
+    def test_real_part_sharing_a_renamed_power_reference_is_flagged(self):
+        # The rename map is keyed by the old reference *string*.  If a real part
+        # carries the same designator as the renamed power symbol, its nodes
+        # cannot be told apart in the before snapshot, so the gate must refuse
+        # rather than drop them silently.
+        before = Netlist(
+            nets=[
+                _net("GND", ("R9", "1"), ("J1", "1")),
+                _net("SIG", ("R9", "2"), ("J1", "2")),
+            ]
+        )
+        after = Netlist(
+            nets=[
+                _net("GND", ("J1", "1")),
+                _net("SIG", ("R9", "2"), ("J1", "2")),
+            ]
+        )
+        assert diff_net_membership(before, after, {"R9": "#PWR01"}) == [
+            "  REMOVED (x1): {J1.2}",
+            "  ADDED   (x1): {J1.2, R9.2}",
+        ]
+
+
+# A netlist kicad-cli wrote, committed for the channel-intent tests.  Its nodes
+# use the ``(node (ref "C127") (pin "2") ...)`` form every kicad-cli export has.
+BANK_NETLIST = Path(__file__).parent / "fixtures" / "channel_intent" / "bank.net"
+
+
+class TestGateOnParsedNetlist:
+    """The gate compares what the netlist *parser* returns (Issue #11791).
+
+    ``TestDiffNetMembership`` builds each ``NetNode`` by hand, so it cannot
+    notice a parser that loses the node's designator.  These tests load a real
+    kicad-cli netlist the way ``_run_net_gate`` does.
+    """
+
+    def test_parsed_nodes_carry_their_designator(self):
+        net = load_netlist(BANK_NETLIST).get_net("/REF27")
+        assert net is not None
+        assert [(node.reference, node.pin) for node in net.nodes] == [
+            ("C127", "2"),
+            ("R327", "2"),
+            ("R427", "1"),
+        ]
+
+    def test_gate_flags_same_numbered_pins_swapped_between_nets(self, tmp_path):
+        # Move C127.2 to /REF28 and C128.2 to /REF27.  Each net keeps its set of
+        # pin *numbers* ({"1", "2"}), so only the designator tells the two
+        # netlists apart -- and this is a real connectivity change.
+        text = BANK_NETLIST.read_text(encoding="utf-8")
+        c127 = '(node (ref "C127") (pin "2")'
+        c128 = '(node (ref "C128") (pin "2")'
+        assert text.count(c127) == 1 and text.count(c128) == 1
+        swapped = tmp_path / "swapped.net"
+        swapped.write_text(
+            text.replace(c127, "<c127>").replace(c128, c127).replace("<c127>", c128),
+            encoding="utf-8",
+        )
+
+        before = load_netlist(BANK_NETLIST)
+        after = load_netlist(swapped)
+
+        assert diff_net_membership(before, before, {}) == []
+        assert diff_net_membership(before, after, {}) == [
+            "  REMOVED (x1): {C127.2, R327.2, R427.1}",
+            "  REMOVED (x1): {C128.2, R328.2, R428.1}",
+            "  ADDED   (x1): {C127.2, R328.2, R428.1}",
+            "  ADDED   (x1): {C128.2, R327.2, R427.1}",
+        ]
+
 
 # ---------------------------------------------------------------------------
 # End-to-end run (mocked net gate) — text mutation on disk
@@ -627,6 +711,21 @@ class TestNetGateIntegration:
 # ---------------------------------------------------------------------------
 
 
+BOARD01_SCHEMATIC = (
+    Path(__file__).parent.parent
+    / "boards"
+    / "01-voltage-divider"
+    / "output"
+    / "voltage_divider.kicad_sch"
+)
+
+
+def _copy_board01(tmp_path: Path) -> Path:
+    root = tmp_path / BOARD01_SCHEMATIC.name
+    shutil.copy2(BOARD01_SCHEMATIC, root)
+    return root
+
+
 @pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
 class TestNetGateWithKicadCli:
     def test_real_gate_passes_on_neutral_rename(self, tmp_path):
@@ -643,3 +742,84 @@ class TestNetGateWithKicadCli:
         # indicate the gate found a spurious diff.
         assert rc == 0
         assert "#GNDD" not in root.read_text()
+
+    # The synthetic fixture above has an empty ``lib_symbols``, so kicad-cli
+    # netlists it to nothing and any gate passes it.  The tests below use a
+    # committed board whose export has real nets:
+    #   /VOUT {J2.1, R1.2, R2.1}   GND {J1.2, J2.2, R2.2}   VIN {J1.1, R1.1}
+
+    @pytest.mark.parametrize("bad_ref", ["#GNDD", "GNDD"])
+    def test_real_gate_passes_on_board_with_real_nets(self, tmp_path, bad_ref):
+        root = _copy_board01(tmp_path)
+        text = root.read_text(encoding="utf-8")
+        assert '"#PWR01"' in text
+        root.write_text(text.replace('"#PWR01"', f'"{bad_ref}"'), encoding="utf-8")
+
+        rc = run_fix_annotation(root, backup=False)
+
+        assert rc == 0
+        assert f'"{bad_ref}"' not in root.read_text(encoding="utf-8")
+
+    def test_instance_reference_differs_from_property(self, tmp_path):
+        root = _copy_board01(tmp_path)
+        text = root.read_text().replace('(project "project"', '(project "voltage_divider"')
+        root.write_text(
+            text.replace('"Reference" "#PWR01"', '"Reference" "GNDD"').replace(
+                '(reference "#PWR01"', '(reference "PWR9"'
+            )
+        )
+
+        assert main([str(root)]) == 0
+        repaired = root.read_text()
+        assert '(property "Reference" "#PWR01"' in repaired
+        assert '(reference "#PWR01")' in repaired
+        assert '"GNDD"' not in repaired and '"PWR9"' not in repaired
+        out = tmp_path / "repaired.net"
+        cli = find_kicad_cli()
+        assert cli is not None
+        assert export_netlist(root, out, cli)[0]
+        assert {
+            net.name: {(n.reference, n.pin) for n in net.nodes} for net in load_netlist(out).nets
+        } == {
+            "/VOUT": {("J2", "1"), ("R1", "2"), ("R2", "1")},
+            "GND": {("J1", "2"), ("J2", "2"), ("R2", "2")},
+            "VIN": {("J1", "1"), ("R1", "1")},
+        }
+
+    def test_gate_refuses_loss_of_all_pins_sharing_a_power_designator(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        root = _copy_board01(tmp_path)
+        text = root.read_text().replace('(project "project"', '(project "voltage_divider"')
+        before = text.replace('"#PWR01"', '"R1"')
+        root.write_text(before)
+        # Deliberately faulty repair: restore the power ref but delete the resistor.
+        start = text.index('\n\t(symbol\n\t\t(lib_id "Device:R")')
+        end = text.index("\n\t)", start) + len("\n\t)")
+        assert '(property "Reference" "R1"' in text[start:end]
+        draft = text[:start] + text[end:]
+        monkeypatch.setattr(
+            "kicad_tools.cli.sch_fix_annotation._apply_plan_to_texts", lambda *args: {root: draft}
+        )
+        assert main([str(root)]) == 2
+        assert "ambiguous power reference R1" in capsys.readouterr().err
+        assert root.read_text() == before
+
+    def test_real_gate_refuses_swapped_designators(self, tmp_path):
+        # Swapping R1 and R2 rewires the divider but leaves every net with the
+        # same set of pin *numbers*, so only the designators show the change
+        # (Issue #11791).
+        root = _copy_board01(tmp_path)
+        text = root.read_text(encoding="utf-8")
+        swapped = text.replace('"R1"', '"<r1>"').replace('"R2"', '"R1"').replace('"<r1>"', '"R2"')
+        assert swapped != text
+
+        kicad_cli = find_kicad_cli()
+        assert kicad_cli is not None
+        neutral, diffs = _run_net_gate(root, [root], {root: swapped}, {}, kicad_cli)
+
+        assert not neutral
+        # VIN lost R1.1 and gained R2.1; the other two nets differ likewise.
+        assert "  REMOVED (x1): {J1.1, R1.1}" in diffs
+        assert "  ADDED   (x1): {J1.1, R2.1}" in diffs
+        assert len(diffs) == 6
