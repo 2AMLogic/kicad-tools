@@ -455,6 +455,22 @@ def test_conftest_leaves_the_guard_out_of_a_session_without_xdist():
     config.pluginmanager.check_pending()
 
 
+def test_conftest_leaves_the_guard_out_when_the_scheduler_hook_is_only_optional():
+    """An optional implementation creates a hook caller without a specification."""
+
+    class OptionalScheduler:
+        @pytest.hookimpl(optionalhook=True)
+        def pytest_xdist_make_scheduler(self, config, log):
+            pass
+
+    config = pytest.Config.fromdictargs({}, ["-p", "no:xdist"])
+    config.pluginmanager.register(OptionalScheduler())
+    assert hasattr(config.hook, "pytest_xdist_make_scheduler")
+    repo_conftest.pytest_configure(config)
+    assert config.pluginmanager.get_plugin(guard.PLUGIN_NAME) is None
+    config.pluginmanager.check_pending()
+
+
 def test_guard_is_registered_when_xdist_is_loaded_by_module_name():
     """``-p xdist.plugin`` (autoload off) loads xdist without the ``xdist`` name."""
     result = subprocess.run(

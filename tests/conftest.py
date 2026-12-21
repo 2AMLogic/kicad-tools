@@ -324,7 +324,10 @@ def pytest_configure(config):
     # Gate on the hook specification, not the plugin name: ``has_plugin("xdist")``
     # only knows the entry-point name, so ``-p xdist.plugin`` (module name, e.g.
     # with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1) would silently drop the guard.
-    if not hasattr(config.hook, "pytest_xdist_make_scheduler"):
+    # The hook caller alone is not enough: an ``optionalhook=True`` implementation
+    # in another plugin creates one without any specification.
+    scheduler_hook = getattr(config.hook, "pytest_xdist_make_scheduler", None)
+    if scheduler_hook is None or not scheduler_hook.has_spec():
         return
     from tests import xdist_replacement_followup
 
