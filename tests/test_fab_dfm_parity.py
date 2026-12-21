@@ -628,6 +628,26 @@ def test_sharp_trace_corner_bend_population_attributes_to_its_row():
     assert bend.key == junction.key
 
 
+@pytest.mark.parametrize(
+    ("rule_id", "fab_band", "corner_class", "expected"),
+    [
+        ("physical_copper_gap", "trace", None, "physical_copper_gap#trace"),
+        ("physical_copper_gap", "pad", None, "physical_copper_gap#pad"),
+        ("physical_copper_gap", None, None, "physical_copper_gap"),
+        ("sharp_trace_corner", None, "bend", "sharp_trace_corner#bend"),
+        ("sharp_trace_corner", None, "junction", "sharp_trace_corner#junction"),
+        ("tht_smd_spacing", None, None, "tht_smd_spacing"),
+    ],
+)
+def test_saved_field_attribution_key_agrees_with_the_violation_helper(
+    rule_id, fab_band, corner_class, expected
+):
+    """Issue #11777: a finding read back from a saved report keys the same as a live one."""
+    assert fdp.finding_attribution_key(rule_id, fab_band, corner_class) == expected
+    live = _finding(rule_id, "warning", fab_band=fab_band, corner_class=corner_class)
+    assert fdp.attribution_key(live) == expected
+
+
 def test_silk_finding_lands_in_exactly_one_silk_row():
     """AC 6 / Test Plan: the one-to-many ``silkscreen`` token must not leak.
 
