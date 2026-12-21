@@ -62,14 +62,14 @@ def run_validation(bom: BOM, quantity: int, output_format: str) -> int:
     return 0 if result.assembly_ready else 1
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Main entry point for kicad-bom command."""
-    parser = argparse.ArgumentParser(
-        prog="kicad-bom",
-        description="Generate bill of materials from KiCad schematic",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
-    )
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Declare every BOM argument on *parser*.
+
+    Both entry points share this one declaration: :func:`build_parser` puts it
+    on the standalone ``kicad-bom`` parser and ``kct bom`` puts it on its own
+    subcommand parser, so a new option is declared once and the two help
+    texts cannot drift apart (Issue #11815).
+    """
     parser.add_argument("schematic", help="Path to .kicad_sch file")
     parser.add_argument(
         "--format",
@@ -128,8 +128,26 @@ def main(argv: list[str] | None = None) -> int:
         help="Number of boards (for availability check or validation)",
     )
 
-    args = parser.parse_args(argv)
 
+def build_parser() -> argparse.ArgumentParser:
+    """Build the standalone ``kicad-bom`` parser."""
+    parser = argparse.ArgumentParser(
+        prog="kicad-bom",
+        description="Generate bill of materials from KiCad schematic",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    add_arguments(parser)
+    return parser
+
+
+def run(args: argparse.Namespace) -> int:
+    """Generate the BOM described by the already-parsed namespace *args*.
+
+    :func:`main` calls this after the standalone parser has run; ``kct bom``
+    calls it with the namespace its own subcommand parser produced from the
+    same :func:`add_arguments` declaration, so no argument is parsed twice.
+    """
     try:
         bom = extract_bom(args.schematic)
     except (FileNotFoundError, KiCadFileNotFoundError):
@@ -192,6 +210,11 @@ def main(argv: list[str] | None = None) -> int:
         output_table(items, args.group)
 
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Main entry point for kicad-bom command."""
+    return run(build_parser().parse_args(argv))
 
 
 def group_items(items: list[BOMItem]) -> list[dict]:
