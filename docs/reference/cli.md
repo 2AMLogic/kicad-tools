@@ -1396,6 +1396,11 @@ the tool could not run), `2` warnings with `--strict`. `--format json` carries
 top-level `verdict` (`pass`|`fail`) and `exit_code` (#7230). See
 [Sign-off exit codes](#sign-off-exit-codes).
 
+`kct validate --consistency` treats `--errors-only` the same way: the exit
+code (`1` on errors, `2` on warnings with `--strict`) reflects all findings,
+and `--format json` reports what the filter hid in
+`summary.hidden_by_view_filter` (#11805).
+
 Each footprint's `LCSC`, `MPN` and `Manufacturer` is compared with its
 symbol's: a different value is an error and a missing one is a warning, both
 reported as `property_mismatch`. `kct create-pcb` copies the fields onto new
