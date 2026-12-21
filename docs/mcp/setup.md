@@ -89,11 +89,22 @@ appropriate MCP config file. It handles development installs (uv),
 global installs (pip/pipx), and virtual environments.
 
 The launcher it registers always belongs to the installation that ran setup
-(issue #11778): a development checkout registers `uv run --project <root> kct
-mcp serve`; any other install registers its own `kct` console script (the one
-beside the interpreter running setup) or, when it has none, `<python> -m
-kicad_tools.mcp.server`. A `kct` from a different install that sits earlier on
-`PATH` is never registered.
+(issue #11778):
+
+- A kicad-tools source checkout running from its own uv environment
+  (`<root>/.venv`) registers `uv run --project <root> kct mcp serve`. A
+  project that merely depends on kicad-tools is not a checkout, and neither is
+  a checkout imported from some other environment.
+- Any other install registers the `kct` console script beside the interpreter
+  running setup, provided that script's shebang names that interpreter.
+- Otherwise it registers `<python> -m kicad_tools.mcp.server` with the
+  interpreter running setup. This covers a `kct` beside the interpreter that
+  belongs to another environment (a `uv tool` or pipx link next to a
+  `pip install --user` interpreter) and Windows, where the `kct.exe` launcher
+  cannot be checked.
+
+A `kct` from a different install that sits earlier on `PATH` is never
+registered.
 
 Every client is merged, never overwritten: other MCP servers and settings in
 the file are kept, and re-running when the entry is already current is a

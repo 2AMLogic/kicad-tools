@@ -8,8 +8,10 @@ server whose machine contract *is* the MCP protocol.  See
 ``docs/reference/machine-output.md``.
 """
 
+import importlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -90,17 +92,71 @@ def _run_serve(args) -> int:
         return 1
 
 
-def _console_script(python: str | None, name: str) -> str | None:
-    """``name`` as pip installs it beside ``python`` (``name.exe`` on Windows).
+def _script_interpreter(script: Path) -> str | None:
+    """The interpreter a pip- or uv-written console script launches.
 
-    ``None`` when no such launcher sits next to that interpreter.
+    Read from the shebang: ``#!<python>``, or the ``/bin/sh`` trampoline both
+    installers write when that path is too long or contains spaces.  ``None``
+    for anything else -- a Windows ``.exe`` launcher, ``#!/usr/bin/env ...``,
+    a shebang that passes interpreter options -- because the interpreter such
+    a script ends up running cannot be read off the file.
+    """
+    try:
+        with script.open("rb") as handle:
+            first = handle.readline(4096)
+            second = handle.readline(4096)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    shebang = os.fsdecode(first[2:]).strip()
+    if shebang == "/bin/sh":
+        # Second line: '''exec' '<python>' "$0" "$@"
+        try:
+            words = shlex.split(os.fsdecode(second))
+        except ValueError:
+            return None
+        if len(words) == 4 and words[0] == "exec" and words[2:] == ["$0", "$@"]:
+            return words[1]
+        return None
+    if not shebang or len(shebang.split()) != 1:
+        return None
+    return shebang
+
+
+def _same_interpreter(first: str, second: str) -> bool:
+    """Whether two interpreter paths launch one Python in one environment.
+
+    Same directory and same file.  ``python`` and ``python3`` of one virtual
+    environment match; the base interpreter that environment's ``python``
+    links to does not, although it is the same binary, because started from
+    its own directory it runs a different environment.
+    """
+    try:
+        return Path(first).parent.resolve() == Path(second).parent.resolve() and os.path.samefile(
+            first, second
+        )
+    except OSError:
+        return False
+
+
+def _console_script(python: str | None, name: str) -> str | None:
+    """``name`` beside ``python``, when that script provably launches ``python``.
+
+    A file called ``name`` next to the interpreter is not enough: that
+    directory can hold a link to another environment's launcher (a ``uv tool``
+    or pipx shim beside the interpreter of a ``pip install --user`` install,
+    issue #11778).  The script is returned only when its shebang names
+    ``python`` itself; ``None`` whenever that cannot be established.
     """
     if not python:
         return None
-    for candidate in (f"{name}.exe", name):
-        script = Path(python).parent / candidate
-        if script.is_file() and os.access(script, os.X_OK):
-            return str(script)
+    script = Path(python).parent / name
+    if not (script.is_file() and os.access(script, os.X_OK)):
+        return None
+    interpreter = _script_interpreter(script)
+    if interpreter and _same_interpreter(interpreter, python):
+        return str(script)
     return None
 
 
@@ -108,23 +164,27 @@ def _find_kct_command() -> tuple[str, list[str]]:
     """Find the best way to invoke 'kct mcp serve'.
 
     Priority order:
-    1. uv run (if in a uv-managed project) — most portable for dev installs
-    2. The ``kct`` console script beside the interpreter running setup
+    1. uv run -- only for a kicad-tools source checkout running from its own
+       project environment, the one ``uv run --project <root>`` launches
+    2. The ``kct`` console script beside the interpreter running setup, when
+       its shebang shows that it launches that interpreter
     3. python -m fallback with that same interpreter
 
     Every launcher belongs to the installation running setup (issue #11778):
-    a ``kct`` found earlier on PATH may come from a different install.
+    a ``kct`` found earlier on PATH, a ``kct`` linked in beside the
+    interpreter, or the project environment of a ``pyproject.toml`` above a
+    wheel install may each be a different one.
 
     Returns:
         Tuple of (command, args) for the MCP server config.
     """
-    # 1. Check if we're in a uv-managed project (dev install)
+    # 1. A source checkout running from its own uv project environment
     uv_path = shutil.which("uv")
     project_root = _find_project_root()
-    if uv_path and project_root:
+    if uv_path and project_root and _is_project_environment(project_root):
         return (uv_path, ["run", "--project", str(project_root), "kct", "mcp", "serve"])
 
-    # 2. The console script installed beside the running interpreter
+    # 2. The running interpreter's own console script
     kct_script = _console_script(sys.executable, "kct")
     if kct_script:
         return (kct_script, ["mcp", "serve"])
@@ -133,20 +193,50 @@ def _find_kct_command() -> tuple[str, list[str]]:
     return (sys.executable, ["-m", "kicad_tools.mcp.server"])
 
 
-def _find_project_root() -> Path | None:
-    """Find the kicad-tools project root by looking for pyproject.toml."""
-    # Start from this file's location and walk up
-    current = Path(__file__).resolve()
-    for parent in current.parents:
-        pyproject = parent / "pyproject.toml"
-        if pyproject.exists():
-            try:
-                content = pyproject.read_text()
-                if "kicad-tools" in content or "kicad_tools" in content:
-                    return parent
-            except OSError:
-                continue
+def _read_toml(path: Path) -> dict | None:
+    """Parse a TOML file; ``None`` when it is missing, unreadable or malformed."""
+    for module in ("tomllib", "tomli"):  # tomli is the Python 3.10 backport
+        try:
+            parser = importlib.import_module(module)
+        except ImportError:
+            continue
+        try:
+            with path.open("rb") as handle:
+                data = parser.load(handle)
+        except (OSError, ValueError):  # TOMLDecodeError and bad UTF-8 are ValueErrors
+            return None
+        return data if isinstance(data, dict) else None
     return None
+
+
+def _find_project_root() -> Path | None:
+    """The kicad-tools source checkout this module is running from, if any.
+
+    A checkout keeps the package at ``<root>/src/kicad_tools`` beside a
+    ``pyproject.toml`` whose ``[project].name`` is kicad-tools.  A wheel
+    installed somewhere below another project's ``pyproject.toml`` is not a
+    checkout, even when that file names kicad-tools as a dependency
+    (issue #11778).
+    """
+    package = Path(__file__).resolve().parents[2]
+    if package.parent.name != "src":
+        return None
+    root = package.parent.parent
+    project = (_read_toml(root / "pyproject.toml") or {}).get("project")
+    name = project.get("name") if isinstance(project, dict) else None
+    if not isinstance(name, str) or re.sub(r"[-_.]+", "-", name).lower() != "kicad-tools":
+        return None
+    return root
+
+
+def _is_project_environment(project_root: Path) -> bool:
+    """Whether the running interpreter is ``project_root``'s uv environment.
+
+    ``uv run --project <root>`` launches ``<root>/.venv``.  A checkout that
+    is imported from any other environment (an editable install elsewhere)
+    would have the uv launcher start a different installation.
+    """
+    return Path(sys.prefix).resolve() == (project_root / ".venv").resolve()
 
 
 #: Name the Claude clients register the server under.  Codex and opencode use
