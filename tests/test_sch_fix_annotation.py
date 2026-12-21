@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from kicad_tools.cli.export_netlist import Net, Netlist, NetNode, load_netlist
+from kicad_tools.cli.export_netlist import Net, Netlist, NetNode, export_netlist, load_netlist
 from kicad_tools.cli.runner import find_kicad_cli
 from kicad_tools.cli.sch_fix_annotation import (
     _extract_all_symbols,
@@ -30,6 +30,7 @@ from kicad_tools.cli.sch_fix_annotation import (
     _run_net_gate,
     build_rename_plan,
     diff_net_membership,
+    main,
     run_fix_annotation,
 )
 
@@ -758,6 +759,51 @@ class TestNetGateWithKicadCli:
 
         assert rc == 0
         assert f'"{bad_ref}"' not in root.read_text(encoding="utf-8")
+
+    def test_instance_reference_differs_from_property(self, tmp_path):
+        root = _copy_board01(tmp_path)
+        text = root.read_text().replace('(project "project"', '(project "voltage_divider"')
+        root.write_text(
+            text.replace('"Reference" "#PWR01"', '"Reference" "GNDD"').replace(
+                '(reference "#PWR01"', '(reference "PWR9"'
+            )
+        )
+
+        assert main([str(root)]) == 0
+        repaired = root.read_text()
+        assert '(property "Reference" "#PWR01"' in repaired
+        assert '(reference "#PWR01")' in repaired
+        assert '"GNDD"' not in repaired and '"PWR9"' not in repaired
+        out = tmp_path / "repaired.net"
+        cli = find_kicad_cli()
+        assert cli is not None
+        assert export_netlist(root, out, cli)[0]
+        assert {
+            net.name: {(n.reference, n.pin) for n in net.nodes} for net in load_netlist(out).nets
+        } == {
+            "/VOUT": {("J2", "1"), ("R1", "2"), ("R2", "1")},
+            "GND": {("J1", "2"), ("J2", "2"), ("R2", "2")},
+            "VIN": {("J1", "1"), ("R1", "1")},
+        }
+
+    def test_gate_refuses_loss_of_all_pins_sharing_a_power_designator(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        root = _copy_board01(tmp_path)
+        text = root.read_text().replace('(project "project"', '(project "voltage_divider"')
+        before = text.replace('"#PWR01"', '"R1"')
+        root.write_text(before)
+        # Deliberately faulty repair: restore the power ref but delete the resistor.
+        start = text.index('\n\t(symbol\n\t\t(lib_id "Device:R")')
+        end = text.index("\n\t)", start) + len("\n\t)")
+        assert '(property "Reference" "R1"' in text[start:end]
+        draft = text[:start] + text[end:]
+        monkeypatch.setattr(
+            "kicad_tools.cli.sch_fix_annotation._apply_plan_to_texts", lambda *args: {root: draft}
+        )
+        assert main([str(root)]) == 2
+        assert "ambiguous power reference R1" in capsys.readouterr().err
+        assert root.read_text() == before
 
     def test_real_gate_refuses_swapped_designators(self, tmp_path):
         # Swapping R1 and R2 rewires the divider but leaves every net with the
