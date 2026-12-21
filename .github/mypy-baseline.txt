@@ -79,9 +79,6 @@ src/kicad_tools/cli/drc_summary.py	arg-type	Argument N to "compare_with_manufact
 src/kicad_tools/cli/drc_summary.py	arg-type	Argument N to "load" of "DRCReport" has incompatible type "Path | None"; expected "Path | str"
 src/kicad_tools/cli/erc_cmd.py	arg-type	Argument N to "apply" of "FilterEngine" has incompatible type "list[ERCViolation]"; expected "list[kicad_tools.drc.violation.DRCViolation | ERCViolation | kicad_tools.validate.violations.DRCViolation]"
 src/kicad_tools/cli/erc_cmd.py	arg-type	Argument N to "load" of "ERCReport" has incompatible type "Path | None"; expected "Path | str"
-src/kicad_tools/cli/export_netlist.py	arg-type	Argument "source" to "SheetInfo" has incompatible type "SExp | None"; expected "str"
-src/kicad_tools/cli/export_netlist.py	assignment	Incompatible types in assignment (expression has type "str", variable has type "SExp | None")
-src/kicad_tools/cli/export_netlist.py	assignment	Incompatible types in assignment (expression has type "str", variable has type "SExp | None")
 src/kicad_tools/cli/fix_drc_cmd.py	arg-type	Argument N to "load" of "DRCReport" has incompatible type "Path | None"; expected "Path | str"
 src/kicad_tools/cli/fix_erc_cmd.py	arg-type	Argument N to "load" of "ERCReport" has incompatible type "Path | None"; expected "Path | str"
 src/kicad_tools/cli/fix_silkscreen_cmd.py	assignment	Incompatible types in assignment (expression has type "TextHeightFix", variable has type "SilkscreenFix")

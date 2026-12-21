@@ -7,15 +7,26 @@ on errors, and the export never saw the DRC report.
 
 This test does not mirror the skill's commands -- it **extracts** the
 ``# sign-off gate N`` bash blocks from the package-data source of truth,
-substitutes the placeholders, and runs them on four copies of board 00:
+substitutes the placeholders, and runs them on six copies of board 00:
 
 * ``good`` -- the routed board, unmodified;
 * ``unrouted`` -- every ``(segment`` and ``(zone`` form stripped (3 opens);
 * ``clearance`` -- one GND track injected 0.05 mm from the LED_ANODE track;
-* ``nosch`` -- the schematic deleted (ERC and LVS cannot run).
+* ``nosch`` -- the schematic deleted (ERC and LVS cannot run);
+* ``maskfloor`` -- one GND stub stopped 0.05 mm short of a fiducial's mask
+  opening, below the mask policy's 0.09 mm floor (Issue #11783);
+* ``maskrules`` -- one custom rule the native mask reader cannot attribute, so
+  the mask assessment cannot finish (Issue #11783).
 
 Each block's exit code is the gate verdict.  The good board must pass gates
 1-3 and leave a manifest; each bad board must be refused at the right gate.
+
+Gate 1 runs the manufacturer's default ``mask_to_copper`` check (the
+``--skip mask_to_copper`` opt-out is retired, Issue #11783).  Its native pass
+needs a qualified KiCad plot profile.  The good board's report says whether
+this host has one: where the assessment could not evaluate the board, the
+mask-dependent cases skip locally and FAIL when ``CI`` is set, like a missing
+tool.
 
 The gate-marker test never skips: a skill edit that drops a marker must fail
 CI.  The board runs skip locally when ``kicad-cli``, ``jq`` or ``uv`` is missing,
@@ -50,7 +61,10 @@ BOARD_FILES = (
 )
 TIER = "jlcpcb"
 GATES = (1, 2, 3)
-CASES = ("good", "unrouted", "clearance", "nosch")
+CASES = ("good", "unrouted", "clearance", "nosch", "maskfloor", "maskrules")
+# Cases whose verdict depends on Gate 1's mask check having evaluated the
+# board: the passing control and the two mask refusals.
+MASK_CASES = ("good", "maskfloor", "maskrules")
 
 _BLOCK_RE = re.compile(r"```bash\n(.*?)```", re.DOTALL)
 _MARKER_RE = re.compile(r"\A# sign-off gate (\d+)\s*\n")
@@ -78,6 +92,9 @@ def test_skill_gate_markers_present() -> None:
     # The pass rules the #7136 fix depends on stay in the blocks themselves.
     assert "--allow-incomplete" not in blocks[1]
     assert '.meta_checks.erc.status == "PASSED"' in blocks[1]
+    # Gate 1 runs the manufacturer's default mask check: the temporary
+    # ``--skip mask_to_copper`` opt-out is retired (Issue #11783).
+    assert "kct check <board.kicad_pcb> --mfr <tier> --output <dir>/check-report.json" in blocks[1]
     # A stale manifest from a previous bundle must not fail Gate 1 (#8158).
     assert "rm -f <dir>/check-report.json <dir>/manifest.json" in blocks[1]
     for flag in ("--refill-zones", "--severity-error", "--exit-code-violations", "--format json"):
@@ -137,6 +154,32 @@ _CLEARANCE_SEGMENT = (
     "\t)\n"
 )
 
+# One GND stub on F.Cu below FID3 (centre 139.5,94): its end sits 0.05 mm from
+# the fiducial's 2 mm mask opening, under the 0.09 mm mask policy floor, while
+# its copper is 0.55 mm from the fiducial pad and clear of the pour. It is the
+# exposure of the ``solder_mask_opening_exposing_trace.kicad_pcb`` fixture -- a
+# trace 0.05 mm from another net's mask opening -- on a board with a project,
+# placed so the mask finding is the board's only error (Issue #11783).
+_MASK_FLOOR_SEGMENT = (
+    "\t(segment\n"
+    "\t\t(start 139.5 95.6)\n"
+    "\t\t(end 139.5 95.1135)\n"
+    "\t\t(width 0.127)\n"
+    '\t\t(layer "F.Cu")\n'
+    '\t\t(uuid "11783000-0000-4000-8000-000000000001")\n'
+    "\t\t(net 3)\n"
+    "\t)\n"
+)
+
+# A plot-shaping custom rule the native mask reader cannot attribute (Issue
+# #11783). The condition selects no item on board 00, so KiCad's own DRC and
+# the zone fill are untouched; only the mask assessment reads the rule.
+_MASK_CONTEXT_RULE = (
+    '\n(rule "Thermal relief gap - sign-off probe"\n'
+    "  (condition \"A.Type == 'Pad' && A.Reference == 'U99'\")\n"
+    "  (constraint thermal_relief_gap (min 0.3mm)))\n"
+)
+
 
 def _make_case(case: str, dest: Path) -> Path:
     dest.mkdir(parents=True)
@@ -154,6 +197,13 @@ def _make_case(case: str, dest: Path) -> Path:
         text = text[: k + 1] + _CLEARANCE_SEGMENT + text[k + 1 :]
     elif case == "nosch":
         (dest / "simple_led.kicad_sch").unlink()
+    elif case == "maskfloor":
+        assert '(net 3 "GND")' in text
+        k = text.rindex("\n\t(embedded_fonts")
+        text = text[: k + 1] + _MASK_FLOOR_SEGMENT + text[k + 1 :]
+    elif case == "maskrules":
+        dru = dest / "simple_led_routed.kicad_dru"
+        dru.write_text(dru.read_text(encoding="utf-8") + _MASK_CONTEXT_RULE, encoding="utf-8")
     pcb.write_text(text, encoding="utf-8")
     return pcb
 
@@ -238,11 +288,49 @@ def _case_cache(tmp_path_factory: pytest.TempPathFactory) -> dict:
     return {"root": tmp_path_factory.mktemp("signoff"), "runs": {}}
 
 
+def _report(run: dict) -> dict:
+    return json.loads((run["out_dir"] / "check-report.json").read_text(encoding="utf-8"))
+
+
+def _mask_toolchain_reason(good: dict) -> str | None:
+    """Why this host could not evaluate ``mask_to_copper`` on the good board, else None.
+
+    Gate 1 runs the manufacturer's default mask check (Issue #11783), whose
+    native pass needs a qualified KiCad plot profile. A ``skipped`` row means
+    the block itself opted out: that is the regression these tests guard, and
+    it fails everywhere. An ``unknown`` row means the host's KiCad could not
+    evaluate the board. That is Gate 1 refusing correctly, but it leaves the
+    mask-dependent cases nothing to exercise.
+    """
+    entry = _report(good)["coverage"]["mask_to_copper"]
+    assert entry["state"] != "skipped", (
+        f"Gate 1 did not run mask_to_copper on the good board ({entry['status']}); "
+        "the --skip mask_to_copper opt-out is retired (Issue #11783)"
+    )
+    if entry["state"] == "checked":
+        return None
+    return f"mask_to_copper assessment {entry['status']}"
+
+
 @pytest.fixture
 def run_case(_case_cache):
     """Return ``run_case(case)``: run (once per module) the gates for one case."""
 
     def _get(case: str) -> dict:
+        if case in MASK_CASES:
+            # The control runs first: its report says whether this host can
+            # evaluate the mask check at all.
+            if "good" not in _case_cache["runs"]:
+                _case_cache["runs"]["good"] = _run_case("good", _case_cache["root"])
+            if "mask_reason" not in _case_cache:
+                _case_cache["mask_reason"] = _mask_toolchain_reason(_case_cache["runs"]["good"])
+            reason = _case_cache["mask_reason"]
+            if reason:
+                # CI runs on the qualified image, so an assessment that could
+                # not finish there is a failure, never a silent skip.
+                if os.environ.get("CI"):
+                    pytest.fail(f"sign-off e2e: mask assessment did not complete in CI: {reason}")
+                pytest.skip(f"{reason} (use KCT_KICAD_DOCKER=1 or a qualified kicad-cli)")
         if case not in _case_cache["runs"]:
             _case_cache["runs"][case] = _run_case(case, _case_cache["root"])
         return _case_cache["runs"][case]
@@ -268,7 +356,14 @@ def _first_refusal(run: dict) -> int | None:
 class TestSignoffSkillEndToEnd:
     @pytest.mark.parametrize(
         ("case", "gate"),
-        [("good", None), ("unrouted", 1), ("clearance", 1), ("nosch", 1)],
+        [
+            ("good", None),
+            ("unrouted", 1),
+            ("clearance", 1),
+            ("nosch", 1),
+            ("maskfloor", 1),
+            ("maskrules", 1),
+        ],
     )
     def test_first_refusing_gate(self, run_case, case, gate):
         run = run_case(case)
@@ -280,10 +375,49 @@ class TestSignoffSkillEndToEnd:
             assert _rc(run, gate) == 0, _diag(run, "good", gate)
         out_dir = run["out_dir"]
         assert (out_dir / "manifest.json").stat().st_size > 0
-        report = json.loads((out_dir / "check-report.json").read_text())
+        report = _report(run)
         # kct check itself said INCOMPLETE (Manifest NOT RUN before export);
         # the gate rule, not that exit code, is the verdict.
         assert report["meta_checks"]["manifest"]["status"] == "NOT RUN"
+        # The pass is not a mask opt-out: Gate 1 evaluated the board's mask
+        # openings and the assessment finished (Issue #11783).
+        assert report["coverage"]["mask_to_copper"]["state"] == "checked"
+        (assessment,) = report["mask_copper_assessments"]
+        assert assessment["coverage"] == "complete"
+        assert assessment["passed"] is True
+
+    def test_below_floor_mask_finding_refuses_gate_1(self, run_case):
+        """A conductor under the mask policy's clearance floor is a Gate 1 refusal."""
+        run = run_case("maskfloor")
+        assert _rc(run, 1) != 0, _diag(run, "maskfloor", 1)
+        report = _report(run)
+        errors = [v for v in report["violations"] if v["severity"] == "error"]
+        # The stub breaks no copper rule, so the mask finding is the only
+        # error: it alone turns the gate rule's ``.summary.errors == 0`` false.
+        assert [v["rule_id"] for v in errors] == ["mask_to_copper"], errors
+        (assessment,) = report["mask_copper_assessments"]
+        assert errors[0]["actual_value"] == pytest.approx(0.05, abs=0.001)
+        assert errors[0]["actual_value"] < assessment["policy"]["clearance_mm"]
+        # A measured finding, not a refusal for not having evaluated the board.
+        assert report["coverage"]["mask_to_copper"]["state"] == "checked"
+        assert assessment["coverage"] == "complete"
+        assert report["summary"]["coverage_blocking_unknown"] == []
+
+    def test_incomplete_mask_assessment_refuses_gate_1(self, run_case):
+        """A mask check that could not finish is a blocking unknown, never a pass."""
+        run = run_case("maskrules")
+        assert _rc(run, 1) != 0, _diag(run, "maskrules", 1)
+        report = _report(run)
+        assert report["summary"]["errors"] == 0
+        assert report["summary"]["coverage_blocking_unknown"] == ["mask_to_copper"]
+        assert report["coverage"]["mask_to_copper"]["state"] == "unknown"
+        # Nothing else is wrong with the board: the unfinished assessment is
+        # the only thing standing between it and a pass.
+        for sub in ("drc", "erc", "lvs"):
+            assert report["meta_checks"][sub]["status"] == "PASSED", sub
+        (assessment,) = report["mask_copper_assessments"]
+        assert assessment["coverage"] == "incomplete"
+        assert any("thermal_relief_gap" in reason for reason in assessment["reasons"])
 
     @pytest.mark.parametrize("case", ["unrouted", "clearance"])
     def test_drc_and_export_gates_refuse_independently(self, run_case, case):
