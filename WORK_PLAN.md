@@ -7,12 +7,11 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T15:49:34Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T17:03:22Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#11770**: Bump astro from 7.4.13 to 7.4.14 in /site *(held: champion critical-file hold)*
 - **#11771**: Bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the github-actions group across 1 directory *(held: champion critical-file hold)*
 
 ## Very Important
@@ -26,6 +25,7 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
+- **#11794**: Report an incomplete verdict from kct check --drc-only when the default mask check did not run
 
 ## Ready
 
@@ -43,20 +43,37 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#11774**: Build the shared kct check JSON fields in one place
+- **#11777**: Use current fab rule attribution in tapeout DFM attestations
+- **#11778**: Register the wheel installation that invoked MCP setup
+- **#11781**: Refuse a Codex stdio registration that would invalidate an existing HTTP entry
+- **#11782**: Measure the annular ring at chamfered corners of plated pads
+- **#11783**: Retire the temporary solder-mask opt-out in manufacturing sign-off Gate 1
+- **#11788**: Reject scoped check reports when recording a whole-board fab DFM comparison
+- **#11789**: Include the conditional isolation gate in the manual tapeout checklist
+- **#11790**: Let user-installed kct skills find their sibling files from a clean project
+- **#11791**: Remove the duplicate netlist model in cli/export_netlist.py: its unfixed node parser weakens the sch fix-annotation net-neutrality gate
+- **#11793**: Run both checks for kct validate --sync --lvs, the agent guide sign-off command
+- **#11794**: Report an incomplete verdict from kct check --drc-only when the default mask check did not run
+- **#11795**: Qualify the Ubuntu-packaged KiCad 10.0.8 build for the native mask check
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11785**: fix(mcp): register the install that ran mcp setup, not PATH's kct
+- **#11786**: fix: preserve Codex HTTP registrations during MCP setup
+- **#11792**: fix(export): use parity-table attribution in fab-DFM sign-off
+- **#11796**: fix: refuse scoped kct check reports in the fab DFM comparison
+- **#11797**: fix: require the isolation gate in tapeout's by-hand pre-gate route
+- **#11798**: fix: let user-installed kct skills find their sibling files from a clean project
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#11770**: Bump astro from 7.4.13 to 7.4.14 in /site *(held: champion critical-file hold)*
 - **#11771**: Bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the github-actions group across 1 directory *(held: champion critical-file hold)*
+- **#11784**: refactor: build the kct check JSON report in one shared function — closes #11774
 
 ## Proposed
 
@@ -71,7 +88,11 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#11775**: Retire the duplicate HierarchicalRouter engine: no CLI/MCP path reaches it, and route_all_hierarchical() skips _prepare_routing *(hermit)* *(held)*
+- **#11776**: Remove caller-less SeeedFusion4Layer and AudioLayoutRules from pcb/editor.py (public-API removal, needs ruling) *(hermit)* *(held)*
+- **#11779**: Remove the standalone Seeed Gerber script cli/export_gerbers.py: superseded by kct export --mfr seeed, drops inner layers on 6-layer boards *(hermit)* *(held)*
+- **#11780**: Remove the never-wired scikit-build-core path (dependency, three dead if(SKBUILD) blocks) and the unused responses dev dependency *(hermit)* *(held)*
+- **#11787**: Use the packaged installer to maintain the checked-in Claude commands *(hermit)* *(held)*
 
 ## Epics
 
@@ -83,16 +104,16 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 2 |
+| Operator merge-risk holds | 1 |
 | Very important | 0 |
-| Important | 1 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 0 |
+| In Progress (`loom:building`) | 13 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 0 |
+| PRs awaiting review | 6 |
 | Approved PRs awaiting merge | 2 |
 | Curated | 6 |
-| Architect / Hermit proposals | 0 |
+| Architect / Hermit proposals | 5 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
 

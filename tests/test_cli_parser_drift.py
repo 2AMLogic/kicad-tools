@@ -799,11 +799,6 @@ CHECK_TYPE_DRIFT_ALLOWLIST: dict[str, str] = {
 
 # Pre-existing, understood ``default=`` drift.  Same rules as above.
 CHECK_DEFAULT_DRIFT_ALLOWLIST: dict[str, str] = {
-    # Outer default 2 vs inner None (auto-detect from the board).  The shim
-    # forwards only ``!= 2``, so an omitted flag still auto-detects -- but an
-    # EXPLICIT ``--layers 2`` is dropped too.  Same shape as the #5810
-    # ``--copper 1`` bug; left for a follow-up to keep #5810 scoped.
-    "--layers": "outer 2 vs inner None; shim forwards only != 2",
     # Outer None sentinel; the shim forwards only when set so the inner
     # parser's 15.0mm default stays the single source of truth (#4595).
     "--sch-field-threshold": "outer None sentinel, inner 15.0; forwarded only when set",
@@ -910,6 +905,54 @@ def test_check_shim_forwards_copper_verbatim(cli, forwarded):
         assert "--copper" not in sub_argv, f"omitted --copper was forwarded: {sub_argv}"
     else:
         assert sub_argv[sub_argv.index("--copper") + 1] == forwarded, sub_argv
+
+
+def test_layers_type_and_default_match_on_both_check_parsers():
+    """Direct regression pin for #11802: integer ``--layers``, ``None`` default.
+
+    ``None`` is the sentinel that makes ``check_cmd`` detect the count from
+    the board (#1263).  The outer parser used to default to 2, which made an
+    explicit ``--layers 2`` indistinguishable from an omitted flag.
+    """
+    inner = _actions_by_long_flag(_inner_check_parser())["--layers"]
+    outer = _actions_by_long_flag(_outer_subparser("check"))["--layers"]
+    for side, action in (("inner", inner), ("outer", outer)):
+        assert action.type is int, f"{side} --layers must parse an int, got {action.type!r}"
+        assert action.default is None, (
+            f"{side} --layers default must be None (detect from the board), got {action.default!r}"
+        )
+        assert "-l" in action.option_strings, f"{side} --layers lost its -l alias"
+
+
+@pytest.mark.parametrize(
+    ("cli", "forwarded"),
+    [
+        (["--layers", "2"], "2"),
+        (["-l", "2"], "2"),
+        (["--layers", "4"], "4"),
+        (["-l", "6"], "6"),
+        ([], None),
+    ],
+    ids=["explicit-2", "explicit-2-short", "explicit-4", "explicit-6-short", "omitted"],
+)
+def test_check_shim_forwards_layers_whenever_supplied(cli, forwarded):
+    """The shim forwards every explicit ``--layers``, and only those (#11802).
+
+    An omitted flag must not be forwarded (so ``check_cmd`` detects the
+    count from the board); a supplied count -- including ``2``, which the
+    old ``!= 2`` guard dropped -- is forwarded.
+    """
+    from kicad_tools.cli.commands.validation import run_check_command
+    from kicad_tools.cli.parser import create_parser
+
+    args = create_parser().parse_args(["check", "board.kicad_pcb", *cli])
+    with patch("kicad_tools.cli.check_cmd.main", return_value=0) as inner_main:
+        assert run_check_command(args) == 0
+    sub_argv = inner_main.call_args[0][0]
+    if forwarded is None:
+        assert "--layers" not in sub_argv, f"omitted --layers was forwarded: {sub_argv}"
+    else:
+        assert sub_argv[sub_argv.index("--layers") + 1] == forwarded, sub_argv
 
 
 # ---------------------------------------------------------------------------

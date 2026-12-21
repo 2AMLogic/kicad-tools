@@ -3,6 +3,7 @@
 __all__ = [
     "run_check_command",
     "run_validate_command",
+    "run_validate_sync_command",
     "run_validate_connectivity_command",
     "run_validate_consistency_command",
     "run_validate_lvs_command",
@@ -339,7 +340,11 @@ def run_check_command(args) -> int:
     # subparser default is None, mirroring check_cmd.py's None sentinel.
     if args.mfr is not None:
         sub_argv.extend(["--mfr", args.mfr])
-    if args.layers != 2:
+    # Issue #11802: forward every explicit --layers.  The subparser default
+    # is None, so an omitted flag stays omitted and check_cmd detects the
+    # count from the board; the old ``!= 2`` guard also dropped an explicit
+    # ``--layers 2``, letting the detected count override it.
+    if args.layers is not None:
         sub_argv.extend(["--layers", str(args.layers)])
     # Issue #5810: --copper is a raw string (scalar "2" or keyed
     # "outer=2,inner=0.5") with a None default, forwarded verbatim whenever
@@ -458,24 +463,18 @@ def run_validate_command(args) -> int:
     if getattr(args, "channel_intent", None) or getattr(args, "validate_netlist", None):
         return _run_channel_intent(args)
 
-    # Route to connectivity validation if --connectivity flag is set
-    if getattr(args, "connectivity", False):
-        return run_validate_connectivity_command(args)
+    # Issue #11793: the five combinable modes, in the order a combined run
+    # executes them.  Looked up here so each handler stays patchable.
+    runners = {
+        "sync": run_validate_sync_command,
+        "connectivity": run_validate_connectivity_command,
+        "consistency": run_validate_consistency_command,
+        "lvs": run_validate_lvs_command,
+        "placement": run_validate_placement_command,
+    }
+    selected = {name: run for name, run in runners.items() if getattr(args, name, False)}
 
-    # Route to consistency validation if --consistency flag is set
-    if getattr(args, "consistency", False):
-        return run_validate_consistency_command(args)
-
-    # Route to LVS validation if --lvs flag is set
-    if getattr(args, "lvs", False):
-        return run_validate_lvs_command(args)
-
-    # Route to placement validation if --placement flag is set
-    if getattr(args, "placement", False):
-        return run_validate_placement_command(args)
-
-    # Default to sync validation
-    if not args.sync:
+    if not selected:
         print(
             "Usage: kicad-tools validate --channel-intent <intent.json> <schematic|netlist> <pcb>"
         )
@@ -486,6 +485,7 @@ def run_validate_command(args) -> int:
         print("       kicad-tools validate --consistency [options] <project>")
         print("       kicad-tools validate --placement [options] <project>")
         print("       kicad-tools validate --lvs [options] <project>")
+        print("       kicad-tools validate --sync --lvs [options] --schematic <sch> --pcb <pcb>")
         print("\nOptions:")
         print("  --sync           Check schematic-to-PCB netlist synchronization")
         print("  --connectivity   Check net connectivity on PCB (detect unrouted nets)")
@@ -494,8 +494,135 @@ def run_validate_command(args) -> int:
         )
         print("  --placement      Check BOM components are placed on PCB")
         print("  --lvs            Layout-vs-schematic check with hierarchical support")
+        print("\nSeveral of --sync, --connectivity, --consistency, --lvs and --placement may be")
+        print("given together: every selected check runs, and the exit code is non-zero if")
+        print("any of them fails.")
         return 1
 
+    if len(selected) == 1:
+        (run,) = selected.values()
+        return run(args)
+
+    return _run_validate_checks(args, selected)
+
+
+def _run_validate_checks(args, checks) -> int:
+    """Run every selected ``kct validate`` check; fail if any of them fails.
+
+    Issue #11793: ``run_validate_command`` used to return from the first mode
+    flag it found, so ``kct validate --sync --lvs`` -- the agent guide's
+    sign-off command for "0 sync drift" -- ran the LVS component match alone
+    and reported ``LVS: CLEAN`` on a board whose pad nets were swapped.
+
+    Each check in ``checks`` (name -> handler) runs exactly as it does when
+    it is the only mode given, on the same arguments, so a combined run can
+    never be more lenient than the checks run one by one.
+
+    Exit code: ``1`` when any check found errors or could not run, otherwise
+    ``2`` when any check exited ``2`` (warnings under ``--strict``), otherwise
+    ``0``.  A check that cannot run on the given inputs is an error, never a
+    silent skip.
+
+    ``--format json`` writes exactly one document: each check's own document,
+    unchanged, under ``checks.<name>``, plus ``check_exit_codes`` and the
+    combined ``verdict`` and ``exit_code``.  When a check produces no
+    document, nothing is written to stdout and the reason is on stderr -- a
+    document holding only the checks that ran would read as a partial pass.
+    """
+    import contextlib
+    import io
+    import json
+    import sys
+
+    output_format = getattr(args, "validate_format", "table")
+    as_json = output_format == "json"
+    exit_codes: dict[str, int] = {}
+    documents: dict[str, dict] = {}
+    could_not_run: list[str] = []
+
+    for index, (name, run) in enumerate(checks.items()):
+        if index and output_format == "summary":
+            print()
+        captured = io.StringIO()
+        ran = True
+        try:
+            if as_json:
+                with contextlib.redirect_stdout(captured):
+                    code = run(args)
+            else:
+                code = run(args)
+        except SystemExit:
+            # The check's own argument parser refused the arguments; argparse
+            # has already printed why on stderr.
+            code, ran = 1, False
+        if as_json and ran:
+            document = _json_object(captured.getvalue())
+            if document is None:
+                # No document means the check stopped before producing a
+                # result.  Pass on whatever it did print rather than drop it.
+                sys.stderr.write(captured.getvalue())
+                code, ran = 1, False
+            else:
+                documents[name] = document
+        if not ran:
+            could_not_run.append(name)
+            print(
+                f"Error: kct validate --{name} could not run on these arguments "
+                "(see the message above)",
+                file=sys.stderr,
+            )
+        exit_codes[name] = code
+
+    # Errors outrank warnings under --strict, as on the ``drc`` exit ladder.
+    if any(code not in (0, 2) for code in exit_codes.values()):
+        exit_code = 1
+    else:
+        exit_code = max(exit_codes.values(), default=0)
+
+    if as_json:
+        if could_not_run:
+            print(
+                "Error: no JSON document written; every selected check must run",
+                file=sys.stderr,
+            )
+            return exit_code
+        print(
+            json.dumps(
+                {
+                    "checks": documents,
+                    "check_exit_codes": exit_codes,
+                    "verdict": "pass" if exit_code == 0 else "fail",
+                    "exit_code": exit_code,
+                },
+                indent=2,
+            )
+        )
+        return exit_code
+
+    failed = [name for name, code in exit_codes.items() if code != 0]
+    print(f"\n{'=' * (40 if output_format == 'summary' else 60)}")
+    if failed:
+        print(f"VALIDATE: FAILED - {len(failed)} of {len(exit_codes)} checks failed")
+    else:
+        print(f"VALIDATE: PASSED - all {len(exit_codes)} checks passed")
+    for name, code in exit_codes.items():
+        print(f"  --{name}: {f'FAILED (exit {code})' if code else 'passed'}")
+    return exit_code
+
+
+def _json_object(text: str) -> dict | None:
+    """``text`` parsed as one JSON object, or ``None`` when it is not one."""
+    import json
+
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def run_validate_sync_command(args) -> int:
+    """Handle validate --sync command."""
     from ..validate_sync_cmd import main as validate_sync_main
 
     sub_argv = []

@@ -628,6 +628,26 @@ def test_sharp_trace_corner_bend_population_attributes_to_its_row():
     assert bend.key == junction.key
 
 
+@pytest.mark.parametrize(
+    ("rule_id", "fab_band", "corner_class", "expected"),
+    [
+        ("physical_copper_gap", "trace", None, "physical_copper_gap#trace"),
+        ("physical_copper_gap", "pad", None, "physical_copper_gap#pad"),
+        ("physical_copper_gap", None, None, "physical_copper_gap"),
+        ("sharp_trace_corner", None, "bend", "sharp_trace_corner#bend"),
+        ("sharp_trace_corner", None, "junction", "sharp_trace_corner#junction"),
+        ("tht_smd_spacing", None, None, "tht_smd_spacing"),
+    ],
+)
+def test_saved_field_attribution_key_agrees_with_the_violation_helper(
+    rule_id, fab_band, corner_class, expected
+):
+    """Issue #11777: a finding read back from a saved report keys the same as a live one."""
+    assert fdp.finding_attribution_key(rule_id, fab_band, corner_class) == expected
+    live = _finding(rule_id, "warning", fab_band=fab_band, corner_class=corner_class)
+    assert fdp.attribution_key(live) == expected
+
+
 def test_silk_finding_lands_in_exactly_one_silk_row():
     """AC 6 / Test Plan: the one-to-many ``silkscreen`` token must not leak.
 
@@ -799,6 +819,169 @@ def test_zero_findings_on_both_sides():
     by_cat = {c.category: c for c in rep.comparisons}
     assert (by_cat["fiducial"].kct_errors, by_cat["fiducial"].fab_danger) == (0, 0)
     assert by_cat["fiducial"].fab_only_danger is False
+
+
+# ---------------------------------------------------------------------------
+# Issue #11803: a row whose kct rule did not complete is unmeasured, not zero.
+# ---------------------------------------------------------------------------
+
+MASK_ROW = "solder_mask_opening_exposing_trace"
+
+
+def _stanza_row(report, category: str) -> str:
+    """The one stanza line that renders *category*'s row."""
+    (line,) = [
+        ln
+        for ln in fdp.format_parity_stanza(report).splitlines()
+        if f" {category}" in ln and "|" in ln
+    ]
+    return line
+
+
+def test_run_incomplete_rule_withholds_its_kct_comparison():
+    """The mask row reads unmeasured when ``mask_to_copper`` did not complete.
+
+    The defect: the row was named in ``incomplete_categories`` ("comparison
+    unavailable") while its comparison still carried ``0`` errors and
+    ``fab_only_danger: true`` against 5 recorded fab dangers -- kct reported
+    as missing a defect it never measured.
+    """
+    fab = RECORDED_8838[MASK_ROW]
+    assert fab["danger"] > 0
+    findings = [
+        # A provisional finding from the unfinished check: it stays in the
+        # report's violations for inspection, but it is not a comparable total.
+        _finding("mask_to_copper"),
+        _finding("tht_smd_spacing"),
+    ]
+    rep = fdp.evaluate_parity(
+        "jlcpcb",
+        findings=findings,
+        recorded_counts=RECORDED_8838,
+        incomplete_rules=("mask_to_copper",),
+    )
+    assert rep.run_incomplete_categories == (MASK_ROW,)
+    by_cat = {c.category: c for c in rep.comparisons}
+    mask = by_cat[MASK_ROW]
+    assert (mask.kct_errors, mask.kct_warnings) == (None, None)
+    assert mask.fab_only_danger is False
+    # The fab side is preserved.
+    assert (mask.fab_danger, mask.fab_warning) == (fab["danger"], fab["warning"])
+    assert rep.to_dict()["comparison"][MASK_ROW] == {
+        "kct_errors": None,
+        "kct_warnings": None,
+        "fab_danger": fab["danger"],
+        "fab_warning": fab["warning"],
+        "fab_only_danger": False,
+    }
+    row = _stanza_row(rep, MASK_ROW)
+    assert row.endswith(
+        f"| kct n/a (not measured) | fab {fab['danger']} danger, {fab['warning']} warn"
+    )
+    assert "fab danger, kct 0 errors" not in row
+
+    # Control: measured categories in the same report keep numeric totals and
+    # their mismatch flag.
+    assert (by_cat["tht_to_smd"].kct_errors, by_cat["tht_to_smd"].kct_warnings) == (1, 0)
+    assert by_cat["tht_to_smd"].fab_only_danger is False
+    assert (by_cat["silkscreen_to_pad"].kct_errors, by_cat["silkscreen_to_pad"].kct_warnings) == (
+        0,
+        0,
+    )
+    assert by_cat["silkscreen_to_pad"].fab_only_danger is True
+    assert _stanza_row(rep, "silkscreen_to_pad").endswith("| ** fab danger, kct 0 errors **")
+
+
+def test_completed_rule_with_zero_kct_errors_is_a_measured_mismatch():
+    """Complete mask coverage and zero kct errors: numeric zero, flag set."""
+    rep = fdp.evaluate_parity("jlcpcb", findings=[], recorded_counts=RECORDED_8838)
+    assert rep.run_incomplete_categories == ()
+    mask = {c.category: c for c in rep.comparisons}[MASK_ROW]
+    assert (mask.kct_errors, mask.kct_warnings) == (0, 0)
+    assert mask.fab_only_danger is True
+    assert rep.to_dict()["comparison"][MASK_ROW]["kct_errors"] == 0
+    row = _stanza_row(rep, MASK_ROW)
+    assert "| kct 0 err, 0 warn |" in row
+    assert row.endswith("| ** fab danger, kct 0 errors **")
+
+
+def test_rule_gap_withholds_every_row_counting_from_it():
+    """A count is unmeasured whenever a rule it counts from did not complete.
+
+    Both banded ``physical_copper_gap`` rows lose their totals even though
+    their ``clearance_*`` findings were counted (a partial count is not a
+    total), and a row that is not danger-capable is withheld too: it is not
+    named in ``incomplete_categories`` (that list stays the danger-capable
+    subset, #9234), but a recorded fab danger there must not read as a kct
+    miss either.
+    """
+    rep = fdp.evaluate_parity(
+        "jlcpcb",
+        findings=[_finding("clearance_segment_segment"), _finding("clearance_pad_pad")],
+        recorded_counts=RECORDED_8838,
+        incomplete_rules=("physical_copper_gap",),
+    )
+    by_cat = {c.category: c for c in rep.comparisons}
+    for cat in ("trace_spacing", "pad_spacing"):
+        assert (by_cat[cat].kct_errors, by_cat[cat].kct_warnings) == (None, None)
+        assert by_cat[cat].fab_only_danger is False
+
+    table = (
+        fdp.ParityRow("quiet", ("some_rule",), "covered", False, ("some_rule",)),
+        fdp.ParityRow("other", ("other_rule",), "covered", False, ("other_rule",)),
+    )
+    counts = {"quiet": {"danger": 2, "warning": 0}, "other": {"danger": 2, "warning": 0}}
+    rep = fdp.evaluate_parity(
+        "jlcpcb", table, findings=[], recorded_counts=counts, incomplete_rules=("some_rule",)
+    )
+    assert rep.incomplete_categories == ()
+    by_cat = {c.category: c for c in rep.comparisons}
+    assert (by_cat["quiet"].kct_errors, by_cat["quiet"].fab_only_danger) == (None, False)
+    assert (by_cat["other"].kct_errors, by_cat["other"].fab_only_danger) == (0, True)
+
+
+def test_incomplete_default_mask_check_withholds_the_comparison_on_the_cli_path(tmp_path):
+    """``kct check --fab-dfm-result``'s verdict path, with and without coverage.
+
+    ``evaluate_check_verdict`` is what the CLI calls with both the recorded
+    counts and the mask assessment, so this pins the wiring the unit tests
+    above cannot: an incomplete default-applied assessment reaches the
+    comparison, a complete one does not.
+    """
+    from kicad_tools.cli.check_cmd import DRCResults, evaluate_check_verdict
+    from kicad_tools.validate.mask_copper import MaskCopperAssessment
+
+    def mask_comparison(coverage: str) -> dict:
+        results = DRCResults(
+            mask_copper_assessments=[
+                MaskCopperAssessment(coverage=coverage, reasons=["Missing plotted source UUID"])
+            ],
+            rules_checked=1,
+        )
+        verdict = evaluate_check_verdict(
+            tmp_path / "x.kicad_pcb",
+            results,
+            mask_copper_default=True,
+            manufacturer="jlcpcb",
+            recorded_fab_counts=RECORDED_8838,
+        )
+        return verdict.fab_dfm_parity.to_dict()["comparison"][MASK_ROW]
+
+    fab = RECORDED_8838[MASK_ROW]
+    assert mask_comparison("incomplete") == {
+        "kct_errors": None,
+        "kct_warnings": None,
+        "fab_danger": fab["danger"],
+        "fab_warning": fab["warning"],
+        "fab_only_danger": False,
+    }
+    assert mask_comparison("complete") == {
+        "kct_errors": 0,
+        "kct_warnings": 0,
+        "fab_danger": fab["danger"],
+        "fab_warning": fab["warning"],
+        "fab_only_danger": True,
+    }
 
 
 def test_non_jlcpcb_mfr_gets_no_report():
