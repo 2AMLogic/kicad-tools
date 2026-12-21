@@ -36,9 +36,11 @@ moved the work from "can produce a board" to "can prove a board is buildable":
   off), region-bounded routing and `kct route --complete` shipped in v0.15 to
   v0.20 (release table in WORK_PLAN.md). The diff-pair redesign epic #6441 is
   closed. Its last measurement (#7856) ran on 2026-12-07 and filed two fixes,
-  both shipped: `kct route` keeps at least 95% of a diff pair's coupled trunk
-  when skew tuning would cost more (#11635, v0.35.1), and it rolls back a
-  failed partial skew bump (#11636, v0.33.0). Board 07's evidence refresh
+  both shipped: when skew tuning would leave less than 95% of a diff pair's
+  coupled trunk, `kct route` now tries other bump shapes to reach that target
+  and keeps the original bumps if none qualifies, so a successful tune does not
+  guarantee 95% (#11635, v0.35.1); and it rolls back a failed partial skew
+  bump (#11636, v0.33.0). Board 07's evidence refresh
   chain landed in v0.30.0 (#8603, #8604, #8399, #8385). `kct route` has a
   90 s default wall-clock budget and returns its best partial board when it
   fires (#11595, v0.32.0). `kct init` marks the fab floors it writes to
@@ -72,7 +74,10 @@ moved the work from "can produce a board" to "can prove a board is buildable":
   the `--checkout` leg in v0.30.0 (PR #9101), `--buy-parts` (#9093),
   pre-order supplement settlement (#9094) and exact board-and-quantity matching
   (#11580) in v0.31.0, then shared card files (#11590) in v0.32.0. No checkout
-  selector has been verified against the live site (#9240).
+  selector has been verified against the live site (#9240). Since v0.33.0,
+  `kct export` and `kct readiness` bundle the board's resolved KiCad library 3D
+  models in `kicad_project.zip` and point the packaged board at them
+  (#7688); EasyEDA/LCSC models are never bundled.
 - **Fab DFM parity (#8838).** Opened 2026-11-12; all seven children are
   closed (#8839, #8841, #8842, #8843, #8845, #8840, #8844): a versioned
   threshold table, default-on `mask_to_copper` under `--mfr jlcpcb`, the
@@ -94,12 +99,17 @@ moved the work from "can produce a board" to "can prove a board is buildable":
 2026-12-10), and the red-main signal has worked since: five red-main trackers
 were filed from 2026-12-05 to 2026-12-21 (#11604, #11674, #11698, #11745,
 #11765), and each closed the same day it was filed. The scheduled Slow Tests
-run has passed 16 times in a row since 2026-12-14 (#11559 and #11704
-closed). Of the CI issues the previous revision listed, only #11450 is open;
-it waits on the next real KiCad pin bump. Three test-suite items are open:
-#11826 and #11828 are claimed, and #11817 is in Now. The last published
-release is v0.30.0 (2026-12-03). v0.31.0 to v0.35.1 are tagged and in the
-changelog, but no GitHub Release or PyPI upload has followed.
+run has passed 16 times in a row since 2026-12-14 (#11559 and #11704 closed).
+#11353 moved the 500 slowest eligible PR tests to the extended lane that
+verifies main, cutting the median slowest PR test shard from 35m 30s to 26m
+25s. CodeQL now scans main daily instead of on every push (#11357), failed
+nightly runs file one deduplicated issue (#11363), and scheduled Slow Tests
+runs have their own queue and a failure signal (#11369). Of the CI issues the
+previous revision listed, only #11450 is open; it waits on the next real KiCad
+pin bump. Three test-suite items are open: #11826 and #11828 are claimed, and
+#11817 is in Now. The last published release is v0.30.0 (2026-12-03). v0.31.0
+to v0.35.1 are tagged and in the changelog, but no GitHub Release or PyPI
+upload has followed.
 
 ## Now (startable today, one PR each)
 
@@ -143,7 +153,7 @@ them #11813 is `loom:very-important`, and #11803 and #11807 are
 
 ## Blocked and waiting
 
-- **In review**: 16 PRs, all for items claimed under Now (#11792, #11796 to
+- **Open PRs**: 16, all for items claimed under Now (#11792, #11796 to
   #11798, #11800, #11806, #11808, #11810, #11812, #11821, #11822, #11825,
   #11827, #11829 to #11831).
 - **Maintainer-run checks (`loom:operator`)**: live verifications that need a
