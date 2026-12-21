@@ -527,7 +527,8 @@ render_claude_content() {
     -e 's@[{][{]skill-file:([^{}[:space:]]+)[}][}]@.claude/commands/kct/\1.md@g' \
     -e 's@[{][{]skills-dir[}][}]@.claude/commands/kct/@g' \
     -e 's@[{][{]skills-readme[}][}]@.claude/commands/kct/README.md@g' \
-    -e 's@[{][{]agent-guide[}][}]@CLAUDE.md@g'
+    -e 's@[{][{]agent-guide[}][}]@CLAUDE.md@g' \
+    -e 's@[{][{]harness[}][}]@claude-code@g'
 }
 
 vendor_claude_skill() {
@@ -764,6 +765,7 @@ if [[ "$CLIENT_WANTS_CODEX" == true ]]; then
       -e 's@[{][{]skills-dir[}][}]@.agents/skills/@g' \
       -e 's@[{][{]skills-readme[}][}]@.agents/skills/kct-help/README.md@g' \
       -e 's@[{][{]agent-guide[}][}]@AGENTS.md@g' \
+      -e 's@[{][{]harness[}][}]@codex@g' \
       -e 's@\.claude/commands/kct/README\.md@.agents/skills/kct-help/README.md@g' \
       -e 's@\.claude/commands/kct/([^/[:space:]`]+)\.md@.agents/skills/kct-\1/SKILL.md@g' \
       -e 's@\.claude/commands/kct/@.agents/skills/@g' \

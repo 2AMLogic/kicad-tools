@@ -193,6 +193,9 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     # -- pcb family ---------------------------------------------------------
     # Installs into a scratch dir: exercises the real write path, not just --list.
     "skills install": ["--target", "{dir}/_skills"],
+    # Nothing is installed in the scratch project or HOME: one JSON document
+    # (scope null, with an "error") and exit 1 (#11790).
+    "skills locate": [],
     "agent-guide": [],
     "pcb summary": ["{pcb}"],
     "pcb footprints": ["{pcb}"],
