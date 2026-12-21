@@ -733,7 +733,7 @@ orchestrators — the leaves that drive many other commands to completion:
 | Command | Document |
 |---|---|
 | `build` | `{"command": "build", "spec", "project_dir", "output_dir", "mfr", "step", "dry_run", "force", "schematic", "pcb", "routed_pcb", "manufacturing_output", "steps": [{step, success, message, output_file, elapsed_s}], "counts": {total, succeeded, failed}, "wall_time_s", "exit_code", "success"}` |
-| `pipeline` | `{"command": "pipeline", "input", "pcb", "project", "schematic", "mfr", "layers", "layer_count", "step", "dry_run", "force", "best_effort", "steps": [{step, success, skipped, warning, message}], "counts": {total, succeeded, skipped, warnings}, "commit": {requested, created}, "exit_code", "success"}` |
+| `pipeline` | `{"command": "pipeline", "input", "pcb", "project", "schematic", "mfr", "layers", "layer_count", "step", "dry_run", "force", "best_effort", "steps": [{step, success, skipped, warning, message}], "counts": {total, succeeded, skipped, warnings}, "commit": {requested, created}, "audit": {gate, verdict, reasons} \| `null`, "exit_code", "success"}` |
 | `stitch` | `{"command": "stitch", "pcb", "output", "mode": "stitch"\|"blanket"\|"thermal", "target_nets", "nets_auto_detected", "manufacturer", "via_size_mm", "drill_mm", "detected_layers", "stackup_inferred_nets", "fallback_nets", "strict_model_error", "pads_found", "already_connected", "vias_added": [...], "vias_added_count", "micro_vias_placed", "traces_added": {total, straight, dogleg, extended_escape}, "via_in_pad_filtered", "hole_to_hole_rejected", "connectivity_fallback": [...], "needs_routed_fanout": [...], "pads_skipped": [...], "obstacle_breakdown", "dry_run", "saved", "drc": {requested, strict, ran, status, passed, error_count, warning_count, unconnected_item_count, reason}, "success_scope": "geometry", "exit_code", "success"}` |
 
 Three conventions this batch adds or reinforces:
@@ -782,6 +782,27 @@ exit code, so the verdict is hoisted out of the guard (prose unchanged).
 
 `tests/test_format_json_sweep_orchestrators.py` guards these 3 surfaces, the
 promoted helper, and the now-closed backlog.
+
+**`pipeline`'s `audit` key carries the audit gate's own verdict** (Issue
+#11813). The audit step is classified from the `verdict` in the JSON document
+`kct audit` (or `kct check` for a PCB-only input) prints, never from its exit
+code: both commands exit 2 for every failing verdict, which the pipeline used
+to read as "completed with warnings" and report a not-ready board as passed.
+`audit.verdict` is `ready`, `warning` or `not_ready` (`kct check`'s `pass` /
+`fail` / `incomplete` are mapped onto those), `audit.gate` names the command
+that produced it and `audit.reasons` lists why it is not `ready`, in the
+gate's terms (`["1 ERC error(s)"]`). A not-ready audit is still soft: the
+audit step's `success` stays `true`, report and export still run, and neither
+`exit_code` nor `success` changes (#1403). An agent that needs the audit's
+conclusion therefore reads `audit.verdict`, or the `audit` step's `message`,
+never `success`. `audit` is `null` when the step did not run, ran as a dry
+run, or failed as a tool (exit code 1): then the step's `success` is the only
+signal, exactly as before.
+
+The ERC step is likewise settled by a gate rather than an exit code: after
+`fix-erc` exits 0 the pipeline runs ERC a second time, and only a run with no
+blocking error leaves the step reading `fixed by fix-erc`. Its `steps` entry
+carries the outcome of that second run in `message` and `success`.
 
 
 ### Exact-grid wire-stub repair
