@@ -2,7 +2,7 @@
 """Automated ERC violation repair - inserts PWR_FLAG and no-connect markers.
 
 This command repairs common ERC violations:
-- power_pin_not_driven: inserts PWR_FLAG symbol near the violation
+- power_pin_not_driven: inserts a PWR_FLAG symbol on the undriven power pin
 - pin_not_connected: inserts no-connect marker at the pin position
 
 Usage:
@@ -18,6 +18,11 @@ import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kicad_tools.erc.violation import ERCViolation
+    from kicad_tools.schematic.models import Schematic
 
 
 @dataclass
@@ -41,6 +46,7 @@ class FixERCResult:
     wires_removed: int = 0
     skipped_unknown: int = 0
     skipped_duplicate: int = 0
+    skipped_no_target: int = 0
     actions: list[FixAction] = field(default_factory=list)
 
     @property
@@ -170,11 +176,52 @@ def _get_erc_report(erc_report_path: str | None, sch_path: Path):
     return None
 
 
+_ROOT_SHEETS = frozenset(("", "/"))
+_POSITION_TOLERANCE_MM = 0.01
+
+
+def _same_position(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    """Whether two sheet positions name the same point."""
+    return abs(a[0] - b[0]) <= _POSITION_TOLERANCE_MM and abs(a[1] - b[1]) <= _POSITION_TOLERANCE_MM
+
+
+def _power_pin_ends(sch: Schematic) -> list[tuple[float, float]]:
+    """Sheet positions where the power-input pins in ``sch`` end.
+
+    A power symbol's pin ends at the symbol's own position.  A PWR_FLAG
+    declares a driver rather than an undriven input, so it is not listed.
+    """
+    ends: list[tuple[float, float]] = []
+    for sym in sch.symbols:
+        for pin in sym.symbol_def.pins:
+            if pin.pin_type == "power_in" and pin.unit in (0, sym.unit):
+                ends.append(sym.pin_position(pin.number))
+    ends.extend((pwr.x, pwr.y) for pwr in sch.power_symbols if not pwr.is_power_flag)
+    return ends
+
+
+def _pwr_flag_position(
+    power_pin_ends: list[tuple[float, float]], v: ERCViolation
+) -> tuple[float, float] | None:
+    """Where a PWR_FLAG joins the net of the power pin a violation reports.
+
+    A PWR_FLAG pin ends at the flag's own position, so the flag joins a net
+    only where that position is a point of it.  ERC reports
+    ``power_pin_not_driven`` at the undriven pin's end, which is such a
+    point.  Returns that end, or ``None`` when no power-input pin of this
+    sheet ends at the reported position, in which case a flag placed there
+    would touch nothing (issue #11840).
+    """
+    if v.sheet not in _ROOT_SHEETS:
+        return None
+    return next((end for end in power_pin_ends if _same_position(end, (v.pos_x, v.pos_y))), None)
+
+
 def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixERCResult:
     """Apply ERC fixes to the schematic.
 
     Handles:
-    - power_pin_not_driven: insert PWR_FLAG at violation pos with +2.54mm Y offset
+    - power_pin_not_driven: insert PWR_FLAG at the undriven power pin's end
     - pin_not_connected: insert no-connect marker at pin position
     - unknown/other types: skip with warning
     """
@@ -218,9 +265,9 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
     pwr_flag_positions: set[tuple[float, float]] = set()
     no_connect_positions: set[tuple[float, float]] = set()
 
-    # Load schematic (only if we actually need to modify it)
+    # Load schematic (to modify it, and to find where a PWR_FLAG connects in a dry run)
     sch = None
-    if not dry_run:
+    if not dry_run or pwr_violations:
         from kicad_tools.schematic.models import Schematic
 
         sch = Schematic.load(sch_path)
@@ -233,10 +280,20 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
                 file=sys.stderr,
             )
 
-    # Fix power_pin_not_driven: insert PWR_FLAG at violation coordinates + 2.54mm Y offset
+    # Fix power_pin_not_driven: insert PWR_FLAG on the undriven power pin's net
+    power_pin_ends: list[tuple[float, float]] = []
+    if sch is not None:
+        power_pin_ends = _power_pin_ends(sch)
+        pwr_flag_positions.update(
+            (round(pwr.x, 2), round(pwr.y, 2)) for pwr in sch.power_symbols if pwr.is_power_flag
+        )
     for v in pwr_violations:
-        pwr_x = v.pos_x
-        pwr_y = v.pos_y + 2.54  # Offset below the power rail wire
+        anchor = _pwr_flag_position(power_pin_ends, v)
+        if anchor is None:
+            result.skipped_no_target += 1
+            continue
+
+        pwr_x, pwr_y = anchor
         pos_key = (round(pwr_x, 2), round(pwr_y, 2))
 
         if pos_key in pwr_flag_positions:
@@ -343,6 +400,7 @@ def _print_json(result: FixERCResult, dry_run: bool) -> None:
         "wires_removed": result.wires_removed,
         "skipped_unknown": result.skipped_unknown,
         "skipped_duplicate": result.skipped_duplicate,
+        "skipped_no_target": result.skipped_no_target,
         "actions": [
             {
                 "violation_type": a.violation_type,
@@ -371,6 +429,8 @@ def _print_summary(result: FixERCResult, dry_run: bool) -> None:
         print(f"  Skipped (unknown type): {result.skipped_unknown}")
     if result.skipped_duplicate > 0:
         print(f"  Skipped (duplicate position): {result.skipped_duplicate}")
+    if result.skipped_no_target > 0:
+        print(f"  No repair target in this schematic: {result.skipped_no_target}")
 
 
 def _print_text(result: FixERCResult, dry_run: bool) -> None:
@@ -411,6 +471,12 @@ def _print_text(result: FixERCResult, dry_run: bool) -> None:
 
     if result.skipped_duplicate > 0:
         print(f"SKIPPED ({result.skipped_duplicate} duplicate position violations)")
+
+    if result.skipped_no_target > 0:
+        print(f"\n{'-' * 60}")
+        print(f"NO REPAIR TARGET ({result.skipped_no_target} violation(s))")
+        print("  No power-input pin of this sheet ends at the reported position;")
+        print("  a PWR_FLAG there would touch nothing, so the schematic is left untouched.")
 
     print(f"\n{'=' * 60}")
 

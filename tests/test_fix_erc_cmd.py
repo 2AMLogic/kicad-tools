@@ -8,11 +8,14 @@ import pytest
 from kicad_tools.cli.fix_erc_cmd import FixERCResult, _apply_fixes, main
 from kicad_tools.erc.report import ERCReport
 from kicad_tools.erc.violation import ERCViolation, ERCViolationType, Severity
+from tests._fix_erc_fixtures import ground, write_schematic
 
 # ── Fixture paths ─────────────────────────────────────────────────────
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 SAMPLE_ERC_FIXABLE = FIXTURE_DIR / "sample_erc_fixable.json"
+# Power pins at SAMPLE_ERC_FIXABLE's two power_pin_not_driven positions
+UNDRIVEN_PINS = (ground(1, 100.0, 50.0), ground(2, 150.0, 75.0))
 
 # Minimal schematic for round-trip testing
 MINIMAL_SCHEMATIC = """\
@@ -78,8 +81,7 @@ class TestDryRun:
 
     def test_dry_run_no_file_modification(self, tmp_path):
         """--dry-run should not modify the schematic file."""
-        sch_file = tmp_path / "board.kicad_sch"
-        sch_file.write_text(MINIMAL_SCHEMATIC)
+        sch_file = write_schematic(tmp_path, *UNDRIVEN_PINS)
         original_content = sch_file.read_text()
 
         report_file = tmp_path / "erc.json"
@@ -92,8 +94,7 @@ class TestDryRun:
 
     def test_dry_run_reports_fix_count(self, tmp_path, capsys):
         """--dry-run should report the number of fixes it would apply."""
-        sch_file = tmp_path / "board.kicad_sch"
-        sch_file.write_text(MINIMAL_SCHEMATIC)
+        sch_file = write_schematic(tmp_path, *UNDRIVEN_PINS)
 
         report_file = tmp_path / "erc.json"
         report_file.write_text(SAMPLE_ERC_FIXABLE.read_text())
@@ -114,8 +115,8 @@ class TestDryRun:
 class TestPowerPinNotDriven:
     """power_pin_not_driven violations should produce PWR_FLAG insertions."""
 
-    def test_pwr_flag_coordinates(self):
-        """PWR_FLAG should be placed at pos_y + 2.54mm offset."""
+    def test_pwr_flag_coordinates(self, tmp_path):
+        """PWR_FLAG should be placed on the power pin the violation reports."""
         violations = [
             _make_violation(
                 ERCViolationType.POWER_PIN_NOT_DRIVEN,
@@ -126,18 +127,18 @@ class TestPowerPinNotDriven:
             ),
         ]
         report = _make_report(violations)
+        sch_file = write_schematic(tmp_path, ground(1, 100.0, 50.0))
 
-        # Use dry_run to skip schematic load
-        result = _apply_fixes(Path("dummy.kicad_sch"), report, dry_run=True, quiet=True)
+        result = _apply_fixes(sch_file, report, dry_run=True, quiet=True)
 
         assert result.pwr_flag_inserted == 1
         assert len(result.actions) == 1
         action = result.actions[0]
         assert action.action == "insert_pwr_flag"
         assert action.x == 100.0
-        assert action.y == pytest.approx(52.54, abs=0.01)
+        assert action.y == pytest.approx(50.0, abs=0.01)
 
-    def test_multiple_pwr_flags(self):
+    def test_multiple_pwr_flags(self, tmp_path):
         """Multiple power_pin_not_driven violations each get a PWR_FLAG."""
         violations = [
             _make_violation(
@@ -156,8 +157,9 @@ class TestPowerPinNotDriven:
             ),
         ]
         report = _make_report(violations)
+        sch_file = write_schematic(tmp_path, *UNDRIVEN_PINS)
 
-        result = _apply_fixes(Path("dummy.kicad_sch"), report, dry_run=True, quiet=True)
+        result = _apply_fixes(sch_file, report, dry_run=True, quiet=True)
 
         assert result.pwr_flag_inserted == 2
 
@@ -418,7 +420,7 @@ class TestDuplicatePositions:
         assert result.no_connect_inserted == 1
         assert result.skipped_duplicate == 1
 
-    def test_duplicate_pwr_flag_position(self):
+    def test_duplicate_pwr_flag_position(self, tmp_path):
         """Two power_pin_not_driven at same position should insert only one PWR_FLAG."""
         violations = [
             _make_violation(
@@ -437,8 +439,9 @@ class TestDuplicatePositions:
             ),
         ]
         report = _make_report(violations)
+        sch_file = write_schematic(tmp_path, ground(1, 100.0, 50.0))
 
-        result = _apply_fixes(Path("dummy.kicad_sch"), report, dry_run=True, quiet=True)
+        result = _apply_fixes(sch_file, report, dry_run=True, quiet=True)
 
         assert result.pwr_flag_inserted == 1
         assert result.skipped_duplicate == 1
@@ -489,8 +492,7 @@ class TestOutputFormat:
 
     def test_summary_output(self, tmp_path, capsys):
         """Summary output should include fix counts."""
-        sch_file = tmp_path / "board.kicad_sch"
-        sch_file.write_text(MINIMAL_SCHEMATIC)
+        sch_file = write_schematic(tmp_path, *UNDRIVEN_PINS)
 
         report_file = tmp_path / "erc.json"
         report_file.write_text(SAMPLE_ERC_FIXABLE.read_text())
@@ -787,7 +789,7 @@ class TestWireDangling:
         assert action.action == "remove_wire"
         assert action.violation_type == "wire_dangling"
 
-    def test_mixed_wire_and_pin_violations(self):
+    def test_mixed_wire_and_pin_violations(self, tmp_path):
         """Wire violations mixed with pin violations should all be fixed."""
         violations = [
             _make_violation(
@@ -820,8 +822,9 @@ class TestWireDangling:
             ),
         ]
         report = _make_report(violations)
+        sch_file = write_schematic(tmp_path, ground(1, 120.0, 70.0))
 
-        result = _apply_fixes(Path("dummy.kicad_sch"), report, dry_run=True, quiet=True)
+        result = _apply_fixes(sch_file, report, dry_run=True, quiet=True)
 
         assert result.wires_removed == 2
         assert result.no_connect_inserted == 1
