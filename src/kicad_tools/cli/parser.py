@@ -6929,7 +6929,15 @@ def _add_interactive_parser(subparsers) -> None:
 
 def _add_validate_parser(subparsers) -> None:
     """Add validate subcommand parser."""
-    validate_parser = subparsers.add_parser("validate", help="Validation tools")
+    validate_parser = subparsers.add_parser(
+        "validate",
+        help="Validation tools",
+        description=(
+            "Validation tools. --sync, --connectivity, --consistency, --lvs and --placement "
+            "may be given together: every selected check runs, and the exit code is "
+            "non-zero if any of them fails or cannot run on the given inputs."
+        ),
+    )
     validate_parser.add_argument(
         "validate_files",
         nargs="*",

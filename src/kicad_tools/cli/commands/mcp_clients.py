@@ -220,8 +220,15 @@ def render_codex_config(
         raise ClientConfigError(
             f"Codex config has a non-table `mcp_servers.{SERVER_NAME}`; not modifying it"
         )
-    if current is not None and all(current.get(k) == v for k, v in entry.items()):
-        return text, STATUS_UNCHANGED, entry
+    if current is not None:
+        if "url" in current:
+            raise ClientConfigError(
+                f"`mcp_servers.{SERVER_NAME}` has an HTTP URL that conflicts with stdio. "
+                f"To switch to stdio, run `codex mcp remove {SERVER_NAME}` and then "
+                "`kct mcp setup --client codex`."
+            )
+        if all(current.get(k) == v for k, v in entry.items()):
+            return text, STATUS_UNCHANGED, entry
 
     lines = text.splitlines(keepends=True)
     statements = _toml_statements(lines)

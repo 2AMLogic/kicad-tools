@@ -25,7 +25,7 @@ Work board by board, and keep each step's output as a file you can re-check:
 5. **Fill zones**: `kct zones fill <pcb>`.
 6. **Check, engine 1**: `kct check <pcb> --mfr <fab>`.
 7. **Check, engine 2**: the native DRC gate, run as the block in section 3.
-8. **LVS / sync**: `kct validate --sync --lvs <pro>`.
+8. **LVS / sync**: `kct validate --sync --lvs --schematic <sch> --pcb <pcb>`.
 9. **Export**: `kct export <pcb> --mfr <fab>` writes Gerbers, BOM, CPL and a report.
 
 ## 2. The JSON contract
@@ -50,7 +50,7 @@ A board is manufacturable only when all of these hold:
         and ((.unconnected_items | length) == 0)' drc_report.json
 
 - **100%** of nets are routed (`kct net-status <pcb>`);
-- schematic and PCB have **0 sync drift** (`kct validate --sync --lvs <pro>`).
+- **0 sync drift**: `kct validate --sync --lvs --schematic <sch> --pcb <pcb>`.
 
 Keep every flag: without `--exit-code-violations` kicad-cli exits 0 on a board
 with errors. Exit 5 means the board failed; any other non-zero exit refuses it
