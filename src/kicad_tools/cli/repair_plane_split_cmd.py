@@ -46,6 +46,10 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.cli.repair_plane_split_options import DEFAULT_MAX_SPAN_MM as DEFAULT_MAX_SPAN_MM
+from kicad_tools.cli.repair_plane_split_options import (
+    DEFAULT_MAX_TRANSFERS as DEFAULT_MAX_TRANSFERS,
+)
 from kicad_tools.cli.repair_plane_split_options import add_repair_plane_split_args
 from kicad_tools.drc.repair_plane_split import PlaneSplitResult, repair_plane_splits
 

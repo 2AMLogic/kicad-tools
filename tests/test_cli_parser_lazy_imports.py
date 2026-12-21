@@ -72,6 +72,7 @@ def test_moved_names_stay_importable_from_their_original_modules():
         assert getattr(transient_stress, name) is getattr(transient_pair_stress_options, name)
     for name in ("DEFAULT_MAX_SPAN_MM", "DEFAULT_MAX_TRANSFERS"):
         assert getattr(repair_plane_split, name) is getattr(repair_plane_split_options, name)
+        assert getattr(repair_plane_split_cmd, name) is getattr(repair_plane_split_options, name)
 
 
 def test_parser_choices_and_defaults_are_the_engine_constants():
