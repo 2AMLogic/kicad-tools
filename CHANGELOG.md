@@ -7,6 +7,233 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-21
+
+### Upgrade notes / behaviour changes
+
+- Callers of `Autorouter.apply_diffpair_length_tuning` must remove the
+  `preserve_skew_bumps_for` keyword (Issue #11756). The tuner now evaluates
+  the geometry of each route end to preserve the ladder's corner standoff
+  automatically.
+
+- **Switching a Codex `kct` server from HTTP to stdio requires explicit removal**
+  (Issue #11781). To switch, run `codex mcp remove kct` and then
+  `kct mcp setup --client codex` in the same Codex home.
+
+- **`annular_ring` can newly fail under `kct check --mfr jlcpcb`** (Issue #11782).
+  Plated `roundrect` pads with a chamfered corner are now graded on the copper the
+  cut leaves around the drill, so a board that passed on the pad's width and height
+  alone can report a new `annular_ring` error when the cut leaves less than the
+  stackup's PTH floor (0.18 mm on 1 oz). Widen the pad or lower `chamfer_ratio`, or
+  opt out with `--skip annular_ring`.
+
+- **Action: sign-off Gate 1 refuses on a KiCad build with no qualified plot
+  profile** (Issue #11783). The `manufacturing-readiness` skill's Gate 1 no
+  longer skips `mask_to_copper`, so on such a build `kct check --mfr jlcpcb`
+  leaves the mask assessment incomplete and Gate 1 exits non-zero with
+  `mask_to_copper` in `summary.coverage_blocking_unknown` (zero findings
+  there mean the check did not run, not that the board is clean). Export
+  `KCT_KICAD_DOCKER=1` (Docker required) to run the native mask passes in the
+  pinned image, or use a qualified KiCad release; do not re-add the skip.
+  `tapeout`, which runs the same block, inherits the refusal.
+
+- `kct tapeout-sign-off --stage fab-dfm` now exits 2 when `--kct-report` names a
+  report produced with `kct check --bbox`, `--refs` or `--nets` (Issue #11788).
+  Re-run `kct check --output` without those flags and pass that report. A
+  `tapeout.fab_dfm` record already made from a scoped report is not detected
+  afterwards, so re-record it from a whole-board report.
+
+- **`/kct:tapeout` can newly refuse an HV / mains board** (Issue #11789). Running the pre-gates by hand now includes the `/kct:manufacturing-readiness` isolation gate when the board carries a high-voltage / mains net, in `--pcb-only` as well as `--assembly`: have the net-class map naming the HV nets and the isolation requirement (`--hv-standard`, `--hv-working-voltage`, `--hv-pollution-degree`, or a voltage map) ready. Re-run `kct skills install` to refresh an installed copy of the skill. Low-voltage boards are unaffected.
+
+- **Re-run `kct skills install` after upgrading, with the same `--harness` and
+  `--user` / `--target` as before** (Issue #11790). The help and tapeout skill
+  text changed, so an existing install keeps the old project-only lookups, and
+  `kct skills install --check` reports it as drifted, until it is re-installed.
+
+- `kct sch fix-annotation` can exit 2 (`net membership would change`) on a
+  repair it used to write (Issue #11791). Its gate could not tell which part
+  a pin belonged to and now can. The `REMOVED` / `ADDED` lines it prints are
+  differences between the netlists kicad-cli exports before and after the
+  repair, so check them before reaching for `--skip-net-check`.
+  If the gate reports an ambiguous power reference, give the power symbol
+  and the real component distinct instance references and rerun the repair.
+  `kicad_tools.cli.export_netlist.Component` and `.Net` are now aliases of
+  `NetlistComponent` and `NetlistNet` from `kicad_tools.operations.netlist`.
+
+- **`kct validate` with several mode flags can newly fail** (Issue #11793). A
+  script that passes more than one of `--sync`, `--connectivity`,
+  `--consistency`, `--lvs` and `--placement` used to get one check's verdict
+  and now gets all of them: it exits non-zero when any selected check fails,
+  and its `--format json` document nests each check under `checks.<name>`
+  instead of holding one check's fields at the top level. Calls with a single
+  mode flag are unchanged.
+
+- **Action: a `kct check --drc-only --mfr jlcpcb` report can now read `"verdict": "incomplete"` with exit code 0** (Issue #11794). This happens when the default `mask_to_copper` check did not complete; the same run used to read `"verdict": "pass"`. Scripts that gate on the exit code are unaffected. A script that reads `verdict` from a `--drc-only` report, or matches the closing `DRC PASSED` / `DRC NOT QUALIFIED` / `DRC WARNING` line of the table output, must expect `incomplete` / `DRC INCOMPLETE` here. To get a `pass`, run the check on a qualified KiCad build (`KCT_KICAD_DOCKER=1` uses the pinned image) or opt out with `--skip mask_to_copper`.
+
+- `kct check --layers 2` on a board with more than two copper layers now checks against two-layer rules, as the flag asks (Issue #11802); the flag used to be ignored in favor of the board's own count. Verdicts and exit codes can change in either direction: board 03 (four layers) goes from 0 to 20 `annular_ring` errors, exit 0 to exit 2, under `--mfr jlcpcb --layers 2`. Omit `--layers` to keep the detected count. The same applies to the audit step of `kct pipeline --layers 2`, which passes the count on.
+
+- `kct validate --consistency --strict --errors-only` can now exit 2 on a schematic/PCB pair whose only findings are warnings, where it previously exited 0 with an empty issue list (Issue #11805). CI that relied on a filtered consistency run passing must read `summary.hidden_by_view_filter` (JSON) or drop `--errors-only` to see the warnings, and fix the findings to pass.
+
+- `kct erc --format json` and `ERCViolation.to_dict()` report `"position": null` for a violation the report places nowhere, and list each item's position under the new `item_positions` key (Issue #11811). Callers that read `position.x` must accept `null`. `kct fix-erc` adds `skipped_no_target` to its JSON output (violations left unrepaired: no position, another sheet, or no pin or wire end at the reported position) and now loads the schematic for `--dry-run` as well, because the plan it prints depends on what the schematic holds at each reported position.
+
+- **`kct pipeline` stops when `fix-erc` leaves an ERC error behind** (Issue
+  #11813). A blocking ERC error that `kct fix-erc` has no fix for used to be
+  relabelled `fixed by fix-erc` because fix-erc exited 0, and the run carried
+  on into sync, routing and export. The pipeline now confirms the repair with
+  a second ERC run, so such a run stops after `fix-erc` and exits 1; pass
+  `--force` to continue, as for any other blocking ERC error. A not-ready
+  audit still leaves the exit code at 0: read the audit step's `NOT READY`
+  line, or `audit.verdict` in the `--format json` document, for its verdict.
+
+- **Coverage is opt-in for `pytest`** (Issue #11826). A script that ran a bare
+  `pytest` and read the `.coverage` file, `htmlcov/` or the terminal coverage
+  table now gets none. Add `--cov=kicad_tools --cov-report=term-missing` (and
+  `--cov-report=html` for `htmlcov/`) to that command, or use `pnpm test:cov`.
+
+### Fixed
+
+- **`kct route` keeps a diff pair's trunk-retention bumps from turning nearer a pad exit or via than the chamfer ladder's bumps** (Issue #11756). The coupled-trunk retention pass now refuses a bump shape that brings a corner the cascade added closer to a route end than the ladder's own bumps do, comparing each pad exit and via separately, so improving the distance at one end cannot conceal a regression at another. Board 06's `USB3_TX2` keeps the ladder's tuned geometry without the recipe's per-pair opt-out; `USB3_RX1` still keeps 98.0% of its coupled trunk (59.33 of 60.56 mm) and 07rf `DQS` keeps its previous 97.4% (30.89 of 31.73 mm), both measured at this change's head. The `preserve_skew_bumps_for` keyword of `Autorouter.apply_diffpair_length_tuning` is removed with the recipe's use of it.
+
+- **`kct tapeout-sign-off --stage fab-dfm` assigns saved findings to categories with the checker's own parity table** (Issue #11777). The sign-off kept a second, stale copy of the category-to-rule mapping: `tht_to_smd`, `trace_spacing` and `pad_spacing` were still "unmeasured", so Board 02's five saved `tht_smd_spacing` warnings counted as kct 0 and the attestation listed a through-hole spacing mismatch the checker's own table does not support. The attestation now reads `fab_dfm_parity.PARITY_TABLE`'s `count_rule_ids`, including the `#trace` / `#pad` band and `#bend` / `#junction` distinctions, records the per-category counts as `kct_by_category` next to the untouched raw `kct_counts`, and lists a mismatch only when the fab reports danger and no kct finding at any severity was assigned to that category. Manifests recorded by an earlier kct stay readable; the attestation remains advisory.
+
+- **`kct mcp setup` registers the installation that ran it** (Issue #11778). A pip, pipx, `uv tool` or virtual-environment install now registers the `kct` console script beside the interpreter running setup when that script's shebang names that interpreter, and `<python> -m kicad_tools.mcp.server` otherwise (always on Windows), so a `kct` from another environment -- earlier on `PATH`, or linked in beside the interpreter -- is no longer written into the Codex, opencode, Claude Code or Claude Desktop config. `uv run --project <root> kct mcp serve` is now registered only by a kicad-tools source checkout running from its own `<root>/.venv`: a project that only depends on kicad-tools registers the environment that ran setup instead of its uv project environment. Re-run `kct mcp setup` to replace an entry that points at the wrong installation.
+
+- **`kct mcp setup --client codex` preserves existing HTTP registrations**
+  (Issue #11781). Preview and write both report a transport conflict when the
+  `kct` server has a URL, leaving its configuration intact.
+
+- **`kct check` measures the annular ring at a chamfered corner of a plated pad**
+  (Issue #11782). The `annular_ring` rule graded a `roundrect` pad from its full
+  width and height alone, so a corner cut nearer the drill than either side went
+  unmeasured. It now grades the straight cut of every `(chamfer ...)` corner for a
+  centred round or oval drill, at any pad or footprint rotation: a 1.6 mm square pad
+  with a 1.0 mm drill and `(chamfer_ratio 0.5) (chamfer top_left)` reads 0.0657 mm
+  where the bounding formula alone said 0.3000 mm, matching the pinned `kicad-cli`
+  to the fourth decimal.
+
+- **`kct tapeout-sign-off --stage fab-dfm` refuses a scoped `kct check` report** (Issue #11788). A report written with `--bbox`, `--refs` or `--nets` has already dropped its out-of-scope findings but still matches the board's sha256, so the comparison could record that the fab reported danger where kct found nothing when the whole-board check had flagged it. The stage now exits 2 with a diagnostic asking for a whole-board report and leaves `manifest.json`, including an earlier `tapeout.fab_dfm` record, unchanged. Reports without the optional `scope` field, older ones included, are accepted as before.
+
+- **`/kct:tapeout`'s by-hand pre-gate route runs the isolation audit on an HV / mains board** (Issue #11789). The route that lists which `/kct:manufacturing-readiness` `# sign-off gate N` blocks to run stopped at gate 3, so a board with a high-voltage net could reach packaging without that skill's conditional Gate 4 (`kct audit --hv-standard ...`, judged on its `.isolation` section) — which the other route (invoking `/kct:manufacturing-readiness`) and `kct readiness` both require. The pre-gate list, the tapeout verdict and the refusal conditions now carry that gate under the sibling skill's own condition, in `--assembly` and `--pcb-only` alike. A board with no high-voltage / mains net still owes only the three unconditional pre-gates.
+
+- **A `kct skills install --user` install now works from a project with no
+  `kct` skills of its own** (Issue #11790). The help skill's listing and detail
+  lookup, its README pointer and tapeout's reference to the
+  manufacturing-readiness gates named project paths only, so in a clean
+  project they found nothing in all three harnesses even though
+  `kct skills install --user --check` passed. The rendered text now falls back
+  to the new read-only `kct skills locate [NAME] --harness H`, which prints the
+  installed skill files from one root: the project's own set whenever the
+  project has any `kct` skill file (a filtered set stays filtered), otherwise
+  the user-level install.
+
+- **`kct sch fix-annotation`'s net-neutrality gate compares real `(reference, pin)` memberships** (Issue #11791). The gate read its before and after netlists through a second copy of the netlist model in `kicad_tools.cli.export_netlist`. That copy's node parser never read kicad-cli's `(node (ref "R1") ...)` form, so every node carried the same placeholder reference and each net was reduced to its set of pin numbers. A change that left those sets as they were, such as two parts trading same-numbered pins between nets, was allowed. On board 01 with `R1` and `R2` swapped the gate reported 0 differences; it now reports 6 and refuses. The copy is removed and the module uses the `kicad_tools.operations.netlist` model; `Component`, `Net`, `ComponentPin`, `NetNode`, `SheetInfo` and `Netlist` stay importable from it. `python -m kicad_tools.cli.export_netlist` now prints each node's designator (`R1.1`) where it printed `SExp(name='ref', children=[1 items]).1`.
+
+- **`kct validate --sync --lvs` now runs both checks** (Issue #11793). Given
+  more than one of `--sync`, `--connectivity`, `--consistency`, `--lvs` and
+  `--placement`, `kct validate` ran only one of them and said nothing about the
+  rest, so the agent guide's sign-off command reported `LVS: CLEAN` and exited
+  0 on a board whose pad nets were swapped. Every selected check now runs, the
+  exit code is non-zero if any of them fails or cannot run, and `--format json`
+  writes one document holding each check's result under `checks.<name>`. A
+  single mode flag behaves as before. The guide's step 8 and sign-off condition
+  now pass `--schematic <sch> --pcb <pcb>`, so the board checked no longer
+  depends on which project file is picked.
+
+- **`kct check --drc-only` no longer reports `pass` when the default mask check did not run** (Issue #11794). With `--mfr jlcpcb`, a default-applied `mask_to_copper` assessment that could not complete (for example on an unqualified KiCad build) left `"verdict": "pass"` in the same JSON document whose `summary.passed` was `false` and whose `summary.coverage_blocking_unknown` listed `mask_to_copper`. The verdict is now `incomplete`, as it already was without `--drc-only`, and the table output closes with `DRC INCOMPLETE - Default mask_to_copper check did not complete (not gated under --drc-only)` instead of `DRC NOT QUALIFIED` or, when warnings were present, `DRC WARNING - Review warnings`. The exit code is unchanged at 0 and `exit_code` still carries it; a real mask violation still fails with exit 2 and a completed assessment still passes.
+
+- **`kct check` evaluates solder-mask clearance on the Ubuntu 24.04 package of KiCad 10.0.8** (Issue #11795).
+  That package's `pcbnew` reports `10.0.8-10.0.8~ubuntu24.04.1`, which the
+  native plot gate refused although 10.0.8 was admitted, so `mask_to_copper`
+  ended `incomplete` and `kct check --mfr jlcpcb` exited 2. The build passed the
+  native plot comparison (95 cases, no skips) and is admitted by its exact build
+  string; its `kicad-cli`, which prints only `10.0.8`, pairs with it by release
+  number. Other packagings of an admitted release stay refused, and the coverage
+  note now says the release is admitted but the build has not been compared
+  instead of advising a release that is already installed.
+
+- **`kct check` honors an explicit `--layers 2`** (Issue #11802). The unified command declared a default of 2 and forwarded only other values, so `kct check --layers 2` (or `-l 2`) on a board with more copper layers was silently judged at the detected count, which selects a different DFM threshold table under `--mfr jlcpcb`, while `python -m kicad_tools.cli.check_cmd` honored the flag. Both parsers now share one `--layers` definition with no default, and every explicit count is forwarded; an omitted flag still detects the count from the board. `kct pipeline` now hands its `kct check` steps a layer count only when it has one, so `kct pipeline --layers auto` keeps detecting.
+
+- **`kct check --fab-dfm-result` no longer reports a kct miss for a category kct could not measure** (Issue #11803). When the kct check behind a fab DFM parity category did not complete on a run -- today `solder_mask_opening_exposing_trace`, whenever the default-applied `mask_to_copper` assessment is incomplete -- the category was listed in `fab_dfm_parity.incomplete_categories` while its comparison still showed `0` errors, `0` warnings and `fab_only_danger: true` against the recorded fab danger count, and the text row carried the `** fab danger, kct 0 errors **` mark. That comparison is now unmeasured, in the form a category with no kct rule already has: `kct_errors` and `kct_warnings` are `null`, `fab_only_danger` is `false`, and the row reads `kct n/a (not measured)`. The recorded fab counts and the individual findings are unchanged, as are the verdict and exit code. A completed check that finds nothing still reports a numeric `0` and keeps the mark.
+
+- **`kct agent-guide` gives a native DRC gate that fails on board errors** (Issue #11804). The primer's second-engine step was a bare `kicad-cli pcb drc --refill-zones <pcb>`, which exits 0 whenever it writes a report, so an agent following only the primer could sign off a board with errors. The workflow and the sign-off checklist now share one runnable block with the acceptance condition of the `manufacturing-readiness` skill's Gate 2: `--severity-error --exit-code-violations`, a fresh JSON report (`drc_report.json` beside the board, where `kct export` looks for it), and a `jq` check for zero error-severity violations and zero unconnected items. The block's exit code is the verdict: 0 passes, 5 means the board failed. The primer grows from 100 to 109 lines.
+
+- **`kct validate --consistency` keeps its `--strict` verdict when `--errors-only` hides the warnings** (Issue #11805). The exit code is decided from the complete check, as `validate --sync` already does (#7230): a value mismatch that is only a warning still exits 2 under `--strict --errors-only`, where it exited 0. `--format json` keeps the filtered `issues` list and discloses what the filter dropped in `summary.hidden_by_view_filter`; the table and summary formats print the same `N hidden: E error(s), W warning(s)` line.
+
+- **`kct validate` no longer reports a `board_only` footprint as missing from the schematic** (Issue #11807). A footprint that carries KiCad's "not in schematic" attribute, such as the fiducials `kct pcb add-fiducials` places, has no schematic symbol by design, yet `--lvs` listed it under unmatched PCB components and exited 1, and `--sync` and `--consistency` raised an `orphaned_on_pcb` or `extra` warning for it, so the agent guide's `--sync --lvs` sign-off failed on a board whose schematic and layout agreed. All three modes now leave a `board_only` footprint that has no symbol out of their orphan findings, as `kct sync` and `kct pcb sync-netlist` already did. A `board_only` footprint whose reference does have a symbol is matched and compared as before, and a footprint without the attribute is still reported.
+
+- **`kct fix-erc` repairs a violation where the report places it instead of at the sheet origin** (Issue #11811). KiCad's ERC JSON carries each violation's position on its items and none on the violation, so every position read as (0, 0): the no-connect marker, PWR_FLAG or wire removal landed at the origin, the command reported a fix, and the finding stayed. `parse_json_report` now takes the position from the items, converted to sheet millimetres for the reporting release (hundredths of a millimetre up to 10.0.6, millimetres from 10.0.7; each measured by running kicad-cli on a schematic of known coordinates), and a violation with no usable position has none rather than (0, 0). `kct fix-erc` repairs a violation only when the schematic holds the repair's target at that position (an unconnected pin end for a no-connect marker, a power-input pin end for a PWR_FLAG, a wire end for a wire removal) and counts anything else as unfixed, so a position-less, stale or wrongly scaled report leaves the file byte-identical and exits non-zero; `--dry-run` runs the same checks. A wire removal now takes only the wires with an end at the reported position, all of a dangling group included, instead of every wire within one grid step. On Board 01 with J2 pin 2's wire deleted, the marker lands at (160.02, 92.71) on both 10.0.6 and 10.0.8 and the follow-up ERC reports neither `pin_not_connected` nor `no_connect_dangling`.
+
+- **`kct pipeline` reports what its ERC and audit gates concluded** (Issue
+  #11813). The audit step read the exit code 2 that `kct audit` and `kct
+  check` use for every failing verdict as "completed with warnings", so a
+  not-ready board printed `OK audit: completed with warnings` and a
+  `WARNING -- audit passed with warnings` verdict. The step is now classified
+  from the `verdict` in the gate's JSON document: it prints `NOT READY` (or
+  `WARNING`) with the reason on the step line and in the summary verdict, and
+  the `--format json` run document carries it as `audit.verdict` (`ready` /
+  `warning` / `not_ready`) with `audit.reasons`. Report and export still run
+  after a not-ready audit and the exit code is unchanged. The ERC step no
+  longer takes `fix-erc`'s exit code 0 as a repair: the pipeline runs ERC a
+  second time after `fix-erc`, the step reads `fixed by fix-erc` only when
+  that run finds no blocking error, and otherwise it stays failed and names
+  what is left.
+
+- **`kct bom` accepts every argument `kicad-bom` accepts** (Issue #11815). The
+  unified CLI parsed the BOM command once, rebuilt an argument list for the
+  standalone parser and parsed that again; the rebuild dropped the
+  end-of-options marker before a dash-prefixed schematic name and split an
+  attached `--exclude=PATTERN` into two tokens, so `kct bom --format json --
+  -assembly.kicad_sch` and `kct bom --format json '--exclude=-spare*'
+  design.kicad_sch` both exited 2 while `kicad-bom` printed the BOM. Both entry
+  points now register the BOM arguments from one declaration and `kct bom` hands
+  the parsed values straight to the BOM handler, so a new option is declared
+  once. `kct bom --help` gains the `--exclude`, `--include-dnp` and `--sort`
+  descriptions the standalone help already carried.
+
+- **`kct check --drc-only` no longer closes with `DRC PASSED` when the run is incomplete and exits 2** (Issue #11816). A stackup with no entry in the manufacturer's DFM threshold table (`--copper 3` on a 2-layer board, for example) and an uncovered danger-capable fab DFM parity row both already produced `"verdict": "incomplete"` and exit 2, but the default table output still ended with `DRC PASSED - Advisory infos only`, so the human-readable line and the JSON verdict disagreed for the same run. The table now closes with `DRC INCOMPLETE - no jlcpcb DFM threshold entry for 2-layer, 3oz outer / 0oz inner` or `DRC INCOMPLETE - kct has no rule for N danger-capable fab DFM parity categories: ...`; when several causes coincide they are all named on that line. Exit codes are unchanged, `--allow-incomplete` still exits 0 with the `DRC INCOMPLETE` label, a board with errors still reads `DRC FAILED`, a covered stackup still prints `DRC PASSED`, and the non-`--drc-only` path keeps reporting the verdict on its `Overall:` line.
+
+### Changed
+
+- **The `manufacturing-readiness` sign-off skill runs the mask check in Gate 1**
+  (Issue #11783). The `# sign-off gate 1` block no longer passes
+  `--skip mask_to_copper`: `kct check --mfr <tier>` runs the manufacturer's
+  default `mask_to_copper` check, so a below-floor mask finding refuses the
+  gate as an error and an assessment that could not finish refuses it as a
+  blocking unknown, as `kct readiness` already did. The opt-out shipped under
+  #8842 as a temporary exception until the native mask geometry was verified
+  (#8858); that verification is complete.
+
+- **A bare `pytest` run no longer collects coverage** (Issue #11826). The
+  `--cov=kicad_tools --cov-report=term-missing --cov-report=html` options are
+  gone from `pyproject.toml`'s `addopts`, so a targeted local run no longer
+  traces the whole package: one board test that took 2.79 s without coverage
+  took 138.15 s with it (Issue #5490), and every CI job already passed
+  `-o addopts=` or `--no-cov`. Pass `--cov=kicad_tools
+  --cov-report=term-missing` or run `pnpm test:cov` to collect coverage;
+  `[tool.coverage.*]` is unchanged.
+
+### Performance
+
+- **`kct` starts without loading the check, creepage or repair engines** (Issue #11823). Building
+  the argument parser -- paid by every invocation, `kct --version` included -- imported `check_cmd`,
+  `kicad_tools.creepage.transient_stress` and `repair_plane_split_cmd` for four argument
+  definitions and a few literals, dragging in numpy and shapely each time. Those now live in the
+  import-light `kicad_tools.cli.check_options`, `transient_pair_stress_options` and
+  `repair_plane_split_options` modules; every name stays importable where it was, and no flag,
+  choice or default changes. Measured on one shared 8-vCPU worker: `kct --version` went from
+  1.5-2.0 s to 0.6-0.9 s wall (about 1.85 s to 0.64 s user time), and `create_parser()` from 752 to
+  404 imported modules. A fresh-interpreter test now fails if any of the three loads again.
+
+- **`kct` startup parses each manufacturer profile YAML once instead of 22 times**
+  (Issue #11824). Every section loader in `kicad_tools.manufacturers.base` re-read
+  and re-parsed the whole profile with PyYAML's pure-Python loader, so
+  `import kicad_tools.manufacturers` (which `kct` performs while building its
+  argument parser) spent about half a second in YAML. Each distinct file text is
+  now parsed once per process with the C `CSafeLoader` when PyYAML was built
+  with it, and a rewritten file is still picked up on the next load. On one
+  shared worker the import went from a 0.50 s median to 0.035 s (seven fresh
+  interpreters each, interleaved).
+
 ## [0.35.1] - 2026-12-20
 
 ### Fixed
@@ -21824,6 +22051,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.36.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.36.0
 [0.35.1]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.35.1
 [0.35.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.35.0
 [0.34.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.34.0
