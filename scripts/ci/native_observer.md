@@ -209,9 +209,10 @@ time counted in full against the launching test (PR #11766 measured 9.08 s
 queued and 0 s credited; with a 61 s hold the test died at its 60 s cap with
 its child still queued). A pytest worker whose deadline is armed now tells
 every non-native child it launches where to report (`KCT_NATIVE_SLOT_CREDIT_LOG`,
-a private per-test directory; a path list, so a nested `pytest` reports to each
-launcher up the tree), and while it is blocked in `wait()` / `communicate()` it
-credits what the child's tree has reported, through the same per-test cap. The
+a private per-child directory; a path list, so a nested `pytest` reports to each
+launcher up the tree), and while it is blocked in `wait()` / `communicate()` on
+that child it credits what that child's tree (not a sibling's) has reported,
+polling once more before the call returns, through the same per-test cap. The
 tree reports with the ordinary permit records — `waiting` heartbeats while
 queued, then `acquire` — and the worker adds a `child_credit` record (`child`,
 `waited_s`, `credited_s`) once a blocking call has credited at least 10 ms. An

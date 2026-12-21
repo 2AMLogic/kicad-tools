@@ -88,8 +88,10 @@ non-native child tells that child where to report its permit waits
 (``KCT_NATIVE_SLOT_CREDIT_LOG``, a path list, so a nested ``pytest`` reports to
 every launcher up the tree): the gate in the child appends its ordinary permit
 records there, ``waiting`` heartbeats included. While the worker is blocked in
-``wait()`` or ``communicate()`` -- sliced at ``_CHILD_POLL_SECONDS`` so it can
-poll -- it credits whatever queue time the tree has newly reported, through
+``wait()`` or ``communicate()`` on that child -- sliced at
+``_CHILD_POLL_SECONDS`` so it can poll, and polled once more before returning --
+it credits whatever queue time that child's tree (not a sibling's) has newly
+reported, through
 the same ``_credit_wait`` path and per-test cap as an in-process wait. The
 same conditions leave it inert as today: no bound, no armed deadline,
 crediting disabled, or a launch from another thread. ``subprocess`` timeouts
@@ -107,6 +109,7 @@ union; the cap bounds the difference.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import signal
@@ -117,7 +120,7 @@ import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 try:  # pragma: no cover - exercised by platform, not by branch
     import fcntl
@@ -175,6 +178,10 @@ _CHILD_POLL_SECONDS = 0.25
 #: A child credit smaller than this is applied but not recorded: an idle gate
 #: reports waits of tens of microseconds, one record each.
 _CREDIT_RECORD_MIN_SECONDS = 0.01
+#: Stands in for ``communicate(timeout=None)`` while polling; never reached.
+_UNLIMITED_SECONDS = 1e9
+#: Position of ``env`` among the ``Popen`` arguments that follow ``args``.
+_POPEN_ENV_INDEX = 9
 
 # Kept in exact agreement with ``scripts/ci/native_observer.category`` by
 # ``tests/test_native_concurrency.py`` so the gate and the independent /proc
@@ -516,73 +523,54 @@ def _credit_root() -> Path:
     return _credit_root_dir
 
 
-class _ChildWaits:
-    """Queue time the children of the item being run have reported, as a total.
+class _ChildReport:
+    """Queue time one child's process tree has reported, as a running total.
 
-    One instance per process (``_child_waits``). :meth:`register` runs when an
-    eligible child is launched and names the directories it should report to;
-    :meth:`poll` runs while the worker waits on a child and credits whatever
-    the tree has reported since the previous poll (Issue #11817).
+    Every non-native child launched with an armed deadline gets its own report
+    directory, so waiting on it credits only what *its* tree queued, never a
+    sibling's (Issue #11817). :meth:`poll` runs while the worker waits on that
+    child; the per-test cap stays shared, in :func:`_credit_wait`.
     """
 
-    def __init__(self) -> None:
-        self._owner: str | None = None
-        self._directory: Path | None = None
+    def __init__(self, owner: str, directory: Path) -> None:
+        self._owner = owner
+        #: Where this child's tree appends its permit records.
+        self.directory = directory
         #: record file -> ``[complete lines read, finished waits, in-flight wait]``
         self._files: dict[Path, list[Any]] = {}
         self._reported = 0.0
         self._offered = 0.0
 
     @property
-    def directory(self) -> Path | None:
-        """Where the children of the current item report, once one does."""
-        return self._directory
-
-    @property
     def reported(self) -> float:
         """Queue seconds the tree has reported so far, credited or not."""
         return self._reported
 
-    def register(self) -> list[str]:
-        """Start (or reuse) the current item's report directory; ``[]`` if impossible.
+    def destinations(self) -> list[str]:
+        """The directories to hand the child, this report's own last.
 
         Directories this process was itself handed (``KCT_NATIVE_SLOT_CREDIT_LOG``
         in its own environment, i.e. it is a nested ``pytest``) come first, so
         every launcher up the tree is told as well.
         """
-        owner = _deadline_owner(os.environ)
-        if owner is None:
-            return []
-        try:
-            if owner != self._owner or self._directory is None:
-                directory = _credit_root() / hashlib.sha256(owner.encode()).hexdigest()[:16]
-                directory.mkdir(parents=True, exist_ok=True)
-                self._owner, self._directory, self._files = owner, directory, {}
-                self._reported = self._offered = 0.0
-            inherited = [
-                entry for entry in (os.environ.get(ENV_CREDIT_LOG) or "").split(os.pathsep) if entry
-            ]
-            return [*inherited, str(self._directory)]
-        except OSError:
-            # No report directory means no child credit: a lost mitigation, never
-            # a failed launch.
-            return []
+        inherited = [
+            entry for entry in (os.environ.get(ENV_CREDIT_LOG) or "").split(os.pathsep) if entry
+        ]
+        return [*inherited, str(self.directory)]
 
     def active(self) -> bool:
         """Whether a poll could credit anything for the item being run now."""
         return (
-            self._directory is not None
-            and self._owner == _deadline_owner(os.environ)
+            self._owner == _deadline_owner(os.environ)
             and threading.current_thread() is threading.main_thread()
         )
 
     def poll(self) -> float:
         """Credit queue time newly reported since the last poll; return it."""
-        directory = self._directory
-        if directory is None or not self.active():
+        if not self.active():
             return 0.0
         try:
-            paths = sorted(directory.glob("slots-*.jsonl"))
+            paths = sorted(self.directory.glob("slots-*.jsonl"))
         except OSError:
             return 0.0
         reported = 0.0
@@ -621,23 +609,33 @@ class _ChildWaits:
         return _credit_wait(fresh, os.environ)
 
 
-_child_waits = _ChildWaits()
+_child_report_ids = itertools.count()
 
 
-def _child_credit_directories() -> list[str]:
-    """Directories a child should report permit waits to; ``[]`` when inert.
+def _child_report() -> _ChildReport | None:
+    """A report for one child about to be launched; ``None`` when inert.
 
-    Non-empty only when every condition for crediting a reported wait holds at
+    Returned only when every condition for crediting a reported wait holds at
     launch time: the bound is set, crediting is enabled, this is a pytest
     item's main thread, and its deadline is armed.
     """
     if configured_limit() is None or fcntl is None:
-        return []
-    if _credit_ceiling(os.environ) <= 0 or _deadline_owner(os.environ) is None:
-        return []
+        return None
+    owner = _deadline_owner(os.environ)
+    if _credit_ceiling(os.environ) <= 0 or owner is None:
+        return None
     if _armed_deadline_remaining() is None:
-        return []
-    return _child_waits.register()
+        return None
+    try:
+        item = hashlib.sha256(owner.encode()).hexdigest()[:16]
+        # The pid keeps a forked copy, which inherits the counter, apart.
+        directory = _credit_root() / item / f"{os.getpid()}-{next(_child_report_ids)}"
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # No report directory means no child credit: a lost mitigation, never
+        # a failed launch.
+        return None
+    return _ChildReport(owner, directory)
 
 
 class _Permit:
@@ -802,6 +800,7 @@ class _GatedPopen(subprocess.Popen):
 
     def __init__(self, args: Any, *rest: Any, **kwargs: Any) -> None:
         permit: _Permit | None = None
+        report: _ChildReport | None = None
         extra: dict[str, str] = {}
         limit = configured_limit()
         native = is_native_launch(args, kwargs.get("executable"))
@@ -816,16 +815,23 @@ class _GatedPopen(subprocess.Popen):
             # This child may launch ``kicad-cli`` itself, in a process with no
             # pytest deadline to credit its queue time (Issue #11817): have its
             # tree report its waits back to this worker.
-            directories = _child_credit_directories()
-            if directories:
-                extra[ENV_CREDIT_LOG] = os.pathsep.join(directories)
+            report = _child_report()
+            if report is not None:
+                extra[ENV_CREDIT_LOG] = os.pathsep.join(report.destinations())
         if extra:
-            source = kwargs.get("env")
-            kwargs["env"] = {
-                **(os.environ if source is None else source),
-                **extra,
-            }
+            # ``env`` may arrive positionally; forward the augmented mapping
+            # exactly once, in whichever slot the caller used.
+            positional = len(rest) > _POPEN_ENV_INDEX
+            source = rest[_POPEN_ENV_INDEX] if positional else kwargs.get("env")
+            env = {**(os.environ if source is None else source), **extra}
+            if positional:
+                rest = (*rest[:_POPEN_ENV_INDEX], env, *rest[_POPEN_ENV_INDEX + 1 :])
+            else:
+                kwargs["env"] = env
         self._kct_permit = permit
+        self._kct_report = report
+        self._kct_waiting = False
+        self._kct_granted = 0.0
         try:
             super().__init__(args, *rest, **kwargs)
         except BaseException:
@@ -837,17 +843,10 @@ class _GatedPopen(subprocess.Popen):
         if permit is not None:
             permit.release()
 
-    def _kct_settle(self, granted: float) -> None:
-        """Record what waiting on this child credited, once it was worth a record."""
-        if granted >= _CREDIT_RECORD_MIN_SECONDS:
-            _record(
-                {
-                    "event": "child_credit",
-                    "child": self.pid,
-                    "waited_s": round(_child_waits.reported, 6),
-                    "credited_s": round(granted, 6),
-                }
-            )
+    def _kct_credit(self) -> None:
+        """Credit whatever this child's tree has newly reported."""
+        if self._kct_report is not None:
+            self._kct_granted += self._kct_report.poll()
 
     def _kct_blocking(self) -> bool:
         """Whether this call is the one that slices and polls for reported waits.
@@ -855,16 +854,29 @@ class _GatedPopen(subprocess.Popen):
         ``communicate()`` ends in ``wait()``, so a nested call defers to the
         outer one, which is already polling and keeps the record whole.
         """
-        if getattr(self, "_kct_waiting", False) or not _child_waits.active():
+        report = getattr(self, "_kct_report", None)
+        if report is None or self._kct_waiting or not report.active():
             return False
         self._kct_waiting = True
+        self._kct_granted = 0.0
         return True
 
-    def _kct_done(self, outer: bool, granted: float) -> None:
-        """Close a blocking call: record its credit and return a spent permit."""
+    def _kct_done(self, outer: bool) -> None:
+        """Close a blocking call: settle its credit and return a spent permit."""
         if outer:
+            # The child may have reported (and exited) since the last poll.
+            self._kct_credit()
             self._kct_waiting = False
-            self._kct_settle(granted)
+            report = self._kct_report
+            if report is not None and self._kct_granted >= _CREDIT_RECORD_MIN_SECONDS:
+                _record(
+                    {
+                        "event": "child_credit",
+                        "child": self.pid,
+                        "waited_s": round(report.reported, 6),
+                        "credited_s": round(self._kct_granted, 6),
+                    }
+                )
         if self.returncode is not None:
             self._kct_release()
 
@@ -875,65 +887,66 @@ class _GatedPopen(subprocess.Popen):
         return code
 
     def wait(self, timeout: float | None = None) -> int:
-        granted = 0.0
         outer = self._kct_blocking()
         try:
             if not outer:
                 return super().wait(timeout)
-            started = time.monotonic()
+            endtime = None if timeout is None else time.monotonic() + timeout
             while True:
-                granted += _child_waits.poll()
-                elapsed = time.monotonic() - started
-                if timeout is not None and elapsed >= timeout:
-                    raise subprocess.TimeoutExpired(self.args, timeout)
-                slice_ = (
-                    _CHILD_POLL_SECONDS
-                    if timeout is None
-                    else min(timeout - elapsed, _CHILD_POLL_SECONDS)
-                )
+                self._kct_credit()
+                slice_ = _CHILD_POLL_SECONDS
+                if endtime is not None:
+                    slice_ = max(min(endtime - time.monotonic(), slice_), 0)
                 try:
-                    # Only the caller's own ``timeout`` ends the wait; a slice
-                    # that ran out is just the cue to poll again.
+                    # Always ask at least once, so an exited child is returned
+                    # even with ``timeout=0``.
                     return super().wait(slice_)
                 except subprocess.TimeoutExpired:
-                    continue
+                    # Only the caller's own ``timeout`` ends the wait.
+                    if endtime is not None and time.monotonic() >= endtime:
+                        raise subprocess.TimeoutExpired(self.args, cast(float, timeout)) from None
         finally:
-            self._kct_done(outer, granted)
+            self._kct_done(outer)
 
     def communicate(self, input: Any = None, timeout: float | None = None) -> Any:
-        granted = 0.0
         outer = self._kct_blocking()
         try:
-            if not outer:
-                return super().communicate(input, timeout)
-            started = time.monotonic()
-            expired: subprocess.TimeoutExpired | None = None
-            while True:
-                granted += _child_waits.poll()
-                elapsed = time.monotonic() - started
-                if timeout is not None and elapsed >= timeout:
-                    if expired is None:
-                        raise subprocess.TimeoutExpired(self.args, timeout)
-                    raise subprocess.TimeoutExpired(
-                        self.args, timeout, output=expired.stdout, stderr=expired.stderr
-                    ) from None
-                slice_ = (
-                    _CHILD_POLL_SECONDS
-                    if timeout is None
-                    else min(timeout - elapsed, _CHILD_POLL_SECONDS)
-                )
-                try:
-                    return super().communicate(input, slice_)
-                except subprocess.TimeoutExpired as exc:
-                    if expired is not None and exc.stdout is None and exc.stderr is None:
-                        # A later slice expired inside its final wait(); keep the
-                        # partial output an earlier slice had already collected.
-                        exc.stdout, exc.stderr = expired.stdout, expired.stderr
-                    expired = exc
-                    # The first call took ownership of ``input``; a retry resumes it.
-                    input = None
+            if outer and timeout is None:
+                # Without a timeout, one-pipe calls block in a bare read or
+                # write that cannot be polled; any timeout avoids that path.
+                return super().communicate(input, _UNLIMITED_SECONDS)
+            return super().communicate(input, timeout)
         finally:
-            self._kct_done(outer, granted)
+            self._kct_done(outer)
+
+    def _communicate(self, input: Any, endtime: float | None, orig_timeout: Any) -> Any:
+        """Run CPython's pipe loop in slices, polling between them.
+
+        Slicing here rather than around :meth:`communicate` matters: a public
+        retry may not pass ``input`` again, so whatever stdin had not yet
+        taken (and its EOF) would never be delivered.
+        """
+        parent = super()._communicate  # type: ignore[misc]
+        if not self._kct_waiting:
+            return parent(input, endtime, orig_timeout)
+        while True:
+            self._kct_credit()
+            slice_end = time.monotonic() + _CHILD_POLL_SECONDS
+            if endtime is not None:
+                slice_end = min(slice_end, endtime)
+            # Once stdin is closed it must not be offered to the selector again.
+            pending = None if self.stdin is None or self.stdin.closed else input
+            try:
+                return parent(pending, slice_end, orig_timeout)
+            except subprocess.TimeoutExpired as exc:
+                if endtime is not None and time.monotonic() >= endtime:
+                    # A slice that expired in its final wait() names the slice.
+                    raise subprocess.TimeoutExpired(
+                        self.args, cast(float, orig_timeout), output=exc.stdout, stderr=exc.stderr
+                    ) from None
+            finally:
+                # Keeps the output and input offset collected so far.
+                self._communication_started = True
 
     def __exit__(self, *exc: Any) -> Any:
         try:
