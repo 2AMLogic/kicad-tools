@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import shutil
 import subprocess
 import tempfile
@@ -16,7 +17,7 @@ from .gerber_geometry import repair_self_touching_polygon
 from .mask_export_geometry import MaskExportOptions, _inventory, inspect_exported_mask_geometry
 from .mask_geometry import _validate_structure
 
-#: KiCad versions whose native plot profile has been qualified against this
+#: KiCad builds whose native plot profile has been qualified against this
 #: repository's independent material oracle. Each entry was admitted by running
 #: ``tests/test_mask_copper_native.py`` end to end under that exact KiCad build
 #: (native ``pcbnew`` object plotting compared against Gerbonara's reading of
@@ -26,7 +27,46 @@ from .mask_geometry import _validate_structure
 #: apart. Do not add a version here without repeating that comparison; an
 #: unqualified build must keep failing loudly rather than silently attributing
 #: mask geometry from an unverified plot profile.
-QUALIFIED_NATIVE_VERSIONS = ("10.0.5", "10.0.6", "10.0.8")
+#:
+#: An entry is the first token of ``pcbnew.GetBuildVersion()`` on the install
+#: that was compared, and it is matched whole. Some builds report the bare
+#: release there (the pinned ``kicad/kicad`` image does); a distribution
+#: package appends its own revision, so the Ubuntu 24.04 package of 10.0.8 is
+#: its own entry (#11795). An admitted release does not admit another
+#: packaging of it: each one needs its own run.
+QUALIFIED_NATIVE_VERSIONS = ("10.0.5", "10.0.6", "10.0.8", "10.0.8-10.0.8~ubuntu24.04.1")
+
+#: A leading ``major.minor.patch`` that ends the string or is followed by a
+#: packaging separator, so ``10.0.80`` and ``10.0.8.1`` are not read as 10.0.8.
+_RELEASE_PREFIX = re.compile(r"(\d+\.\d+\.\d+)(?=$|[-~+])")
+
+
+def native_release(build: str) -> str | None:
+    """The KiCad release number a build string leads with, or ``None``.
+
+    ``10.0.8`` and ``10.0.8-10.0.8~ubuntu24.04.1`` both lead with ``10.0.8``.
+    This names the release for the ``kicad-cli`` pairing and for refusal text.
+    It is never the admission test: that matches the whole build string
+    against ``QUALIFIED_NATIVE_VERSIONS``.
+    """
+    match = _RELEASE_PREFIX.match(build)
+    return match.group(1) if match else None
+
+
+def native_cli_matches_build(cli_version: str, build: str) -> bool:
+    """Whether a ``kicad-cli --version`` reading pairs with a ``pcbnew`` build.
+
+    One install reports two different strings: ``kicad-cli --version`` prints
+    the bare release, while a packaged ``pcbnew.GetBuildVersion()`` appends
+    the package revision. The CLI must report either the identical token or
+    exactly the release *build* leads with. For a bare build those are the
+    same string, so this stays the exact-token match it was before packaged
+    builds were admitted.
+    """
+    token = cli_version.split()[:1]
+    release = native_release(build)
+    return bool(token) and release is not None and token[0] in (build, release)
+
 
 #: Custom-rule constraint names this checker may reason about during native
 #: object attribution. Module-level so the non-native suite can pin membership
@@ -231,14 +271,32 @@ def _resolve_native_python_command(
 
 
 def unqualified_native_version_reason(native_version: str) -> str:
-    """Describe the effect on sign-off and how to run a qualified plot profile."""
+    """Describe the effect on sign-off and how to run a qualified plot profile.
+
+    A build of an admitted release that was never compared itself is told so,
+    with the builds of that release that were: advising it to "install a
+    qualified release" would name the release it already runs (#11795).
+    """
+    build = str(native_version or "").split()[:1]
+    release = native_release(build[0]) if build else None
+    compared = [v for v in QUALIFIED_NATIVE_VERSIONS if native_release(v) == release]
+    if release is not None and compared:
+        uncompared_build = (
+            f"KiCad {release} is admitted only as the builds that passed the "
+            f"native comparison ({', '.join(compared)}); this build has not "
+            "been compared. "
+        )
+        install = "install one of those builds."
+    else:
+        uncompared_build = ""
+        install = "install a qualified KiCad release."
     return (
         "Native object attribution requires a qualified KiCad plot profile "
         f"({', '.join(QUALIFIED_NATIVE_VERSIONS)}). The version probe got "
         f"{native_version or 'no version'}, leaving mask_to_copper unevaluated "
-        "and blocking sign-off. Set KCT_KICAD_DOCKER=1 to run both "
+        f"and blocking sign-off. {uncompared_build}Set KCT_KICAD_DOCKER=1 to run both "
         "native passes in the pinned kicad/kicad image (docker required), or "
-        "install a qualified KiCad release."
+        f"{install}"
     )
 
 
@@ -472,7 +530,7 @@ def inspect_attributed_mask_geometry(
         if not native_version or native_version[0] not in QUALIFIED_NATIVE_VERSIONS:
             result.errors.append(unqualified_native_version_reason(data.get("native_version", "")))
             return result
-        if str(data["native_version"]).split()[0] != exported.native_version.split()[0]:
+        if not native_cli_matches_build(exported.native_version, native_version[0]):
             result.errors.append("Native object/export versions differ")
         result.errors.extend(data["errors"])
         from kicad_tools.cli.kicad_toolchain import portable_native_command

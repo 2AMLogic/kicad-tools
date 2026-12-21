@@ -19,7 +19,11 @@ from kicad_tools.cli import main
 REQUIRED_TOPICS = {
     "workflow": "kct route",
     "json contract": "exactly one JSON document",
-    "two-engine sign-off": "kicad-cli pcb drc --refill-zones",
+    # The gated form: a bare ``kicad-cli pcb drc --refill-zones`` exits 0 on a
+    # board with errors (issue #11804, tests/test_agent_guide_native_gate.py).
+    "two-engine sign-off": (
+        "kicad-cli pcb drc --refill-zones --severity-error --exit-code-violations"
+    ),
     "harness setup": "kct mcp setup --client",
     "native backend pitfall": "kct build-native --check",
     "stale kct pitfall": "which -a kct",
@@ -41,7 +45,10 @@ def test_guide_covers_required_topics(topic: str, phrase: str) -> None:
 
 
 def test_guide_is_one_to_two_screens() -> None:
-    assert len(render_guide("codex").splitlines()) <= 100
+    # "Roughly one to two screens" (issue #5960).  The cap was 100 until issue
+    # #11804: the native DRC gate has to be a runnable block (9 lines with its
+    # exit-code note), and the guide had no slack left to absorb it.
+    assert len(render_guide("codex").splitlines()) <= 110
 
 
 @pytest.mark.parametrize("harness", HARNESSES)

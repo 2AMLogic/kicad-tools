@@ -398,6 +398,7 @@ def cmd_export_dru(args):
 
 def cmd_apply_rules(args):
     """Apply manufacturer design rules to a KiCad project or PCB file."""
+    from kicad_tools.cli.mfr_rule_summary import print_apply_rule_summary
     from kicad_tools.core.project_file import (
         load_project,
         save_project,
@@ -405,10 +406,7 @@ def cmd_apply_rules(args):
     )
     from kicad_tools.core.rule_loosening import RuleLooseningError
     from kicad_tools.core.sexp_file import load_pcb, save_pcb
-    from kicad_tools.manufacturers.project_generator import (
-        build_project_rules,
-        merge_project_rules_guarded,
-    )
+    from kicad_tools.manufacturers.project_generator import merge_project_rules_guarded
 
     json_mode = _wants_json(args)
 
@@ -440,25 +438,7 @@ def cmd_apply_rules(args):
         print(f"Configuration: {args.layers}-layer, {args.copper}oz copper")
 
         print("\nDesign Rules to Apply:")
-        print(
-            f"  Min clearance:     {rules.min_clearance_mm:.4f} mm "
-            f"({rules.min_clearance_mil:.1f} mil)"
-        )
-        print(
-            f"  Min trace width:   {rules.min_trace_width_mm:.4f} mm "
-            f"({rules.min_trace_width_mil:.1f} mil)"
-        )
-        print(f"  Min via diameter:  {rules.min_via_diameter_mm:.3f} mm")
-        print(f"  Min via drill:     {rules.min_via_drill_mm:.3f} mm")
-        # The .kicad_pro built-in floor is the micro-via one (#3734/#3736):
-        # KiCad has no micro-via annular key, so standard-via annular ring is
-        # enforced by the .kicad_dru "Annular Ring" rule and kct check --mfr.
-        print(
-            f"  Min annular ring:  {rules.min_annular_ring_mm:.3f} mm (standard vias; "
-            f".kicad_pro floor {build_project_rules(rules)['min_via_annular_width']:.3f} mm "
-            "for micro vias)"
-        )
-        print(f"  Copper to edge:    {rules.min_copper_to_edge_mm:.3f} mm")
+        print_apply_rule_summary(rules)
 
     if args.dry_run:
         if json_mode:

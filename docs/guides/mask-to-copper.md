@@ -43,11 +43,12 @@ expansion. An explicit `--mask-copper-config` overrides the default policy,
 `--skip mask_to_copper` disables it, and runs without `--mfr` (or with a
 manufacturer that has no cited policy) stay opt-in. An unqualified KiCad build
 leaves the check incomplete and blocks sign-off. The coverage note names the
-available qualified releases. The verdict is then `incomplete`: exit 2 from a
-plain `kct check`, and exit 0 under `--drc-only`, which reports the verdict but
-does not gate on it (#11794) — a script that needs the mask check to have run
-must read `verdict` (or `summary.coverage_blocking_unknown`), not only the exit
-code.
+qualified builds, and says so when the release is admitted but the installed
+build of it has not been compared. The verdict is then `incomplete`: exit 2 from
+a plain `kct check`, and exit 0 under `--drc-only`, which reports the verdict
+but does not gate on it (#11794) — a script that needs the mask check to have
+run must read `verdict` (or `summary.coverage_blocking_unknown`), not only the
+exit code.
 `MaskCopperPolicy.warning_clearance_mm` enables the warning tier in custom
 requests too.
 
@@ -74,8 +75,13 @@ Save this request as `mask-request.json`:
 ```
 
 Choose the Python interpreter that can import KiCad's `pcbnew` module. Use the
-same qualified release for both `kicad-cli` and `pcbnew`. KiCad 10.0.5, 10.0.6
-and 10.0.8 have each passed the native plot comparison. With Docker available,
+same qualified build for both `kicad-cli` and `pcbnew`. KiCad 10.0.5, 10.0.6
+and 10.0.8 have each passed the native plot comparison on a build whose
+`pcbnew` reports the bare release number. The Ubuntu 24.04 package of 10.0.8,
+whose `pcbnew` reports `10.0.8-10.0.8~ubuntu24.04.1` while its `kicad-cli`
+prints `10.0.8`, has passed it as its own entry. Qualification is per build:
+another packaging of one of those releases leaves the check incomplete until it
+has passed the comparison itself. With Docker available,
 `KCT_KICAD_DOCKER=1` runs both passes in the pinned KiCad image when using the
 default commands. `native_command` and
 `native_python_command` are argument lists, so container launchers can be used

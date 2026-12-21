@@ -404,9 +404,10 @@ class TestWritersKeepStricterRules:
         # Keys merge_project_rules does not own are never touched, even then.
         assert _default(after)["diff_pair_gap"] == pytest.approx(0.12)
 
-    def test_mfr_header_names_project_annular_floor(self, tmp_path, capsys):
+    @pytest.mark.parametrize("writer", ["mfr-text", "fab-rules"])
+    def test_apply_summary_names_project_annular_floor(self, writer, tmp_path, capsys):
         pro = _write(tmp_path / "board.kicad_pro", _authored_project())
-        mfr_main(["apply-rules", str(pro), PROFILE])
+        assert _WRITERS[writer](pro) == 0
         out = capsys.readouterr().out
         written = _read(pro)["board"]["design_settings"]["rules"]["min_via_annular_width"]
         assert f".kicad_pro floor {written:.3f} mm for micro vias" in out
