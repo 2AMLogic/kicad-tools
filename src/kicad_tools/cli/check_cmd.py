@@ -1471,6 +1471,22 @@ def _warn_unevaluated_routing_policy(
         )
 
 
+def add_check_layers_argument(parser: argparse.ArgumentParser) -> None:
+    """Register ``--layers`` / ``-l`` for ``kct check`` (Issue #11802).
+
+    Shared by this module's parser and the unified ``kct check`` subparser.
+    The ``None`` default is the sentinel that makes :func:`main` detect the
+    count from the board (#1263); every explicit count, 2 included, wins.
+    """
+    parser.add_argument(
+        "--layers",
+        "-l",
+        type=int,
+        default=None,
+        help="Number of copper layers (auto-detected from board if not specified)",
+    )
+
+
 def add_check_scope_arguments(parser: argparse.ArgumentParser) -> None:
     """Register ``--bbox`` / ``--refs`` / ``--nets`` (Issue #8016)."""
     parser.add_argument(
@@ -1790,14 +1806,8 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             "FAILED (issue #3920)."
         ),
     )
-    parser.add_argument(
-        "--layers",
-        "-l",
-        type=int,
-        default=None,
-        help="Number of copper layers (auto-detected from board if not specified)",
-    )
-    # Issue #5810: shared with the unified ``kct check`` subparser.
+    # Issues #11802 / #5810: shared with the unified ``kct check`` subparser.
+    add_check_layers_argument(parser)
     add_check_copper_argument(parser)
     parser.add_argument(
         "--emit-dru",
