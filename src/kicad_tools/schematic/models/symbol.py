@@ -734,14 +734,15 @@ class SymbolInstance:
 
         return pin
 
-    def pin_position(self, pin_name_or_number: str) -> tuple[float, float]:
+    def pin_position(self, pin_name_or_number: str, *, digits: int = 2) -> tuple[float, float]:
         """Get absolute position of a pin after placement, rotation and mirror.
 
         Args:
             pin_name_or_number: Pin name (e.g., "SCK") or number (e.g., "20")
+            digits: Decimal precision for the connection point (default 2).
 
         Returns:
-            (x, y) tuple of absolute pin position, rounded to 2 decimal places
+            (x, y) tuple of absolute pin position, rounded to the requested precision
 
         Raises:
             PinNotFoundError: If no pin matches the given name/number, with
@@ -758,9 +759,8 @@ class SymbolInstance:
         conn_x, conn_y = pin.connection_point()
         dx, dy = symbol_to_sheet_offset(conn_x, conn_y, self.rotation, self.mirror)
 
-        # Translate to symbol position.  Round to 2 decimal places for
-        # consistent wire matching.
-        return (round(self.x + dx, 2), round(self.y + dy, 2))
+        # Translate to symbol position, rounding to the requested precision.
+        return (round(self.x + dx, digits), round(self.y + dy, digits))
 
     def all_pin_positions(self) -> dict[str, tuple[float, float]]:
         """Get positions of all pins."""
@@ -860,7 +860,7 @@ class SymbolInstance:
         sym = SExp.list(
             "symbol",
             SExp.list("lib_id", self.symbol_def.lib_id),
-            at(self.x, self.y, self.rotation),
+            at(self.x, self.y, self.rotation, digits=6),
         )
         if self.mirror:
             sym.append(SExp.list("mirror", self.mirror))
@@ -1016,8 +1016,8 @@ class SymbolInstance:
         # Get position
         at_node = node["at"]
         atoms = at_node.get_atoms()
-        x = round(float(atoms[0]), 2)
-        y = round(float(atoms[1]), 2)
+        x = float(atoms[0])
+        y = float(atoms[1])
         rotation = float(atoms[2]) if len(atoms) > 2 else 0
 
         # Get mirror axis (issue #6005): KiCad writes ``(mirror x)`` or

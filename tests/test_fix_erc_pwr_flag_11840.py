@@ -35,6 +35,7 @@ UNRESOLVED_TYPES = (
     ERCViolationType.POWER_PIN_NOT_DRIVEN,
     ERCViolationType.PIN_NOT_CONNECTED,
     ERCViolationType.NO_CONNECT_DANGLING,
+    ERCViolationType.NO_CONNECT_CONNECTED,
 )
 
 
@@ -107,10 +108,12 @@ class TestFlagGoesOnTheUndrivenPin:
         assert _flags(sch_file) == [(25.4, 30.48)]
         assert result.skipped_no_target == 0
 
-    @pytest.mark.parametrize(("rotation", "pin_end"), [(0, (60.0, 34.92)), (180, (60.0, 45.08))])
+    @pytest.mark.parametrize(
+        ("rotation", "pin_end"), [(0, (60.035, 34.92)), (180, (60.035, 45.08))]
+    )
     def test_component_power_pin_end_not_the_symbol_origin(self, tmp_path, rotation, pin_end):
         """A component's power-input pin anchors the flag at the pin's end."""
-        sch_file = write_schematic(tmp_path, regulator(1, 60.0, 40.0, rotation=rotation))
+        sch_file = write_schematic(tmp_path, regulator(1, 60.035, 40.0, rotation=rotation))
 
         result = _apply_fixes(sch_file, _report(_undriven(*pin_end)), dry_run=False, quiet=True)
 
@@ -213,6 +216,46 @@ class TestFlagAlreadyThere:
         assert data["skipped_duplicate"] == 1
         assert code == 0
 
+    def test_nearby_flag_is_not_a_duplicate(self, tmp_path):
+        sch_file = write_schematic(
+            tmp_path,
+            plus5v(1, 25.4, 43.18),
+            ground(2, 25.404, 43.18),
+            pwr_flag(3, 25.404, 43.18),
+        )
+        code, data = _run_json(sch_file, _report(_undriven(25.4, 43.18)))
+        assert code == 0
+        assert data["skipped_duplicate"] == 0
+        assert data["pwr_flag_inserted"] == 1
+        assert _flags(sch_file) == [(25.4, 43.18), (25.404, 43.18)]
+
+    def test_planned_flag_prevents_conflicting_no_connect(self, tmp_path):
+        sch_file = write_schematic(tmp_path, regulator(1, 50.8, 50.8))
+        undriven = _undriven(50.8, 45.72)
+        unconnected = ERCViolation(
+            type=ERCViolationType.PIN_NOT_CONNECTED,
+            type_str="pin_not_connected",
+            severity=Severity.ERROR,
+            description="Pin not connected",
+            sheet="/",
+            pos_x=50.8,
+            pos_y=45.72,
+            items=[],
+        )
+        report = _report(undriven, unconnected)
+        original = sch_file.read_bytes()
+        dry_code, dry = _run_json(sch_file, report, "--dry-run")
+        assert sch_file.read_bytes() == original
+        code, applied = _run_json(sch_file, report)
+        assert code == dry_code == 1
+        assert dry.pop("dry_run") is True
+        assert applied.pop("dry_run") is False
+        assert dry == applied
+        assert applied["pwr_flag_inserted"] == 1
+        assert applied["no_connect_inserted"] == 0
+        assert applied["skipped_no_target"] == 1
+        assert not Schematic.load(sch_file).no_connects
+
 
 # ── A kicad-cli text report ───────────────────────────────────────────
 
@@ -247,15 +290,17 @@ class TestErcRoundTrip:
         cli = find_kicad_cli()
         if cli is None:
             pytest.skip("kicad-cli not installed")
-        output = sch_file.parent / f"{tag}.rpt"
-        result = run_erc(sch_file, output_path=output, format="report", kicad_cli=cli)
+        output = sch_file.parent / f"{tag}.json"
+        result = run_erc(sch_file, output_path=output, format="json", kicad_cli=cli)
         assert result.success, result.stderr
         return ERCReport.load(output)
 
     @classmethod
     def _round_trip(cls, sch_file: Path) -> tuple[ERCReport, ERCReport]:
         before = cls._erc(sch_file, "before")
-        code = main([str(sch_file), "--erc-report", str(sch_file.parent / "before.rpt"), "--quiet"])
+        code = main(
+            [str(sch_file), "--erc-report", str(sch_file.parent / "before.json"), "--quiet"]
+        )
         assert code == 0
         return before, cls._erc(sch_file, "after")
 
@@ -291,14 +336,52 @@ class TestErcRoundTrip:
         """+5V sitting on a resistor pin, and GND below a vertical wire."""
         sch_file = write_schematic(
             tmp_path,
-            resistor(1, 25.4, 46.99),
-            plus5v(2, 25.4, 43.18),
-            wire(3, (25.4, 50.8), (25.4, 60.96)),
-            ground(4, 25.4, 60.96),
+            resistor(1, 26.035, 46.99),
+            plus5v(2, 26.035, 43.18),
+            wire(3, (26.035, 50.8), (26.035, 60.96)),
+            ground(4, 26.035, 60.96),
         )
 
         before, after = self._round_trip(sch_file)
 
-        assert self._undriven_positions(before) == [(25.4, 43.18), (25.4, 60.96)]
+        assert self._undriven_positions(before) == [(26.035, 43.18), (26.035, 60.96)]
         assert self._left_unresolved(after) == []
-        assert _flags(sch_file) == [(25.4, 43.18), (25.4, 60.96)]
+        assert _flags(sch_file) == [(26.035, 43.18), (26.035, 60.96)]
+
+    def test_nearby_flag_on_another_net(self, tmp_path):
+        sch_file = write_schematic(
+            tmp_path,
+            resistor(1, 25.4, 46.99),
+            plus5v(2, 25.4, 43.18),
+            ground(3, 25.4, 50.8),
+            ground(4, 25.404, 43.18),
+            pwr_flag(5, 25.404, 43.18),
+        )
+        before, after = self._round_trip(sch_file)
+        assert self._undriven_positions(before) == [(25.4, 43.18)]
+        assert self._left_unresolved(after) == []
+        assert _flags(sch_file) == [(25.4, 43.18), (25.404, 43.18)]
+
+    def test_flag_on_open_power_pin_does_not_add_no_connect(self, tmp_path):
+        sch_file = write_schematic(
+            tmp_path,
+            regulator(1, 50.8, 50.8),
+            ground(2, 50.8, 55.88),
+        )
+        before = self._erc(sch_file, "before")
+        assert self._undriven_positions(before) == [(50.8, 45.72)]
+        assert before.by_type(ERCViolationType.PIN_NOT_CONNECTED)
+        original = sch_file.read_bytes()
+        dry = _apply_fixes(sch_file, before, dry_run=True, quiet=True)
+        assert sch_file.read_bytes() == original
+        applied = _apply_fixes(sch_file, before, dry_run=False, quiet=True)
+        assert dry == applied
+        assert applied.pwr_flag_inserted == 1
+        assert applied.no_connect_inserted == 0
+        assert applied.skipped_no_target == 1
+        after = self._erc(sch_file, "after")
+        assert self._left_unresolved(after) == [("pin_not_connected", 50.8, 45.72)]
+        code, data = _run_json(sch_file, after)
+        assert code == 1
+        assert data["skipped_no_target"] == 1
+        assert data["no_connect_inserted"] == 0

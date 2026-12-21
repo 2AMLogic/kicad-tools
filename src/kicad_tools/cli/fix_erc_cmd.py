@@ -203,7 +203,7 @@ class _RepairTargets:
             for pin in sym.symbol_def.pins:
                 if pin.unit not in (0, sym.unit):
                     continue
-                end = sym.pin_position(pin.number)
+                end = sym.pin_position(pin.number, digits=6)
                 self._pin_ends.append(end)
                 if pin.pin_type == "power_in":
                     self._power_pin_ends.append(end)
@@ -215,11 +215,24 @@ class _RepairTargets:
 
     def pin_end_at(self, x: float, y: float) -> bool:
         """Whether a symbol pin ends at (x, y)."""
-        return any(_same_position(end, (x, y)) for end in self._pin_ends)
+        return self.pin_position_at(x, y) is not None
+
+    @staticmethod
+    def _matching_end(
+        ends: list[tuple[float, float]], position: tuple[float, float]
+    ) -> tuple[float, float] | None:
+        # Prefer exact matches; a rounded report must identify a unique endpoint.
+        if position in ends:
+            return position
+        matches = {end for end in ends if _same_position(end, position)}
+        return next(iter(matches)) if len(matches) == 1 else None
+
+    def pin_position_at(self, x: float, y: float) -> tuple[float, float] | None:
+        return self._matching_end(self._pin_ends, (x, y))
 
     def power_pin_end_at(self, x: float, y: float) -> tuple[float, float] | None:
         """The end of the power-input pin that ends at (x, y), if any."""
-        return next((end for end in self._power_pin_ends if _same_position(end, (x, y))), None)
+        return self._matching_end(self._power_pin_ends, (x, y))
 
     def wire_ends_at(self, x: float, y: float) -> list[Wire]:
         """The wires still on the schematic with an end at (x, y)."""
@@ -299,7 +312,7 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
     # Track positions to avoid inserting duplicates at the same location.  A
     # PWR_FLAG already on the sheet counts, so a stale report adds nothing.
     pwr_flag_positions: set[tuple[float, float]] = {
-        (round(pwr.x, 2), round(pwr.y, 2)) for pwr in sch.power_symbols if pwr.is_power_flag
+        (pwr.x, pwr.y) for pwr in sch.power_symbols if pwr.is_power_flag
     }
     no_connect_positions: set[tuple[float, float]] = set()
 
@@ -318,16 +331,14 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
             continue
 
         pwr_x, pwr_y = anchor
-        pos_key = (round(pwr_x, 2), round(pwr_y, 2))
-
-        if pos_key in pwr_flag_positions:
+        if anchor in pwr_flag_positions:
             result.skipped_duplicate += 1
             continue
 
-        pwr_flag_positions.add(pos_key)
+        pwr_flag_positions.add(anchor)
 
         if not dry_run:
-            sch.add_pwr_flag(pwr_x, pwr_y)
+            sch.add_pwr_flag(pwr_x, pwr_y, snap=False)
 
         result.pwr_flag_inserted += 1
         result.actions.append(
@@ -344,6 +355,13 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
     for v in nc_violations:
         position = v.position
         if not _on_this_sheet(v) or position is None:
+            result.skipped_no_target += 1
+            continue
+
+        # A no-connect marker on a flag's pin causes no_connect_connected.
+        # A flag can drive an otherwise open pin without clearing
+        # pin_not_connected in native ERC, so leave that finding unresolved.
+        if targets.pin_position_at(*position) in pwr_flag_positions:
             result.skipped_no_target += 1
             continue
 
