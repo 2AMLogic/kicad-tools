@@ -13,7 +13,14 @@ Placeholder                 Claude Code                         Codex CLI       
 ``{{skills-dir}}``          ``.claude/commands/kct/``           ``.agents/skills/``                       ``.opencode/commands/kct/``
 ``{{skills-readme}}``       ``.claude/commands/kct/README.md``  ``.agents/skills/kct-help/README.md``     ``.opencode/commands/kct/README.md``
 ``{{agent-guide}}``         ``CLAUDE.md``                       ``AGENTS.md``                             ``AGENTS.md``
+``{{harness}}``             ``claude-code``                     ``codex``                                 ``opencode``
 ==========================  ==================================  ========================================  ======================================
+
+The path placeholders render the *project* install path. ``{{harness}}`` is the
+harness id itself, for the commands that take ``--harness``: a skill that must
+read a sibling file names ``kct skills locate --harness {{harness}} <name>``,
+which resolves the same file in a user-level install when the project has no
+``kct`` skills of its own (issue #11790).
 
 opencode (v2) installs the skills as *commands*: a nested
 ``.opencode/commands/kct/<name>.md`` is the command ``/kct/<name>`` (nested
@@ -72,6 +79,12 @@ _BARE_VALUES: dict[str, dict[str, str]] = {
         "claude-code": "CLAUDE.md",
         "codex": "AGENTS.md",
         "opencode": "AGENTS.md",
+    },
+    # The harness id, as `--harness` takes it (`kct skills locate`, #11790).
+    "harness": {
+        "claude-code": "claude-code",
+        "codex": "codex",
+        "opencode": "opencode",
     },
 }
 

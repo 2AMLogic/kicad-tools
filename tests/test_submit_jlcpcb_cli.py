@@ -301,7 +301,7 @@ def test_fab_dfm_cli_prints_mismatch_and_exits_zero(env, tmp_path, capsys):
     so, args = _dfm_args(env, tmp_path, _full(tht_to_smd={"danger": 2, "warning": 0, "good": 1}))
     assert so.run(args) == 0
     out = capsys.readouterr().out
-    assert "MISMATCH" in out and "tht_to_smd" in out and "no mapped kct rule" in out
+    assert "MISMATCH" in out and "tht_to_smd" in out and "(tht_smd_spacing)" in out
 
 
 def test_fab_dfm_cli_refuses_unknown_category(env, tmp_path, capsys):
@@ -323,6 +323,47 @@ def test_fab_dfm_cli_refuses_partial_attestation(env, tmp_path, capsys):
     err = capsys.readouterr().err
     assert "REFUSED" in err and "all 14 categories" in err
     assert (env["bundle"] / "manifest.json").read_bytes() == before
+
+
+def test_fab_dfm_cli_refuses_bbox_scoped_check_report(env, tmp_path, capsys):
+    """Issue #11788 end to end: real ``kct check`` reports for the silkscreen coupon.
+
+    The same board and the same attested fab count (one silkscreen-to-pad danger):
+    the whole-board report records no mismatch; the ``--bbox`` report, which has
+    dropped the ``silk_over_copper`` finding, is refused and changes nothing.
+    """
+    from pathlib import Path
+
+    from kicad_tools.cli import check_cmd
+    from tests.test_submission_workflow import _full, _released
+
+    board = env["src"] / "b.kicad_pcb"
+    coupon = Path(__file__).parent / "fixtures" / "fab_dfm_parity" / "silkscreen_to_pad.kicad_pcb"
+    board.write_bytes(coupon.read_bytes())
+    _released(env)
+    whole, scoped = tmp_path / "whole.json", tmp_path / "scoped.json"
+    check = [str(board), "--mfr", "jlcpcb", "--drc-only", "--output"]
+    check_cmd.main([*check, str(whole)])
+    check_cmd.main([*check, str(scoped), "--bbox", "16,16,17,17"])
+    record = json.loads(scoped.read_text())["scope"]
+    assert record["findings_in_scope"] < record["findings_total"]
+    assert record["signoff_eligible"] is False
+
+    counts = _full(silkscreen_to_pad={"danger": 1, "warning": 0, "good": 0})
+    so, args = _dfm_args(env, tmp_path, counts)
+    manifest = env["bundle"] / "manifest.json"
+    args.kct_report = str(whole)
+    assert so.run(args) == 0
+    dfm = json.loads(manifest.read_text())["tapeout"]["fab_dfm"]
+    assert dfm["kct_counts"]["silk_over_copper"] == 1 and dfm["mismatches"] == []
+
+    before = manifest.read_bytes()
+    capsys.readouterr()
+    args.kct_report = str(scoped)
+    assert so.run(args) == 2
+    err = capsys.readouterr().err
+    assert "REFUSED" in err and "whole-board" in err and "--bbox" in err
+    assert manifest.read_bytes() == before
 
 
 def test_guided_contact_values_only_on_tty_and_never_in_output_tree(env, monkeypatch, capsys):

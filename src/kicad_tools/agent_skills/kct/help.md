@@ -12,7 +12,8 @@ Orient a user inside a consumer PCB-design repo that has kicad-tools installed:
 conventions, and where to start.** This is a *meta-skill* — it describes the
 other skills by reading the files actually vendored under
 `{{skills-dir}}`, so it never drifts from a version-skewed or
-`--skills=`-filtered install.
+`--skills=`-filtered install. A project with no kct skills of its own is served
+by the user-level install instead (see *Skills root* below).
 
 > **The `kct` namespace.** This skill lives in `{{skills-dir}}` — the
 > kicad-tools-native, harness-agnostic agent-tool namespace, invoked as
@@ -20,7 +21,8 @@ other skills by reading the files actually vendored under
 > about the current directory being the kicad-tools source checkout.
 
 > **Strictly read-only.** This skill only *reads* `.md` files and (optionally)
-> `.kct/install-metadata.json` to describe what is installed. It **never**
+> `.kct/install-metadata.json` to describe what is installed; the one `kct`
+> command it runs, `kct skills locate`, only prints paths. It **never**
 > invokes another `{{skill:*}}` skill, never opens/modifies/routes/checks/exports a
 > `.kicad_pcb`, and **never writes any file**. It takes no board argument
 > because it never touches a board. See the Notes section.
@@ -42,16 +44,42 @@ board.
 | *(none)* | **Overview mode.** Render a one-screen orientation: every installed `{{skill:*}}` skill (one line each from its frontmatter), the load-bearing conventions, and a "start here" pointer. |
 | `<command>` | **Detail mode.** Summarize exactly one installed skill (`<command>.md`): its usage/arguments, what it does, one concrete example invocation, and whether it is read-only or writes to the board. If `<command>.md` does not exist, say so and fall back to the overview's skill list. |
 
+## Skills root — the project's set first, else the user-level install
+
+Every skill file read below comes from **one** place, the *skills root*, chosen
+once per run:
+
+1. **The project's own set**, `{{skills-dir}}`. If it holds any kct skill file
+   it is the root, however few — a filtered or older set is described as it is.
+   A skill missing from it is *not installed here*; never fill the gap from the
+   user-level install.
+2. **Otherwise the user-level install**, which lives outside the project
+   (written by `kct skills install --harness {{harness}} --user`).
+
+`kct skills locate --harness {{harness}}` applies exactly this rule and prints
+the skill files of the root it chose. With a name it prints that one file's
+path, and exits 1 when the root does not have it:
+`kct skills locate --harness {{harness}} <command>`
+(`README` in place of `<command>` is the namespace README). The
+project-relative paths in this document (`{{skill-file:<command>}}`,
+`{{skills-readme}}`) are where those files sit in a project install; when the
+root is the user-level install, read the path `kct skills locate` prints
+instead.
+
 ## Overview mode (no argument) — introspect, never hardcode
 
 Do **not** hardcode the skill list in this document. Build it at run time from
 the files actually present:
 
-1. **List the vendored skills.** Read the directory of this namespace:
+1. **List the vendored skills.** Read the directory of this namespace — the
+   project's set, or the user-level install when the project has none:
 
    ```bash
-   ls {{skill-file:*}}
+   ls {{skill-file:*}} 2>/dev/null || kct skills locate --harness {{harness}}
    ```
+
+   Whichever half of that command answers is the skills root: read every
+   file below from that same place.
 
    For each skill file other than the namespace README and this help skill,
    read its YAML `description`, and its `name` when the frontmatter has one. A
@@ -90,8 +118,9 @@ the files actually present:
      routing or manufacturing sign-off. If `.kct/CONVENTIONS.md` is absent
      (an install predating it), fall back to the guarded kicad-tools block in
      the repo's `{{agent-guide}}`, which carries the same pointer.
-   - **`{{skills-readme}}`** — why the `kct` namespace exists and
-     the canonical skills table.
+   - **`{{skills-readme}}`** (user-level install: the path
+     `kct skills locate --harness {{harness}} README` prints) — why the `kct`
+     namespace exists and the canonical skills table.
 
 4. **Start here.** Close with a short pointer: read `.kct/CONVENTIONS.md`
    first, then run `{{skill:help}} <command>` for details on any single skill, or
@@ -101,8 +130,10 @@ the files actually present:
 
 ## Detail mode (`{{skill:help}} <command>`)
 
-Read `{{skill-file:<command>}}` and **summarize** it — do not
-reproduce it:
+Read the skill's file from the skills root and **summarize** it — do not
+reproduce it. In a project install that is `{{skill-file:<command>}}`; when the
+project has no kct skills of its own, it is the path
+`kct skills locate --harness {{harness}} <command>` prints:
 
 - **Usage / arguments** — the `## Arguments` table (what `$ARGUMENTS` accepts).
 - **What it does** — two or three sentences from the body, not a copy of it.
@@ -113,19 +144,21 @@ reproduce it:
 
 This is a *summary*, not a reimplementation — do not execute the skill.
 
-If `{{skill-file:<command>}}` does not exist, say so plainly and list
+If the skills root has no such file (`{{skill-file:<command>}}` is absent from
+the project's set, or `kct skills locate` exits 1), say so plainly and list
 what **is** installed (the same introspective list as overview mode) so the
 user can pick a real one.
 
 ## Notes
 
 - **Read-only, always.** This skill reads `.md` files and optionally
-  `.kct/install-metadata.json`. It never invokes another skill, never runs
+  `.kct/install-metadata.json`, and finds them with `ls` or the read-only
+  `kct skills locate`. It never invokes another skill, never runs
   `kct check` / `kct export` / routing, never opens or modifies a
   `.kicad_pcb`, and writes nothing.
 - **No board argument.** Unlike the per-board skills, `{{skill:help}}` takes no
   board path — it describes tools, it does not operate on a board.
 - **Introspective, never hardcoded.** The skill list always comes from the
-  files present under `{{skills-dir}}`, so adding or removing a skill
-  file changes the overview automatically — there is no second list to keep in
-  sync.
+  files present in the skills root (`{{skills-dir}}` in a project install), so
+  adding or removing a skill file changes the overview automatically — there is
+  no second list to keep in sync.

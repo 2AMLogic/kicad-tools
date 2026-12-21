@@ -246,7 +246,9 @@ def _add_skills_parser(subparsers) -> None:
             "Manage the kct agent skills shipped inside the kicad-tools wheel. "
             "`kct skills install` renders them for one agent harness and writes "
             "them where that harness looks (Claude Code: .claude/commands/kct/, "
-            "Codex: .agents/skills/, opencode: .opencode/commands/kct/)."
+            "Codex: .agents/skills/, opencode: .opencode/commands/kct/). "
+            "`kct skills locate` prints where the installed copy is: the "
+            "project's own set, else the user-level install."
         ),
     )
     skills_subparsers = skills_parser.add_subparsers(dest="skills_command", help="Skills commands")
@@ -321,3 +323,43 @@ def _add_skills_parser(subparsers) -> None:
         help="Also delete stale kct skill files the package no longer ships",
     )
     add_format_flag(install, dest="skills_format")
+
+    locate = skills_subparsers.add_parser(
+        "locate",
+        help="Print where the installed kct skill files are (project, else user)",
+        description=(
+            "Print the installed kct skill files an agent in this directory "
+            "should read. The project's own set (e.g. .claude/commands/kct/) is "
+            "used whenever it holds any kct skill file, even a filtered one; "
+            "only a project with none falls back to the user-level install "
+            "(`kct skills install --user`). With NAME, print that one skill's "
+            "file. Exit 1 when nothing is installed or the chosen set lacks "
+            "NAME. Writes nothing."
+        ),
+    )
+    locate.add_argument(
+        "skills_name",
+        nargs="?",
+        metavar="NAME",
+        default=None,
+        help=(
+            "Skill to locate (e.g. tapeout), or README for the namespace "
+            "README; omit to list every installed skill file"
+        ),
+    )
+    locate.add_argument(
+        "--harness",
+        dest="skills_harness",
+        choices=list(LAYOUTS),
+        default=DEFAULT_HARNESS,
+        help="Agent harness whose install to look for (default: %(default)s)",
+    )
+    add_format_flag(
+        locate,
+        dest="skills_format",
+        help_text=(
+            "Output format (default: %(default)s). json emits "
+            '{"harness", "scope", "root", "searched", "files": [{"name", "path"}], '
+            '"readme"}, plus "name" and "path" with NAME'
+        ),
+    )

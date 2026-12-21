@@ -1351,7 +1351,11 @@ exhaustive only for default-applied checks. `fab_dfm_parity.incomplete_categorie
 names the danger-capable JLCDFM categories with no kct rule (static table data)
 plus, since #9234, the categories whose kct check did not complete this run
 (`solder_mask_opening_exposing_trace` whenever a default-applied
-`mask_to_copper` assessment is incomplete).
+`mask_to_copper` assessment is incomplete). With `--fab-dfm-result`, a category
+whose kct check did not complete is unmeasured in `fab_dfm_parity.comparison`:
+`kct_errors` and `kct_warnings` are `null` and `fab_only_danger` is `false`, the
+same form a category with no kct rule has, and its stanza row reads
+`kct n/a (not measured)`. The recorded fab counts are still reported (#11803).
 
 Exit codes: `0` pass (or `incomplete` with `--allow-incomplete`); `2` the check
 ran and the board fails (DRC errors, warnings with `--strict`, an ERC/LVS/manifest
@@ -5111,9 +5115,10 @@ Source of truth: the `Exit Codes:` section of the module docstring in
 ### `skills`
 
 Install the `kct` agent skills that ship inside the kicad-tools wheel
-(`kicad_tools/agent_skills/kct/*.md`). `kct skills install` renders their
-harness-neutral placeholders for one agent harness and writes them where that
-harness looks. Files outside the `kct` namespace are never touched.
+(`kicad_tools/agent_skills/kct/*.md`), and find the installed copy.
+`kct skills install` renders their harness-neutral placeholders for one agent
+harness and writes them where that harness looks. Files outside the `kct`
+namespace are never touched.
 
 Implemented in
 [`src/kicad_tools/cli/commands/skills.py`](../../src/kicad_tools/cli/commands/skills.py)
@@ -5141,6 +5146,31 @@ kct skills install --prune --dry-run       # preview removal of retired skills
 | `--dry-run` | Show what would be written |
 | `--prune` | Delete `kct` skill files the package no longer ships |
 | `--format` | `text` (default) or `json` |
+
+`kct skills locate` prints where the installed skill files are, for an agent
+whose skill text names a project path that a user-level install does not have
+(issue #11790). It reads one root: the project's own set whenever the project
+holds any `kct` skill file (even a filtered one), otherwise the user-level
+install that `kct skills install --user` writes. It writes nothing.
+
+```bash
+kct skills locate                          # every installed skill file, one per line
+kct skills locate tapeout                  # that skill's file
+kct skills locate README --harness codex   # the namespace README
+kct skills locate --format json            # {"harness", "scope", "root", "searched", "files", "readme"}
+```
+
+| Argument / option | Description |
+|-------------------|-------------|
+| `NAME` | Skill to locate, or `README` for the namespace README; omit to list every installed skill file |
+| `--harness` | `claude-code` (default), `codex` or `opencode` |
+| `--format` | `text` (default) or `json`; `scope` is `project`, `user` or `null`, and `NAME` adds `name` and `path` |
+
+| Exit | Meaning |
+|------|---------|
+| 0 | The path(s) were printed |
+| 1 | No `kct` skills are installed for the harness, or the chosen root has no `NAME` |
+| 2 | `NAME` cannot be a skill name (e.g. it contains a path separator) |
 
 ---
 

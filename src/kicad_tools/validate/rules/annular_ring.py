@@ -18,10 +18,22 @@ What is measured
 * **PTH pad ring** = ``(min(pad size x, y) - drill) / 2`` for a round drill, and
   ``min((size_x - drill_x) / 2, (size_y - drill_y) / 2)`` for an oval (slot)
   drill.  For a centred drill this is the exact narrowest ring of a ``circle``,
-  ``rect``, ``oval`` / ``obround`` and ``roundrect`` pad: a rounded rectangle's
-  corner arcs always lie farther from the centre than its straight edges, and
-  the drill shares the pad's rotation, so pad rotation does not change the
-  result.
+  ``rect``, ``oval`` / ``obround`` and an uncut ``roundrect`` pad: a rounded
+  rectangle's corner arcs always lie farther from the centre than its straight
+  edges, and the drill shares the pad's rotation, so pad rotation does not
+  change the result.
+* **A chamfered** ``roundrect`` **corner** is graded too (Issue #11782).  A
+  corner named in ``(chamfer ...)`` loses a straight cut of
+  ``chamfer_ratio * min(w, h)`` along each edge. When the cut is nearer the centred
+  drill than either straight edge, it determines the ring.
+  The drill is symmetric about both pad axes, so one measurement covers every
+  selected corner and neither pad nor footprint rotation enters.  For a round
+  drill the cut leaves ``(w/2 + h/2 - cut) / sqrt(2) - drill/2``; for an oval
+  drill the cut first reaches the end of the slot's axis, leaving
+  ``(w/2 + h/2 - cut - (long - short)/2) / sqrt(2) - short/2``.  Measured
+  against the pinned ``kicad-cli`` image: the 1.6 mm square pad with a 1.0 mm
+  drill and ``(chamfer_ratio 0.5) (chamfer top_left)`` grades 0.0657 mm where
+  the bounding formula alone says 0.3000 mm.
 
 Bands
 -----
@@ -93,12 +105,31 @@ Limits of the evidence
 The recorded fab count (0 danger, 100 warnings) does not split vias from
 component pads, and no PTH warning edge was ever observed, so the parity row
 stays ``partial``.
+
+The chamfer measurement was compared with ``kicad-cli pcb drc`` on the pinned
+image (KiCad 10.0.6, the same explicit floor in a ``.kicad_pro``): the two agree
+to the fourth decimal on every probe where the cut is the nearest copper (round
+and oval drills, square and non-square pads, pad and footprint rotations), with
+three recorded differences.
+
+* A cut under about 0.009 mm nearer than a straight edge is reported by KiCad
+  as that edge.  This rule reports the cut, which is the nearer copper, so the
+  numbers differ by under 0.01 mm there and a floor inside that band can grade
+  differently.
+* A cut reaching into the drill is reported by KiCad as the distance the drill
+  pokes past it.  This rule keeps the signed ring, as it does for a drill wider
+  than the pad.
+* A ``(chamfer ...)`` list on a ``rect`` or ``oval`` pad makes KiCad read the
+  pad as a ``roundrect``.  This rule ignores the list for those shapes, as
+  :func:`~kicad_tools.geometry.copper.pad_copper_outline` does.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, NamedTuple
+
+from kicad_tools.geometry.copper import pad_chamfer_cut
 
 from ..copper_refs import board_origin, via_ref
 from ..violations import DRCResults, DRCViolation
@@ -112,6 +143,10 @@ INCOMPLETE_RULE_ID = "annular_ring_incomplete"
 #: formula in the module docstring.  Any other shape is reported unmeasured.
 MEASURABLE_SHAPES = frozenset({"circle", "rect", "oval", "obround", "roundrect"})
 
+#: The one measured shape a ``(chamfer ...)`` list cuts (Issue #11782).  The
+#: others ignore the token, as ``pad_copper_outline`` does.
+_CHAMFERED_SHAPE = "roundrect"
+
 #: Cap on the identities listed in one ``annular_ring_incomplete`` message.
 _MAX_LISTED_IDENTITIES = 10
 
@@ -121,6 +156,9 @@ _NO_MEASURABLE_DRILL = "plated pad(s) with no round or oval drill"
 _PADSTACK_PAD = "plated pad(s) carrying a padstack"
 _OFFSET_DRILL = "plated pad(s) with an offset drill"
 _UNREADABLE_VIA_PADSTACK = "via(s) with an unreadable padstack"
+
+#: Finding-message tail naming where the narrowest copper is (Issue #11782).
+_AT_CHAMFER = ", at a chamfered corner"
 
 
 def _pad_label(fp: Any, pad: Any, index: int) -> str:
@@ -186,28 +224,73 @@ def via_ring_mm(via: Any, span: list[str] | None = None) -> float | None:
     return float((diameter - via.drill) / 2)
 
 
-def pad_ring(pad: Any) -> tuple[float | None, str | None]:
-    """``(ring, None)`` for a measurable plated pad, else ``(None, reason)``."""
+class PadRing(NamedTuple):
+    """A plated pad's ring: ``(ring, None, at_chamfer)`` when measured, else
+    ``(None, reason, False)``.
+
+    ``at_chamfer`` is True when a chamfered corner, not a straight edge, is the
+    nearest copper (Issue #11782).
+    """
+
+    ring: float | None
+    reason: str | None
+    at_chamfer: bool
+
+
+def _chamfer_ring(
+    pad: Any, width: float, height: float, drill_x: float, drill_y: float
+) -> float | None:
+    """The copper a chamfered corner leaves a centred drill, or ``None`` when none is cut.
+
+    The cut's line runs between the two points ``cut`` in from the corner along
+    each edge, so a round centred drill meets it ``(w/2 + h/2 - cut) / sqrt(2)``
+    from the pad centre.  An oval drill is the segment of ``(long - short) / 2``
+    along its axis plus the short radius: the line reaches the end of that
+    segment toward the cut first.  The drill is symmetric about both pad axes,
+    so every selected corner is the same distance away.
+
+    Where the cut is too shallow for its perpendicular foot to fall inside it
+    (a short cut on a long pad) the nearest copper is the straight edge beside
+    the cut.  This value is then larger than that edge's bounding ring, so the
+    caller's minimum keeps the bounding ring.
+    """
+    cut = pad_chamfer_cut(getattr(pad, "_sexp_node", None))
+    if cut <= 0:
+        return None
+    reach = abs(drill_x - drill_y) / 2
+    radius = min(drill_x, drill_y) / 2
+    return (width / 2 + height / 2 - cut - reach) / math.sqrt(2.0) - radius
+
+
+def pad_ring(pad: Any) -> PadRing:
+    """The ring of a measurable plated pad, or the reason the rule cannot measure it."""
     if pad.shape not in MEASURABLE_SHAPES:
-        return None, f"plated pad(s) of shape {pad.shape!r}"
+        return PadRing(None, f"plated pad(s) of shape {pad.shape!r}", False)
     drill_size = getattr(pad, "drill_size", None)
     if drill_size is not None:
         if len(drill_size) != 2:
-            return None, _NO_MEASURABLE_DRILL
+            return PadRing(None, _NO_MEASURABLE_DRILL, False)
         drill_x, drill_y = (float(value) for value in drill_size)
     elif pad.drill > 0:
         drill_x = drill_y = pad.drill
     else:
-        return None, _NO_MEASURABLE_DRILL
+        return PadRing(None, _NO_MEASURABLE_DRILL, False)
     if _has_padstack(pad):
-        return None, _PADSTACK_PAD
+        return PadRing(None, _PADSTACK_PAD, False)
     if _has_offset_drill(pad):
-        return None, _OFFSET_DRILL
+        return PadRing(None, _OFFSET_DRILL, False)
     width, height = pad.size
-    rings = ((width - drill_x) / 2, (height - drill_y) / 2)
-    if any(math.isnan(ring) for ring in rings):
-        return math.nan, None
-    return float(min(rings)), None
+    edges = ((width - drill_x) / 2, (height - drill_y) / 2)
+    chamfer = (
+        _chamfer_ring(pad, width, height, drill_x, drill_y)
+        if pad.shape == _CHAMFERED_SHAPE
+        else None
+    )
+    if any(math.isnan(ring) for ring in (*edges, chamfer) if ring is not None):
+        return PadRing(math.nan, None, False)
+    if chamfer is not None and chamfer < min(edges):
+        return PadRing(float(chamfer), None, True)
+    return PadRing(float(min(edges)), None, False)
 
 
 def _grade(ring: float, danger_mm: float, warning_mm: float | None) -> tuple[str, float] | None:
@@ -303,7 +386,7 @@ def check_annular_ring(
             if pad.type != _PLATED_PAD or _pad_has_no_copper(pad):
                 continue
             label = _pad_label(fp, pad, index)
-            ring, reason = pad_ring(pad)
+            ring, reason, at_chamfer = pad_ring(pad)
             if ring is None:
                 assert reason is not None
                 unmeasured.setdefault(reason, []).append(label)
@@ -320,7 +403,8 @@ def check_annular_ring(
                     message=(
                         f"PTH pad {label} ({_net_text(net)}): annular ring {ring:.4f}mm "
                         f"is below the {threshold:.4f}mm danger floor "
-                        f"(pad {min(pad.size):.3f}mm, drill {_drill_text(pad)})"
+                        f"(pad {min(pad.size):.3f}mm, drill {_drill_text(pad)}"
+                        f"{_AT_CHAMFER if at_chamfer else ''})"
                     ),
                     location=_transform_pad_position(pad, fp),
                     actual_value=ring,

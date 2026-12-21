@@ -19,262 +19,40 @@ import json
 import subprocess
 import sys
 from collections import defaultdict
-from dataclasses import dataclass, field
 from pathlib import Path
 
 from kicad_tools.cli.runner import find_kicad_cli
-from kicad_tools.operations.netlist import component_properties
-from kicad_tools.sexp import SExp, parse_string
+from kicad_tools.operations.netlist import (
+    ComponentPin,
+    Netlist,
+    NetlistComponent,
+    NetlistNet,
+    NetNode,
+    SheetInfo,
+)
+from kicad_tools.sexp import parse_string
 
+# The netlist model lives in ``kicad_tools.operations.netlist``.  This module
+# used to carry its own copy, which kept an unfixed ``NetNode`` parser
+# (Issue #11791); the names below stay importable from here for callers.
+Component = NetlistComponent
+Net = NetlistNet
 
-@dataclass
-class ComponentPin:
-    """A pin on a component."""
-
-    number: str
-    name: str
-    pin_type: str = ""
-
-
-@dataclass
-class Component:
-    """A component in the schematic."""
-
-    reference: str
-    value: str
-    footprint: str
-    lib_id: str
-    sheet_path: str = ""
-    properties: dict = field(default_factory=dict)
-    pins: list[ComponentPin] = field(default_factory=list)
-
-    @classmethod
-    def from_sexp(cls, sexp: SExp) -> "Component":
-        """Parse component from netlist S-expression."""
-        ref = ""
-        value = ""
-        footprint = ""
-        lib_id = ""
-        sheet_path = ""
-
-        if ref_node := sexp.find("ref"):
-            ref = ref_node.get_string(0) or ""
-
-        if value_node := sexp.find("value"):
-            value = value_node.get_string(0) or ""
-
-        if fp_node := sexp.find("footprint"):
-            footprint = fp_node.get_string(0) or ""
-
-        if lib_node := sexp.find("libsource"):
-            if part := lib_node.find("part"):
-                lib_id = part.get_string(0) or ""
-            elif lib_node.get_string(1):  # (libsource (lib X) (part Y))
-                lib_id = lib_node.get_string(1) or ""
-
-        if (sheet_node := sexp.find("sheetpath")) and (names := sheet_node.find("names")):
-            sheet_path = names.get_string(0) or ""
-
-        return cls(
-            reference=ref,
-            value=value,
-            footprint=footprint,
-            lib_id=lib_id,
-            sheet_path=sheet_path,
-            properties=component_properties(sexp),
-        )
-
-
-@dataclass
-class NetNode:
-    """A connection point in a net."""
-
-    reference: str
-    pin: str
-    pin_function: str = ""
-    pin_type: str = ""
-
-    @classmethod
-    def from_sexp(cls, sexp: SExp) -> "NetNode":
-        """Parse node from netlist S-expression."""
-        ref = sexp.get_string(0) or ""
-        pin = ""
-        pin_function = ""
-        pin_type = ""
-
-        if pin_node := sexp.find("pin"):
-            pin = pin_node.get_string(0) or ""
-
-        if func_node := sexp.find("pinfunction"):
-            pin_function = func_node.get_string(0) or ""
-
-        if type_node := sexp.find("pintype"):
-            pin_type = type_node.get_string(0) or ""
-
-        return cls(
-            reference=ref,
-            pin=pin,
-            pin_function=pin_function,
-            pin_type=pin_type,
-        )
-
-
-@dataclass
-class Net:
-    """A net (electrical connection) in the schematic."""
-
-    code: int
-    name: str
-    nodes: list[NetNode] = field(default_factory=list)
-
-    @classmethod
-    def from_sexp(cls, sexp: SExp) -> "Net":
-        """Parse net from netlist S-expression."""
-        code = 0
-        name = ""
-        nodes = []
-
-        if code_node := sexp.find("code"):
-            code = code_node.get_int(0) or 0
-
-        if name_node := sexp.find("name"):
-            name = name_node.get_string(0) or ""
-
-        for node in sexp.find_all("node"):
-            nodes.append(NetNode.from_sexp(node))
-
-        return cls(code=code, name=name, nodes=nodes)
-
-    @property
-    def connection_count(self) -> int:
-        """Number of pins connected to this net."""
-        return len(self.nodes)
-
-
-@dataclass
-class SheetInfo:
-    """Information about a schematic sheet."""
-
-    number: int
-    name: str
-    path: str
-    title: str = ""
-    source: str = ""
-
-
-@dataclass
-class Netlist:
-    """Parsed netlist data."""
-
-    source_file: str = ""
-    tool: str = ""
-    date: str = ""
-    sheets: list[SheetInfo] = field(default_factory=list)
-    components: list[Component] = field(default_factory=list)
-    nets: list[Net] = field(default_factory=list)
-
-    @classmethod
-    def from_sexp(cls, sexp: SExp) -> "Netlist":
-        """Parse complete netlist from S-expression."""
-        netlist = cls()
-
-        if sexp.tag != "export":
-            raise ValueError(f"Expected 'export' root, got '{sexp.tag}'")
-
-        # Parse design info
-        if design := sexp.find("design"):
-            if source := design.find("source"):
-                netlist.source_file = source.get_string(0) or ""
-            if tool := design.find("tool"):
-                netlist.tool = tool.get_string(0) or ""
-            if date := design.find("date"):
-                netlist.date = date.get_string(0) or ""
-
-            # Parse sheets
-            for sheet in design.find_all("sheet"):
-                sheet_num = 0
-                sheet_name = ""
-                sheet_path = ""
-                title = ""
-                source = ""
-
-                if num := sheet.find("number"):
-                    sheet_num = num.get_int(0) or 0
-                if name := sheet.find("name"):
-                    sheet_name = name.get_string(0) or ""
-                if tstamps := sheet.find("tstamps"):
-                    sheet_path = tstamps.get_string(0) or ""
-
-                if tb := sheet.find("title_block"):
-                    if t := tb.find("title"):
-                        title = t.get_string(0) or ""
-                    if s := tb.find("source"):
-                        source = s.get_string(0) or ""
-
-                netlist.sheets.append(
-                    SheetInfo(
-                        number=sheet_num,
-                        name=sheet_name,
-                        path=sheet_path,
-                        title=title,
-                        source=source,
-                    )
-                )
-
-        # Parse components
-        if components := sexp.find("components"):
-            for comp in components.find_all("comp"):
-                netlist.components.append(Component.from_sexp(comp))
-
-        # Parse nets
-        if nets := sexp.find("nets"):
-            for net in nets.find_all("net"):
-                netlist.nets.append(Net.from_sexp(net))
-
-        return netlist
-
-    def get_component(self, reference: str) -> Component | None:
-        """Get component by reference designator."""
-        for comp in self.components:
-            if comp.reference == reference:
-                return comp
-        return None
-
-    def get_net(self, name: str) -> Net | None:
-        """Get net by name."""
-        for net in self.nets:
-            if net.name == name:
-                return net
-        return None
-
-    def get_component_nets(self, reference: str) -> list[Net]:
-        """Get all nets connected to a component."""
-        result = []
-        for net in self.nets:
-            for node in net.nodes:
-                if node.reference == reference:
-                    result.append(net)
-                    break
-        return result
-
-    def get_net_by_pin(self, reference: str, pin: str) -> Net | None:
-        """Get the net connected to a specific pin."""
-        for net in self.nets:
-            for node in net.nodes:
-                if node.reference == reference and node.pin == pin:
-                    return net
-        return None
-
-    @property
-    def power_nets(self) -> list[Net]:
-        """Get power nets (containing power pins)."""
-        power_nets = []
-        for net in self.nets:
-            for node in net.nodes:
-                if "power" in node.pin_type.lower():
-                    power_nets.append(net)
-                    break
-        return power_nets
+__all__ = [
+    "Component",
+    "ComponentPin",
+    "Net",
+    "NetNode",
+    "Netlist",
+    "SheetInfo",
+    "export_netlist",
+    "load_netlist",
+    "main",
+    "print_components",
+    "print_json",
+    "print_nets",
+    "print_summary",
+]
 
 
 def export_netlist(

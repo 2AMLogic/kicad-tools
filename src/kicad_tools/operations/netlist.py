@@ -67,6 +67,7 @@ class NetlistComponent:
     properties: dict[str, str] = field(default_factory=dict)
     pins: list[ComponentPin] = field(default_factory=list)
     symbol_path: str = ""
+    unit_uuids: tuple[str, ...] = ()
 
     @classmethod
     def from_sexp(cls, sexp: SExp) -> NetlistComponent:
@@ -93,18 +94,24 @@ class NetlistComponent:
             elif lib_node.get_string(1):
                 lib_id = lib_node.get_string(1) or ""
 
+        # Native exports group the placed units of a designator under one
+        # component, including units accidentally sharing that designator.
+        stamps = sexp.find_child("tstamps")
+        unit_uuids = tuple(
+            uuid
+            for atom in (stamps.children if stamps is not None else [])
+            for uuid in str(atom.value).split()
+        )
         if sheet_node := sexp.find_child("sheetpath"):
             if names := sheet_node.find_child("names"):
                 sheet_path = names.get_string(0) or ""
             # The native export has already selected this project's annotation.
             # A multi-unit part can supply several symbol timestamps.
             sheet_stamps = sheet_node.find_child("tstamps")
-            unit_stamps = sexp.find_child("tstamps")
-            if sheet_stamps is not None and unit_stamps is not None:
+            if sheet_stamps is not None and unit_uuids:
                 prefix = sheet_stamps.get_string(0) or ""
-                units = (unit_stamps.get_string(0) or "").split()
-                if prefix.startswith("/") and units:
-                    symbol_path = f"{prefix.rstrip('/')}/{units[0]}"
+                if prefix.startswith("/"):
+                    symbol_path = f"{prefix.rstrip('/')}/{unit_uuids[0]}"
 
         return cls(
             reference=ref,
@@ -114,6 +121,7 @@ class NetlistComponent:
             sheet_path=sheet_path,
             properties=component_properties(sexp),
             symbol_path=symbol_path,
+            unit_uuids=unit_uuids,
         )
 
 
