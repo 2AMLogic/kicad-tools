@@ -3,16 +3,17 @@
 **Mission**: enable AI agents to design PCBs programmatically, as the layer
 between agent reasoning and KiCad files. We complement KiCad; we do not replace it.
 
-Status as of 2026-12-21, `main` @ `89a16262b` (`v0.35.1` tagged 2026-12-20).
+Status as of 2026-12-21, `main` @ `896ffeafd` (`v0.35.1` tagged 2026-12-20).
 The generated queue is [WORK_PLAN.md](WORK_PLAN.md), merged work is in
 [WORK_LOG.md](WORK_LOG.md), shipped behaviour in [CHANGELOG.md](CHANGELOG.md).
-Issue states below were read from the tracker on 2026-12-21.
+Issue states below were read from the tracker on 2026-12-21, as of the base
+commit.
 
 **What changed in this revision.** The previous text described v0.31.0
 (2026-12-05). Fifteen issues it listed as open work have closed: the Now row
 (#11608), the Next row (#11597), the CI issues (#11350, #11559, #11353,
 #11357, #11363, #11369) and the blocked items #7856, #7688, #11008, #7727,
-#9687, #11201 and #11609. Both tables are rebuilt from the tracker: four
+#9687, #11201 and #11609. Both tables are rebuilt from the tracker: two
 approved items are startable today, twenty-one are claimed and being built,
 and most of what remains waits on a maintainer-run check, a routing
 measurement, a ruling or an upstream release. Where it stands records what
@@ -96,27 +97,24 @@ were filed from 2026-12-05 to 2026-12-21 (#11604, #11674, #11698, #11745,
 run has passed 16 times in a row since 2026-12-14 (#11559 and #11704
 closed). Of the CI issues the previous revision listed, only #11450 is open;
 it waits on the next real KiCad pin bump. Three test-suite items are open:
-#11817 and #11826 are claimed, and #11828 is in Now. The last published
+#11826 and #11828 are claimed, and #11817 is in Now. The last published
 release is v0.30.0 (2026-12-03). v0.31.0 to v0.35.1 are tagged and in the
 changelog, but no GitHub Release or PyPI upload has followed.
 
 ## Now (startable today, one PR each)
 
-Four approved items are open, not held and have no PR: one is curated and
-`loom:important`, three are approved but not yet curated. Twenty-one approved
-items are claimed (`loom:building`) and not startable: #11777, #11782,
-#11783, #11788, #11789, #11790, #11791, #11794, #11795, #11801, #11802,
-#11803, #11804, #11805, #11811, #11813, #11814, #11815, #11817, #11818 and
-#11826. Among them #11813 is `loom:very-important`, and #11794, #11803 and
-#11811 are `loom:important`. #11816 is in triage and waits on #11794, which
-is claimed.
+Two approved items are open, not held and have no PR. Both are approved but
+not yet curated; #11811 is `loom:important`. Twenty-one approved items are
+claimed (`loom:building`) and not startable: #11777, #11782, #11783, #11788,
+#11789, #11790, #11791, #11795, #11801, #11802, #11803, #11804, #11807,
+#11813, #11814, #11815, #11818, #11823, #11824, #11826 and #11828. Among
+them #11813 is `loom:very-important`, and #11803 and #11807 are
+`loom:important`. #11816 is in triage, so it is not startable either.
 
 | What | Done when | Issue | Blocked by |
 |---|---|---|---|
-| `kct validate --lvs` no longer lists a `board_only` footprint that has no schematic symbol as an unmatched PCB component | `--lvs` exits 0 on such a footprint and reports `"is_clean": true`; `--sync` and `--consistency` raise no `orphaned_on_pcb` or `extra` issue for it; a footprint without `board_only` is reported as before | #11807 | nothing |
-| `kct` builds its argument parser without importing `check_cmd`, numpy or shapely | A subprocess test asserts none of the three is loaded after `create_parser()` and fails if any of the imports is restored; the three affected `--help` outputs are unchanged | #11823 | nothing |
-| Each manufacturer profile YAML is parsed once per process | A fresh-interpreter test counts YAML loads and finds each profile file parsed at most once; the existing manufacturer and DFM-threshold tests pass unchanged | #11824 | nothing |
-| pytest runs in an environment without pytest-xdist | The crash guard is registered only when xdist is loaded; a subprocess test with xdist unavailable collects and passes one test, and the guard's own tests pass unchanged under xdist | #11828 | nothing |
+| `kct fix-erc` places each repair at the ERC violation's own position on KiCad 10, not at the sheet origin | A violation's position comes from its items and is reported as absent, not (0, 0), when unusable; `fix-erc` repairs only when the schematic holds the target object there and otherwise leaves it untouched and exits non-zero; the reproduction passes on the pinned 10.0.6 image | #11811 | nothing |
+| A pytest worker credits the native-permit waits of its child processes to its own test deadline | With both permits held longer than the test's timeout, a test whose child makes one gated launch passes and the permit records show the wait credited; once the cap is spent the test still times out; with the bound unset no permit records are written | #11817 | nothing |
 
 ## Next
 
@@ -145,9 +143,9 @@ is claimed.
 
 ## Blocked and waiting
 
-- **In review**: 15 PRs, all for items claimed under Now (#11792, #11796,
-  #11797, #11798, #11800, #11806, #11808, #11810, #11812, #11819 to #11822,
-  #11825, #11827).
+- **In review**: 16 PRs, all for items claimed under Now (#11792, #11796 to
+  #11798, #11800, #11806, #11808, #11810, #11812, #11821, #11822, #11825,
+  #11827, #11829 to #11831).
 - **Maintainer-run checks (`loom:operator`)**: live verifications that need a
   real distributor, fab site or pinned kicad-cli host: #8896, #8629, #8478,
   #9240, #7440. Operator-only follow-up: #8943 (JLCDFM's per-item
