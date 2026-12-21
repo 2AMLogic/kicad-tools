@@ -1356,8 +1356,12 @@ plus, since #9234, the categories whose kct check did not complete this run
 Exit codes: `0` pass (or `incomplete` with `--allow-incomplete`); `2` the check
 ran and the board fails (DRC errors, warnings with `--strict`, an ERC/LVS/manifest
 sub-check FAILED) or is incomplete (a sub-check NOT RUN); `1` the tool could not
-run (file not found, parse error, usage error). `--drc-only` has no incomplete
-state. See [Sign-off exit codes](#sign-off-exit-codes).
+run (file not found, parse error, usage error). `--drc-only` skips the
+ERC/LVS/manifest sub-checks, so none of them can be NOT RUN. It does not gate on
+a default-applied `mask_to_copper` check that did not complete either, but it
+reports it: `verdict` is `incomplete` with `exit_code: 0`, and the table's
+closing line reads `DRC INCOMPLETE` (#11794). See
+[Sign-off exit codes](#sign-off-exit-codes).
 
 | Option | Description |
 |--------|-------------|
@@ -1406,6 +1410,35 @@ footprints, and `kct sync --apply` fills or corrects them on an existing board
 ```bash
 kct validate --sync project.kicad_sch board.kicad_pcb
 ```
+
+#### Several checks in one run
+
+`--sync`, `--connectivity`, `--consistency`, `--lvs` and `--placement` may be
+given together. Every selected check runs, each exactly as it does alone on
+the same arguments, in that order whatever order the flags are written in
+(#11793). Earlier releases ran only one of them and reported nothing about the
+rest.
+
+```bash
+kct validate --sync --lvs --schematic board.kicad_sch --pcb board_routed.kicad_pcb
+```
+
+Pass `--schematic` and `--pcb` so every check compares the same pair. The
+checks do not all read positional paths the same way (`--sync` takes a
+schematic and a PCB, `--lvs` one project file), and inputs that cannot serve
+every selected check are an error, never a skipped check.
+
+Exit codes: `1` when any check found errors or could not run, otherwise `2`
+when any check exited `2` (warnings with `--strict`), otherwise `0`. Text
+output is each check's own report followed by a `VALIDATE: PASSED` or
+`VALIDATE: FAILED` block with one line per check.
+
+`--format json` writes one document: each check's own document, unchanged,
+under `checks.<name>` (`sync`, `connectivity`, `consistency`, `lvs`,
+`placement`), each check's exit code under `check_exit_codes`, and the
+combined `verdict` (`pass`|`fail`) and `exit_code`. If a selected check cannot
+run, stdout stays empty and the reason is on stderr. A run with one mode flag
+writes that check's document alone, as before.
 
 #### Repeated circuit channels
 
@@ -4992,7 +5025,7 @@ against it.
 | `kct erc` | `drc` | 1 | 2 | — | 1 |
 | `kct validate --sync` | `drc` | 1 | 2 | — | 1 |
 | `kct sch validate` | `sch` | 1 | 1 | 1 (a requested check did not run) | 1 |
-| `kct check` (meta rollup and `--drc-only`) | `check` | 2 | 2 | 2 (a sub-check NOT RUN; 0 with `--allow-incomplete`; none under `--drc-only`) | 1 |
+| `kct check` (meta rollup and `--drc-only`) | `check` | 2 | 2 | 2 (a sub-check NOT RUN; 0 with `--allow-incomplete`; `--drc-only` runs no sub-checks, and exits 0 with `verdict: "incomplete"` when the default mask check did not complete) | 1 |
 | `kct audit` | `check` | 2 | 2 | — (a could-not-verify gate reads as `warning`: 0, or 2 with `--strict`) | 1 |
 | `kct readiness` | — | 1 (`blocked`) | — | 1 (`unverified`) | 2 |
 | `kct fleet status` | — | 2 (any board not ship-ready, or no boards found) | — | — | — |
