@@ -252,10 +252,20 @@ def _translate_membership(
     ``(reference, pin)`` tuple whose reference was renamed is rewritten so the
     ``before`` snapshot can be compared against the ``after`` snapshot without
     spurious diffs on the renamed symbols' own nodes.
+
+    A node whose *new* reference is ``#``-prefixed is then dropped, as
+    :func:`_net_membership` drops ``#`` nodes.  This matters for a power symbol
+    whose old reference lacks the ``#`` (``GNDD``): kicad-cli lists it in the
+    ``before`` netlist like a real part and omits it from the ``after`` one, so
+    keeping its node would abort a net-neutral repair.  The match is by
+    reference string, so a real part sharing that old designator loses its
+    nodes here too; they are still in the ``after`` snapshot, and the gate
+    reports the mismatch.
     """
     translated: dict[frozenset[tuple[str, str]], int] = {}
     for membership, count in snapshot.items():
-        new_membership = frozenset((ref_rename.get(ref, ref), pin) for (ref, pin) in membership)
+        renamed = ((ref_rename.get(ref, ref), pin) for (ref, pin) in membership)
+        new_membership = frozenset((ref, pin) for (ref, pin) in renamed if not ref.startswith("#"))
         translated[new_membership] = translated.get(new_membership, 0) + count
     return translated
 

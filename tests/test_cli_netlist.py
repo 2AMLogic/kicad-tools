@@ -38,6 +38,35 @@ def test_component_properties_in_native_and_legacy_netlists():
     assert Component.from_sexp(component).properties == expected
 
 
+def test_cli_export_netlist_shares_the_operations_model():
+    """``cli.export_netlist`` has no netlist model of its own (Issue #11791).
+
+    Its own copy kept an unfixed ``NetNode`` parser.  The names it used to
+    define stay importable and are the ``operations.netlist`` classes.
+    """
+    from kicad_tools.cli import export_netlist as cli_netlist
+    from kicad_tools.operations import netlist as model
+
+    assert cli_netlist.Component is model.NetlistComponent
+    assert cli_netlist.Net is model.NetlistNet
+    for name in ("ComponentPin", "NetNode", "SheetInfo", "Netlist"):
+        assert getattr(cli_netlist, name) is getattr(model, name)
+
+
+def test_standalone_export_netlist_prints_node_designators(capsys):
+    """The standalone script's output names each node's part (Issue #11791)."""
+    from kicad_tools.cli.export_netlist import load_netlist, print_json, print_nets
+
+    netlist = load_netlist(Path(__file__).parent / "fixtures" / "channel_intent" / "bank.net")
+
+    print_nets(netlist, "/REF27")
+    assert "    C127.2 [passive]\n" in capsys.readouterr().out
+
+    print_json(netlist)
+    nets = {net["name"]: net for net in json.loads(capsys.readouterr().out)["nets"]}
+    assert [node["reference"] for node in nets["/REF27"]["nodes"]] == ["C127", "R327", "R427"]
+
+
 class TestNetNodeFromSexp:
     """Tests for NetNode.from_sexp() parsing."""
 
