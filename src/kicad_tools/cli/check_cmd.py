@@ -4930,16 +4930,14 @@ def _dfm_stackup_args(
 
     The one stackup-resolution path for the DFM threshold table (#8839), shared
     by :func:`_apply_dfm_table` (floors) and the fab-view gap-band resolution
-    (#8938), so both always agree on which entry applies.
+    (#8938), so both always agree on which entry applies.  The weight defaults
+    are the profile's (``dfm_lookup_weights``), which the export receipt also
+    uses (#11814); only the layer-count fallback is decided here.
     """
     n_layers = layers if layers is not None else n_layers_fallback
-    base = profile.get_design_rules(n_layers, preset_oz)
-    eff_outer = outer if outer is not None else (preset_oz if preset_oz else 1.0)
-    assumed = outer is None or (n_layers > 2 and inner is None)
-    if n_layers <= 2:
-        eff_inner = 0.0
-    else:
-        eff_inner = inner if inner is not None else base.inner_copper_oz
+    eff_outer, eff_inner, assumed = profile.dfm_lookup_weights(
+        n_layers, outer, inner, preset_oz=preset_oz
+    )
     return n_layers, eff_outer, eff_inner, assumed
 
 

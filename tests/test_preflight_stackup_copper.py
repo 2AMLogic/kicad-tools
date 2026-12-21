@@ -285,17 +285,51 @@ def test_manufacturer_aliases_record_the_same_construction_and_entry(tmp_path, a
 
 
 def test_undeclared_stackup_resolves_the_entry_kct_check_resolves(tmp_path):
-    """No declared stackup: the profile-default inner weight keys the entry, not 0."""
-    from kicad_tools.cli.check_cmd import _dfm_stackup_args
-    from kicad_tools.manufacturers import get_profile
+    """No declared stackup: the profile-default inner weight keys the entry, not 0.
 
-    info = resolve_ordered_copper(PCB.load(_pcb(tmp_path, None, None)), "jlcpcb")
+    The expected entry is a literal.  Check and export share one weight
+    default (Issue #11814), so an expectation derived from either side would
+    still agree with the other if that default were wrong.
+    """
+    from types import SimpleNamespace
+
+    from kicad_tools.cli.check_cmd import _apply_dfm_table
+
+    pcb = PCB.load(_pcb(tmp_path, None, None))
+    info = resolve_ordered_copper(pcb, "jlcpcb")
     assert info["status"] == "undeclared"
+    assert info["dfm_table"]["entry"] == "4layer_1oz"
+    assert info["dfm_table"]["resolved_by"] == "weight"
+
+    # ``kct check`` on the same board: same entry, and it says it assumed.
     profile = get_profile("jlcpcb")
-    n, outer, inner, _ = _dfm_stackup_args(None, None, None, 1.0, 4, profile)
-    expected = profile.get_dfm_entry(n, outer, inner)
-    assert expected is not None
-    assert info["dfm_table"]["entry"] == expected.key
+    checker = SimpleNamespace(pcb=pcb, design_rules=profile.get_design_rules(4, 1.0))
+    copper_weights: dict = {}
+    assert _apply_dfm_table(checker, "jlcpcb", None, None, None, 1.0, copper_weights) is False
+    receipt = copper_weights["dfm_table"]
+    assert receipt["entry"] == "4layer_1oz"
+    assert receipt["stackup"] == (
+        "4-layer, 1oz outer / 0.5oz inner (assumed: no stackup/--copper weight declared)"
+    )
+    # The key export once built for this board (0 oz inner) has no entry.
+    assert profile.get_dfm_entry(4, 1.0, 0.0) is None
+
+
+@pytest.mark.parametrize(
+    ("layers", "outer", "inner", "preset", "expected"),
+    [
+        (4, None, None, 1.0, (1.0, 0.5, True)),  # undeclared: the preset's inner, not 0
+        (2, None, None, 1.0, (1.0, 0.0, True)),  # two layers have no inner copper
+        (2, 1.0, None, 1.0, (1.0, 0.0, False)),  # ...so none is assumed for them
+        (4, 1.0, 1.0, 1.0, (1.0, 1.0, False)),  # declared weights pass through
+        (4, 2.0, None, 2.0, (2.0, 0.5, True)),  # inner from the caller's preset
+        (4, None, 0.5, 2.0, (2.0, 0.5, True)),  # undeclared outer takes the preset
+    ],
+)
+def test_dfm_lookup_weights_defaults(layers, outer, inner, preset, expected):
+    """The shared defaults behind both lookups, pinned to literal weights (#11814)."""
+    profile = get_profile("jlcpcb")
+    assert profile.dfm_lookup_weights(layers, outer, inner, preset_oz=preset) == expected
 
 
 def test_manifest_binds_the_construction_to_its_dfm_entry(tmp_path):

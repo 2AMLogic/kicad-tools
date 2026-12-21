@@ -198,17 +198,16 @@ def resolve_dfm_table(
             receipt["reason"] = f"no table for {manufacturer}"
             return receipt
         receipt["version"] = table.version
-        # Same key ``kct check`` builds (``_dfm_stackup_args``): an undeclared
-        # outer weight is 1 oz, a two-layer board has no inner copper, and an
-        # undeclared multilayer inner weight is the profile's default for that
-        # layer count (not 0), so check and export resolve the same entry.
-        eff_outer = outer_oz if outer_oz is not None else 1.0
-        if layers <= 2:
-            eff_inner = 0.0
-        elif inner_oz is not None:
-            eff_inner = inner_oz
-        else:
-            eff_inner = profile.get_design_rules(layers, eff_outer).inner_copper_oz
+        # The profile owns the weight defaults ``kct check`` keys the table
+        # with (Issue #11814), so check and export resolve the same entry.  This
+        # receipt is given no copper override, so its preset is the declared
+        # outer weight, else 1 oz.
+        eff_outer, eff_inner, _assumed = profile.dfm_lookup_weights(
+            layers,
+            outer_oz,
+            inner_oz,
+            preset_oz=outer_oz if outer_oz is not None else 1.0,
+        )
         entry = profile.get_dfm_entry(layers, eff_outer, eff_inner, construction=construction)
         if entry is not None:
             receipt["entry"] = entry.key
