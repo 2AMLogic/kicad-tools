@@ -2,6 +2,203 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-21
+
+- **PR #7742**: feat: add kct export --spec and pass project.kct from board generators
+- **Issue #7754** (closed): Lattice coupled search: offset-aware turn spacing so the balanced 06b LVDS centerline survives finish()
+- **Issue #7741** (closed): regenerated BOM LCSC column depends on the host (empty when the LCSC API returns 403), unlike the committed bundle
+- **Issue #7721** (closed): router: turn-aware lattice A* — price signed turning so diff pairs avoid same-direction U-turns (source-side skew, #7649)
+- **PR #7751**: fix(board07): move U4 TMDS balls to the J2-facing column so TMDS_D0_N routes
+- **Issue #7557** (closed): Board 07: TMDS_D0_N pad U4.B2 has no legal exit; needs placement rework or joint TMDS escape-corridor allocation (#3673)
+- **PR #7749**: fix(boards): gate board 02 route_demo and board 05 legacy recipe on kct export
+- **Issue #7746** (closed): Gate route_demo.py (board 02) and legacy_drv8301/design.py (board 05) exports through the shared pipeline gate
+- **Issue #7186** (closed): kct post-route DRC reports 33 shorts on routed board 07m where pinned kicad-cli reports 0 (engine disagreement)
+- **PR #7744**: fix: gate board recipes on manufacturing export result
+- **Issue #7740** (closed): board generators report Overall: PASS and exit 0 when the manufacturing-bundle export fails
+- **PR #7739**: test(board00): assert the manufacturing bundle exists before kct check
+- **PR #7736**: feat(check): default-on model_coverage with full demo-board 3D coverage
+- **Issue #7738** (closed): main: test_board_00_simple_led::test_no_connectivity_errors fails
+- **Issue #7685** (closed): Bring every demo board to 100% 3D model coverage on the pinned model set
+- **PR #7734**: ci: add host-vs-pinned render model coverage parity check
+- **PR #7726**: feat: price net signed turning in the coupled lattice pair search
+- **PR #7730**: fix: emit lattice pair legs wider than pitch to survive 4-decimal serialization
+- **Issue #7729** (closed): 06rf lattice bench: kct check reports 12 diffpair_clearance_intra on the seed-42 route (revision expected at most 4)
+- **PR #7732**: feat: gate kct render and deploy-site on 3D model coverage
+- **PR #7724**: feat: fetch pinned, sha256-verified KiCad 3D model subset (kct models sync)
+- **PR #7725**: feat(pcb): LCSC 3D models at catalog scale with per-user opt-in guards
+- **PR #7723**: fix: escape KiCad strings in sch set-footprint/set-value and S-expression writers (#7648)
+- **PR #7722**: chore(tooling): update Repo Skills 0.24.3→0.24.7
+- **PR #7720**: test(board03): pin the arm C route's USB_D via parity end to end
+- **PR #7718**: fix(board03): re-derive copper from the arm C route and retire the USB_D via-count exception
+- **Issue #7683** (closed): Pinned 3D model set for the pinned KiCad toolchain (`kicad-packages3D` by tag and digest)
+- **Issue #7624** (closed): router: recover 06rf USB3_RX1/RX2 coupling at J1 after #7517 corridor competition (Q29 tracked regression)
+- **Issue #7686** (closed): LCSC/JLCPCB model pipeline at catalog scale: BOM-driven C-numbers, content pinning, auto-registered transforms, terms-respecting fetch
+- **Issue #7666** (closed): site: gallery shows stale or raw board identity: unchecked board.json age, PCB file stems as titles, and board 07 still titled "DRAFT"
+- **Issue #7648** (closed): `sch_set_footprint` corrupts sheets (footprint used as a `re.sub` template, unescaped, universal-newline round trip); S-expression writers emit raw `\r`; `Footprint.to_sexp` escapes nothing
+- **Issue #7713** (closed): board 03: re-derive the committed copper from the arm C route and retire the #7108 USB_D via-count exception
+- **Issue #7580** (closed): router: finish diff-pair via-count parity (continuation of #7093)
+- **PR #7712**: fix(zones): skip auto-pour on boards with legacy-named copper layers
+- **PR #7707**: fix(board04): move corner-seated C10.2/C11.2 GND welds clear of SMT lands
+- **PR #7697**: chore: register 3D-model neighbours in the ecosystem registry
+- **Issue #7708** (closed): bug: pocketbeagle zero-touch route raises 'Layer In1.Cu is not available' with empty declared layers; beagleconnect_freedom ends below input connectivity
+- **Issue #7704** (closed): main red: Slow Tests — test_board_04_drill_clearance_regen fails (manufacturing-requirements.json missing in temp dir) since 2026-10-20T20:04Z
+- **Issue #7694** (closed): chore: add ecosystem registry entries for the 3D-model neighbours
+- **PR #7715**: docs(board07): audit wall-clock limits under deterministic-budget
+- **PR #7714**: fix(route): name schema-2 migration step and surface load error on total failure
+- **PR #7709**: feat: add 2026-10-21 external benchmark collection from the workflow run
+- **PR #7706**: chore(board03): re-issue kct-check evidence for the re-landed #6554 pairing
+- **PR #7695**: feat: audit 3D model coverage per footprint with shared classifier
+- **PR #7693**: feat: existence-check 3D model refs and add ensure_models for generators
+- **PR #7681**: fix(boards): drop DRAFT from board 07 titles and re-issue readiness
+- **PR #7660**: fix(router): stop counting tied iterations as progress for patience
+- **Issue #7711** (closed): route: accept or migrate schema-2 net_settings instead of aborting every layer attempt
+- **Issue #7710** (closed): board 07 match-group CI gate is load-sensitive: wall-clock budgets survive --deterministic-budget and reach sits exactly at the required 30/31
+- **Issue #7705** (closed): main red: Slow Tests — board 03 readiness --verify rewrites committed readiness-verification/kct-check.json (diff-pair figures drifted)
+- **Issue #7684** (closed): Model insertion that cannot regress: existence-checked `add-3d-models` tiers, generators own their models, and a regeneration guard
+- **Issue #7682** (closed): 3D coverage audit: count footprints, not refs, in `kct check`, `kct render` and `kct fleet status`
+- **Issue #7675** (closed): Board 07: remove DRAFT from titles and re-issue readiness
+- **Issue #7663** (closed): site: publish main to kicad-tools.org: live site is v0.20.0 from 2026-09-12
+- **Issue #7659** (closed): test flake: test_route_entry_path_goldens partial-rule_relaxation times out — follow-up to #7626
+- **PR #7701**: fix: read only top-level uuid when loading schematic hierarchy
+- **Issue #7699** (closed): schema: root sheet UUID in HierarchyBuilder._load_schematic uses recursive find("uuid"); a root without a top-level uuid picks up a nested one
+- **PR #7698**: ci: add dispatch-only external benchmark re-run workflow
+- **PR #7671**: ci: run site test/check/build/check-links on site-relevant PRs
+- **Issue #7665** (closed): ci: build and test site/ in CI: site-only PRs and Dependabot bumps merge without running vitest, astro check or the build
+- **PR #7680**: fix(readiness): stop fingerprinting board renders as evidence
+- **Issue #7678** (closed): site: deploy-site.sh re-renders committed board images, invalidating readiness evidence: 5 ship-ready boards publish as "Readiness unverified"
+- **PR #7661**: fix(schema): give every placement of a repeated sheet its full subtree (#7616)
+- **Issue #7616** (closed): Schematic BOM (`extract_bom`, `kct bom`) lists the first placement's references for every placement of a repeated sheet, so the other placements' parts are missing; `build_hierarchy` also drops the subtree under a repeated sheet
+- **PR #7672**: ci: add warn-only weekly live-site drift check
+- **Issue #7664** (closed): site: detect when kicad-tools.org falls behind main (weekly drift check + release-checklist step)
+- **PR #7677**: fix: show schematic title in gallery headings and flag stale board.json
+- **PR #7692**: docs: commit the 3D model coverage research note and index it
+- **Issue #7691** (closed): docs: commit the 3D model coverage research note and index it
+- **PR #7676**: fix: refresh routing-status page context and silence companion-file loader warnings
+- **Issue #7668** (closed): site: refresh routing-status page text and bind reviewed context to the 2026-09-15 BeagleConnect run
+- **PR #7673**: feat(site): expand homepage capability cards and test README anchors
+- **PR #7674**: fix: add 404 page so missing site paths return 404 instead of the homepage
+- **PR #7653**: chore(deps): Bump certifi from 2025.11.12 to 2026.10.19
+- **PR #7658**: docs: add opt-in route flag graduation rule and entry-path warning tests
+- **Issue #7670** (closed): site: refresh homepage capabilities for v0.21–v0.24: sign-off/readiness, agent skills across harnesses, lattice diff-pair and length tuning
+- **Issue #7667** (closed): site: add a real 404 page: unknown URLs return the homepage with HTTP 200
+- **Issue #7401** (closed): router: board 06 USB2_D+ uncoupled 12.791 > 12.700 mm after v62 pad-edge floor reorders the single-ended fallback
+- **Issue #7657** (closed): route: opt-in flag graduation doc and step-2 leftovers (follow-up to #7377)
+- **PR #7475**: fix(router): rank gateway combos that leave a neighbour's escape via site open first
+- **Issue #7491** (closed): router: C++ search finds no USB3_RX1- path on board 06 once USB2_D routes coupled (blocks #7401)
+- **Issue #7463** (closed): board 03 arm C: VBUS U2.5 left unconnected (keepout-constrained escape next to USB_D U2 pads); last gate before re-deriving board 03 under #7093
+- **Issue #7377** (closed): route: collapse the 4 copy-pasted post-route tails into one pipeline -- --length-match-diffpairs, --stitch-power-planes, --progressive-clearance, --bus-routing silently no-op on the default --auto-layers path
+- **PR #7644**: refactor(route): build route_all_negotiated kwargs once for all seven call sites
+- **PR #7643**: fix(schema): resolve sub-sheets against the containing sheet's folder (#7614)
+- **Issue #7614** (closed): `schema.hierarchy.build_hierarchy` resolves sub-sheet files against the process working directory, then the root's directory, never the parent sheet's directory (wrong sheet read, nested sheets dropped silently)
+
+### 2026-10-20
+
+- **PR #7642**: fix: share one library-flag power-symbol predicate across BOM, footprint gate, parser and fix-annotation
+- **PR #7640**: test: cut each test DRC's fp-lib-table to its board's libraries; measure conformance seeds once
+- **PR #7639**: fix: list each placement of a repeated sheet in the BOM
+- **Issue #7637** (closed): Unify schematic power-symbol predicates with BOMItem.is_power_symbol's (power)-flag rule
+- **Issue #7645** (closed): main: 4 test_lattice_extra_parity_7093 tests fail after dc78dac
+- **PR #7646**: test(router): close the corridor under the extra-parity wall fixture
+- **PR #7651**: chore(deps): Bump vite from 8.2.1 to 8.3.4 in /site
+- **Issue #7583** (closed): board 06: impedance finding on USB2_D- once the native pad test applies per-pad classes (follow-up to #7569)
+- **PR #7601**: fix(router): measure foreign pads at true width in coupled pair legs
+- **PR #7635**: fix: accept KiCad 6 Sheet file/Sheet name spellings in all sheet walkers
+- **PR #7631**: fix(route): run stitching, failed-net export and parity summary on every tail
+- **PR #7629**: test(route): name the differing field in entry-path golden drift failures
+- **Issue #7597** (closed): lattice: verify pair legs at true width against foreign pads too (#7571 follow-up)
+- **Issue #7617** (closed): Schematic hierarchy walkers read only the `Sheetfile` property; with KiCad 6's `Sheet file` / `Sheet name` keys the sub-sheets are silently dropped (BOM, `sch set-*`, annotation, netlist)
+- **Issue #7626** (closed): test flake: test_route_entry_path_goldens partial/* drift on Test job
+- **PR #7638**: fix(bom): drop (power)-flagged symbols and filter virtual parts in every format
+- **PR #7623**: fix(router): skew tuner measures quantized length and seats a taller loop at a host's end
+- **PR #7604**: fix(route): apply pad-edge floor to oracle pour-link weld vias
+- **PR #7584**: fix(router): native pad test applies each pad's own net-class clearance
+- **PR #7517**: fix(router): judge lattice pad keep-outs against the true pad outline
+- **Issue #7618** (closed): router: keep coupled-pair J1 pad-to-via escape legs off the wrong-gap coupling window (06rf impedance, from PR #7517)
+- **Issue #7615** (closed): Schematic BOM lists power symbols and PWR_FLAGs from a project symbol library
+- **Issue #7602** (closed): stitcher: post-route pour stitching places a GND via 0.02 mm from U2-29's exposed-pad mask (board 05)
+- **Issue #7569** (closed): C++ exact pad test holds every pad to the board's widest class clearance (Python applies the pair rule)
+- **Issue #7503** (closed): Lattice router: pad-clearance check uses a square around pads, not the true outline (board 03 VBUS, #7463)
+- **PR #7609**: fix: truncate GitHub Release body to stay under the 125k-char limit
+- **Issue #7608** (closed): release_tag.py finalize: GitHub Release body exceeds 125k-char limit (422), so v0.24.0 Release not created
+- **PR #7633**: test: black-box probes of KiCad tuning-pattern partner exclusion (Q31)
+- **Issue #7632** (closed): Q31 probe: does KiCad's tuning-pattern exclusion cover the partner leg beside a skew bump?
+- **PR #7622**: test: key partial route-entry goldens by CPU architecture
+- **PR #7570**: fix(router): pose search measures partner pads; board 06 USB3_RX1 keeps its corridor (#7491)
+- **Issue #7621** (closed): test: route entry-path goldens (partial-*) drift on Linux CI; every PR Test job red since #7599
+- **PR #7620**: chore: re-point DQS and TMDS_D1 skew allowances to via-imbalance tracker
+- **Issue #7613** (closed): Board 07 fixture: DQS and TMDS_D1 diff-pair skew declined by gap tightening (declined:skew)
+- **PR #7607**: ci: raise Test job timeout to 120 min (stopgap for #5240)
+- **PR #7606**: fix: stop merge_collinear_same_width fusing collinear fold-backs
+- **PR #7596**: fix: tuner neighbour clearance honours authored net-class floors
+- **PR #7578**: fix(impedance): ignore sub-width partner overlaps as coupled runs
+- **PR #7576**: fix(router): re-route crossing lattice diff-pair extras jointly for via parity
+- **Issue #7605** (closed): merge_collinear_same_width fuses a collinear fold-back and loses copper (#7600 follow-up)
+- **Issue #7594** (closed): Match-group tuner resolves power nets to Default class instead of their mapped class (AUX)
+- **Issue #7575** (closed): kct check impedance rule judges a 0.1 mm pad-escape stub as a coupled diff-pair run
+- **PR #7582**: chore(release): v0.24.0
+- **PR #7600**: fix(board06): fuse pair-leg grid steps so the skew tuner can host a trombone
+- **PR #7599**: test(route): golden harness for kct route's four entry paths (#7377)
+- **PR #7598**: docs(router): drop the closed square-meander divergence from #7546's rationale
+- **PR #7571**: fix(router): verify lattice pair legs at their true width against other nets' copper
+- **PR #7585**: fix(board06): length-match diff pairs with the checker-limit skew tuner
+- **PR #7589**: test: run kicad-cli on tmp fixture copies; smoke hash names fixture diffs
+- **PR #7579**: feat(router): drained-frontier exit for bidirectional A*, opt-in bidirectional Python fallback (#6527)
+- **PR #7595**: chore(loom): resync installed Loom to v0.19.1196
+- **PR #7592**: fix(router): hold match-group meanders to the tuned net's own class; enable board 07 length matching
+- **PR #7590**: fix: pair diff-pair primitives by probe-end coverage, matching kicad-cli
+- **PR #7574**: fix(router): reserve plane-via sites for pour-only 2-pad parts
+- **PR #7587**: fix(router): report hybrid pair-rule failures with blockers; document lattice --seed (#7586)
+- **PR #7572**: feat(router): sourced per-class intra-pair skew limits (Q16)
+- **PR #6661**: fix(diffpair): reproduce KiCad's primitive pairing in uncoupled length
+- **PR #7581**: docs(research): audit clearance-kernel epic acceptance against existing evidence
+- **PR #7564**: feat(router): chamfered trombone corners and an honest plain fallback (#7546)
+- **PR #7568**: chore(schematic): declare paper attribute on SchematicIOMixin for mypy
+- **PR #7555**: ci: tighten board 07 known-opens set to TMDS_D0_N
+- **PR #7563**: fix(release): mint a fresh App token before each writing release phase
+- **PR #7566**: chore(tooling): update loom 0.19.1193→0.19.1194
+- **PR #7556**: ci: key the board 06/07 synthetic-fixture DRC gates by identity (#7367)
+- **PR #7562**: chore(release): keep release PR body under GitHub's 65,536-char limit
+- **PR #7551**: fix(router): via-parity pass for lattice diff-pair extra-pad attachments
+- **PR #7558**: docs(board07): record TMDS_D0_N blocking reason on the 30/31 layout
+- **PR #7461**: fix(router): re-fit match-group meander amplitude so a member never ends past the target
+- **PR #7533**: chore(release): close changelog gaps for #7402 and #7472
+- **PR #7553**: ci: tighten board 05 blocking-net gate from <= 7 to == 0
+- **Issue #7593** (closed): ci: pinned kicad-cli meander-divergence tests fail on main (test_chamfered_bumps_7546, test_uncoupled_tuning_pattern_7521)
+- **Issue #7543** (closed): router: coupled search places pair vias too close to neighbouring pairs once exact pad outlines open corridors (blocks #7517)
+- **Issue #7588** (closed): Flaky: test_mcp_tool_smoke[export_assembly] 'modified the checked-in fixtures' (release PR #7582)
+- **Issue #6527** (closed): router: Router.route_bidirectional has no production caller; wire it into the Python fallback and measure, or remove it
+- **Issue #7423** (closed): Board 07: enable route-time length matching in the committed map after #7397 (no-worse re-measure; #5798 Q4 ruling)
+- **Issue #7565** (closed): Black-box spec: KiCad diff-pair primitive pairing from kicad-cli probes only
+- **Issue #7586** (closed): router: hybrid pair-rule failure reporting + lattice --seed docs (#7580 items 2, 4)
+- **Issue #6554** (closed): diffpair: reproduce KiCad's diff_pair_uncoupled primitive pairing exactly (kct is a lower bound)
+- **Issue #7577** (closed): Audit clearance-kernel epic acceptance against delivered evidence
+- **Issue #7567** (closed): Type Check gate fails on main: io_mixin.py "Cannot determine type of paper" [has-type]
+- **Issue #7093** (closed): router: differential pair gets unequal via counts when a leg falls back to uncoupled routing (board 03 USB_D 2 vs 3; blocks #6394)
+- **Issue #7552** (closed): Board 07 E2E: exact known-opens set (5 nets) fails now that the recipe leaves only TMDS_D0_N open; blocks BOARD_07_CI_ENABLED
+- **Issue #7559** (closed): release-pr.yml: App token expires during the ~1h CI wait, so the gate fails with 401 after CI goes green
+- **Issue #7367** (closed): Key the board 06/07 synthetic-fixture DRC gates by identity: drop routed-drc-tolerance 18/8 and DIFFPAIR_VIOLATION_BASELINE (unblocks BOARD_07_CI_ENABLED; extends #7359)
+- **Issue #5508** (closed): Epic: pad-access invariant — no committed route may strand an unrouted pad
+- **Issue #7561** (closed): release_plan.py: release PR body exceeds GitHub's 65,536-char limit (422), so v0.24.0 PR can't open
+- **Issue #7554** (closed): Board 07 seed-42 re-route: TMDS_D0_N open (30/31)
+- **Issue #7532** (closed): Release gate: add changelog fragment for #7402 and mark #7472 internal (unblock v0.24.0)
+- **Issue #7547** (closed): CI: tighten board 05 blocking-net gate from <= 7 to 0 (or identity-keyed)
+- **PR #7544**: fix(boards): stop committing kct readiness --verify receipts
+- **PR #7542**: feat(check): leave KiCad tuning patterns out of the uncoupled measure (#7521)
+- **PR #7541**: fix: create output dir before ampacity sidecar write; update resolver no-sidecar premise (Closes #7539)
+- **PR #7540**: chore(loom): resync installed Loom to v0.19.1193
+- **PR #7538**: docs: reassess pad-access expansion and recommend deferring lattice/mesh port
+- **PR #7537**: fix(boards): make refresh_readiness a fixed point on unchanged evidence
+- **PR #7530**: fix: guard POSIX-only O_NOFOLLOW/O_DIRECTORY in JLC upload ledger
+- **PR #7516**: fix: snap schematic block ports to the grid so off-grid origins stay wired
+- **Issue #7539** (closed): main red after #7500: net_class_map.json sidecars break resolver test and board partial-route fast-fail tests (blocks v0.24.0)
+- **Issue #7536** (closed): kct readiness --verify receipts (readiness-verification/**) don't reproduce: environment-dependent provenance/BOM fields, stale on board 00
+- **Issue #7534** (closed): [Epic #5508] Reassess pad-access expansion against current failures and product value
+- **Issue #7529** (closed): JLC upload ledger uses POSIX-only os.O_DIRECTORY / O_NOFOLLOW; AttributeError on Windows (found in #7527 review)
+- **Issue #7510** (closed): Schematic blocks: ports misplaced at off-grid origins (grid-snap mismatch)
+- **Issue #7402** (closed): Schematic blocks: phantom/off-pin ports and broken defaults found by the real-symbol smoke test (#7399 follow-up)
+- **Issue #7384** (closed): Committed board evidence doesn't reproduce: refresh_readiness --dry-run (pinned 10.0.6, committed checked_at) rewrites files on 6 of 7 boards
+- **Issue #7026** (closed): board 03: fresh class-clean lattice route is not complete under the recipe's tier-1 zone fill (3 GND opens)
+
 ### 2026-10-19
 
 - **PR #7535**: feat(router): write diff-pair skew bumps as KiCad tuning patterns (#7521)
