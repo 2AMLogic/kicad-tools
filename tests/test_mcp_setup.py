@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +17,46 @@ from kicad_tools.cli.commands.mcp import (
     _find_project_root,
 )
 from kicad_tools.cli.parser import create_parser
+
+
+def _make_env(root: Path, *, shebang: str | None = None) -> Path:
+    """A stand-in environment: ``bin/python`` plus a ``bin/kct`` console script.
+
+    The script's shebang names that ``python`` unless ``shebang`` replaces the
+    first line.  Returns the interpreter path.
+    """
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True)
+    python = bin_dir / "python"
+    python.write_text("")
+    python.chmod(0o755)
+    script = bin_dir / "kct"
+    script.write_text(f"{shebang or f'#!{python}'}\nfrom kicad_tools.cli import main\n")
+    script.chmod(0o755)
+    return python
+
+
+def _fake_install(monkeypatch, site_packages: Path) -> None:
+    """Make the resolver believe it runs from ``site_packages/kicad_tools``."""
+    module = site_packages / "kicad_tools" / "cli" / "commands" / "mcp.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("")
+    monkeypatch.setattr(mcp_cmd, "__file__", str(module))
+
+
+CONSUMER_PYPROJECT = """\
+[project]
+name = "consumer"
+version = "0.1.0"
+dependencies = ["kicad-tools==0.35.1"]
+"""
+
+SITE = Path("lib") / "python3.12" / "site-packages"
+FAKE_UV = "/usr/local/bin/uv"
+
+
+def _only_uv_on_path(cmd: str) -> str | None:
+    return FAKE_UV if cmd == "uv" else None
 
 
 class TestFindProjectRoot:
@@ -34,6 +75,54 @@ class TestFindProjectRoot:
         content = (root / "pyproject.toml").read_text()
         assert "kicad-tools" in content or "kicad_tools" in content
 
+    @pytest.mark.parametrize(
+        "site_packages",
+        [
+            Path("pinned") / SITE,  # a second environment inside the project
+            Path(".venv") / SITE,  # the project's own environment
+            Path("src"),  # a vendored copy in a src layout
+        ],
+        ids=["pinned-env", "project-env", "vendored-src"],
+    )
+    def test_wheel_beneath_a_consumer_pyproject_is_not_a_checkout(
+        self, tmp_path, monkeypatch, site_packages
+    ):
+        """A pyproject that only depends on kicad-tools is not its source checkout."""
+        consumer = tmp_path / "consumer"
+        consumer.mkdir()
+        (consumer / "pyproject.toml").write_text(CONSUMER_PYPROJECT)
+        _fake_install(monkeypatch, consumer / site_packages)
+
+        assert _find_project_root() is None
+
+    def test_wheel_inside_a_kicad_tools_checkout_is_not_a_checkout(self, tmp_path, monkeypatch):
+        """A wheel environment kept inside the checkout does not run from its source."""
+        checkout = tmp_path / "kicad-tools"
+        checkout.mkdir()
+        (checkout / "pyproject.toml").write_text('[project]\nname = "kicad-tools"\n')
+        _fake_install(monkeypatch, checkout / "wheel-env" / SITE)
+
+        assert _find_project_root() is None
+
+    @pytest.mark.parametrize("name", ["kicad-tools", "kicad_tools", "KiCad.Tools"])
+    def test_source_checkout_is_found_by_its_project_name(self, tmp_path, monkeypatch, name):
+        """``<root>/src/kicad_tools`` beside the kicad-tools pyproject is a checkout."""
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        (checkout / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
+        _fake_install(monkeypatch, checkout / "src")
+
+        assert _find_project_root() == checkout
+
+    def test_unparseable_pyproject_is_not_a_checkout(self, tmp_path, monkeypatch):
+        """A pyproject that cannot be parsed establishes nothing."""
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        (checkout / "pyproject.toml").write_text('name = "kicad-tools\n[project')
+        _fake_install(monkeypatch, checkout / "src")
+
+        assert _find_project_root() is None
+
 
 class TestFindKctCommand:
     """Tests for _find_kct_command."""
@@ -46,7 +135,7 @@ class TestFindKctCommand:
         assert len(command) > 0
         assert len(args) > 0
 
-    def test_uv_preferred_for_dev_installs(self):
+    def test_uv_preferred_for_dev_installs(self, monkeypatch):
         """If uv is available and in a project, prefer uv run."""
 
         def mock_which(cmd):
@@ -56,43 +145,221 @@ class TestFindKctCommand:
                 return "/usr/local/bin/kct"
             return None
 
+        root = _find_project_root()
+        assert root is not None
+        # The checkout's own uv environment, whichever environment runs the tests.
+        monkeypatch.setattr(sys, "prefix", str(root / ".venv"))
+
         with patch("shutil.which", side_effect=mock_which):
             command, args = _find_kct_command()
             assert command == "/usr/local/bin/uv"
-            assert args[0] == "run"
-            assert "kct" in args
-            assert "mcp" in args
-            assert "serve" in args
+            assert args == ["run", "--project", str(root), "kct", "mcp", "serve"]
 
-    def test_global_kct_when_no_uv(self):
-        """If kct is globally installed but uv is not, use kct directly."""
-        with patch(
-            "shutil.which", side_effect=lambda cmd: "/usr/local/bin/kct" if cmd == "kct" else None
-        ):
-            command, args = _find_kct_command()
-            assert command == "/usr/local/bin/kct"
-            assert args == ["mcp", "serve"]
+    def test_checkout_run_from_another_environment_does_not_register_uv(
+        self, tmp_path, monkeypatch
+    ):
+        """An editable install elsewhere registers that environment, not ``uv run``.
 
-    def test_venv_kct_skipped(self):
-        """kct inside a .venv should not be used directly."""
+        ``uv run --project <checkout>`` launches ``<checkout>/.venv``, which is
+        not the environment running setup.
+        """
+        assert _find_project_root() is not None
+        python = _make_env(tmp_path / "other-env")
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "other-env"))
+        monkeypatch.setattr(sys, "executable", str(python))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", _only_uv_on_path)
 
-        def mock_which(cmd):
-            if cmd == "kct":
-                return "/some/project/.venv/bin/kct"
-            return None
+        command, args = _find_kct_command()
 
-        with patch("shutil.which", side_effect=mock_which):
-            command, args = _find_kct_command()
-            # Should fall back to python -m, not use the .venv kct
-            assert command != "/some/project/.venv/bin/kct"
-            assert args == ["-m", "kicad_tools.mcp.server"]
+        assert command == str(python.parent / "kct")
+        assert args == ["mcp", "serve"]
 
-    def test_python_module_fallback(self):
+    def test_wheel_beneath_a_consumer_project_registers_its_own_environment(
+        self, tmp_path, monkeypatch
+    ):
+        """A wheel in ``consumer/pinned`` is not launched through ``consumer``'s uv project.
+
+        ``uv run --project consumer kct mcp serve`` would start
+        ``consumer/.venv/bin/kct``: another installation (issue #11778).
+        """
+        consumer = tmp_path / "consumer"
+        consumer.mkdir()
+        (consumer / "pyproject.toml").write_text(CONSUMER_PYPROJECT)
+        _make_env(consumer / ".venv")
+        python = _make_env(consumer / "pinned")
+        _fake_install(monkeypatch, consumer / "pinned" / SITE)
+        monkeypatch.setattr(sys, "prefix", str(consumer / "pinned"))
+        monkeypatch.setattr(sys, "executable", str(python))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", _only_uv_on_path)
+
+        command, args = _find_kct_command()
+
+        assert command == str(consumer / "pinned" / "bin" / "kct")
+        assert args == ["mcp", "serve"]
+
+    def test_wheel_install_registers_its_own_console_script(self, tmp_path, monkeypatch):
+        """A wheel install registers the kct beside its interpreter, not the first on PATH."""
+        python_a = _make_env(tmp_path / "env-a")
+        python_b = _make_env(tmp_path / "env-b")
+        _fake_install(monkeypatch, tmp_path / "env-a" / SITE)
+        monkeypatch.setattr(sys, "executable", str(python_a))
+        monkeypatch.setattr(
+            mcp_cmd.shutil,
+            "which",
+            lambda cmd: str(python_b.parent / "kct") if cmd == "kct" else None,
+        )
+
+        command, args = _find_kct_command()
+
+        assert command == str(python_a.parent / "kct")
+        assert args == ["mcp", "serve"]
+
+    def test_kct_linked_beside_the_interpreter_is_not_registered(self, tmp_path, monkeypatch):
+        """A ``uv tool`` shim beside a ``pip install --user`` interpreter is another install.
+
+        The running installation is the user-site one (its script lives in
+        ``user-base/bin``); ``prefix/bin/kct`` links to the tool environment,
+        whose shebang selects that environment's Python (issue #11778).
+        """
+        python = _make_env(tmp_path / "prefix")
+        (python.parent / "kct").unlink()
+        _make_env(tmp_path / "user-base", shebang=f"#!{python}")
+        tool_python = _make_env(tmp_path / "tool-envs" / "kicad-tools")
+        (python.parent / "kct").symlink_to(tool_python.parent / "kct")
+        _fake_install(monkeypatch, tmp_path / "user-base" / SITE)
+        monkeypatch.setattr(sys, "executable", str(python))
+        monkeypatch.setattr(
+            mcp_cmd.shutil,
+            "which",
+            lambda cmd: str(tmp_path / "user-base" / "bin" / "kct") if cmd == "kct" else None,
+        )
+
+        command, args = _find_kct_command()
+
+        assert command == str(python)
+        assert args == ["-m", "kicad_tools.mcp.server"]
+
+    @pytest.mark.parametrize(
+        "first_line",
+        [
+            "#!/opt/other-env/bin/python",  # another environment's interpreter
+            "#!/usr/bin/env python3",  # whatever PATH holds when the client starts it
+            "#!{python} -s",  # interpreter options change what it imports
+            "#!/bin/sh",  # a wrapper, not an installer-written launcher
+            "MZ",  # no shebang at all
+        ],
+        ids=["other-env", "env-python", "options", "sh-wrapper", "no-shebang"],
+    )
+    def test_unverifiable_console_script_falls_back_to_module(
+        self, tmp_path, monkeypatch, first_line
+    ):
+        """A ``kct`` that cannot be shown to launch the running interpreter is not used."""
+        python = _make_env(tmp_path / "env-a")
+        (python.parent / "kct").write_text(f"{first_line.format(python=python)}\nexec other\n")
+        _fake_install(monkeypatch, tmp_path / "env-a" / SITE)
+        monkeypatch.setattr(sys, "executable", str(python))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: None)
+
+        command, args = _find_kct_command()
+
+        assert command == str(python)
+        assert args == ["-m", "kicad_tools.mcp.server"]
+
+    def test_base_interpreter_script_is_not_the_virtualenv(self, tmp_path, monkeypatch):
+        """The same binary reached from another directory is another environment.
+
+        A virtual environment's ``python`` links to the base interpreter; a
+        script whose shebang names the base interpreter starts the base
+        environment, not the virtual one running setup.
+        """
+        base_python = _make_env(tmp_path / "base")
+        venv_bin = tmp_path / "venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        (venv_bin / "python").symlink_to(base_python)
+        script = venv_bin / "kct"
+        script.write_text(f"#!{base_python}\n")
+        script.chmod(0o755)
+        _fake_install(monkeypatch, tmp_path / "venv" / SITE)
+        monkeypatch.setattr(sys, "executable", str(venv_bin / "python"))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: None)
+
+        command, args = _find_kct_command()
+
+        assert command == str(venv_bin / "python")
+        assert args == ["-m", "kicad_tools.mcp.server"]
+
+    def test_console_script_matches_an_alias_of_the_interpreter(self, tmp_path, monkeypatch):
+        """``python3`` and ``python`` of one environment are the same interpreter."""
+        python = _make_env(tmp_path / "env-a")
+        (python.parent / "python3").symlink_to("python")
+        _fake_install(monkeypatch, tmp_path / "env-a" / SITE)
+        monkeypatch.setattr(sys, "executable", str(python.parent / "python3"))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: None)
+
+        command, args = _find_kct_command()
+
+        assert command == str(python.parent / "kct")
+        assert args == ["mcp", "serve"]
+
+    def test_console_script_with_sh_trampoline_shebang(self, tmp_path, monkeypatch):
+        """pip and uv write a ``/bin/sh`` trampoline when the path has spaces."""
+        root = tmp_path / "Application Support" / "env-a"
+        python = _make_env(root)
+        trampoline = "\n".join(
+            ["#!/bin/sh", f"'''exec' '{python}' \"$0\" \"$@\"", "' '''", "import sys", ""]
+        )
+        (python.parent / "kct").write_text(trampoline)
+        _fake_install(monkeypatch, root / SITE)
+        monkeypatch.setattr(sys, "executable", str(python))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: None)
+
+        command, args = _find_kct_command()
+
+        assert command == str(python.parent / "kct")
+        assert args == ["mcp", "serve"]
+
+    def test_windows_launcher_falls_back_to_module(self, tmp_path, monkeypatch):
+        """A ``kct.exe`` launcher carries no readable shebang, so ``python -m`` is used."""
+        scripts = tmp_path / "Scripts"
+        scripts.mkdir()
+        for name in ("kct.exe", "python.exe"):
+            (scripts / name).write_bytes(b"MZ")
+            (scripts / name).chmod(0o755)
+        _fake_install(monkeypatch, tmp_path / "Lib" / "site-packages")
+        monkeypatch.setattr(sys, "executable", str(scripts / "python.exe"))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: None)
+
+        command, args = _find_kct_command()
+
+        assert command == str(scripts / "python.exe")
+        assert args == ["-m", "kicad_tools.mcp.server"]
+
+    @pytest.mark.parametrize("path_kct", ["/usr/local/bin/kct", "/some/project/.venv/bin/kct"])
+    def test_kct_on_path_is_not_registered(self, tmp_path, monkeypatch, path_kct):
+        """A kct that is not the running installation's launcher is never registered."""
+        python = tmp_path / "env-a" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        _fake_install(monkeypatch, tmp_path / "env-a" / SITE)
+        monkeypatch.setattr(sys, "executable", str(python))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: path_kct if cmd == "kct" else None)
+
+        command, args = _find_kct_command()
+
+        assert command == str(python)
+        assert args == ["-m", "kicad_tools.mcp.server"]
+
+    def test_python_module_fallback(self, tmp_path, monkeypatch):
         """If neither kct nor uv is available, fall back to python -m."""
-        with patch("shutil.which", return_value=None):
-            command, args = _find_kct_command()
-            assert "python" in command.lower() or command.endswith("python3")
-            assert args == ["-m", "kicad_tools.mcp.server"]
+        python = tmp_path / "env-a" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        _fake_install(monkeypatch, tmp_path / "env-a" / SITE)
+        monkeypatch.setattr(sys, "executable", str(python))
+        monkeypatch.setattr(mcp_cmd.shutil, "which", lambda cmd: None)
+
+        command, args = _find_kct_command()
+
+        assert command == str(python)
+        assert args == ["-m", "kicad_tools.mcp.server"]
 
 
 # ---------------------------------------------------------------------------
