@@ -51,16 +51,13 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any
 
+from kicad_tools.cli.transient_pair_stress_options import (
+    CAPTURE_CLASSES,
+    DEFAULT_CASE_COLUMNS,
+    DEFAULT_TIME_COLUMN,
+)
+
 from .engine import _norm_net_key
-
-#: Caller-supplied classification of the capture; recorded only.
-CAPTURE_CLASSES: tuple[str, ...] = ("fault", "switching_transient", "working_voltage")
-
-DEFAULT_TIME_COLUMN = "time_s"
-
-#: Column names (case-insensitive) taken as the run/case id when no explicit
-#: case column is given; scanned across every capture's header in capture order.
-DEFAULT_CASE_COLUMNS: tuple[str, ...] = ("run", "case", "case_id", "run_id")
 
 SCHEMA_VERSION = 1
 

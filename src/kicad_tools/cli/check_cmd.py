@@ -48,6 +48,7 @@ from kicad_tools.cli.check_categories import (
     CHECK_CATEGORIES,  # noqa: F401  (re-exported, #6896)
     DEFERRED_OPT_IN_CATEGORIES,
 )
+from kicad_tools.cli.check_scope_options import add_check_scope_arguments
 from kicad_tools.cli.copper_weight import add_check_copper_argument, parse_copper_weight_arg
 from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.findings import findings_payload, from_violation_dict
@@ -1469,26 +1470,6 @@ def _warn_unevaluated_routing_policy(
             "category was excluded via --skip/--only).",
             file=sys.stderr,
         )
-
-
-def add_check_scope_arguments(parser: argparse.ArgumentParser) -> None:
-    """Register ``--bbox`` / ``--refs`` / ``--nets`` (Issue #8016)."""
-    parser.add_argument(
-        "--bbox",
-        default=None,
-        metavar="X1,Y1,X2,Y2",
-        help=(
-            "Scope findings to a board-coordinate box in mm.  Checks still run "
-            "in full; findings outside the scope (union of --bbox/--refs/--nets) "
-            "are omitted.  Board-level findings are kept.  Not sign-off eligible."
-        ),
-    )
-    parser.add_argument(
-        "--refs", default=None, help="Scope findings to these references (comma-separated)"
-    )
-    parser.add_argument(
-        "--nets", default=None, help="Scope findings to these nets (comma-separated)"
-    )
 
 
 def _resolve_check_scope(args: argparse.Namespace, parser: argparse.ArgumentParser, pcb):

@@ -18,6 +18,7 @@ from kicad_tools import __version__
 # ``kicad_tools`` -- measured, and well under 1% of CLI startup.
 from kicad_tools.benchmark.cases import Difficulty
 from kicad_tools.cli.check_categories import CHECK_CATEGORIES
+from kicad_tools.cli.check_scope_options import add_check_scope_arguments
 from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
@@ -58,6 +59,12 @@ from kicad_tools.cli.parsers.models_and_docs import (
     _add_models_generate_parser as _add_models_generate_parser,
 )
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
+from kicad_tools.cli.repair_plane_split_options import add_repair_plane_split_args
+from kicad_tools.cli.transient_pair_stress_options import (
+    CAPTURE_CLASSES,
+    DEFAULT_CASE_COLUMNS,
+    DEFAULT_TIME_COLUMN,
+)
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
 __all__ = [
@@ -801,12 +808,6 @@ def _add_transient_pair_stress_parser(subparsers) -> None:
     maps of #4411 imply.  The caller labels the capture class; no insulation
     rule is applied and the ``--voltage-map`` workflow is untouched.
     """
-    from kicad_tools.creepage.transient_stress import (
-        CAPTURE_CLASSES,
-        DEFAULT_CASE_COLUMNS,
-        DEFAULT_TIME_COLUMN,
-    )
-
     p = subparsers.add_parser(
         "transient-pair-stress",
         help=(
@@ -1091,8 +1092,6 @@ def _add_check_parser(subparsers) -> None:
         dest="skip_checks",
         help=f"Skip specific checks (comma-separated: {', '.join(CHECK_CATEGORIES)})",
     )
-    from .check_cmd import add_check_scope_arguments
-
     add_check_scope_arguments(check_parser)
     check_parser.add_argument(
         "--emit-dru",
@@ -5760,8 +5759,6 @@ def _add_repair_creepage_parser(subparsers) -> None:
 
 def _add_repair_plane_split_parser(subparsers) -> None:
     """Add repair-plane-split subcommand parser (Issue #11100)."""
-    from .repair_plane_split_cmd import add_repair_plane_split_args
-
     parser = subparsers.add_parser(
         "repair-plane-split",
         help="Join a split copper pour by moving a signal span or a layer-change via to the other outer layer",
