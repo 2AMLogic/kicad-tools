@@ -243,13 +243,6 @@ def test_every_selected_corner_is_the_same_cut(corners, ratio, reported):
     assert f"{v.actual_value:.4f}" == reported
 
 
-def test_ratio_above_one_half_is_capped_like_the_copper_outline():
-    """The cut ``pad_chamfered_outline`` draws caps at half the short side; so does the ring."""
-    (v,) = graded(board(footprint("J1", pad("1", 0, extra=chamfer(0.7, "top_left")))))
-    assert v.severity == "error"
-    assert v.actual_value == pytest.approx(CUT_RING)
-
-
 def test_a_cut_reaching_into_the_drill_is_a_negative_ring():
     """1.2 mm pad, 1.0 mm drill, 0.6 mm cut: the drill pokes 0.0757 mm past the cut."""
     small = pad("1", 0, size=(1.2, 1.2), extra=CHAMFERED)
@@ -359,7 +352,7 @@ def test_pad_without_a_source_node_has_no_cut_to_measure():
         ((1.6, 1.6), chamfer(0.5, "top_left"), 0.8),
         ((2.0, 1.0), chamfer(0.5, "top_left"), 0.5),  # a ratio of the short side
         ((1.6, 1.6), "(roundrect_rratio 0.1) (chamfer bottom_right)", 0.32),  # KiCad's default 0.2
-        ((1.6, 1.6), chamfer(0.7, "top_left"), 0.8),  # capped at one half
+        ((1.6, 1.6), chamfer(0.7, "top_left"), 1.12),
         ((1.6, 1.6), chamfer(0.5), 0.0),  # no selected corner
         ((1.6, 1.6), chamfer(0.5, ""), 0.0),  # an empty selection
         ((1.6, 1.6), chamfer(0, "top_left"), 0.0),
@@ -368,7 +361,7 @@ def test_pad_without_a_source_node_has_no_cut_to_measure():
     ],
     ids=str,
 )
-def test_pad_chamfer_cut_is_the_cut_the_outline_draws(size, tokens, cut):
+def test_pad_chamfer_cut_reads_the_stored_cut(size, tokens, cut):
     node = parse_string(
         f'(pad "1" thru_hole roundrect (at 0 0) (size {size[0]} {size[1]}) (drill 1) {tokens})'
     )
@@ -438,3 +431,17 @@ def test_cli_passes_the_unchamfered_control(tmp_path, capsys):
     assert rc == 0
     assert report["violations"] == []
     assert report["coverage"]["annular_ring"]["status"] == "checked"
+
+
+def test_cli_grades_the_full_chamfer_ratio(tmp_path, capsys):
+    deep = pad("1", 0, drill=0.6, extra=chamfer(0.65, "top_left"))
+    control = pad("2", 6, drill=0.6, extra=chamfer(0.5, "top_left"))
+    rc, report = _cli(capsys, _write_fixture(tmp_path, deep, control))
+    assert rc == 2
+    assert report["coverage"]["annular_ring"]["status"] == "checked"
+    (violation,) = report["violations"]
+    assert violation["rule_id"] == RULE_ID
+    assert violation["severity"] == "error"
+    assert violation["items"] == ["J1.1"]
+    assert violation["actual_value"] == pytest.approx(0.0960, abs=0.00005)
+    assert violation["required_value"] == pytest.approx(0.18)

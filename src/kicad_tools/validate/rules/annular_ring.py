@@ -24,9 +24,8 @@ What is measured
   change the result.
 * **A chamfered** ``roundrect`` **corner** is graded too (Issue #11782).  A
   corner named in ``(chamfer ...)`` loses a straight cut of
-  ``chamfer_ratio * min(w, h)`` along each edge -- the cut
-  :func:`~kicad_tools.geometry.copper.pad_chamfer_cut` draws -- and when that
-  cut is nearer the centred drill than either straight edge, it is the ring.
+  ``chamfer_ratio * min(w, h)`` along each edge. When the cut is nearer the centred
+  drill than either straight edge, it determines the ring.
   The drill is symmetric about both pad axes, so one measurement covers every
   selected corner and neither pad nor footprint rotation enters.  For a round
   drill the cut leaves ``(w/2 + h/2 - cut) / sqrt(2) - drill/2``; for an oval
@@ -111,7 +110,7 @@ The chamfer measurement was compared with ``kicad-cli pcb drc`` on the pinned
 image (KiCad 10.0.6, the same explicit floor in a ``.kicad_pro``): the two agree
 to the fourth decimal on every probe where the cut is the nearest copper (round
 and oval drills, square and non-square pads, pad and footprint rotations), with
-four recorded differences.
+three recorded differences.
 
 * A cut under about 0.009 mm nearer than a straight edge is reported by KiCad
   as that edge.  This rule reports the cut, which is the nearer copper, so the
@@ -120,9 +119,6 @@ four recorded differences.
 * A cut reaching into the drill is reported by KiCad as the distance the drill
   pokes past it.  This rule keeps the signed ring, as it does for a drill wider
   than the pad.
-* A ``chamfer_ratio`` above 0.5 is read by KiCad as written.  This rule caps it
-  at 0.5, the cut :func:`~kicad_tools.geometry.copper.pad_chamfered_outline`
-  draws.
 * A ``(chamfer ...)`` list on a ``rect`` or ``oval`` pad makes KiCad read the
   pad as a ``roundrect``.  This rule ignores the list for those shapes, as
   :func:`~kicad_tools.geometry.copper.pad_copper_outline` does.
