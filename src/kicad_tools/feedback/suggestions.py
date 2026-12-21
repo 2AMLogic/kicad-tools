@@ -683,10 +683,9 @@ class FixSuggestionGenerator:
         if violation.sheet:
             suggestions.append(f"Navigate to sheet '{violation.sheet}' to inspect the issue")
 
-        if violation.pos_x or violation.pos_y:
-            suggestions.append(
-                f"Inspect area around ({violation.pos_x:.1f}, {violation.pos_y:.1f})"
-            )
+        position = violation.position
+        if position is not None:
+            suggestions.append(f"Inspect area around ({position[0]:.1f}, {position[1]:.1f})")
 
         return suggestions
 
