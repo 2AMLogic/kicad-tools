@@ -15,7 +15,7 @@ skill needs beyond that.
 
 | Skill | Extra shell tools | Writes | Asks the user | Network / forge | Helper agents | Claude Code only |
 |---|---|---|---|---|---|---|
-| `help` | `ls`, `cat` | nothing (strictly read-only) | no | no | no | no |
+| `help` | `ls`, `cat`, `kct skills locate` (user-level installs) | nothing (strictly read-only) | no | no | no | no |
 | `ee-review` | `kct net-status --why`, `kct check`; `gh` in issue mode | one issue comment (issue mode) or `<board>/EE_REVIEW.md` (board mode); optionally files one `gh issue create` feature request | paper-request protocol (skipped with `--no-papers`) | GitHub via `gh` (issue mode); literature lookup, with an offline fallback chain (app note, then textbook derivation) | Phase 2 fan-out only, which is not implemented | Phase 2 fan-out only; marked note with a sequential fallback. Phase 1 (the only implemented mode) has no Claude-only step |
 | `circuit-review` | `kct sch summary\|pin-map`, `kct nets`, `kct bom`, `kct datasheet` | one `<project>/CIRCUIT_REVIEW.md` (or one issue comment) | no | datasheet lookup via `kct datasheet`; unobtainable datasheets are listed as unreviewed | no | no |
 | `manufacturing-readiness` | `kicad-cli pcb drc --refill-zones`, `kct check`, `kct export`, `kct audit` (HV boards) | export bundle in `--output <dir>` | fab tier, when the recipe/manifest does not name one | no | no | no |
@@ -45,6 +45,10 @@ or install path. They use placeholders, which `kicad_tools.agent_surfaces.render
 | `{{skills-dir}}` | `.claude/commands/kct/` | `.agents/skills/` | `.opencode/commands/kct/` |
 | `{{skills-readme}}` | `.claude/commands/kct/README.md` | `.agents/skills/kct-help/README.md` | `.opencode/commands/kct/README.md` |
 | `{{agent-guide}}` | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` |
+| `{{harness}}` | `claude-code` | `codex` | `opencode` |
+
+`{{harness}}` is the harness id, for commands that take `--harness`: see
+[Project paths and user-level installs](#project-paths-and-user-level-installs).
 
 `$ARGUMENTS` is not a placeholder. Claude Code commands, Codex prompts and
 opencode commands all accept it, so it passes through unchanged. An unknown
@@ -105,7 +109,9 @@ Things that differ from the other harnesses:
   `/kct/README`, just as Claude Code lists `/kct:README`.
 - **Paths in the text.** In a `--user` install, `{{skill-file:...}}` still
   renders the project path (`.opencode/commands/kct/...`). The Claude Code and
-  Codex `--user` installs behave the same way.
+  Codex `--user` installs behave the same way. See
+  [Project paths and user-level installs](#project-paths-and-user-level-installs)
+  for how a skill reaches its sibling files there.
 
 When you read a source file inside this repo, `{{skill:tapeout}}` means "the
 `tapeout` skill, invoked however your harness invokes skills".
@@ -122,6 +128,46 @@ Pointing it at a command would break that fallback.
 The shipped primer needs no placeholder, because it is reached the same way in
 every harness: `kct agent-guide`. The `help` skill's closing pointer names it
 directly.
+
+## Project paths and user-level installs
+
+The path placeholders always render the **project** path, in every harness.
+A project served only by a `kct skills install --user` install has no file at
+that path, so a skill that reads a sibling file (`help` lists and summarizes
+the others; `tapeout` runs the gate blocks in `manufacturing-readiness`) names
+a second way to reach it (issue #11790):
+
+```bash
+kct skills locate --harness <harness>          # every installed skill file, one per line
+kct skills locate --harness <harness> tapeout  # that skill's file
+kct skills locate --harness <harness> README   # the namespace README
+```
+
+`kct skills locate` picks **one** root and answers from it alone:
+
+1. the project root (`.claude/commands`, `.agents/skills` or
+   `.opencode/commands` under the current directory), whenever it holds any
+   file matching the rendered `{{skill-file:*}}` glob. A filtered or older
+   project set is used as it is: a skill missing from it exits 1, and the
+   user-level copy is not consulted, so `help` keeps describing just that
+   project's set;
+2. otherwise the user-level root, resolved exactly as
+   `kct skills install --user` resolves it (so opencode's
+   `$OPENCODE_CONFIG_DIR` / `$XDG_CONFIG_HOME` are honoured).
+
+It exits 1 when neither root holds a `kct` skill file. A `--target` install is
+not found: only the two roots a harness itself reads are searched.
+
+Write the fallback as a command, with the project path first, so a project
+install keeps working where `kct` is reachable only through `uv run`:
+
+```markdown
+ls {{skill-file:*}} 2>/dev/null || kct skills locate --harness {{harness}}
+```
+
+The file names under a root come from the same placeholders (the rendered path
+minus the harness's project dir), so the text an agent reads and the resolver
+cannot name different files.
 
 ## The agent primer (`kct agent-guide`)
 

@@ -951,6 +951,7 @@ kct skills install --harness codex       # ./.agents/skills/kct-<name>/SKILL.md
 kct skills install --harness opencode    # ./.opencode/commands/kct/*.md, run as /kct/<name>
 kct skills install --list                # packaged skills and their install state
 kct skills install --check               # exit 1 if the installed copy has drifted
+kct skills locate tapeout                # where that skill's file is: the project's set, else --user
 ```
 
 Re-running is idempotent. `--prune` removes `kct` skill files the package no longer ships, and `--dry-run` previews. Edit skills in `src/kicad_tools/agent_skills/kct/`; `.claude/commands/kct/` is a synced copy (`uv run python scripts/sync_agent_skills.py --write`).
