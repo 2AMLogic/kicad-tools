@@ -1,6 +1,7 @@
 """Tests for kicad_tools CLI commands."""
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -518,6 +519,63 @@ class TestBOMCommand:
         help_text = capsys.readouterr().out
         for flag in ("--check-availability", "--no-cache", "--validate", "--quantity"):
             assert flag in help_text
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["--format", "json", "--", "-assembly.kicad_sch"],
+            ["--format", "json", "--exclude=-spare*", "assembly.kicad_sch"],
+        ],
+        ids=["dash-prefixed-schematic", "attached-exclude-pattern"],
+    )
+    def test_bom_entry_points_agree(
+        self, simple_rc_schematic: Path, tmp_path: Path, monkeypatch, capsys, argv: list[str]
+    ):
+        """`kct bom` and `kicad-bom` print the same JSON and exit code (Issue #11815).
+
+        `kct bom` rebuilt an argv for the standalone parser, which dropped the
+        end-of-options marker before a dash-prefixed schematic name and split an
+        attached ``--exclude=PATTERN`` into two tokens, so both of these rows
+        exited 2 through ``kct bom`` while ``kicad-bom`` accepted them.
+        """
+        from kicad_tools.cli import main as cli_main
+        from kicad_tools.cli.bom_cmd import main as bom_cmd
+
+        for name in ("assembly.kicad_sch", "-assembly.kicad_sch"):
+            shutil.copy(simple_rc_schematic, tmp_path / name)
+        monkeypatch.chdir(tmp_path)
+
+        results = {}
+        for entry, invoke in (
+            ("kicad-bom", bom_cmd),
+            ("kct bom", lambda a: cli_main(["bom", *a])),
+        ):
+            rc = invoke(list(argv))
+            captured = capsys.readouterr()
+            results[entry] = (rc, json.loads(captured.out) if rc == 0 else captured.err)
+
+        assert results["kct bom"] == results["kicad-bom"]
+        rc, data = results["kct bom"]
+        assert rc == 0
+        assert data["total"] == 2
+
+    def test_bom_parsers_share_one_declaration(self):
+        """`kct bom` and `kicad-bom` declare the same arguments, defaults and choices."""
+        from kicad_tools.cli.bom_cmd import build_parser
+        from kicad_tools.cli.parser import create_parser
+
+        subparsers = next(
+            a for a in create_parser()._subparsers._group_actions if "bom" in a.choices
+        )
+
+        def declared(parser) -> dict:
+            """Map each action's dest to what a user can type and what it yields."""
+            return {
+                a.dest: (tuple(a.option_strings), a.choices, a.default, a.nargs)
+                for a in parser._actions
+            }
+
+        assert declared(subparsers.choices["bom"]) == declared(build_parser())
 
 
 class TestCLIStandaloneEntryPoints:
