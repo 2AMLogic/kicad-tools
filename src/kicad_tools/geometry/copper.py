@@ -85,6 +85,37 @@ EXACT_PAD_SHAPES: frozenset[str] = frozenset({"rect", "roundrect", "circle", "ov
 _DEFAULT_CHAMFER_RATIO = 0.2
 
 
+def _chamfer_cut(source: SExp, short: float) -> float:
+    """``chamfer_ratio * short``: the straight cut a selected corner takes from each edge.
+
+    An omitted (or unparseable) ``(chamfer_ratio ...)`` is KiCad's stored default
+    of :data:`_DEFAULT_CHAMFER_RATIO`.
+    """
+    ratio = source.find_child("chamfer_ratio")
+    chamfer_ratio = ratio.get_float(0) if ratio is not None else None
+    if chamfer_ratio is None:
+        chamfer_ratio = _DEFAULT_CHAMFER_RATIO
+    return chamfer_ratio * short
+
+
+def pad_chamfer_cut(source: SExp | None) -> float:
+    """Length of the straight cut a chamfered corner takes from each pad edge, or ``0.0``.
+
+    ``source`` is the pad's raw ``(pad ...)`` node.  ``0.0`` when no corner is
+    cut: no ``(chamfer ...)`` list, an empty one, no ``(size ...)``, or an
+    explicit zero ratio. The annular-ring rule measures the stored cut even
+    when it exceeds half the short side (Issue #11782).
+    """
+    if source is None:
+        return 0.0
+    corners = source.find_child("chamfer")
+    size = source.find_child("size")
+    if corners is None or not corners.children or size is None:
+        return 0.0
+    short = min(size.get_float(0) or 0.0, size.get_float(1) or 0.0)
+    return max(0.0, _chamfer_cut(source, short))
+
+
 def pad_chamfered_outline(
     source: SExp | None, default_ratio: float
 ) -> tuple[tuple[float, float], ...]:
@@ -92,7 +123,8 @@ def pad_chamfered_outline(
 
     ``source`` is the pad's raw ``(pad ...)`` node.  A corner listed in
     ``(chamfer ...)`` is a straight cut of ``chamfer_ratio * min(w, h)`` along
-    each edge; every other corner keeps its ``(roundrect_rratio ...)`` radius,
+    each edge, capped here at half the short side. Every other corner keeps
+    its ``(roundrect_rratio ...)`` radius,
     or ``default_ratio * min(w, h)`` when that token is absent.  The vertices
     are already turned by the pad's absolute ``(at x y ANGLE)``, so a caller
     adds only the copper centre.
@@ -108,16 +140,13 @@ def pad_chamfered_outline(
     """
     if source is None or (corners := source.find_child("chamfer")) is None:
         return ()
-    ratio = source.find_child("chamfer_ratio")
     size = source.find_child("size")
     if size is None:
         return ()
     width, height = size.get_float(0) or 0.0, size.get_float(1) or 0.0
     short = min(width, height)
-    chamfer_ratio = ratio.get_float(0) if ratio is not None else None
-    if chamfer_ratio is None:
-        chamfer_ratio = _DEFAULT_CHAMFER_RATIO
-    cut = min(0.5, chamfer_ratio) * short
+    # Bound the outline tessellation so adjacent corner vertices cannot cross.
+    cut = min(0.5 * short, _chamfer_cut(source, short))
     if cut <= 0:
         return ()
     rounding = source.find_child("roundrect_rratio")

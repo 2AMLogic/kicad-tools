@@ -3,7 +3,8 @@ Pipeline command for end-to-end repair workflow on existing PCBs.
 
 Orchestrates the full repair pipeline:
 0. ERC check (schematic validation)
-1. Fix ERC violations (auto-remediation when errors detected)
+1. Fix ERC violations (auto-remediation when errors detected; a second ERC
+   run then settles whether they were repaired)
 2. Sync schematic <-> PCB (reconcile component sets before routing)
 3. Fix silkscreen (manufacturer line-width compliance)
 4. Fix vias (manufacturer compliance)
@@ -36,8 +37,10 @@ Machine output (``--format json``, issue #4674): one document describing the
 run -- the resolved input/pcb/schematic paths, the manufacturer and layer
 stack, and a ``steps`` array with one entry per executed step (its
 success/skip/warning classification and message) -- or ``{"error": ...,
-"success": false}`` when the input cannot be resolved.  Exit codes (0 / 1 /
-2-for-best-effort-partial) are unchanged.  See
+"success": false}`` when the input cannot be resolved.  The ``audit`` key
+carries the audit gate's own verdict (issue #11813): a not-ready audit keeps
+the step's ``success`` and the exit code soft, so its conclusion is read
+there.  Exit codes (0 / 1 / 2-for-best-effort-partial) are unchanged.  See
 ``docs/reference/machine-output.md``.
 """
 
@@ -47,10 +50,12 @@ import argparse
 import logging
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rich.console import Console
 from rich.panel import Panel
@@ -65,6 +70,9 @@ from kicad_tools.cli.format_options import (
 )
 from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.manufacturers import get_all_manufacturer_names
+
+if TYPE_CHECKING:
+    from ..erc import ERCReport, ERCViolation
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +135,14 @@ class PipelineResult:
     message: str
     skipped: bool = False
     warning: bool = False
+    # The sign-off gate's own verdict, recorded by the audit step (Issue
+    # #11813): ``ready``, ``warning`` or ``not_ready``.  ``kct check``'s
+    # ``pass`` / ``fail`` / ``incomplete`` are mapped onto those three.
+    # ``None`` for every other step, and when the gate produced no verdict
+    # document (a tool error, or a run with nothing to parse).
+    verdict: str | None = None
+    # Why ``verdict`` is not ``ready``, in the gate's own terms.
+    reasons: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -470,6 +486,143 @@ def _resolve_schematic(pcb_file: Path, project_file: Path | None = None) -> Path
     return find_schematic(pcb_file)
 
 
+def _load_erc_report(schematic: Path) -> tuple[ERCReport | None, str | None]:
+    """Run kicad-cli ERC on a schematic and load its report.
+
+    Returns ``(report, None)``, or ``(None, reason)`` when the check could
+    not run or its report could not be read.  A run that cannot be read is
+    evidence of nothing, so callers never treat it as a clean pass.
+    """
+    from ..erc import ERCReport
+    from .runner import find_kicad_cli, run_erc
+
+    kicad_cli = find_kicad_cli()
+    if kicad_cli is None:
+        return None, "kicad-cli not found"
+    result = run_erc(schematic, kicad_cli=kicad_cli)
+    if not result.success:
+        return None, f"failed to run — {result.stderr}"
+    try:
+        report = ERCReport.load(result.output_path)
+    except Exception as e:
+        logger.warning("Could not parse ERC report: %s", e)
+        return None, f"failed to parse report — {e}"
+    finally:
+        # Clean up temporary report file
+        if result.output_path:
+            result.output_path.unlink(missing_ok=True)
+    return report, None
+
+
+def _partition_erc_errors(report: ERCReport) -> tuple[list[ERCViolation], list[ERCViolation]]:
+    """Split a report's error-level violations into ``(blocking, non_blocking)``.
+
+    Unknown types count as blocking (conservative, consistent with auditor).
+    """
+    from ..erc import ERC_NON_BLOCKING_TYPES
+
+    blocking: list[ERCViolation] = []
+    non_blocking: list[ERCViolation] = []
+    for violation in report.errors:
+        if violation.type in ERC_NON_BLOCKING_TYPES:
+            non_blocking.append(violation)
+        else:
+            blocking.append(violation)
+    return blocking, non_blocking
+
+
+def _print_erc_violations(console: Console, report: ERCReport) -> None:
+    """Print each violation with its type, description and first fix suggestion."""
+    from ..feedback.suggestions import generate_erc_suggestions
+
+    for violation in report.violations:
+        if violation.excluded:
+            continue
+        severity_tag = "ERR" if violation.is_error else "WARN"
+        console.print(f"    [{severity_tag}] {violation.type_str}: {violation.description}")
+        suggestions = generate_erc_suggestions(violation)
+        if suggestions:
+            console.print(f"          Suggestion: {suggestions[0]}")
+
+
+def _describe_erc_types(violations: list[ERCViolation]) -> str:
+    """Name what a set of violations is, most frequent type first."""
+    counts = Counter(violation.type_str for violation in violations)
+    return ", ".join(f"{count} {type_str}" for type_str, count in counts.most_common())
+
+
+def _step_status(result: PipelineResult) -> str:
+    """The status tag the step ledger prints for one result."""
+    if result.skipped:
+        return "[yellow]SKIP[/yellow]"
+    if result.warning:
+        return "[yellow]WARN[/yellow]"
+    if result.success:
+        return "[green]OK[/green]"
+    return "[red]FAIL[/red]"
+
+
+def _confirm_erc_after_fix(
+    ctx: PipelineContext, console: Console, results: list[PipelineResult]
+) -> bool:
+    """Re-run ERC after fix-erc and settle the ERC step from what is left.
+
+    fix-erc exiting 0 is not evidence of a repair: it also exits 0 when it
+    knows no fix for the errors it was given (Issue #11813).  Only a second
+    ERC run that finds no blocking error lets the step say "fixed by
+    fix-erc"; otherwise the step stays failed and names what is left.
+
+    Returns ``True`` when blocking errors remain and ``--force`` is not set,
+    i.e. the run stops here as it does for any other blocking ERC failure.
+    """
+    erc_result = next((r for r in results if r.step == PipelineStep.ERC), None)
+    if erc_result is None or erc_result.skipped or ctx.schematic_file is None:
+        return False
+    found = ctx.erc_error_count
+    found_message = f"erc: {found} blocking error(s) found"
+
+    if not ctx.quiet:
+        console.print("  Re-running ERC to check what fix-erc left behind...")
+    report, failure = _load_erc_report(ctx.schematic_file)
+    blocking: list[ERCViolation] = []
+    if report is not None:
+        blocking, _non_blocking = _partition_erc_errors(report)
+        ctx.erc_error_count = len(blocking)
+        if not ctx.quiet:
+            _print_erc_violations(console, report)
+
+    if report is None:
+        # The confirming run is evidence of nothing.  Under --force the run
+        # goes on as before, but the step still cannot claim a fix.
+        if ctx.force:
+            erc_result.message = (
+                f"{found_message} — continuing (--force); could not confirm the fix: ERC {failure}"
+            )
+        else:
+            erc_result.success = False
+            erc_result.warning = False
+            erc_result.message = f"{found_message}; could not confirm the fix: ERC {failure} (use --force to continue)"
+    elif not blocking:
+        erc_result.success = True
+        erc_result.warning = True
+        erc_result.message = f"{found_message} -> fixed by fix-erc (confirmed by a second ERC run)"
+    elif ctx.force:
+        erc_result.message = (
+            f"{found_message} — continuing (--force); {len(blocking)} blocking error(s) "
+            f"remain after fix-erc: {_describe_erc_types(blocking)}"
+        )
+    else:
+        erc_result.success = False
+        erc_result.warning = False
+        erc_result.message = (
+            f"{found_message}; {len(blocking)} blocking error(s) remain after fix-erc: "
+            f"{_describe_erc_types(blocking)} (use --force to continue)"
+        )
+    if not ctx.quiet:
+        console.print(f"  [{_step_status(erc_result)}] {erc_result.message}")
+    return not erc_result.success
+
+
 def _run_step_erc(ctx: PipelineContext, console: Console) -> PipelineResult:
     """Run ERC (Electrical Rules Check) step on the schematic.
 
@@ -477,7 +630,7 @@ def _run_step_erc(ctx: PipelineContext, console: Console) -> PipelineResult:
     Skips gracefully when no schematic is found or kicad-cli is missing.
     Halts the pipeline on errors unless --force is used.
     """
-    from .runner import find_kicad_cli, run_erc
+    from .runner import find_kicad_cli
 
     # Skip if no schematic file available
     if ctx.schematic_file is None:
@@ -489,8 +642,7 @@ def _run_step_erc(ctx: PipelineContext, console: Console) -> PipelineResult:
         )
 
     # Check for kicad-cli availability
-    kicad_cli = find_kicad_cli()
-    if kicad_cli is None:
+    if find_kicad_cli() is None:
         return PipelineResult(
             step=PipelineStep.ERC,
             success=True,
@@ -509,45 +661,16 @@ def _run_step_erc(ctx: PipelineContext, console: Console) -> PipelineResult:
     if not ctx.quiet:
         console.print(f"  Running ERC on {ctx.schematic_file.name}...")
 
-    # Run ERC via kicad-cli
-    result = run_erc(ctx.schematic_file, kicad_cli=kicad_cli)
-
-    if not result.success:
+    report, failure = _load_erc_report(ctx.schematic_file)
+    if report is None:
         return PipelineResult(
             step=PipelineStep.ERC,
             success=False,
-            message=f"erc: failed to run — {result.stderr}",
+            message=f"erc: {failure}",
         )
 
-    # Parse the ERC report
-    try:
-        from ..erc import ERCReport
-
-        report = ERCReport.load(result.output_path)
-    except Exception as e:
-        logger.warning("Could not parse ERC report: %s", e)
-        return PipelineResult(
-            step=PipelineStep.ERC,
-            success=False,
-            message=f"erc: failed to parse report — {e}",
-        )
-    finally:
-        # Clean up temporary report file
-        if result.output_path:
-            result.output_path.unlink(missing_ok=True)
-
-    from ..erc import ERC_BLOCKING_TYPES, ERC_NON_BLOCKING_TYPES
-
-    # Partition error-level violations into blocking / non-blocking / unknown.
-    # Unknown types default to blocking (conservative, consistent with auditor).
-    blocking = [v for v in report.errors if v.type in ERC_BLOCKING_TYPES]
-    non_blocking = [v for v in report.errors if v.type in ERC_NON_BLOCKING_TYPES]
-    unknown_errors = [
-        v
-        for v in report.errors
-        if v.type not in ERC_BLOCKING_TYPES and v.type not in ERC_NON_BLOCKING_TYPES
-    ]
-    blocking_error_count = len(blocking) + len(unknown_errors)
+    blocking, non_blocking = _partition_erc_errors(report)
+    blocking_error_count = len(blocking)
     non_blocking_count = len(non_blocking)
     warning_count = report.warning_count
 
@@ -556,16 +679,7 @@ def _run_step_erc(ctx: PipelineContext, console: Console) -> PipelineResult:
 
     # Print per-violation details (unless --quiet)
     if not ctx.quiet and (blocking_error_count > 0 or non_blocking_count > 0 or warning_count > 0):
-        from ..feedback.suggestions import generate_erc_suggestions
-
-        for violation in report.violations:
-            if violation.excluded:
-                continue
-            severity_tag = "ERR" if violation.is_error else "WARN"
-            console.print(f"    [{severity_tag}] {violation.type_str}: {violation.description}")
-            suggestions = generate_erc_suggestions(violation)
-            if suggestions:
-                console.print(f"          Suggestion: {suggestions[0]}")
+        _print_erc_violations(console, report)
 
     # No errors and no warnings -> clean pass
     if blocking_error_count == 0 and non_blocking_count == 0 and warning_count == 0:
@@ -1638,8 +1752,258 @@ def _run_step_zones_refill(ctx: PipelineContext, console: Console) -> PipelineRe
     )
 
 
+#: ``kct audit``'s own verdicts, which are already the pipeline's words for them.
+_AUDIT_VERDICTS = frozenset({"ready", "warning", "not_ready"})
+#: ``kct check``'s sign-off gate verdicts (``cli/_gate.py``) in the same words.
+#: An incomplete check is a warning, as an unrun check is in ``kct audit``
+#: itself (Issue #3825): it cannot certify the board, and it found no defect.
+_CHECK_VERDICTS = {"pass": "ready", "fail": "not_ready", "incomplete": "warning"}
+_VERDICT_LABELS = {"ready": "READY", "warning": "WARNING", "not_ready": "NOT READY"}
+
+
+def _parse_gate_document(stdout: object) -> dict | None:
+    """The JSON document a sign-off command printed on stdout, or ``None``.
+
+    Chatter before or after the document is tolerated: the first JSON object
+    is taken.  Anything that is not JSON, or not an object, is ``None``.
+    """
+    import json
+
+    if not isinstance(stdout, str):
+        return None
+    decoder = json.JSONDecoder()
+    start = stdout.find("{")
+    while start != -1:
+        try:
+            data, _end = decoder.raw_decode(stdout, start)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            return data
+        start = stdout.find("{", start + 1)
+    return None
+
+
+def _as_text(value: object) -> str:
+    """Captured subprocess output as text; a mock or ``None`` reads as empty."""
+    return value if isinstance(value, str) else ""
+
+
+def _run_gate_document(cmd: list[str], cwd: Path) -> tuple[int | None, str, str]:
+    """Run a sign-off command and capture its output: ``(returncode, stdout, stderr)``.
+
+    ``returncode`` is ``None`` when the command could not be launched.
+    """
+    try:
+        result = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
+    except FileNotFoundError:
+        return None, "", f"command not found: {cmd[0]}"
+    except Exception as e:
+        return None, "", str(e)
+    return result.returncode, result.stdout, result.stderr
+
+
+def _gate_verdict(cmd_name: str, data: dict | None) -> str | None:
+    """The verdict a gate's JSON document states, in the pipeline's words.
+
+    ``None`` when the document carries no verdict the command is known to
+    emit, so a caller never has to guess from counts or exit codes.
+    """
+    raw = (data or {}).get("verdict")
+    if not isinstance(raw, str):
+        return None
+    if cmd_name == "audit":
+        return raw if raw in _AUDIT_VERDICTS else None
+    return _CHECK_VERDICTS.get(raw)
+
+
+def _count(section: dict, key: str) -> int:
+    value = section.get(key)
+    return value if isinstance(value, int) else 0
+
+
+def _audit_reasons(data: dict) -> list[str]:
+    """Why ``kct audit`` did not return ``ready``, read from its JSON document.
+
+    Best-effort naming in the audit's own terms: the verdict itself is taken
+    from the document and never re-derived here.  The order follows
+    ``AuditResult.verdict``, so the first entry is the blocker the audit
+    weighed first.  When nothing here explains the verdict, the audit's own
+    action items for it are used, and failing that its printed output.
+    """
+    verdict = data.get("verdict")
+    if verdict == "ready":
+        return []
+    erc = data.get("erc") or {}
+    drc = data.get("drc") or {}
+    sync = data.get("sync") or {}
+    connectivity = data.get("connectivity") or {}
+    compatibility = data.get("compatibility") or {}
+    isolation = data.get("isolation") or {}
+
+    incomplete_nets: str | None = None
+    if connectivity.get("passed") is False:
+        zone_note = " (zone-filled)" if connectivity.get("has_zones") else ""
+        incomplete_nets = f"{_count(connectivity, 'incomplete_nets')} incomplete net(s){zone_note}"
+
+    reasons: list[str] = []
+    if verdict == "not_ready":
+        if _count(erc, "blocking_error_count"):
+            reasons.append(f"{_count(erc, 'blocking_error_count')} ERC error(s)")
+        if _count(drc, "blocking_count"):
+            reasons.append(f"{_count(drc, 'blocking_count')} DRC error(s)")
+        if compatibility.get("passed") is False:
+            reasons.append("manufacturer rules not met")
+        if isolation.get("checked") and isolation.get("passed") is False:
+            reasons.append("HV isolation below requirement")
+        if isolation.get("mains_suspected_unclassified"):
+            reasons.append("mains/HV nets not classified")
+        if _count(sync, "schematic_only_count"):
+            reasons.append(
+                f"{_count(sync, 'schematic_only_count')} schematic-only ref(s) (unbuildable BOM)"
+            )
+        if incomplete_nets:
+            reasons.append(incomplete_nets)
+    else:
+        if incomplete_nets:
+            reasons.append(incomplete_nets)
+        if _count(drc, "warning_count"):
+            reasons.append(f"{_count(drc, 'warning_count')} DRC warning(s)")
+        if _count(erc, "warning_count"):
+            reasons.append(f"{_count(erc, 'warning_count')} ERC warning(s)")
+        drift = ", ".join(
+            f"{_count(sync, key)} {label}"
+            for key, label in (
+                ("pcb_only_count", "PCB-only ref(s)"),
+                ("value_mismatch_count", "value mismatch(es)"),
+                ("footprint_mismatch_count", "footprint mismatch(es)"),
+            )
+            if _count(sync, key)
+        )
+        if drift:
+            reasons.append(f"sync drift ({drift})")
+        if drc.get("passed", True) and not drc.get("geometric_drc_ran", False):
+            reasons.append("DRC did not run")
+        if erc.get("could_not_verify"):
+            reasons.append("ERC did not run")
+        if sync.get("could_not_verify"):
+            reasons.append("sync check did not run")
+        if isolation.get("hv_present") and (
+            isolation.get("could_not_verify") or not isolation.get("threshold_supplied", False)
+        ):
+            reasons.append("HV isolation not checked")
+    if reasons:
+        return reasons
+
+    priority = 1 if verdict == "not_ready" else 2
+    described = [
+        item["description"]
+        for item in data.get("action_items") or []
+        if isinstance(item, dict) and item.get("priority") == priority and item.get("description")
+    ]
+    return described[:3] or ["see audit output above"]
+
+
+def _check_reasons(data: dict) -> list[str]:
+    """Why ``kct check`` did not pass, read from its JSON document.
+
+    The meta rollup names the sub-checks that failed or did not run; DRC
+    errors carry their count and most frequent rule types.
+    """
+    verdict = data.get("verdict")
+    if verdict == "pass":
+        return []
+    summary = data.get("summary") or {}
+    meta = data.get("meta_checks") or {}
+    reasons: list[str] = []
+
+    if verdict == "fail":
+        for name in ("erc", "lvs", "manifest"):
+            if (meta.get(name) or {}).get("status") == "FAILED":
+                reasons.append(f"{name.upper()} failed")
+    if verdict == "incomplete":
+        for name in ("drc", "erc", "lvs", "manifest"):
+            if (meta.get(name) or {}).get("status") == "NOT RUN":
+                reasons.append(f"{name.upper()} not run")
+        reasons.extend(f"{name} incomplete" for name in meta.get("incomplete_categories") or [])
+        if not reasons:
+            reasons.append("a required check did not run")
+
+    errors = _count(summary, "errors")
+    if errors:
+        by_type = Counter(
+            violation.get("type", violation.get("type_str", "unknown"))
+            for violation in data.get("violations") or []
+            if isinstance(violation, dict) and violation.get("severity") == "error"
+        )
+        breakdown = ", ".join(f"{count} {rule}" for rule, count in by_type.most_common(3))
+        reasons.append(f"{errors} DRC error(s)" + (f" ({breakdown})" if breakdown else ""))
+    elif verdict == "fail" and not reasons:
+        reasons.append("copper checks failed")
+    if verdict != "fail" and _count(summary, "warnings"):
+        reasons.append(f"{_count(summary, 'warnings')} DRC warning(s)")
+    return reasons or ["see check output above"]
+
+
+def _classify_gate(
+    cmd_name: str, returncode: int | None, stdout: object, stderr: object
+) -> PipelineResult:
+    """The audit step result for one run of ``kct audit`` / ``kct check``.
+
+    The classification comes from the verdict in the command's JSON
+    document (Issue #11813).  A failing verdict is still a soft result --
+    ``success`` stays ``True`` and the run's exit code is unchanged
+    (Issue #1403) -- but the step says NOT READY or WARNING and why.  Without
+    a verdict the exit code is all there is: 0 passes, 2 is the sign-off
+    commands' code for a failing verdict they could not explain, anything
+    else is a tool error and fails the step.
+    """
+    data = _parse_gate_document(stdout)
+    verdict = _gate_verdict(cmd_name, data)
+    if data is None or verdict is None:
+        if returncode not in (0, 2):
+            error_msg = _as_text(stderr).strip() or f"exit code {returncode}"
+            return PipelineResult(
+                step=PipelineStep.AUDIT, success=False, message=f"{cmd_name}: failed: {error_msg}"
+            )
+        if returncode == 0:
+            return PipelineResult(
+                step=PipelineStep.AUDIT, success=True, message=f"{cmd_name}: completed successfully"
+            )
+        verdict = "not_ready"
+        reasons = [
+            f"kct {cmd_name} exited with code 2 but printed no JSON verdict document "
+            f"-- run kct {cmd_name} to see the findings"
+        ]
+    elif verdict == "ready":
+        reasons = []
+    else:
+        reasons = _audit_reasons(data) if cmd_name == "audit" else _check_reasons(data)
+    message = f"{cmd_name}: {_VERDICT_LABELS[verdict]}"
+    if reasons:
+        message += f" -- {', '.join(reasons)}"
+    return PipelineResult(
+        step=PipelineStep.AUDIT,
+        success=True,
+        message=message,
+        warning=verdict != "ready",
+        verdict=verdict,
+        reasons=reasons,
+    )
+
+
 def _run_step_audit(ctx: PipelineContext, console: Console) -> PipelineResult:
-    """Run final audit/check step."""
+    """Run final audit/check step.
+
+    The step is classified from the verdict in the command's JSON document,
+    never from its exit code: ``kct audit`` and ``kct check`` exit 2 for
+    every failing verdict (Issue #3750), which the shared exit-code ladder
+    in :func:`_run_subprocess_step` would read as "completed with warnings"
+    (Issue #11813).  A not-ready audit is still a soft result -- report and
+    export keep running and the exit code is unchanged (Issue #1403) -- but
+    the step line, the summary verdict and the JSON run document all say
+    NOT READY and why.
+    """
     # Use project-level audit if we have a .kicad_pro, else PCB-level check
     if ctx.is_project and ctx.project_file:
         target = str(ctx.project_file)
@@ -1671,13 +2035,14 @@ def _run_step_audit(ctx: PipelineContext, console: Console) -> PipelineResult:
     if cmd_name == "check":
         cmd.extend(ctx.check_layers_argv)
 
-    success, message = _run_subprocess_step(cmd, ctx.pcb_file.parent, ctx.verbose)
+    # --verbose keeps the command's own text report on the terminal.  The
+    # verdict comes from a separate JSON run, so under --verbose the gate
+    # runs twice.
+    if ctx.verbose:
+        _run_subprocess_step(cmd, ctx.pcb_file.parent, verbose=True)
 
-    return PipelineResult(
-        step=PipelineStep.AUDIT,
-        success=success,
-        message=f"{cmd_name}: {message}",
-    )
+    returncode, stdout, stderr = _run_gate_document([*cmd, "--format", "json"], ctx.pcb_file.parent)
+    return _classify_gate(cmd_name, returncode, stdout, stderr)
 
 
 def _run_step_report(ctx: PipelineContext, console: Console) -> PipelineResult:
@@ -1971,6 +2336,10 @@ def _print_final_summary(
         erc_line = "PASS"
     elif "non-blocking" in erc_result.message.lower():
         erc_line = f"PASS with warnings -- {erc_result.message}"
+    elif erc_result.success and "fixed by fix-erc" in erc_result.message:
+        # A repair the second ERC run verified (Issue #11813): no blocking
+        # error is left, whatever the first run found.
+        erc_line = f"PASS -- {erc_result.message}"
     elif not erc_result.success or "blocking" in erc_result.message.lower():
         erc_line = f"FAIL -- {erc_result.message}"
     else:
@@ -2008,56 +2377,79 @@ def _print_final_summary(
         sync_line = ", ".join(sync_drift_parts)
 
     # --- Verdict ---
+    # The audit's own verdict is authoritative (Issue #11813): the audit
+    # step's when it produced one, else the fetched document's.  A step that
+    # produced none (the tool could not run, or nothing to parse) leaves only
+    # its exit status, which is read below exactly as it was before.
+    audit_verdict = audit_result.verdict if audit_result is not None else None
+    audit_reasons = list(audit_result.reasons) if audit_result is not None else []
+    if audit_verdict is None and isinstance(audit_data, dict):
+        audit_verdict = _gate_verdict("audit", audit_data)
+        if audit_verdict in ("not_ready", "warning"):
+            audit_reasons = _audit_reasons(audit_data)
+    # The audit step's own result when it actually ran (not skipped).
+    audit_step = audit_result if audit_result is not None and not audit_result.skipped else None
+
     # Schematic-only refs == unbuildable BOM == hard fail.  Check this
-    # before audit_result.success because the pipeline's audit subprocess
+    # before the audit's verdict because the pipeline's audit subprocess
     # may have run before the sync axis was wired in, but the JSON we
     # just fetched is authoritative.
     if sync_schematic_only > 0:
         verdict = (
             f"[red]NOT READY[/red] -- {sync_schematic_only} schematic-only refs (unbuildable BOM)"
         )
-    # When the AUDIT step ran, its success/failure reflects the full audit
-    # verdict (ERC, DRC, connectivity, manufacturer compatibility).  Use it
-    # as the authoritative source so the pipeline summary matches the audit.
-    elif audit_result is not None and not audit_result.skipped:
-        if audit_result.success:
-            # Audit passed -- distinguish READY from WARNING.
-            # Check for DRC/ERC warnings to surface a WARNING verdict.
-            has_drc_warnings = (
-                check_data is not None and check_data.get("summary", {}).get("warnings", 0) > 0
+    elif audit_verdict in ("not_ready", "warning"):
+        label = (
+            "[red]NOT READY[/red]" if audit_verdict == "not_ready" else "[yellow]WARNING[/yellow]"
+        )
+        detail = ", ".join(audit_reasons)
+        if not detail:
+            detail = (
+                "see audit output above"
+                if audit_verdict == "not_ready"
+                else "audit passed with warnings"
             )
-            erc_has_warnings = (
-                erc_result is not None
-                and not erc_result.skipped
-                and (
-                    "non-blocking" in erc_result.message.lower()
-                    or (erc_result.warning and erc_result.success)
-                )
+        verdict = f"{label} -- {detail}"
+    # A step that ran without producing a verdict is judged on its exit
+    # status.  Its success/failure there reflects the full audit verdict
+    # (ERC, DRC, connectivity, manufacturer compatibility), so the summary
+    # matches the audit (#1443).
+    elif audit_step is not None and not audit_step.success:
+        # Audit could not run -- collect failure reasons from individual steps.
+        reasons: list[str] = []
+        if error_count > 0:
+            reasons.append(f"{error_count} DRC error(s)")
+        if erc_result is not None and not erc_result.skipped and not erc_result.success:
+            reasons.append("ERC errors")
+        if not reasons:
+            reasons.append("see audit output above")
+        verdict = f"[red]NOT READY[/red] -- {', '.join(reasons)}"
+    elif audit_verdict == "ready" or (audit_step is not None and audit_step.success):
+        # Audit passed -- distinguish READY from WARNING.
+        # Check for DRC/ERC warnings to surface a WARNING verdict.
+        has_drc_warnings = (
+            check_data is not None and check_data.get("summary", {}).get("warnings", 0) > 0
+        )
+        erc_has_warnings = (
+            erc_result is not None
+            and not erc_result.skipped
+            and (
+                "non-blocking" in erc_result.message.lower()
+                or (erc_result.warning and erc_result.success)
             )
-            has_sync_warnings = sync_pcb_only > 0 or sync_value_mm > 0 or sync_fp_mm > 0
-            if has_drc_warnings or erc_has_warnings or has_sync_warnings:
-                bits: list[str] = []
-                if has_drc_warnings:
-                    bits.append("DRC warnings")
-                if erc_has_warnings:
-                    bits.append("ERC warnings")
-                if has_sync_warnings:
-                    bits.append("sync drift")
-                verdict = (
-                    f"[yellow]WARNING[/yellow] -- audit passed with warnings ({', '.join(bits)})"
-                )
-            else:
-                verdict = "[green]READY[/green] -- audit passed"
+        )
+        has_sync_warnings = sync_pcb_only > 0 or sync_value_mm > 0 or sync_fp_mm > 0
+        if has_drc_warnings or erc_has_warnings or has_sync_warnings:
+            bits: list[str] = []
+            if has_drc_warnings:
+                bits.append("DRC warnings")
+            if erc_has_warnings:
+                bits.append("ERC warnings")
+            if has_sync_warnings:
+                bits.append("sync drift")
+            verdict = f"[yellow]WARNING[/yellow] -- audit passed with warnings ({', '.join(bits)})"
         else:
-            # Audit failed -- collect failure reasons from individual steps.
-            reasons: list[str] = []
-            if error_count > 0:
-                reasons.append(f"{error_count} DRC error(s)")
-            if erc_result is not None and not erc_result.skipped and not erc_result.success:
-                reasons.append("ERC errors")
-            if not reasons:
-                reasons.append("see audit output above")
-            verdict = f"[red]NOT READY[/red] -- {', '.join(reasons)}"
+            verdict = "[green]READY[/green] -- audit passed"
     else:
         # Audit step did not run -- fall back to DRC + ERC heuristics.
         erc_failed = erc_result is not None and not erc_result.skipped and not erc_result.success
@@ -2288,15 +2680,7 @@ def run_pipeline(
 
             # Print step result
             if not ctx.quiet:
-                if result.skipped:
-                    status = "[yellow]SKIP[/yellow]"
-                elif result.warning:
-                    status = "[yellow]WARN[/yellow]"
-                elif result.success:
-                    status = "[green]OK[/green]"
-                else:
-                    status = "[red]FAIL[/red]"
-                console.print(f"  [{status}] {result.message}")
+                console.print(f"  [{_step_status(result)}] {result.message}")
 
             # Stop on failure unless:
             # - it's the audit, report, or export step (always run informational steps), or
@@ -2330,23 +2714,19 @@ def run_pipeline(
                 else:
                     break
 
-    # Post-loop reclassification: when ERC failed but FIX_ERC resolved the errors,
-    # reclassify ERC as a warning so the banner and exit code reflect success.
-    erc_result = next((r for r in results if r.step == PipelineStep.ERC), None)
-    fix_erc_result = next((r for r in results if r.step == PipelineStep.FIX_ERC), None)
-    if (
-        erc_result
-        and not erc_result.success
-        and fix_erc_result
-        and fix_erc_result.success
-        and not fix_erc_result.skipped
-    ):
-        erc_result.success = True
-        erc_result.warning = True
-        erc_result.message = erc_result.message.replace(
-            "blocking error(s) found",
-            "blocking error(s) found -> fixed by fix-erc",
-        )
+            # fix-erc exiting 0 is not evidence that it repaired the ERC
+            # errors (it exits 0 when it has no fix for them too): a second
+            # ERC run settles the ERC step before anything downstream relies
+            # on it (Issue #11813).  It stops the run exactly where the
+            # original ERC failure would have, unless --force is set.
+            if (
+                step == PipelineStep.FIX_ERC
+                and result.success
+                and not result.skipped
+                and ctx.erc_error_count > 0
+                and _confirm_erc_after_fix(ctx, console, results)
+            ):
+                break
 
     # Print step-completion banner
     if not ctx.quiet:
@@ -2614,6 +2994,22 @@ Examples:
     return exit_code
 
 
+def _audit_document_entry(ctx: PipelineContext, results: list[PipelineResult]) -> dict | None:
+    """The ``audit`` key of the JSON run document: the audit gate's verdict.
+
+    ``None`` when the audit step did not run or produced no verdict, which
+    is the honest answer -- never an implied ``ready``.
+    """
+    audit = next((r for r in results if r.step == PipelineStep.AUDIT), None)
+    if audit is None or audit.verdict is None:
+        return None
+    return {
+        "gate": "audit" if ctx.is_project and ctx.project_file else "check",
+        "verdict": audit.verdict,
+        "reasons": list(audit.reasons),
+    }
+
+
 def _run_main(args: argparse.Namespace, as_json: bool) -> tuple[int, dict | None]:
     """Execute one ``kct pipeline`` run; returns (exit code, JSON document).
 
@@ -2757,6 +3153,10 @@ def _run_main(args: argparse.Namespace, as_json: bool) -> tuple[int, dict | None
                 "skipped": sum(1 for r in results if r.skipped),
                 "warnings": sum(1 for r in results if r.warning),
             },
+            # The audit gate's own verdict (Issue #11813).  A not-ready audit
+            # leaves the step's ``success`` and the exit code soft (#1403),
+            # so an agent reads the gate's conclusion here, never in ``success``.
+            "audit": _audit_document_entry(ctx, results),
             # A --commit run says whether it actually committed, so exit 0
             # alone is never read as "the change is in git" (batch-5
             # producers-say-whether-they-produced convention).

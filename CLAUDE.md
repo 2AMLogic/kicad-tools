@@ -131,17 +131,31 @@ extend the per-module override — do not split the baseline per environment.
 
 ## Slow single-test runs: check coverage overhead before suspecting a hang
 
-`pyproject.toml`'s default `addopts` (`--cov=kicad_tools --cov-report=term-missing
---cov-report=html`) instruments the *entire* `kicad_tools` package on every
+Coverage is opt-in (Issue #11826). A bare `pytest` run does not trace the
+package: `pyproject.toml`'s `[tool.pytest.ini_options]` carries no `--cov`
+option, and `tests/test_pytest_coverage_opt_in.py` fails if one returns. To
+collect coverage, ask for it:
+
+```bash
+uv run pytest --cov=kicad_tools --cov-report=term-missing <path>
+pnpm test:cov
+```
+
+`[tool.coverage.run]` and `[tool.coverage.report]` are unchanged, so an
+opted-in run measures what the old default did; add `--cov-report=html` for
+the `htmlcov/` report.
+
+Turned on, coverage instruments the *entire* `kicad_tools` package on every
 `pytest` invocation, even a single targeted test file. The collection, reporting
 and interpreter-shutdown work that adds can dwarf a short test's own runtime: on
 `tests/test_board02_real_hardware.py::test_generated_real_schematic_and_pcb_agree`
 two independent runs measured 2.79s vs 138.15s and 0.987s vs 54.092s total wall
-time (issue #5490). Most of that is CPU-bound and can continue long after pytest
-has already printed the test's result, which is easy to mistake for an infinite
-loop under a short timeout.
+time without and with it (issue #5490). Most of that is CPU-bound and can
+continue long after pytest has already printed the test's result, which is easy
+to mistake for an infinite loop under a short timeout.
 
-Before filing a "test hangs" issue, re-run with coverage disabled:
+Before filing a "test hangs" issue, confirm the run had no `--cov` option, or
+re-run with coverage disabled:
 
 ```bash
 uv run pytest path/to/test_file.py::test_name --no-cov
@@ -152,6 +166,10 @@ overhead. Confirm that both runs reach the same test result; a short timeout or
 high CPU use alone does not distinguish slow progress from a bug. The original
 300–550s observations in #5490 were not reproduced to completion, so this check
 rules coverage overhead *in* — it does not rule every hang out.
+
+The CI scripts keep their `-o addopts=` and `--no-cov` flags: they remain
+correct, and tests such as `tests/test_ci_native_observer_workflow.py` assert
+on them.
 
 ## Daemon Judge steps: hand a pending-CI PR back, never wait out the step budget
 

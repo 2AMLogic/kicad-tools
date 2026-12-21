@@ -272,8 +272,11 @@ same change:
 3. **Update `QUALIFIED_NATIVE_VERSIONS`** in
    `src/kicad_tools/validate/mask_copper_geometry.py` so the new KiCad
    version is admitted by the native mask-to-copper gate. The constant is a
-   tuple of `kicad-cli` version strings (e.g. `("10.0.5", "10.0.6")`); add
-   the new version only after step 5's gates pass against the new image.
+   tuple of `pcbnew.GetBuildVersion()` build tokens, matched whole. The image
+   reports the bare release there and from `kicad-cli --version` (e.g.
+   `"10.0.6"`); a distribution package reports its own build string and is a
+   separate entry with its own run. Add the new version only after step 5's
+   gates pass against the new image.
 
 4. **Update the evidence toolchain** in
    `src/kicad_tools/cli/kicad_toolchain.py`: `PINNED_KICAD_IMAGE` (the

@@ -121,9 +121,29 @@ def _stub_probe_environment(monkeypatch, *, native_version, cli_version):
 
 @pytest.mark.parametrize("version", sorted(helper.QUALIFIED_NATIVE_VERSIONS))
 def test_probe_accepts_every_qualified_version(tmp_path, monkeypatch, version):
-    _stub_probe_environment(monkeypatch, native_version=version, cli_version=version)
+    """Each listed pcbnew build, paired with the release its kicad-cli prints."""
+    from kicad_tools.validate.mask_copper_geometry import native_release
+
+    cli_version = native_release(version)
+    assert cli_version is not None
+    _stub_probe_environment(monkeypatch, native_version=version, cli_version=cli_version)
     info = helper.probe(tmp_path)
-    assert info["pcbnew_version"] == info["kicad_cli_version"] == version
+    assert info["pcbnew_version"] == version
+    assert info["kicad_cli_version"] == cli_version
+
+
+def test_probe_accepts_the_packaged_ubuntu_pair(tmp_path, monkeypatch):
+    """Issue #11795: one install, two strings -- both gate conditions must hold.
+
+    The admission test sees pcbnew's whole build token and the pairing test
+    sees a kicad-cli that prints only the release.
+    """
+    _stub_probe_environment(
+        monkeypatch, native_version="10.0.8-10.0.8~ubuntu24.04.1", cli_version="10.0.8"
+    )
+    info = helper.probe(tmp_path)
+    assert info["pcbnew_version"] == "10.0.8-10.0.8~ubuntu24.04.1"
+    assert info["kicad_cli_version"] == "10.0.8"
 
 
 @pytest.mark.parametrize(
@@ -133,6 +153,16 @@ def test_probe_accepts_every_qualified_version(tmp_path, monkeypatch, version):
         ("10.1.0", "10.1.0"),  # newer, not yet compared against the material oracle
         ("10.0.5", "10.0.6"),  # qualified individually, but a mismatched pair
         ("", ""),  # no version reported at all
+        # Issue #11795. Admission is the whole pcbnew build token: another
+        # packaging of an admitted release was never compared.
+        ("10.0.8-10.0.8~ubuntu22.04.1", "10.0.8"),
+        ("10.0.8-10.0.8~ubuntu24.04.2", "10.0.8"),
+        ("10.0.6-10.0.6~ubuntu24.04.1", "10.0.6"),
+        # Pairing: the admitted packaged build with another release's kicad-cli,
+        # and a bare pcbnew with a decorated kicad-cli.
+        ("10.0.8-10.0.8~ubuntu24.04.1", "10.0.6"),
+        ("10.0.8-10.0.8~ubuntu24.04.1", ""),
+        ("10.0.8", "10.0.8-10.0.8~ubuntu24.04.1"),
     ],
 )
 def test_probe_rejects_unqualified_or_mismatched_versions(

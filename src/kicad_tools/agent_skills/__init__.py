@@ -29,6 +29,12 @@ opencode's global ``commands/`` dir (``$OPENCODE_CONFIG_DIR``, else
 A new harness is one more :class:`HarnessLayout` in :data:`LAYOUTS` plus its
 entry in :func:`kicad_tools.agent_surfaces.render`.
 ``kct skills install --harness`` takes its choices from :data:`LAYOUTS`.
+
+The rendered skill text names *project* paths (``.claude/commands/kct/...``),
+which do not exist in a project served only by a ``--user`` install.
+:func:`locate_skills` (``kct skills locate``, issue #11790) is how a skill finds
+its sibling files there: the project's own set when it has one, else the
+user-level install -- one root for the listing and for every file read.
 """
 
 from __future__ import annotations
@@ -47,15 +53,19 @@ __all__ = [
     "LAYOUTS",
     "NAMESPACE",
     "NAMESPACE_README",
+    "README_NAME",
     "CheckReport",
     "HarnessLayout",
     "InstallReport",
     "SkillSource",
+    "SkillsLocation",
     "check_installed",
     "install_skills",
+    "locate_skills",
     "packaged_skill_sources",
     "planned_files",
     "resolve_target",
+    "skill_relpath",
 ]
 
 #: The skill namespace. Claude Code invokes these as ``/kct:<name>``.
@@ -303,6 +313,123 @@ def resolve_target(
                 return Path(value).expanduser() / subpath
         return (home if home is not None else Path.home()) / layout.user_dir
     return (cwd if cwd is not None else Path.cwd()) / layout.project_dir
+
+
+# --- locating an installed set (issue #11790) ---------------------------------
+
+#: A name ``kct skills locate`` accepts: a skill name, or ``README``. Anything
+#: else (a path separator, ``..``) cannot name a file inside the namespace.
+_SKILL_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+#: ``locate`` spells the namespace README this way, in every harness.
+README_NAME = NAMESPACE_README.removesuffix(".md")
+
+
+def _root_relative(layout: HarnessLayout, placeholder: str) -> str:
+    """The path *placeholder* renders to, relative to the install root.
+
+    The rendered skill text names project paths (``.claude/commands/kct/x.md``);
+    stripping the layout's ``project_dir`` gives the same file under any root,
+    so the resolver and the text an agent reads cannot disagree.
+    """
+    rendered = render(placeholder, layout.harness)
+    prefix = f"{layout.project_dir}/"
+    if not rendered.startswith(prefix):
+        raise ValueError(
+            f"{placeholder} renders to {rendered!r} for {layout.harness}, "
+            f"outside its project dir {layout.project_dir!r}"
+        )
+    return rendered[len(prefix) :]
+
+
+def skill_relpath(harness: str, name: str) -> str:
+    """Root-relative POSIX path of skill *name*'s file (``README``: the namespace README).
+
+    Raises:
+        ValueError: if *harness* is unknown or *name* is not a plain skill name.
+    """
+    layout = _layout(harness)
+    if not _SKILL_NAME_RE.fullmatch(name):
+        raise ValueError(f"not a kct skill name: {name!r}")
+    if name == README_NAME:
+        return _root_relative(layout, "{{skills-readme}}")
+    return _root_relative(layout, f"{{{{skill-file:{name}}}}}")
+
+
+@dataclass(frozen=True)
+class SkillsLocation:
+    """The one install root an agent reads ``kct`` skill files from.
+
+    ``scope`` is ``"project"`` or ``"user"``, or ``None`` (with ``root`` ``None``
+    and no ``files``) when neither root holds a ``kct`` skill file.
+    """
+
+    harness: str
+    scope: str | None
+    root: Path | None
+    #: The files matching the rendered ``{{skill-file:*}}`` glob under ``root``
+    #: -- what the help skill's ``ls`` lists -- as ``(name, path)``, by path.
+    files: tuple[tuple[str, Path], ...]
+    #: ``(scope, root)`` for every root in precedence order, used or not.
+    searched: tuple[tuple[str, Path], ...]
+
+    def path_for(self, name: str) -> Path | None:
+        """Skill *name*'s file under ``root``, or ``None`` when it is not there.
+
+        Only ``root`` is consulted: a skill missing from a filtered project
+        install is not looked up in the user-level one.
+
+        Raises:
+            ValueError: if *name* is not a plain skill name.
+        """
+        rel = skill_relpath(self.harness, name)  # rejects a non-name even with no root
+        if self.root is None:
+            return None
+        path = self.root / rel
+        return path if path.is_file() else None
+
+    def to_dict(self) -> dict[str, object]:
+        readme = self.path_for(README_NAME)
+        return {
+            "harness": self.harness,
+            "scope": self.scope,
+            "root": None if self.root is None else str(self.root),
+            "searched": [{"scope": scope, "root": str(root)} for scope, root in self.searched],
+            "files": [{"name": name, "path": str(path)} for name, path in self.files],
+            "readme": None if readme is None else str(readme),
+        }
+
+
+def locate_skills(
+    harness: str = DEFAULT_HARNESS,
+    *,
+    cwd: Path | None = None,
+    home: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> SkillsLocation:
+    """Find the installed ``kct`` skill set an agent in *cwd* should read.
+
+    The project root (:func:`resolve_target` under *cwd*) wins whenever it holds
+    any file matching the rendered ``{{skill-file:*}}`` glob, however few: a
+    filtered or older project set is used as-is. Only when it holds none is the
+    user-level root (the one ``kct skills install --user`` writes) used.
+    """
+    layout = _layout(harness)
+    pattern = _root_relative(layout, "{{skill-file:*}}")
+    name_re = re.compile(re.escape(pattern).replace(re.escape("*"), "(.+)"))
+    searched = (
+        ("project", resolve_target(harness, cwd=cwd)),
+        ("user", resolve_target(harness, user=True, home=home, env=env)),
+    )
+    for scope, root in searched:
+        found: list[tuple[str, Path]] = []
+        for path in sorted(root.glob(pattern)):
+            match = name_re.fullmatch(path.relative_to(root).as_posix())
+            if match and path.is_file():
+                found.append((match.group(1), path))
+        if found:
+            return SkillsLocation(harness, scope, root, tuple(found), searched)
+    return SkillsLocation(harness, None, None, (), searched)
 
 
 def _stale_files(layout: HarnessLayout, target: Path, planned: dict[str, str]) -> list[str]:

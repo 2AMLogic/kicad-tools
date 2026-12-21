@@ -7,10 +7,12 @@ manufacturer profiles that can be used across different fabrication houses.
 
 from __future__ import annotations
 
+import copy
 import fnmatch
 import math
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +20,14 @@ from typing import Any
 _DATA_DIR = Path(__file__).parent / "data"
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
-    """Load a YAML file, with graceful fallback if pyyaml is not installed."""
+@lru_cache(maxsize=32)
+def _parse_yaml(text: str) -> dict[str, Any]:
+    """Parse one YAML document once per process, remembered by its text.
+
+    The returned structure is shared with every other caller handed the same
+    text, so a caller that passes it on must return a copy, never the object
+    itself (Issue #11824).
+    """
     try:
         import yaml
     except ImportError as e:
@@ -28,8 +36,21 @@ def _load_yaml(path: Path) -> dict[str, Any]:
             "Install it with: pip install pyyaml  or  pip install kicad-tools[constraints]"
         ) from e
 
-    with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    data: dict[str, Any]
+    if hasattr(yaml, "CSafeLoader"):
+        data = yaml.load(text, Loader=yaml.CSafeLoader)
+    else:
+        data = yaml.safe_load(text)
+    return data
+
+
+def _load_yaml(path: Path) -> dict[str, Any]:
+    """Load a YAML file, with graceful fallback if pyyaml is not installed.
+
+    The file is read on every call and its text parsed only the first time it
+    is seen, so a rewritten file is noticed immediately (Issue #11824).
+    """
+    return _parse_yaml(path.read_text(encoding="utf-8"))
 
 
 def load_design_rules_from_yaml(manufacturer_id: str) -> dict[str, DesignRules]:
@@ -871,7 +892,8 @@ def load_capability_flags(manufacturer_id: str) -> dict[str, Any]:
     yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
     if not yaml_path.exists():
         return {}
-    return dict(_load_yaml(yaml_path).get("capabilities") or {})
+    capabilities = dict(_load_yaml(yaml_path).get("capabilities") or {})
+    return copy.deepcopy(capabilities)
 
 
 @dataclass
@@ -907,7 +929,7 @@ def load_rotation_corrections(manufacturer_id: str) -> dict[str, float]:
         Dict mapping footprint glob pattern to rotation offset in degrees.
         Empty dict if no rotation corrections file exists.
     """
-    return _rotation_tables(manufacturer_id).get("rotation_corrections", {})
+    return dict(_rotation_tables(manufacturer_id).get("rotation_corrections", {}))
 
 
 def match_rotation_correction(
@@ -1502,6 +1524,36 @@ class ManufacturerProfile:
             if entry is not None:
                 return entry
         return self.dfm_thresholds.lookup(layers, outer_oz, inner_oz)
+
+    def dfm_lookup_weights(
+        self,
+        layers: int,
+        outer_oz: float | None,
+        inner_oz: float | None,
+        *,
+        preset_oz: float,
+    ) -> tuple[float, float, bool]:
+        """``(outer_oz, inner_oz, assumed)`` to key :meth:`get_dfm_entry` with.
+
+        The one home of the copper-weight defaults for a DFM-table lookup
+        (Issue #11814): ``kct check`` and the export receipt both call it, so a
+        changed default reaches both.  ``outer_oz`` / ``inner_oz`` are the
+        stackup's declared weights, ``None`` where it declares none.
+        ``preset_oz`` is the outer weight the caller selects its design-rule
+        preset with: it stands in for an undeclared outer weight (1 oz when it
+        is zero), and that preset supplies the inner weight a multilayer
+        stackup leaves undeclared.  A board of at most two layers has no inner
+        copper.  ``assumed`` is true when either weight was defaulted.
+        """
+        outer = outer_oz if outer_oz is not None else (preset_oz if preset_oz else 1.0)
+        assumed = outer_oz is None or (layers > 2 and inner_oz is None)
+        if layers <= 2:
+            inner = 0.0
+        elif inner_oz is not None:
+            inner = inner_oz
+        else:
+            inner = self.get_design_rules(layers, preset_oz).inner_copper_oz
+        return outer, inner, assumed
 
     def design_rules_key(
         self, layers: int = 4, copper_oz: float = 1.0, *, strict: bool = False
