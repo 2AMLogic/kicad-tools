@@ -331,50 +331,9 @@ def _dispatch_command(args) -> int:
             return 0
 
     elif args.command == "drc":
-        from .drc_cmd import main as drc_cmd
+        from .drc_cmd import run as drc_run
 
-        sub_argv = [args.report]
-        if args.format != "table":
-            sub_argv.extend(["--format", args.format])
-        if args.errors_only:
-            sub_argv.append("--errors-only")
-        if args.filter_type:
-            sub_argv.extend(["--type", args.filter_type])
-        if args.net:
-            sub_argv.extend(["--net", args.net])
-        if args.mfr:
-            sub_argv.extend(["--mfr", args.mfr])
-        if args.layers != 2:
-            sub_argv.extend(["--layers", str(args.layers)])
-        # Issue #6898: forward the run-DRC options the standalone kicad-drc has.
-        if args.strict:
-            sub_argv.append("--strict")
-        # Issue #7077: opt out of the NOT RUN parity -> exit 2 gate.
-        if getattr(args, "allow_incomplete", False):
-            sub_argv.append("--allow-incomplete")
-        # Issue #7096: opt out of failing on unconnected items.
-        if getattr(args, "ignore_unconnected", False):
-            sub_argv.append("--ignore-unconnected")
-        # Issue #7147: explicit parity schematic.
-        if getattr(args, "schematic", None):
-            sub_argv.extend(["--schematic", str(args.schematic)])
-        if args.category:
-            sub_argv.extend(["--category", args.category])
-        if args.verbose:
-            sub_argv.append("--verbose")
-        if args.suggest:
-            sub_argv.append("--suggest")
-        if args.filter_config:
-            sub_argv.extend(["--filter-config", str(args.filter_config)])
-        if args.keep_report:
-            sub_argv.append("--keep-report")
-        if args.output:
-            sub_argv.extend(["--output", str(args.output)])
-        # Issue #4691: forward --waivers to the inner parser (a flag added only
-        # to the outer parser never reaches drc_cmd -- the #3159 drift trap).
-        if getattr(args, "waivers", None):
-            sub_argv.extend(["--waivers", args.waivers])
-        return drc_cmd(sub_argv)
+        return drc_run(args)
 
     elif args.command == "bom":
         from .bom_cmd import run as bom_run

@@ -310,10 +310,24 @@ def pytest_configure(config):
     """Register the xdist worker-crash guard with the controller (Issue #11065).
 
     The guard's hooks only act in the controller of a ``--dist loadgroup`` or
-    ``--dist loadscope`` session; registering it everywhere keeps local
-    ``pytest -n`` runs and the bulk CI job on the same code path.
+    ``--dist loadscope`` session; registering it wherever xdist is loaded keeps
+    local ``pytest -n`` runs and the bulk CI job on the same code path. It is
+    left out when the xdist scheduler hook specification is not registered, however
+    xdist was loaded (a plain ``uv sync`` without
+    the ``dev`` extra, or ``-p no:xdist``): its ``pytest_xdist_make_scheduler``
+    hook then has no specification, pluggy rejects the plugin, and pytest dies
+    with an internal error before collecting a test (Issue #11828). Such a
+    session has no ``--dist`` to guard and runs serially.
     """
     if hasattr(config, "workerinput"):
+        return
+    # Gate on the hook specification, not the plugin name: ``has_plugin("xdist")``
+    # only knows the entry-point name, so ``-p xdist.plugin`` (module name, e.g.
+    # with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1) would silently drop the guard.
+    # The hook caller alone is not enough: an ``optionalhook=True`` implementation
+    # in another plugin creates one without any specification.
+    scheduler_hook = getattr(config.hook, "pytest_xdist_make_scheduler", None)
+    if scheduler_hook is None or not scheduler_hook.has_spec():
         return
     from tests import xdist_replacement_followup
 
@@ -736,6 +750,124 @@ def make_assembly_ready(pcb_file: Path) -> Path:
     assert run_add_fiducials(pcb_file, sides="populated") == 0
     assert run_add_board_info(pcb_file, auto=True) == 0
     return pcb_file
+
+
+WIRED_R1_SCHEMATIC = """(kicad_sch
+  (version 20231120)
+  (generator "test")
+  (uuid "00000000-0000-0000-0000-000000000001")
+  (paper "A4")
+  (lib_symbols
+    (symbol "Device:R"
+      (symbol "Device:R_0_1"
+        (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none)))
+      )
+      (symbol "Device:R_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
+      )
+    )
+  )
+  (symbol (lib_id "Device:R") (at 100 50 0) (unit 1)
+    (in_bom yes) (on_board yes) (dnp no)
+    (uuid "00000000-0000-0000-0000-000000000002")
+    (property "Reference" "R1" (at 100 50 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "10k" (at 100 50 0) (effects (font (size 1.27 1.27))))
+    (property "Footprint" "Resistor_SMD:R_0402_1005Metric" (at 100 50 0) (effects (hide yes)))
+    (property "Datasheet" "" (at 100 50 0) (effects (hide yes)))
+    (pin "1" (uuid "00000000-0000-0000-0000-000000000003"))
+    (pin "2" (uuid "00000000-0000-0000-0000-000000000004"))
+    (instances (project "test" (path "/" (reference "R1") (unit 1))))
+  )
+  (wire (pts (xy 100 53.81) (xy 100 60))
+    (stroke (width 0) (type default))
+    (uuid "00000000-0000-0000-0000-000000000005")
+  )
+  (wire (pts (xy 100 46.19) (xy 100 40))
+    (stroke (width 0) (type default))
+    (uuid "00000000-0000-0000-0000-000000000006")
+  )
+  (global_label "VCC" (at 100 60 0) (shape input)
+    (effects (font (size 1.27 1.27)))
+    (uuid "00000000-0000-0000-0000-000000000007")
+  )
+  (global_label "GND" (at 100 40 0) (shape input)
+    (effects (font (size 1.27 1.27)))
+    (uuid "00000000-0000-0000-0000-000000000008")
+  )
+)
+"""
+
+WIRED_R1_PCB = """(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+  )
+  (net 0 "")
+  (net 1 "VCC")
+  (net 2 "GND")
+  (footprint "Resistor_SMD:R_0402_1005Metric"
+    (layer "F.Cu")
+    (uuid "00000000-0000-0000-0000-000000000010")
+    (at 100 100)
+    (property "Reference" "R1" (at 0 -1.5 0) (layer "F.SilkS"))
+    (property "Value" "10k" (at 0 1.5 0) (layer "F.Fab"))
+    (pad "1" smd roundrect (at -0.51 0) (size 0.54 0.64) (layers "F.Cu") (net 2 "GND"))
+    (pad "2" smd roundrect (at 0.51 0) (size 0.54 0.64) (layers "F.Cu") (net 1 "VCC"))
+  )
+)
+"""
+
+BOARD_ONLY_FIDUCIAL_ATTR = "smd board_only exclude_from_pos_files exclude_from_bom"
+
+
+def _append_top_level_child(document: str, child: str) -> str:
+    """Return KiCad *document* text with *child* inserted before its closing paren."""
+    body = document.rstrip()
+    assert body.endswith(")"), "fixture text must be one top-level s-expression"
+    return f"{body[:-1]}{child})\n"
+
+
+def with_fiducial(pcb_text: str, attr: str = BOARD_ONLY_FIDUCIAL_ATTR, *, instance: int = 1) -> str:
+    """Return *pcb_text* with one fiducial footprint, FID1, appended.
+
+    The footprint has the shape ``kct pcb add-fiducials`` writes: value
+    ``Fiducial``, lib ID ``Fiducial:Fiducial_1mm_Mask2mm``, one unnetted pad
+    and *attr* as its ``(attr ...)`` block, ``board_only`` by default.
+    *instance* gives duplicate-reference footprints distinct UUIDs and positions.
+    """
+    return _append_top_level_child(
+        pcb_text,
+        f"""  (footprint "Fiducial:Fiducial_1mm_Mask2mm"
+    (layer "F.Cu")
+    (uuid "00000000-0000-0000-0000-00000000f1d{instance}")
+    (at {120 + 10 * instance} 100)
+    (property "Reference" "FID1" (at 0 -1.5 0) (layer "F.SilkS") (uuid "fp-fid{instance}-ref"))
+    (property "Value" "Fiducial" (at 0 1.5 0) (layer "F.Fab") (uuid "fp-fid{instance}-val"))
+    (attr {attr})
+    (pad "" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask"))
+  )
+""",
+    )
+
+
+def with_fiducial_symbol(sch_text: str) -> str:
+    """Return *sch_text* with a FID1 symbol that pairs with :func:`with_fiducial`'s footprint."""
+    return _append_top_level_child(
+        sch_text,
+        """  (symbol
+    (lib_id "Mechanical:Fiducial")
+    (at 130 100 0)
+    (uuid "00000000-0000-0000-0000-00000000f1d2")
+    (property "Reference" "FID1" (at 130 90 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "Fiducial" (at 130 110 0) (effects (font (size 1.27 1.27))))
+    (property "Footprint" "Fiducial:Fiducial_1mm_Mask2mm" (at 130 100 0) (effects (hide yes)))
+    (property "Datasheet" "" (at 130 100 0) (effects (hide yes)))
+  )
+""",
+    )
 
 
 @pytest.fixture

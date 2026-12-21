@@ -463,9 +463,6 @@ class SchematicElementsMixin:
         if snap:
             x = self._snap_coord(x, f"power {lib_id}")
             y = self._snap_coord(y, f"power {lib_id}")
-        else:
-            x = round(x, 2)
-            y = round(y, 2)
 
         # Load power symbol definition
         if lib_id not in self._symbol_defs:
@@ -706,7 +703,7 @@ class SchematicElementsMixin:
             f"unexpected parse tree shape (root={parsed.name!r})"
         )
 
-    def add_pwr_flag(self, x: float, y: float) -> PowerSymbol:
+    def add_pwr_flag(self, x: float, y: float, *, snap: bool = True) -> PowerSymbol:
         """Add a PWR_FLAG symbol to mark a power net as intentionally driven.
 
         Power symbols like +5V and GND are defined as **power input** pins - they
@@ -725,6 +722,7 @@ class SchematicElementsMixin:
 
         Args:
             x, y: Position for the PWR_FLAG (should be on the power net wire)
+            snap: Apply grid snapping. Disable to preserve an existing pin end.
 
         Returns:
             The PowerSymbol created
@@ -744,7 +742,7 @@ class SchematicElementsMixin:
             - add_power(): Add power symbols (+5V, GND, etc.)
             - README.md in this module for power symbol documentation
         """
-        return self.add_power("power:PWR_FLAG", x, y, rotation=0)
+        return self.add_power("power:PWR_FLAG", x, y, rotation=0, snap=snap)
 
     def add_wire(
         self,

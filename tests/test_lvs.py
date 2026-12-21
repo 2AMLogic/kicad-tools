@@ -1,5 +1,6 @@
 """Tests for LVS (Layout-vs-Schematic) checking with hierarchical schematic support."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from kicad_tools.validate.consistency import (
     _extract_ref_prefix,
     _normalize_footprint,
 )
+from tests.conftest import with_fiducial, with_fiducial_symbol
 
 # ---------------------------------------------------------------------------
 # Helper fixtures: inline schematic + PCB S-expression strings
@@ -376,6 +378,22 @@ def sch_r1_only(tmp_path: Path) -> Path:
     return p
 
 
+@pytest.fixture
+def pcb_r1_c1_fid1_board_only(tmp_path: Path) -> Path:
+    """PCB with R1, C1 and a ``board_only`` fiducial FID1, which has no symbol."""
+    p = tmp_path / "test.kicad_pcb"
+    p.write_text(with_fiducial(PCB_R1_C1_EXACT))
+    return p
+
+
+@pytest.fixture
+def sch_r1_c1_fid1(tmp_path: Path) -> Path:
+    """Schematic with R1, C1 and a FID1 symbol that pairs with the fiducial footprint."""
+    p = tmp_path / "test.kicad_sch"
+    p.write_text(with_fiducial_symbol(SCHEMATIC_R1_C1))
+    return p
+
+
 # ---------------------------------------------------------------------------
 # Tests: LVSMatch and LVSResult dataclasses
 # ---------------------------------------------------------------------------
@@ -681,6 +699,104 @@ class TestLVSOrphans:
         assert result.exact_match_count == 0
         assert result.unmatched_sch == []
         assert set(result.unmatched_pcb) == {"R1", "C1"}
+
+
+class TestLVSBoardOnlyFootprints:
+    """``board_only`` marks a footprint "not in schematic"; with no symbol it is not an orphan."""
+
+    def test_board_only_footprint_without_symbol_is_not_unmatched(
+        self, sch_r1_c1: Path, pcb_r1_c1_fid1_board_only: Path
+    ):
+        checker = SchematicPCBChecker(sch_r1_c1, pcb_r1_c1_fid1_board_only)
+        result = checker.check_lvs()
+
+        assert result.exact_match_count == 2
+        assert result.unmatched_pcb == []
+        assert result.unmatched_sch == []
+        assert result.is_clean
+
+    def test_cli_board_only_footprint_exits_0(
+        self, sch_r1_c1: Path, pcb_r1_c1_fid1_board_only: Path, capsys
+    ):
+        from kicad_tools.cli.validate_lvs_cmd import main
+
+        argv = ["--schematic", str(sch_r1_c1), "--pcb", str(pcb_r1_c1_fid1_board_only)]
+
+        exit_code = main(argv)
+        out = capsys.readouterr().out
+        assert exit_code == 0
+        assert "UNMATCHED" not in out
+
+        exit_code = main([*argv, "--format", "json"])
+        data = json.loads(capsys.readouterr().out)
+        assert exit_code == 0
+        assert data["is_clean"] is True
+        assert data["unmatched_pcb"] == []
+
+    @pytest.mark.parametrize(
+        "attr",
+        ["smd", "smd exclude_from_pos_files exclude_from_bom"],
+        ids=["no_flags", "bom_and_pos_excluded_only"],
+    )
+    def test_footprint_without_board_only_is_unmatched_as_before(
+        self, tmp_path: Path, sch_r1_c1: Path, attr: str
+    ):
+        pcb = tmp_path / "test.kicad_pcb"
+        pcb.write_text(with_fiducial(PCB_R1_C1_EXACT, attr=attr))
+
+        result = SchematicPCBChecker(sch_r1_c1, pcb).check_lvs()
+
+        assert result.exact_match_count == 2
+        assert result.unmatched_pcb == ["FID1"]
+        assert result.unmatched_sch == []
+        assert not result.is_clean
+
+    @pytest.mark.parametrize(
+        ("first_attr", "second_attr", "expected"),
+        [
+            ("smd board_only", "smd", ["FID1"]),
+            ("smd", "smd board_only", ["FID1"]),
+            ("smd board_only", "smd board_only", []),
+        ],
+    )
+    def test_duplicate_reference_orphan_exemption(
+        self, tmp_path, sch_r1_c1, first_attr, second_attr, expected
+    ):
+        pcb_text = with_fiducial(PCB_R1_C1_EXACT, attr=first_attr)
+        pcb_text = with_fiducial(pcb_text, attr=second_attr, instance=2)
+        pcb = tmp_path / "duplicate.kicad_pcb"
+        pcb.write_text(pcb_text)
+        result = SchematicPCBChecker(sch_r1_c1, pcb).check_lvs()
+        assert result.unmatched_pcb == expected
+        assert result.is_clean == (not expected)
+
+    def test_board_only_footprint_with_symbol_still_pairs_with_it(
+        self, sch_r1_c1_fid1: Path, pcb_r1_c1_fid1_board_only: Path
+    ):
+        checker = SchematicPCBChecker(sch_r1_c1_fid1, pcb_r1_c1_fid1_board_only)
+        result = checker.check_lvs()
+
+        assert result.exact_match_count == 3
+        assert {m.sch_ref for m in result.matches} == {"R1", "C1", "FID1"}
+        assert result.unmatched_pcb == []
+        assert result.unmatched_sch == []
+        assert result.is_clean
+
+    def test_board_only_footprint_with_symbol_it_does_not_pair_with_is_reported_as_before(
+        self, tmp_path: Path, sch_r1_c1_fid1: Path
+    ):
+        pcb = tmp_path / "test.kicad_pcb"
+        pcb.write_text(
+            with_fiducial(PCB_R1_C1_EXACT).replace(
+                '(property "Value" "Fiducial"', '(property "Value" "Fiducial 2mm"'
+            )
+        )
+
+        result = SchematicPCBChecker(sch_r1_c1_fid1, pcb).check_lvs()
+
+        assert result.unmatched_pcb == ["FID1"]
+        assert result.unmatched_sch == ["FID1"]
+        assert not result.is_clean
 
 
 class TestLVSSizeConstraint:
