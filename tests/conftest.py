@@ -312,7 +312,8 @@ def pytest_configure(config):
     The guard's hooks only act in the controller of a ``--dist loadgroup`` or
     ``--dist loadscope`` session; registering it wherever xdist is loaded keeps
     local ``pytest -n`` runs and the bulk CI job on the same code path. It is
-    left out when the xdist plugin is not loaded (a plain ``uv sync`` without
+    left out when the xdist scheduler hook specification is not registered, however
+    xdist was loaded (a plain ``uv sync`` without
     the ``dev`` extra, or ``-p no:xdist``): its ``pytest_xdist_make_scheduler``
     hook then has no specification, pluggy rejects the plugin, and pytest dies
     with an internal error before collecting a test (Issue #11828). Such a
@@ -320,7 +321,10 @@ def pytest_configure(config):
     """
     if hasattr(config, "workerinput"):
         return
-    if not config.pluginmanager.has_plugin("xdist"):
+    # Gate on the hook specification, not the plugin name: ``has_plugin("xdist")``
+    # only knows the entry-point name, so ``-p xdist.plugin`` (module name, e.g.
+    # with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1) would silently drop the guard.
+    if not hasattr(config.hook, "pytest_xdist_make_scheduler"):
         return
     from tests import xdist_replacement_followup
 

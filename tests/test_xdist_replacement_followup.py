@@ -455,6 +455,43 @@ def test_conftest_leaves_the_guard_out_of_a_session_without_xdist():
     config.pluginmanager.check_pending()
 
 
+def test_guard_is_registered_when_xdist_is_loaded_by_module_name():
+    """``-p xdist.plugin`` (autoload off) loads xdist without the ``xdist`` name."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "xdist.plugin",
+            "-n",
+            "2",
+            "--dist",
+            "loadgroup",
+            "--trace-config",
+            "-o",
+            "addopts=",
+            "-q",
+            "tests/test_xdist_replacement_followup.py::test_guard_leaves_other_schedulers_alone",
+        ],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]),
+            "PYTEST_ADDOPTS": "",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "PLUGIN registered: <module 'tests.xdist_replacement_followup'" in output, output
+
+
 def test_session_without_xdist_collects_and_runs_a_repo_test_serially():
     result = subprocess.run(
         [
