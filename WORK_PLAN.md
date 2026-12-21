@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T20:58:35Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T22:14:19Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,7 +25,6 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
-- **#11807**: kct validate --lvs reports board_only fiducials as unmatched PCB components and exits 1
 
 ## Ready
 
@@ -43,12 +42,8 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#11807**: kct validate --lvs reports board_only fiducials as unmatched PCB components and exits 1
 - **#11817**: Credit native-permit waits in kct child processes to the launching test deadline
-- **#11823**: Build the kct argument parser without loading check_cmd, numpy or shapely
-- **#11826**: Make pytest coverage opt-in: every CI job already disables the default, so only local runs pay for it
 - **#11828**: Register the xdist crash guard only when xdist is loaded, so pytest runs without pytest-xdist installed
-- **#11835**: fix: kct drc re-parses a rebuilt argv, so it rejects arguments kicad-drc accepts
 - **#11839**: kct pipeline runs the audit gate two or three times per run
 - **#11840**: kct fix-erc places PWR_FLAGs off any wire, so power_pin_not_driven stays and pin_not_connected is added
 
@@ -56,12 +51,10 @@ Issues currently being built (`loom:building`).
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11829**: chore: make pytest coverage opt-in for local runs
 - **#11831**: fix: register the xdist crash guard only when xdist is loaded
-- **#11833**: fix: keep board_only footprints out of kct validate orphan findings
-- **#11837**: perf(cli): build the kct parser without loading numpy or shapely
+- **#11843**: fix: credit child-process permit waits to the launching test deadline
 - **#11845**: fix(erc): place fix-erc PWR_FLAGs on the undriven power pin
-- **#11846**: fix: parse DRC arguments once so kct drc accepts what kicad-drc does
+- **#11848**: perf: reuse the audit step's gate document in the pipeline summary
 
 ## Approved (Awaiting Merge)
 
@@ -79,8 +72,6 @@ Issues carrying `loom:curated`.
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#11807**: kct validate --lvs reports board_only fiducials as unmatched PCB components and exits 1 *(curated)*
-- **#11835**: fix: kct drc re-parses a rebuilt argv, so it rejects arguments kicad-drc accepts *(curated)*
 - **#11839**: kct pipeline runs the audit gate two or three times per run *(curated)*
 - **#11840**: kct fix-erc places PWR_FLAGs off any wire, so power_pin_not_driven stays and pin_not_connected is added *(curated)*
 
@@ -104,13 +95,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 0 |
-| Important | 2 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 8 |
+| In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 6 |
+| PRs awaiting review | 4 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 10 |
+| Curated | 8 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
