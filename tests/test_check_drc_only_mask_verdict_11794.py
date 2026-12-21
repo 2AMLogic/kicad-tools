@@ -358,3 +358,147 @@ def test_table_without_a_note_keeps_the_existing_line(capsys, tmp_path):
 
     assert _table_closing_line(capsys, tmp_path, [info]).startswith("DRC NOT QUALIFIED - ")
     assert _table_closing_line(capsys, tmp_path, []).startswith("DRC NOT QUALIFIED - ")
+
+
+# ---------------------------------------------------------------------------
+# Issue #11816: the two gated DFM causes reach the same closing line
+#
+# ``evaluate_check_verdict`` also turns a would-be ``pass`` into ``incomplete``
+# for a stackup with no DFM-table entry (#8839) and for an uncovered
+# danger-capable fab DFM parity row (#8845), and both exit 2 under
+# ``--drc-only``.  Their note used to be dropped, so the table closed with
+# ``DRC PASSED`` beside that exit code.  ``--copper 3`` on a 2-layer board has
+# no jlcpcb entry; ``--skip mask_to_copper`` isolates the DFM cause.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("extra", [(), ("--errors-only",)], ids=["plain", "errors-only"])
+def test_cli_text_dfm_table_gap_closes_incomplete_and_exits_two(board, capsys, extra):
+    rc, out = _run_text(board, capsys, "--skip", "mask_to_copper", "--copper", "3", *extra)
+
+    assert rc == 2
+    closing = _closing_line(out)
+    assert closing.startswith("DRC INCOMPLETE - ")
+    assert "DFM threshold entry" in closing and "3oz" in closing
+    assert "DRC PASSED" not in out
+
+
+def test_cli_text_covered_stackup_still_passes(board, capsys):
+    rc, out = _run_text(board, capsys, "--skip", "mask_to_copper", "--copper", "1")
+
+    assert rc == 0
+    assert _closing_line(out).startswith("DRC PASSED - ")
+    assert "DRC INCOMPLETE" not in out
+
+
+def test_cli_text_allow_incomplete_keeps_the_label_and_exits_zero(board, capsys):
+    """The label stays truthful; only the exit code is waived."""
+    rc, out = _run_text(
+        board, capsys, "--skip", "mask_to_copper", "--copper", "3", "--allow-incomplete"
+    )
+
+    assert rc == 0
+    assert _closing_line(out).startswith("DRC INCOMPLETE - ")
+
+
+def test_cli_text_simultaneous_dfm_and_mask_gaps_name_both(board, capsys, monkeypatch):
+    """Both incomplete at once: the gated DFM cause still decides the exit code."""
+    _patch_assessment(monkeypatch, "incomplete")
+    rc, out = _run_text(board, capsys, "--copper", "3")
+
+    assert rc == 2
+    closing = _closing_line(out)
+    assert closing.startswith("DRC INCOMPLETE - ")
+    assert "DFM threshold entry" in closing and "mask_to_copper" in closing
+
+
+def test_cli_json_and_meta_path_keep_their_verdict(board, capsys):
+    """Only the ``--drc-only`` table closing line changes."""
+    rc, data = _run_json(board, capsys, "--skip", "mask_to_copper", "--copper", "3")
+    assert (data["verdict"], data["exit_code"], rc) == ("incomplete", 2, 2)
+    assert data["copper_weights"]["dfm_table"]["entry"] is None
+
+    from kicad_tools.cli.check_cmd import main
+
+    capsys.readouterr()
+    rc = main([str(board), "--mfr", "jlcpcb", "--skip", "mask_to_copper", "--copper", "3"])
+    out = capsys.readouterr().out
+
+    assert rc == 2
+    assert "DRC INCOMPLETE" not in out
+    overall = next(line for line in out.splitlines() if line.startswith("Overall:"))
+    assert "INCOMPLETE" in overall and "dfm_table" in overall
+
+
+# ---------------------------------------------------------------------------
+# _drc_only_incomplete_note: which causes are named, and in what order
+# ---------------------------------------------------------------------------
+
+
+def _parity_report(*categories) -> object:
+    from kicad_tools.validate import fab_dfm_parity as fdp
+
+    rows = tuple(fdp.ParityRow(c, (), "not_covered", True, note="test table") for c in categories)
+    return fdp.ParityReport("jlcpcb", rows, categories)
+
+
+def _note(**overrides) -> str | None:
+    from kicad_tools.cli.check_cmd import _drc_only_incomplete_note
+
+    kwargs: dict = {
+        "verdict": "incomplete",
+        "fab_dfm_parity": None,
+        "drc_only": True,
+        "mfr": "jlcpcb",
+        "dfm_incomplete": False,
+        "copper_weights": None,
+        "mask_incomplete": False,
+    }
+    kwargs.update(overrides)
+    return _drc_only_incomplete_note(**kwargs)
+
+
+_DFMB = {"dfm_table": {"stackup": "2-layer, 3oz outer / 0oz inner"}}
+
+
+def test_note_is_none_unless_drc_only_and_incomplete():
+    assert _note(verdict="fail", dfm_incomplete=True) is None
+    assert _note(verdict="pass") is None
+    # The meta path: ``Overall:`` already carries the verdict.
+    assert _note(drc_only=False, dfm_incomplete=True, copper_weights=_DFMB) is None
+
+
+def test_note_names_the_dfm_table_stackup():
+    note = _note(dfm_incomplete=True, copper_weights=_DFMB)
+
+    assert note == "no jlcpcb DFM threshold entry for 2-layer, 3oz outer / 0oz inner"
+
+
+def test_note_names_the_uncovered_parity_rows():
+    note = _note(fab_dfm_parity=_parity_report("synthetic_danger", "other_gap"))
+
+    assert note == (
+        "kct has no rule for 2 danger-capable fab DFM parity categories: "
+        "synthetic_danger, other_gap"
+    )
+    # A row that is danger-capable but covered is not an incomplete run.
+    assert _note(fab_dfm_parity=_parity_report()) is None
+
+
+def test_note_names_every_cause_in_verdict_order():
+    from kicad_tools.cli.check_cmd import _DRC_ONLY_MASK_INCOMPLETE_NOTE
+
+    note = _note(
+        dfm_incomplete=True,
+        copper_weights=_DFMB,
+        fab_dfm_parity=_parity_report("synthetic_danger"),
+        mask_incomplete=True,
+    )
+
+    assert note == "; ".join(
+        (
+            "no jlcpcb DFM threshold entry for 2-layer, 3oz outer / 0oz inner",
+            "kct has no rule for 1 danger-capable fab DFM parity category: synthetic_danger",
+            _DRC_ONLY_MASK_INCOMPLETE_NOTE,
+        )
+    )
