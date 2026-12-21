@@ -5115,9 +5115,10 @@ Source of truth: the `Exit Codes:` section of the module docstring in
 ### `skills`
 
 Install the `kct` agent skills that ship inside the kicad-tools wheel
-(`kicad_tools/agent_skills/kct/*.md`). `kct skills install` renders their
-harness-neutral placeholders for one agent harness and writes them where that
-harness looks. Files outside the `kct` namespace are never touched.
+(`kicad_tools/agent_skills/kct/*.md`), and find the installed copy.
+`kct skills install` renders their harness-neutral placeholders for one agent
+harness and writes them where that harness looks. Files outside the `kct`
+namespace are never touched.
 
 Implemented in
 [`src/kicad_tools/cli/commands/skills.py`](../../src/kicad_tools/cli/commands/skills.py)
@@ -5145,6 +5146,31 @@ kct skills install --prune --dry-run       # preview removal of retired skills
 | `--dry-run` | Show what would be written |
 | `--prune` | Delete `kct` skill files the package no longer ships |
 | `--format` | `text` (default) or `json` |
+
+`kct skills locate` prints where the installed skill files are, for an agent
+whose skill text names a project path that a user-level install does not have
+(issue #11790). It reads one root: the project's own set whenever the project
+holds any `kct` skill file (even a filtered one), otherwise the user-level
+install that `kct skills install --user` writes. It writes nothing.
+
+```bash
+kct skills locate                          # every installed skill file, one per line
+kct skills locate tapeout                  # that skill's file
+kct skills locate README --harness codex   # the namespace README
+kct skills locate --format json            # {"harness", "scope", "root", "searched", "files", "readme"}
+```
+
+| Argument / option | Description |
+|-------------------|-------------|
+| `NAME` | Skill to locate, or `README` for the namespace README; omit to list every installed skill file |
+| `--harness` | `claude-code` (default), `codex` or `opencode` |
+| `--format` | `text` (default) or `json`; `scope` is `project`, `user` or `null`, and `NAME` adds `name` and `path` |
+
+| Exit | Meaning |
+|------|---------|
+| 0 | The path(s) were printed |
+| 1 | No `kct` skills are installed for the harness, or the chosen root has no `NAME` |
+| 2 | `NAME` cannot be a skill name (e.g. it contains a path separator) |
 
 ---
 

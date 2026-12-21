@@ -675,12 +675,12 @@ class TestExitCodes:
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
     def test_audit_exit_code_2_treated_as_success(self, mock_run, routed_pcb: Path):
-        """Pipeline treats audit exit code 2 (DRC violations found) as success with warnings.
+        """A failing audit does not fail the run: exit code stays 0 (Issue #1403).
 
-        This is the core behavioral change: audit now exits 2 (not 1) when DRC
-        violations are found. The pipeline already treats exit code 2 as
-        'completed with warnings', so the pipeline now reports success instead
-        of failure for boards with DRC violations.
+        ``kct audit`` / ``kct check`` exit 2 for every failing verdict. The
+        run still completes -- report and export are informational steps and
+        the exit code is unchanged -- while the audit step itself says NOT
+        READY instead of "completed with warnings" (Issue #11813).
         """
         mock_run.return_value = MagicMock(returncode=2, stderr="", stdout="")
 
@@ -727,12 +727,15 @@ class TestExitCodes:
         assert results[1].success is True
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
-    def test_pipeline_audit_exit_2_reports_success_with_warnings(self, mock_run, routed_pcb: Path):
-        """Pipeline reports audit step as 'completed with warnings' when exit code is 2.
+    def test_pipeline_audit_exit_2_without_document_says_not_ready(
+        self, mock_run, routed_pcb: Path
+    ):
+        """Audit exit code 2 without a JSON verdict document is NOT READY (Issue #11813).
 
-        Audit now exits 2 for NOT_READY (DRC violations found). The pipeline
-        already treats exit code 2 as a soft warning, so multi-step pipelines
-        that include audit should report all steps succeeded.
+        Exit 2 is the sign-off commands' code for every failing verdict, so
+        the step can no longer read it as "completed with warnings". With no
+        document to name the reason it still says NOT READY; the step stays
+        soft (success, exit code 0) so the informational steps still run.
         """
 
         def side_effect(cmd, **kwargs):
@@ -749,7 +752,10 @@ class TestExitCodes:
         assert len(results) == 2
         assert results[0].success is True
         assert results[1].success is True
-        assert "warnings" in results[1].message
+        assert results[1].warning is True
+        assert results[1].verdict == "not_ready"
+        assert "NOT READY" in results[1].message
+        assert "completed with warnings" not in results[1].message
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
     def test_pipeline_audit_exit_1_is_tool_failure(self, mock_run, routed_pcb: Path):
@@ -769,6 +775,8 @@ class TestExitCodes:
         # the step itself is marked as failed
         assert results[0].success is False
         assert "failed" in results[0].message
+        # A tool error is not a verdict on the board
+        assert results[0].verdict is None
 
 
 class TestRouteExitCode2Pipeline:
@@ -2389,6 +2397,46 @@ def pcb_with_schematic(tmp_path: Path) -> tuple[Path, Path]:
     return pcb_file, sch_file
 
 
+# One blocking error ``kct fix-erc`` has no fix for: label_dangling is in
+# neither ERC_BLOCKING_TYPES nor ERC_NON_BLOCKING_TYPES, so the ERC step
+# counts it as blocking (Issue #11813).
+ERC_JSON_LABEL_DANGLING = """{
+    "source": "test.kicad_sch",
+    "kicad_version": "8.0.0",
+    "coordinate_units": "mm",
+    "sheets": [
+        {
+            "path": "/",
+            "uuid_path": "test-uuid",
+            "violations": [
+                {
+                    "type": "label_dangling",
+                    "severity": "error",
+                    "description": "Label VOUT is not connected to anything",
+                    "pos": {"x": 90, "y": 45},
+                    "items": [{"description": "Label VOUT"}],
+                    "excluded": false
+                }
+            ]
+        }
+    ]
+}"""
+
+
+def _erc_reports_in_order(tmp_path: Path, reports: list[str]):
+    """A ``run_erc`` side effect answering each call with the next report.
+
+    The ERC step deletes its report file after parsing it, so every call gets
+    its own file under *tmp_path*.
+    """
+    outputs = []
+    for index, text in enumerate(reports):
+        report_file = tmp_path / f"erc_report_{index}.json"
+        report_file.write_text(text)
+        outputs.append(MagicMock(success=True, output_path=report_file, stderr=""))
+    return lambda *args, **kwargs: outputs.pop(0)
+
+
 @pytest.fixture
 def pcb_without_schematic(tmp_path: Path) -> Path:
     """Create a PCB file without a sibling schematic."""
@@ -3496,15 +3544,16 @@ class TestFixERCStep:
 
         This is the integration test that verifies the pipeline loop does not
         break after ERC failure when FIX_ERC is the next step in the sequence.
-        After FIX_ERC succeeds, the ERC result is reclassified as a warning.
+        After FIX_ERC succeeds and a second ERC run finds no blocking error,
+        the ERC result is reclassified as a warning.
         """
         pcb_file, sch_file = pcb_with_schematic
 
-        erc_report_file = tmp_path / "erc_report.json"
-        erc_report_file.write_text(ERC_JSON_WITH_ERRORS)
-
         mock_find_cli.return_value = Path("/usr/bin/kicad-cli")
-        mock_run_erc.return_value = MagicMock(success=True, output_path=erc_report_file, stderr="")
+        # First run: two blocking errors. Second run (after fix-erc): clean.
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_CLEAN]
+        )
         mock_subprocess_step.return_value = (True, "completed")
 
         ctx = PipelineContext(
@@ -3529,7 +3578,7 @@ class TestFixERCStep:
 
 
 class TestErcReclassificationAfterFixErc:
-    """Tests for post-loop reclassification of ERC result when FIX_ERC succeeds."""
+    """Tests for the ERC result once FIX_ERC has run and a second ERC run confirms it."""
 
     @patch("kicad_tools.cli.runner.find_kicad_cli")
     @patch("kicad_tools.cli.runner.run_erc")
@@ -3537,14 +3586,13 @@ class TestErcReclassificationAfterFixErc:
     def test_erc_reclassified_as_warning_when_fix_erc_succeeds(
         self, mock_subprocess_step, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
     ):
-        """ERC result is reclassified to success+warning after FIX_ERC succeeds."""
+        """ERC result is reclassified to success+warning after a clean second ERC run."""
         pcb_file, sch_file = pcb_with_schematic
 
-        erc_report_file = tmp_path / "erc_report.json"
-        erc_report_file.write_text(ERC_JSON_WITH_ERRORS)
-
         mock_find_cli.return_value = Path("/usr/bin/kicad-cli")
-        mock_run_erc.return_value = MagicMock(success=True, output_path=erc_report_file, stderr="")
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_CLEAN]
+        )
         mock_subprocess_step.return_value = (True, "completed")
 
         ctx = PipelineContext(
@@ -3624,11 +3672,11 @@ class TestErcReclassificationAfterFixErc:
         """Full pipeline returns exit code 0 when ERC errors are remediated by FIX_ERC."""
         pcb_file, sch_file = pcb_with_schematic
 
-        erc_report_file = tmp_path / "erc_report.json"
-        erc_report_file.write_text(ERC_JSON_WITH_ERRORS)
-
         mock_find_cli.return_value = Path("/usr/bin/kicad-cli")
-        mock_run_erc.return_value = MagicMock(success=True, output_path=erc_report_file, stderr="")
+        # Errors on the first run, clean on the confirming run after fix-erc
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_CLEAN]
+        )
         # All subprocess steps succeed (fix-erc, fix-silkscreen, fix-vias, etc.)
         mock_subprocess_run.return_value = MagicMock(returncode=0, stderr="", stdout="")
 
@@ -3652,11 +3700,10 @@ class TestErcReclassificationAfterFixErc:
         """Banner shows 'completed with warnings' when ERC is remediated."""
         pcb_file, sch_file = pcb_with_schematic
 
-        erc_report_file = tmp_path / "erc_report.json"
-        erc_report_file.write_text(ERC_JSON_WITH_ERRORS)
-
         mock_find_cli.return_value = Path("/usr/bin/kicad-cli")
-        mock_run_erc.return_value = MagicMock(success=True, output_path=erc_report_file, stderr="")
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_CLEAN]
+        )
         mock_subprocess_step.return_value = (True, "completed")
 
         ctx = PipelineContext(
@@ -5219,3 +5266,809 @@ class TestCacheFlagForwarding:
         """Both --no-cache and --clear-cache accepted together via CLI."""
         result = main(["--no-cache", "--clear-cache", "--dry-run", "--quiet", str(unrouted_pcb)])
         assert result == 0
+
+
+# =========================================================================
+# AUDIT STEP VERDICT (Issue #11813)
+# =========================================================================
+
+
+def _audit_document(verdict: str = "not_ready", **sections) -> dict:
+    """A ``kct audit --format json`` document with clean status sections.
+
+    ``sections`` overrides whole sections by keyword (``erc``, ``drc``,
+    ``sync``, ``connectivity``, ``compatibility``, ``isolation``).
+    """
+
+    def status(clean: dict, key: str) -> dict:
+        return {**clean, **sections.get(key, {})}
+
+    return {
+        "project_name": "board",
+        "verdict": verdict,
+        "is_ready": verdict == "ready",
+        "gate_verdict": "fail" if verdict == "not_ready" else "pass",
+        "exit_code": 2 if verdict == "not_ready" else 0,
+        "erc": status(
+            {
+                "error_count": 0,
+                "warning_count": 0,
+                "blocking_error_count": 0,
+                "passed": True,
+                "skipped": False,
+                "could_not_verify": False,
+                "details": "",
+            },
+            "erc",
+        ),
+        "drc": status(
+            {
+                "error_count": 0,
+                "warning_count": 0,
+                "blocking_count": 0,
+                "passed": True,
+                "details": "",
+                "geometric_drc_ran": True,
+                "geometric_drc_note": None,
+            },
+            "drc",
+        ),
+        "sync": status(
+            {
+                "schematic_only_count": 0,
+                "pcb_only_count": 0,
+                "value_mismatch_count": 0,
+                "footprint_mismatch_count": 0,
+                "passed": True,
+                "skipped": False,
+                "could_not_verify": False,
+                "details": "",
+            },
+            "sync",
+        ),
+        "connectivity": status(
+            {
+                "total_nets": 3,
+                "connected_nets": 3,
+                "incomplete_nets": 0,
+                "has_zones": False,
+                "passed": True,
+                "details": "",
+            },
+            "connectivity",
+        ),
+        "compatibility": status({"passed": True, "details": ""}, "compatibility"),
+        "isolation": status(
+            {
+                "checked": False,
+                "hv_present": False,
+                "threshold_supplied": False,
+                "could_not_verify": False,
+                "mains_suspected_unclassified": False,
+                "passed": True,
+            },
+            "isolation",
+        ),
+        "action_items": sections.get("action_items", []),
+    }
+
+
+def _check_document(verdict: str, *, errors: int = 0, warnings: int = 0, **meta) -> dict:
+    """A ``kct check --format json`` document (meta rollup mode)."""
+
+    def sub(status: str) -> dict:
+        return {"status": status, "detail": ""}
+
+    return {
+        "file": "board.kicad_pcb",
+        "verdict": verdict,
+        "exit_code": 0 if verdict == "pass" else 2,
+        "summary": {"errors": errors, "warnings": warnings, "passed": errors == 0},
+        "violations": [],
+        "meta_checks": {
+            "drc": sub(meta.get("drc", "FAILED" if errors else "PASSED")),
+            "erc": sub(meta.get("erc", "PASSED")),
+            "lvs": sub(meta.get("lvs", "PASSED")),
+            "manifest": sub(meta.get("manifest", "PASSED")),
+            "overall": {"pass": "PASSED", "fail": "FAILED", "incomplete": "INCOMPLETE"}[verdict],
+            "schematic_missing": False,
+            "incomplete_categories": list(meta.get("incomplete_categories", [])),
+        },
+    }
+
+
+def _summary_console():
+    """A Rich console writing to a buffer, for asserting on summary text."""
+    from io import StringIO
+
+    from rich.console import Console
+
+    buf = StringIO()
+    return Console(file=buf, force_terminal=False, no_color=True, width=200), buf
+
+
+def _summary_line(output: str, label: str) -> str:
+    """One labelled line (``DRC:``, ``ERC:``, ``Verdict:``…) of a printed summary."""
+    for line in output.splitlines():
+        if line.strip().startswith(f"{label}:"):
+            return line.strip()
+    raise AssertionError(f"no {label} line in summary output: {output!r}")
+
+
+def _clean_check_data() -> dict:
+    return {
+        "summary": {"errors": 0, "warnings": 0, "rules_checked": 5, "passed": True},
+        "violations": [],
+    }
+
+
+def _audit_subprocess(document: dict | None, returncode: int):
+    """A ``subprocess.run`` return value carrying a gate's JSON document."""
+    import json
+
+    return MagicMock(
+        returncode=returncode,
+        stdout=json.dumps(document) if document is not None else "",
+        stderr="",
+    )
+
+
+class TestAuditStepVerdict:
+    """The audit step is classified from the gate's JSON verdict, not its exit code."""
+
+    @staticmethod
+    def _project_ctx(project_with_pcb, **kwargs) -> PipelineContext:
+        pro_file, pcb_file = project_with_pcb
+        return PipelineContext(
+            pcb_file=pcb_file,
+            project_file=pro_file,
+            is_project=True,
+            **{"quiet": True, **kwargs},
+        )
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_not_ready_audit_is_not_reported_as_passed(self, mock_run, project_with_pcb):
+        """A not-ready audit step says NOT READY with its reason; it is no longer 'warnings'."""
+        mock_run.return_value = _audit_subprocess(
+            _audit_document(
+                "not_ready", erc={"blocking_error_count": 1, "error_count": 1, "passed": False}
+            ),
+            2,
+        )
+
+        results = run_pipeline(self._project_ctx(project_with_pcb), [PipelineStep.AUDIT])
+        audit = results[0]
+
+        assert "NOT READY" in audit.message
+        assert "1 ERC error(s)" in audit.message
+        assert "completed with warnings" not in audit.message
+        # Issue #1403 stands: a not-ready audit does not fail the run
+        assert audit.success is True
+        assert audit.warning is True
+        assert audit.verdict == "not_ready"
+        assert audit.reasons == ["1 ERC error(s)"]
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_report_and_export_still_run_after_a_not_ready_audit(self, mock_run, project_with_pcb):
+        """A not-ready audit is still informational: report and export follow it."""
+        not_ready = _audit_document("not_ready", erc={"blocking_error_count": 1})
+
+        def side_effect(cmd, **kwargs):
+            if "audit" in cmd:
+                return _audit_subprocess(not_ready, 2)
+            return _audit_subprocess(None, 0)
+
+        mock_run.side_effect = side_effect
+
+        results = run_pipeline(
+            self._project_ctx(project_with_pcb),
+            [PipelineStep.AUDIT, PipelineStep.REPORT, PipelineStep.EXPORT],
+        )
+
+        assert [r.step for r in results] == [
+            PipelineStep.AUDIT,
+            PipelineStep.REPORT,
+            PipelineStep.EXPORT,
+        ]
+        assert results[0].verdict == "not_ready"
+        assert results[1].success is True
+        assert results[2].success is True
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_verdict_says_not_ready_and_names_erc(
+        self, mock_run, project_with_pcb, monkeypatch, capsys
+    ):
+        """The printed summary verdict agrees with the audit step: NOT READY, ERC."""
+        monkeypatch.setenv("COLUMNS", "200")
+        not_ready = _audit_document(
+            "not_ready", erc={"blocking_error_count": 1, "error_count": 1, "passed": False}
+        )
+
+        def side_effect(cmd, **kwargs):
+            if "audit" in cmd:
+                return _audit_subprocess(not_ready, 2)
+            return _audit_subprocess(None, 0)
+
+        mock_run.side_effect = side_effect
+
+        run_pipeline(
+            self._project_ctx(project_with_pcb, quiet=False),
+            [PipelineStep.FIX_VIAS, PipelineStep.AUDIT],
+        )
+        output = capsys.readouterr().out
+
+        assert "[WARN] audit: NOT READY -- 1 ERC error(s)" in output
+        assert "NOT READY -- 1 ERC error(s)" in _summary_line(output, "Verdict")
+        assert "audit passed" not in output
+        assert "[OK] audit:" not in output
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_json_document_carries_the_audit_verdict(self, mock_run, project_with_pcb, capsys):
+        """The JSON run document states the audit's verdict beside the soft exit code."""
+        import json
+
+        mock_run.return_value = _audit_subprocess(
+            _audit_document("not_ready", erc={"blocking_error_count": 1}), 2
+        )
+        pro_file, _ = project_with_pcb
+
+        result = main([str(pro_file), "--step", "audit", "--format", "json"])
+        payload = json.loads(capsys.readouterr().out)
+
+        assert result == 0
+        assert payload["exit_code"] == 0
+        assert payload["success"] is True
+        assert payload["audit"] == {
+            "gate": "audit",
+            "verdict": "not_ready",
+            "reasons": ["1 ERC error(s)"],
+        }
+        assert payload["steps"][0]["success"] is True
+        assert payload["steps"][0]["warning"] is True
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_json_document_has_no_audit_verdict_when_the_step_did_not_run(
+        self, mock_run, project_with_pcb, capsys
+    ):
+        """Without an audit verdict the JSON key is null rather than a guessed 'ready'."""
+        import json
+
+        mock_run.return_value = _audit_subprocess(None, 0)
+        pro_file, _ = project_with_pcb
+
+        main([str(pro_file), "--step", "fix-vias", "--format", "json"])
+        payload = json.loads(capsys.readouterr().out)
+
+        assert payload["audit"] is None
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_ready_audit_keeps_ready(self, mock_run, project_with_pcb):
+        """A passing audit is READY on the step line and in the summary."""
+        mock_run.return_value = _audit_subprocess(_audit_document("ready"), 0)
+        ctx = self._project_ctx(project_with_pcb)
+
+        results = run_pipeline(ctx, [PipelineStep.AUDIT])
+        audit = results[0]
+        assert audit.success is True
+        assert audit.warning is False
+        assert audit.verdict == "ready"
+        assert "READY" in audit.message
+        assert "NOT READY" not in audit.message
+
+        console, buf = _summary_console()
+        _print_final_summary(ctx, results, console, check_data=_clean_check_data())
+        assert "READY -- audit passed" in _summary_line(buf.getvalue(), "Verdict")
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_warning_audit_is_a_warning_step(self, mock_run, project_with_pcb):
+        """The audit's own ``warning`` verdict is a warning on the step line and in the summary."""
+        mock_run.return_value = _audit_subprocess(
+            _audit_document("warning", drc={"warning_count": 2}), 0
+        )
+        ctx = self._project_ctx(project_with_pcb)
+
+        results = run_pipeline(ctx, [PipelineStep.AUDIT])
+        audit = results[0]
+        assert audit.success is True
+        assert audit.warning is True
+        assert audit.verdict == "warning"
+        assert audit.message == "audit: WARNING -- 2 DRC warning(s)"
+
+        console, buf = _summary_console()
+        _print_final_summary(ctx, results, console, check_data=_clean_check_data())
+        verdict = _summary_line(buf.getvalue(), "Verdict")
+        assert "WARNING" in verdict
+        assert "2 DRC warning(s)" in verdict
+        assert "NOT READY" not in verdict
+
+    def test_audit_reasons_follow_the_audit_s_own_blocking_order(self):
+        """Every NOT_READY cause names itself; an unexplained verdict defers to the audit output."""
+        from kicad_tools.cli.pipeline_cmd import _audit_reasons
+
+        document = _audit_document(
+            "not_ready",
+            erc={"blocking_error_count": 2},
+            drc={"blocking_count": 3},
+            compatibility={"passed": False},
+            sync={"schematic_only_count": 1},
+            connectivity={"passed": False, "incomplete_nets": 4},
+        )
+        assert _audit_reasons(document) == [
+            "2 ERC error(s)",
+            "3 DRC error(s)",
+            "manufacturer rules not met",
+            "1 schematic-only ref(s) (unbuildable BOM)",
+            "4 incomplete net(s)",
+        ]
+
+        isolation = {"checked": True, "passed": False, "mains_suspected_unclassified": True}
+        assert _audit_reasons(_audit_document("not_ready", isolation=isolation)) == [
+            "HV isolation below requirement",
+            "mains/HV nets not classified",
+        ]
+
+        unexplained = _audit_document("not_ready")
+        assert _audit_reasons(unexplained) == ["see audit output above"]
+        unexplained["action_items"] = [
+            {"priority": 1, "description": "Fix the thing", "command": None},
+            {"priority": 2, "description": "Review the other thing", "command": None},
+        ]
+        assert _audit_reasons(unexplained) == ["Fix the thing"]
+
+    def test_warning_reasons_name_unrun_checks(self):
+        """A WARNING verdict from a check that never ran says so instead of 'passed'."""
+        from kicad_tools.cli.pipeline_cmd import _audit_reasons
+
+        document = _audit_document(
+            "warning",
+            drc={"warning_count": 1, "geometric_drc_ran": False},
+            erc={"could_not_verify": True},
+            sync={"could_not_verify": True},
+            isolation={"hv_present": True},
+        )
+        assert _audit_reasons(document) == [
+            "1 DRC warning(s)",
+            "DRC did not run",
+            "ERC did not run",
+            "sync check did not run",
+            "HV isolation not checked",
+        ]
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_check_mode_reads_the_check_document_verdict(self, mock_run, routed_pcb: Path):
+        """PCB-only input runs kct check; its ``fail`` verdict is NOT READY with the DRC count."""
+        document = _check_document("fail", errors=3)
+        document["violations"] = [
+            {"type": "clearance", "severity": "error", "message": "v1"},
+            {"type": "silk_overlap", "severity": "error", "message": "v2"},
+            {"type": "clearance", "severity": "error", "message": "v3"},
+        ]
+        mock_run.return_value = _audit_subprocess(document, 2)
+
+        results = run_pipeline(
+            PipelineContext(pcb_file=routed_pcb, quiet=True), [PipelineStep.AUDIT]
+        )
+        audit = results[0]
+
+        assert audit.verdict == "not_ready"
+        assert audit.success is True
+        assert audit.warning is True
+        assert "NOT READY -- 3 DRC error(s) (2 clearance, 1 silk_overlap)" in audit.message
+        # The verdict is requested from the command itself
+        cmd = mock_run.call_args[0][0]
+        assert "check" in cmd
+        assert cmd[cmd.index("--format") + 1] == "json"
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_check_mode_names_a_failed_meta_check(self, mock_run, routed_pcb: Path):
+        """A kct check rollup failed by ERC/LVS rather than DRC names those checks."""
+        mock_run.return_value = _audit_subprocess(
+            _check_document("fail", erc="FAILED", lvs="FAILED"), 2
+        )
+
+        results = run_pipeline(
+            PipelineContext(pcb_file=routed_pcb, quiet=True), [PipelineStep.AUDIT]
+        )
+
+        assert results[0].verdict == "not_ready"
+        assert results[0].reasons == ["ERC failed", "LVS failed"]
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_check_mode_incomplete_is_a_warning_naming_the_unrun_check(
+        self, mock_run, routed_pcb: Path
+    ):
+        """An incomplete kct check is a warning that names what did not run, never READY."""
+        mock_run.return_value = _audit_subprocess(
+            _check_document("incomplete", lvs="NOT RUN", incomplete_categories=["dfm_table"]), 2
+        )
+
+        results = run_pipeline(
+            PipelineContext(pcb_file=routed_pcb, quiet=True), [PipelineStep.AUDIT]
+        )
+        audit = results[0]
+
+        assert audit.verdict == "warning"
+        assert audit.warning is True
+        assert audit.reasons == ["LVS not run", "dfm_table incomplete"]
+        assert "READY" not in audit.message
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_exit_2_without_a_document_is_not_ready(self, mock_run, routed_pcb: Path):
+        """Exit 2 is the failing-verdict code even when no document explains it."""
+        mock_run.return_value = _audit_subprocess(None, 2)
+
+        results = run_pipeline(
+            PipelineContext(pcb_file=routed_pcb, quiet=True), [PipelineStep.AUDIT]
+        )
+        audit = results[0]
+
+        assert audit.success is True
+        assert audit.warning is True
+        assert audit.verdict == "not_ready"
+        assert "NOT READY" in audit.message
+        assert "no JSON verdict" in audit.message
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_exit_0_without_a_document_keeps_the_old_success_message(
+        self, mock_run, routed_pcb: Path
+    ):
+        """Exit 0 with nothing to parse is still a plain success (no verdict is claimed)."""
+        mock_run.return_value = _audit_subprocess(None, 0)
+
+        results = run_pipeline(
+            PipelineContext(pcb_file=routed_pcb, quiet=True), [PipelineStep.AUDIT]
+        )
+
+        assert results[0].success is True
+        assert results[0].verdict is None
+        assert results[0].message == "check: completed successfully"
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_chatter_before_the_document_is_tolerated(self, mock_run, project_with_pcb):
+        """A warning line printed ahead of the JSON document does not hide the verdict."""
+        mock_run.return_value = _audit_subprocess(_audit_document("ready"), 0)
+        mock_run.return_value.stdout = (
+            "DeprecationWarning: something\n" + mock_run.return_value.stdout
+        )
+
+        results = run_pipeline(self._project_ctx(project_with_pcb), [PipelineStep.AUDIT])
+
+        assert results[0].verdict == "ready"
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_verbose_keeps_the_text_report_and_adds_the_json_run(self, mock_run, project_with_pcb):
+        """--verbose still streams the command's own report; the verdict comes from a JSON run."""
+        calls: list[tuple[list[str], object]] = []
+
+        def side_effect(cmd, **kwargs):
+            calls.append((list(cmd), kwargs.get("capture_output")))
+            is_json_run = "--format" in cmd
+            return _audit_subprocess(
+                _audit_document("not_ready", drc={"blocking_count": 2}) if is_json_run else None,
+                2 if is_json_run else 0,
+            )
+
+        mock_run.side_effect = side_effect
+
+        results = run_pipeline(
+            self._project_ctx(project_with_pcb, verbose=True), [PipelineStep.AUDIT]
+        )
+
+        assert len(calls) == 2
+        text_cmd, text_capture = calls[0]
+        assert "--format" not in text_cmd
+        assert text_capture is False
+        json_cmd, json_capture = calls[1]
+        assert json_cmd[json_cmd.index("--format") + 1] == "json"
+        assert json_capture is True
+        assert results[0].verdict == "not_ready"
+        assert results[0].reasons == ["2 DRC error(s)"]
+
+    def test_summary_uses_the_fetched_audit_verdict_when_the_step_did_not_run(
+        self, routed_pcb: Path
+    ):
+        """Without an audit step result, the fetched kct audit document's verdict drives the summary."""
+        console, buf = _summary_console()
+        results = [
+            PipelineResult(step=PipelineStep.ERC, success=True, message="erc: no violations found"),
+        ]
+        audit_data = _audit_document("not_ready", erc={"blocking_error_count": 1})
+
+        _print_final_summary(
+            PipelineContext(pcb_file=routed_pcb),
+            results,
+            console,
+            check_data=_clean_check_data(),
+            audit_data=audit_data,
+        )
+
+        assert "NOT READY -- 1 ERC error(s)" in _summary_line(buf.getvalue(), "Verdict")
+
+    def test_summary_prefers_the_step_s_verdict_over_its_exit_status(self, routed_pcb: Path):
+        """A not-ready audit step is soft (success=True) and the summary must not read that as READY."""
+        console, buf = _summary_console()
+        results = [
+            PipelineResult(
+                step=PipelineStep.AUDIT,
+                success=True,
+                warning=True,
+                message="audit: NOT READY -- 1 ERC error(s)",
+                verdict="not_ready",
+                reasons=["1 ERC error(s)"],
+            ),
+        ]
+
+        _print_final_summary(
+            PipelineContext(pcb_file=routed_pcb),
+            results,
+            console,
+            check_data=_clean_check_data(),
+            audit_data=_audit_document("ready"),
+        )
+
+        assert "NOT READY -- 1 ERC error(s)" in _summary_line(buf.getvalue(), "Verdict")
+
+
+# =========================================================================
+# ERC CONFIRMATION AFTER FIX-ERC (Issue #11813)
+# =========================================================================
+
+
+class TestErcConfirmationAfterFixErc:
+    """A second ERC run after fix-erc decides whether the errors were repaired."""
+
+    @staticmethod
+    def _ctx(pcb_with_schematic, **kwargs) -> PipelineContext:
+        pcb_file, sch_file = pcb_with_schematic
+        return PipelineContext(
+            pcb_file=pcb_file, schematic_file=sch_file, quiet=True, layers="2", **kwargs
+        )
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    @patch(
+        "kicad_tools.cli.pipeline_cmd._run_subprocess_step",
+        return_value=(True, "completed successfully"),
+    )
+    def test_unrepaired_error_keeps_erc_failed_and_stops_before_sync(
+        self, mock_step, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
+    ):
+        """fix-erc exiting 0 on an error it cannot fix leaves ERC failed; the run stops there."""
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_LABEL_DANGLING]
+        )
+
+        results = run_pipeline(
+            self._ctx(pcb_with_schematic),
+            [PipelineStep.ERC, PipelineStep.FIX_ERC, PipelineStep.SYNC],
+        )
+
+        assert [r.step for r in results] == [PipelineStep.ERC, PipelineStep.FIX_ERC]
+        erc = results[0]
+        assert erc.success is False
+        assert erc.warning is False
+        assert "fixed" not in erc.message
+        assert "1 blocking error(s) remain after fix-erc: 1 label_dangling" in erc.message
+        assert "--force" in erc.message
+        assert mock_run_erc.call_count == 2
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_full_command_exits_1_when_errors_remain(
+        self, mock_run, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
+    ):
+        """Through the full command an unrepaired ERC error is a blocking failure again."""
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_LABEL_DANGLING]
+        )
+        mock_run.return_value = MagicMock(returncode=0, stderr="", stdout="")
+        pcb_file, _ = pcb_with_schematic
+
+        assert main([str(pcb_file), "--quiet"]) == 1
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    @patch(
+        "kicad_tools.cli.pipeline_cmd._run_subprocess_step",
+        return_value=(True, "completed successfully"),
+    )
+    def test_unrepaired_error_with_force_continues(
+        self, mock_step, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
+    ):
+        """With --force the run continues past errors fix-erc left behind, as before."""
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_LABEL_DANGLING]
+        )
+
+        results = run_pipeline(
+            self._ctx(pcb_with_schematic, force=True),
+            [PipelineStep.ERC, PipelineStep.FIX_ERC, PipelineStep.SYNC],
+        )
+
+        assert [r.step for r in results] == [
+            PipelineStep.ERC,
+            PipelineStep.FIX_ERC,
+            PipelineStep.SYNC,
+        ]
+        erc = results[0]
+        assert erc.success is True
+        assert "fixed" not in erc.message
+        assert "--force" in erc.message
+        assert "1 blocking error(s) remain after fix-erc: 1 label_dangling" in erc.message
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    @patch(
+        "kicad_tools.cli.pipeline_cmd._run_subprocess_step",
+        return_value=(True, "completed successfully"),
+    )
+    def test_summary_erc_line_reads_fail_when_errors_remain_under_force(
+        self, mock_step, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
+    ):
+        """Under --force the continued run still shows ERC: FAIL in the summary."""
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_LABEL_DANGLING]
+        )
+        ctx = self._ctx(pcb_with_schematic, force=True)
+        results = run_pipeline(ctx, [PipelineStep.ERC, PipelineStep.FIX_ERC])
+
+        console, buf = _summary_console()
+        _print_final_summary(ctx, results, console, check_data=_clean_check_data())
+
+        assert "FAIL -- erc: 2 blocking error(s) found" in _summary_line(buf.getvalue(), "ERC")
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    @patch(
+        "kicad_tools.cli.pipeline_cmd._run_subprocess_step",
+        return_value=(True, "completed successfully"),
+    )
+    def test_repaired_error_is_confirmed_by_the_second_run(
+        self, mock_step, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
+    ):
+        """No blocking error on the second run: the step reads fixed by fix-erc and the run continues."""
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_CLEAN]
+        )
+
+        results = run_pipeline(
+            self._ctx(pcb_with_schematic),
+            [PipelineStep.ERC, PipelineStep.FIX_ERC, PipelineStep.SYNC],
+        )
+
+        assert [r.step for r in results] == [
+            PipelineStep.ERC,
+            PipelineStep.FIX_ERC,
+            PipelineStep.SYNC,
+        ]
+        erc = results[0]
+        assert erc.success is True
+        assert erc.warning is True
+        assert erc.message == (
+            "erc: 2 blocking error(s) found -> fixed by fix-erc (confirmed by a second ERC run)"
+        )
+
+    def test_summary_erc_line_reads_pass_once_the_fix_is_confirmed(self, routed_pcb: Path):
+        """A repair the second ERC run verified is a PASS line, not FAIL -- ... fixed."""
+        console, buf = _summary_console()
+        results = [
+            PipelineResult(
+                step=PipelineStep.ERC,
+                success=True,
+                warning=True,
+                message="erc: 2 blocking error(s) found -> fixed by fix-erc (confirmed by a second ERC run)",
+            ),
+            PipelineResult(
+                step=PipelineStep.AUDIT, success=True, message="audit: READY", verdict="ready"
+            ),
+        ]
+
+        _print_final_summary(
+            PipelineContext(pcb_file=routed_pcb), results, console, check_data=_clean_check_data()
+        )
+        output = buf.getvalue()
+
+        assert "PASS -- erc: 2 blocking error(s) found -> fixed by fix-erc" in output
+        assert "FAIL --" not in output
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    @patch(
+        "kicad_tools.cli.pipeline_cmd._run_subprocess_step",
+        return_value=(True, "completed successfully"),
+    )
+    def test_second_run_that_cannot_run_leaves_erc_failed(
+        self, mock_step, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
+    ):
+        """When the confirming ERC run fails, the step cannot claim a fix; it stays failed and says why."""
+        first = _erc_reports_in_order(tmp_path, [ERC_JSON_WITH_ERRORS])
+        outcomes = [
+            first(),
+            MagicMock(success=False, output_path=None, stderr="kicad-cli crashed"),
+        ]
+        mock_run_erc.side_effect = lambda *args, **kwargs: outcomes.pop(0)
+
+        results = run_pipeline(
+            self._ctx(pcb_with_schematic),
+            [PipelineStep.ERC, PipelineStep.FIX_ERC, PipelineStep.SYNC],
+        )
+
+        assert [r.step for r in results] == [PipelineStep.ERC, PipelineStep.FIX_ERC]
+        erc = results[0]
+        assert erc.success is False
+        assert "fixed" not in erc.message
+        assert "could not confirm the fix: ERC failed to run — kicad-cli crashed" in erc.message
+        assert "--force" in erc.message
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    @patch(
+        "kicad_tools.cli.pipeline_cmd._run_subprocess_step",
+        return_value=(True, "completed successfully"),
+    )
+    def test_second_run_with_an_unparseable_report_leaves_erc_failed(
+        self, mock_step, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
+    ):
+        """A confirming run whose report cannot be read is no evidence of a repair."""
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, '{"sheets": [']
+        )
+
+        results = run_pipeline(
+            self._ctx(pcb_with_schematic), [PipelineStep.ERC, PipelineStep.FIX_ERC]
+        )
+
+        erc = results[0]
+        assert erc.success is False
+        assert "fixed by fix-erc" not in erc.message
+        assert "could not confirm the fix: ERC failed to parse report" in erc.message
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    def test_clean_erc_runs_once(self, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path):
+        """Nothing to confirm when the first ERC run is clean: no second run."""
+        mock_run_erc.side_effect = _erc_reports_in_order(tmp_path, [ERC_JSON_CLEAN, ERC_JSON_CLEAN])
+
+        run_pipeline(self._ctx(pcb_with_schematic), [PipelineStep.ERC, PipelineStep.FIX_ERC])
+
+        assert mock_run_erc.call_count == 1
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    @patch(
+        "kicad_tools.cli.pipeline_cmd._run_subprocess_step",
+        return_value=(False, "failed: exit code 1"),
+    )
+    def test_failed_fix_erc_runs_no_confirmation(
+        self, mock_step, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
+    ):
+        """A fix-erc that itself fails stops the run; there is nothing to confirm."""
+        mock_run_erc.side_effect = _erc_reports_in_order(tmp_path, [ERC_JSON_WITH_ERRORS])
+
+        results = run_pipeline(
+            self._ctx(pcb_with_schematic), [PipelineStep.ERC, PipelineStep.FIX_ERC]
+        )
+
+        assert mock_run_erc.call_count == 1
+        assert results[0].success is False
+        assert "fixed" not in results[0].message
+
+    @patch("kicad_tools.cli.runner.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
+    @patch("kicad_tools.cli.runner.run_erc")
+    @patch(
+        "kicad_tools.cli.pipeline_cmd._run_subprocess_step",
+        return_value=(True, "completed successfully"),
+    )
+    def test_erc_error_count_tracks_what_is_left(
+        self, mock_step, mock_run_erc, mock_find_cli, pcb_with_schematic, tmp_path
+    ):
+        """ctx.erc_error_count holds the blocking errors the latest ERC run found."""
+        mock_run_erc.side_effect = _erc_reports_in_order(
+            tmp_path, [ERC_JSON_WITH_ERRORS, ERC_JSON_LABEL_DANGLING]
+        )
+        ctx = self._ctx(pcb_with_schematic)
+
+        run_pipeline(ctx, [PipelineStep.ERC, PipelineStep.FIX_ERC])
+
+        assert ctx.erc_error_count == 1

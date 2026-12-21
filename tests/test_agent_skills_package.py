@@ -8,7 +8,11 @@ The skills ship as package data in ``src/kicad_tools/agent_skills/kct/`` so a
 * the wheel actually contains the skills;
 * ``kct skills install`` round-trips: install, ``--check`` clean, idempotent
   re-run, drift and stale-file detection, ``--prune``, and the codex and
-  opencode layouts (#5951).
+  opencode layouts (#5951);
+* a ``--user`` install is usable from a project with no ``kct`` skills of its
+  own: the rendered help listing, detail lookup, README pointer and tapeout's
+  sibling reference all resolve to the user-installed files, while a project
+  with its own (filtered) set keeps describing just that set (#11790).
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,9 +33,11 @@ from kicad_tools.agent_skills import (
     LAYOUTS,
     check_installed,
     install_skills,
+    locate_skills,
     packaged_skill_sources,
     planned_files,
     resolve_target,
+    skill_relpath,
     split_frontmatter,
 )
 from kicad_tools.agent_surfaces import PLACEHOLDER_RE, render
@@ -497,3 +504,248 @@ def test_cli_rejects_target_with_user(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["skills", "install", "--target", str(tmp_path), "--user"])
     assert exc.value.code == 2
+
+
+# --- locating the installed set: project first, else --user (#11790) ----------
+
+HARNESS_IDS = sorted(LAYOUTS)
+#: The project keeps only these in the "filtered local install" cases.
+FILTERED_SKILLS = {"help", "ee-review"}
+
+
+def _skill_names() -> set[str]:
+    return {s.name for s in packaged_skill_sources() if not s.is_readme}
+
+
+@pytest.fixture
+def user_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An isolated user configuration: HOME and opencode's config vars are scratch."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
+    # opencode's global dir follows this, so its user root is not under ~/.config.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
+    return home
+
+
+def _kct_on_path(bin_dir: Path, *, working: bool) -> dict[str, str]:
+    """An environment whose ``kct`` is this checkout's CLI, or one that must not run."""
+    bin_dir.mkdir()
+    shim = bin_dir / "kct"
+    if working:
+        body = f'exec {shlex.quote(sys.executable)} -m kicad_tools.cli "$@"\n'
+    else:
+        body = 'echo "kct must not be needed for a project install" >&2\nexit 99\n'
+    shim.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    shim.chmod(0o755)
+    return {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+
+
+def _listing_instruction(help_text: str) -> str:
+    """The shell command the rendered help skill tells the agent to run."""
+    match = re.search(r"^[ \t]*(ls \S.*)$", help_text, re.MULTILINE)
+    assert match, "help has no `ls` listing instruction"
+    return match.group(1)
+
+
+def _locate_instruction(text: str, harness: str, name: str) -> list[str]:
+    """argv (after ``kct``) of the rendered ``kct skills locate ... <name>`` reference."""
+    command = f"kct skills locate --harness {harness} {name}"
+    assert f"`{command}`" in text, f"rendered text never names `{command}`"
+    return shlex.split(command)[1:]
+
+
+def _run_locate(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
+    capsys.readouterr()
+    code = main(argv)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def _filter_project_install(harness: str, root: Path) -> None:
+    """Reduce a full project install to FILTERED_SKILLS (README kept), like ``--skills=``."""
+    for name in _skill_names() - FILTERED_SKILLS:
+        path = root / skill_relpath(harness, name)
+        path.unlink()
+        if path.name == "SKILL.md":
+            path.parent.rmdir()
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_resolver_names_the_files_the_installer_writes(harness: str) -> None:
+    """The rendered paths, minus the project dir, are the installed files."""
+    planned = planned_files(harness)
+    for source in packaged_skill_sources():
+        assert skill_relpath(harness, source.name) in planned, source.filename
+    # What `ls {{skill-file:*}}` matches in a project is what locate matches in any root.
+    project_glob = render("{{skill-file:*}}", harness)
+    assert project_glob.startswith(f"{LAYOUTS[harness].project_dir}/")
+    for bad in ("../tapeout", "a/b", "", ".hidden", "*"):
+        with pytest.raises(ValueError):
+            skill_relpath(harness, bad)
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_user_install_serves_a_clean_project(
+    harness: str,
+    tmp_path: Path,
+    user_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Follow the rendered help listing, detail lookup, README pointer and tapeout sibling."""
+    assert main(["skills", "install", "--user", "--harness", harness]) == 0
+    assert main(["skills", "install", "--user", "--harness", harness, "--check"]) == 0
+    user_root = resolve_target(harness, user=True)
+    assert user_home in user_root.parents
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    help_text = (user_root / skill_relpath(harness, "help")).read_text(encoding="utf-8")
+    tapeout_text = (user_root / skill_relpath(harness, "tapeout")).read_text(encoding="utf-8")
+
+    # Overview mode: the listing instruction, run verbatim in the empty project.
+    listing = subprocess.run(
+        ["bash", "-c", _listing_instruction(help_text)],
+        cwd=project,
+        env=_kct_on_path(tmp_path / "bin", working=True),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert listing.returncode == 0, listing.stderr
+    listed = set(listing.stdout.split())
+    skills = {str(user_root / skill_relpath(harness, name)) for name in _skill_names()}
+    readme = str(user_root / skill_relpath(harness, "README"))
+    assert skills <= listed <= skills | {readme}
+    assert all(Path(path).is_file() for path in listed)
+
+    # Detail mode, the README pointer and tapeout's delegated gates: each
+    # rendered reference prints the user-installed file.
+    for text, name in (
+        (help_text.replace("<command>", "ee-review"), "ee-review"),
+        (help_text, "README"),
+        (tapeout_text, "manufacturing-readiness"),
+    ):
+        code, out, err = _run_locate(_locate_instruction(text, harness, name), capsys)
+        assert code == 0, err
+        assert Path(out.strip()) == user_root / skill_relpath(harness, name)
+    gates = (user_root / skill_relpath(harness, "manufacturing-readiness")).read_text(
+        encoding="utf-8"
+    )
+    assert "# sign-off gate 1" in gates
+
+    # The project paths the text names stay first: they are simply absent here.
+    assert not (project / LAYOUTS[harness].project_dir).exists()
+    location = locate_skills(harness)
+    assert (location.scope, location.root) == ("user", user_root)
+    assert location.searched[0] == ("project", project / LAYOUTS[harness].project_dir)
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_project_set_wins_and_stays_filtered(
+    harness: str,
+    tmp_path: Path,
+    user_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A project with its own (filtered) set is described as-is, never topped up."""
+    assert main(["skills", "install", "--user", "--harness", harness]) == 0
+    user_root = resolve_target(harness, user=True)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    assert main(["skills", "install", "--harness", harness]) == 0
+    project_root = resolve_target(harness)
+    _filter_project_install(harness, project_root)
+    help_text = (project_root / skill_relpath(harness, "help")).read_text(encoding="utf-8")
+
+    # The listing answers from the project without needing `kct` at all.
+    listing = subprocess.run(
+        ["bash", "-c", _listing_instruction(help_text)],
+        cwd=project,
+        env=_kct_on_path(tmp_path / "bin", working=False),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert listing.returncode == 0, listing.stderr
+    listed = {(project / path).resolve() for path in listing.stdout.split()}
+    kept = {(project_root / skill_relpath(harness, name)).resolve() for name in FILTERED_SKILLS}
+    readme = (project_root / skill_relpath(harness, "README")).resolve()
+    assert kept <= listed <= kept | {readme}
+
+    # `locate` applies the same precedence: same set, and no user-level top-up.
+    code, out, _ = _run_locate(
+        ["skills", "locate", "--harness", harness, "--format", "json"], capsys
+    )
+    payload = json.loads(out)
+    assert code == 0
+    assert (payload["scope"], payload["root"]) == ("project", str(project_root))
+    assert {entry["name"] for entry in payload["files"]} - {"README"} == FILTERED_SKILLS
+    assert payload["readme"] == str(project_root / skill_relpath(harness, "README"))
+
+    code, out, _ = _run_locate(_locate_instruction(help_text, harness, "<command>"), capsys)
+    assert code == 2 and out == ""  # the unfilled token is not a skill name
+
+    detail = help_text.replace("<command>", "ee-review")
+    code, out, _ = _run_locate(_locate_instruction(detail, harness, "ee-review"), capsys)
+    assert code == 0
+    assert Path(out.strip()) == project_root / skill_relpath(harness, "ee-review")
+
+    assert (user_root / skill_relpath(harness, "tapeout")).is_file()
+    code, out, err = _run_locate(["skills", "locate", "--harness", harness, "tapeout"], capsys)
+    assert code == 1 and out == ""
+    assert str(project_root) in err and "not consulted" in err
+    assert str(user_root) not in err
+
+
+def test_locate_reports_nothing_installed(
+    tmp_path: Path,
+    user_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code, out, err = _run_locate(["skills", "locate", "--harness", "codex"], capsys)
+    assert code == 1 and out == ""
+    assert "no kct skills installed for codex" in err
+    assert str(tmp_path / ".agents" / "skills") in err
+    assert str(user_home / ".agents" / "skills") in err
+
+    code, out, _ = _run_locate(["skills", "locate", "tapeout", "--format", "json"], capsys)
+    payload = json.loads(out)
+    assert code == 1
+    assert payload["scope"] is None and payload["root"] is None and payload["files"] == []
+    assert payload["name"] == "tapeout" and payload["path"] is None
+    assert [entry["scope"] for entry in payload["searched"]] == ["project", "user"]
+    assert "no kct skills installed" in payload["error"]
+
+    code, out, err = _run_locate(["skills", "locate", "../tapeout"], capsys)
+    assert code == 2 and out == "" and "not a kct skill name" in err
+
+
+def test_locate_follows_the_installers_user_root(tmp_path: Path) -> None:
+    """opencode's ``$OPENCODE_CONFIG_DIR`` moves the user root for both commands."""
+    env = {"OPENCODE_CONFIG_DIR": str(tmp_path / "oc")}
+    home, project = tmp_path / "home", tmp_path / "project"
+    user_root = resolve_target("opencode", user=True, home=home, env=env)
+    install_skills(user_root, "opencode")
+
+    location = locate_skills("opencode", cwd=project, home=home, env=env)
+    assert (location.scope, location.root) == ("user", tmp_path / "oc" / "commands")
+    assert location.path_for("tapeout") == user_root / "kct" / "tapeout.md"
+    assert location.path_for("no-such-skill") is None
+    # Without the variable the same home has no install to find.
+    assert locate_skills("opencode", cwd=project, home=home, env={}).scope is None
+
+    # A project set, however small, takes over.
+    (project / ".opencode" / "commands" / "kct").mkdir(parents=True)
+    (project / ".opencode" / "commands" / "kct" / "help.md").write_text("x\n", encoding="utf-8")
+    location = locate_skills("opencode", cwd=project, home=home, env=env)
+    assert location.scope == "project" and [name for name, _ in location.files] == ["help"]
+    assert location.path_for("tapeout") is None

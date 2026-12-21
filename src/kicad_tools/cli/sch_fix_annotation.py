@@ -252,10 +252,18 @@ def _translate_membership(
     ``(reference, pin)`` tuple whose reference was renamed is rewritten so the
     ``before`` snapshot can be compared against the ``after`` snapshot without
     spurious diffs on the renamed symbols' own nodes.
+
+    A node whose *new* reference is ``#``-prefixed is then dropped, as
+    :func:`_net_membership` drops ``#`` nodes.  This matters for a power symbol
+    whose old reference lacks the ``#`` (``GNDD``): kicad-cli lists it in the
+    ``before`` netlist like a real part and omits it from the ``after`` one, so
+    keeping its node would abort a net-neutral repair. The caller must verify
+    that a translated designator does not also belong to an untouched symbol.
     """
     translated: dict[frozenset[tuple[str, str]], int] = {}
     for membership, count in snapshot.items():
-        new_membership = frozenset((ref_rename.get(ref, ref), pin) for (ref, pin) in membership)
+        renamed = ((ref_rename.get(ref, ref), pin) for (ref, pin) in membership)
+        new_membership = frozenset((ref, pin) for (ref, pin) in renamed if not ref.startswith("#"))
         translated[new_membership] = translated.get(new_membership, 0) + count
     return translated
 
@@ -390,14 +398,14 @@ def _run_net_gate(
     schematic_path: Path,
     all_files: list[Path],
     modified_files: dict[Path, str],
-    ref_rename: dict[str, str],
+    repaired_refs_by_uuid: dict[str, str],
     kicad_cli: Path,
 ) -> tuple[bool, list[str]]:
     """Run the net-neutrality gate.
 
     Exports the netlist from the unmodified tree, then from a temporary copy
     of the hierarchy with *modified_files* applied, and diffs net membership
-    (translating the before snapshot through *ref_rename*).
+    using the native export to identify the repaired symbols by UUID.
 
     Returns ``(is_neutral, diffs)``.  ``is_neutral`` is False when an export
     fails (fail-closed) or when net membership changed.
@@ -409,6 +417,26 @@ def _run_net_gate(
         if not ok:
             return False, [f"  netlist export (before) failed: {err}"]
         before_netlist = load_netlist(before_out)
+
+    # The export supplies the active instance reference and the UUIDs of
+    # every placed unit grouped under it. Only discard pins if every owner
+    # is a repaired power symbol, even when the draft loses the real part.
+    ref_rename = {}
+    untouched_refs = set()
+    for component in before_netlist.components:
+        ref = component.reference
+        if not component.unit_uuids:
+            untouched_refs.add(ref)
+        for uuid in component.unit_uuids:
+            if uuid in repaired_refs_by_uuid:
+                ref_rename[ref] = repaired_refs_by_uuid[uuid]
+            else:
+                untouched_refs.add(ref)
+    ambiguous = sorted(ref_rename.keys() & untouched_refs)
+    if ambiguous:
+        return False, [
+            f"  ambiguous power reference {ref}: also used by another symbol" for ref in ambiguous
+        ]
 
     # 2. Copy the hierarchy to a temp dir, apply modifications, export.
     with tempfile.TemporaryDirectory() as work_dir:
@@ -518,7 +546,6 @@ def run_fix_annotation(
         return 0
 
     # Phase 3: report the plan.
-    ref_rename = {info["old"]: info["new"] for info in plan.values()}
     if format == "json":
         import json
 
@@ -580,8 +607,10 @@ def run_fix_annotation(
             )
             return 1
 
+        repaired_refs = {uid: info["new"] for uid, info in plan.items()}
+        repaired_refs.update({sym["uuid"]: sym["reference"] for sym in instance_only})
         is_neutral, diffs = _run_net_gate(
-            schematic_path, all_files, modified_files, ref_rename, kicad_cli
+            schematic_path, all_files, modified_files, repaired_refs, kicad_cli
         )
         if not is_neutral:
             print(
