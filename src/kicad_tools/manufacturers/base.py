@@ -7,10 +7,12 @@ manufacturer profiles that can be used across different fabrication houses.
 
 from __future__ import annotations
 
+import copy
 import fnmatch
 import math
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +20,14 @@ from typing import Any
 _DATA_DIR = Path(__file__).parent / "data"
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
-    """Load a YAML file, with graceful fallback if pyyaml is not installed."""
+@lru_cache(maxsize=32)
+def _parse_yaml(text: str) -> dict[str, Any]:
+    """Parse one YAML document once per process, remembered by its text.
+
+    The returned structure is shared with every other caller handed the same
+    text, so a caller that passes it on must return a copy, never the object
+    itself (Issue #11824).
+    """
     try:
         import yaml
     except ImportError as e:
@@ -28,8 +36,21 @@ def _load_yaml(path: Path) -> dict[str, Any]:
             "Install it with: pip install pyyaml  or  pip install kicad-tools[constraints]"
         ) from e
 
-    with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    data: dict[str, Any]
+    if hasattr(yaml, "CSafeLoader"):
+        data = yaml.load(text, Loader=yaml.CSafeLoader)
+    else:
+        data = yaml.safe_load(text)
+    return data
+
+
+def _load_yaml(path: Path) -> dict[str, Any]:
+    """Load a YAML file, with graceful fallback if pyyaml is not installed.
+
+    The file is read on every call and its text parsed only the first time it
+    is seen, so a rewritten file is noticed immediately (Issue #11824).
+    """
+    return _parse_yaml(path.read_text(encoding="utf-8"))
 
 
 def load_design_rules_from_yaml(manufacturer_id: str) -> dict[str, DesignRules]:
@@ -871,7 +892,8 @@ def load_capability_flags(manufacturer_id: str) -> dict[str, Any]:
     yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
     if not yaml_path.exists():
         return {}
-    return dict(_load_yaml(yaml_path).get("capabilities") or {})
+    capabilities = dict(_load_yaml(yaml_path).get("capabilities") or {})
+    return copy.deepcopy(capabilities)
 
 
 @dataclass
@@ -907,7 +929,7 @@ def load_rotation_corrections(manufacturer_id: str) -> dict[str, float]:
         Dict mapping footprint glob pattern to rotation offset in degrees.
         Empty dict if no rotation corrections file exists.
     """
-    return _rotation_tables(manufacturer_id).get("rotation_corrections", {})
+    return dict(_rotation_tables(manufacturer_id).get("rotation_corrections", {}))
 
 
 def match_rotation_correction(
