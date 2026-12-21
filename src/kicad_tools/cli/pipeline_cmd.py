@@ -145,29 +145,43 @@ class PipelineResult:
     reasons: list[str] = field(default_factory=list)
 
 
-#: The board-side files a sign-off gate reads that ``kct export`` rewrites:
-#: the board itself and the DRC-constraint siblings it emits beside the board.
+#: The board-side files ``kct export`` rewrites: the board itself and the
+#: DRC-constraint siblings it emits beside the board.
 _GATE_INPUT_SUFFIXES = (".kicad_pcb", ".kicad_pro", ".kicad_dru")
 
 
 def _gate_inputs(ctx: PipelineContext, command: str) -> tuple[tuple[Path, str | None], ...] | None:
-    """Identify the gate's selected board and digest its board-side inputs."""
+    """Identify what the summary reads from a gate's document, or ``None``.
+
+    ``None`` means the inputs cannot be established, so the document is never
+    reused.  Only project-mode ``audit`` qualifies: the summary reads its
+    schematic/PCB sync counts, which come from the selected board and the
+    schematic hierarchy.  The summary reads ``check``'s DRC findings, which
+    also depend on auto-discovered waiver, net-class-map, courtyard,
+    body-envelope and current-path sidecars (and more as checks are added),
+    so ``check`` is always run again.
+    """
+    if command != "audit" or not (ctx.is_project and ctx.project_file):
+        return None
+
+    from kicad_tools.audit.auditor import ManufacturingAudit
     from kicad_tools.core.package_publication import sha256_file
+    from kicad_tools.drc.report_binding import schematic_digest
 
     try:
         # The subprocess runs from pcb_file.parent and resolves its target there.
         pcb_file = (ctx.pcb_file.parent / ctx.pcb_file).resolve()
-        paths = [pcb_file.with_suffix(suffix) for suffix in _GATE_INPUT_SUFFIXES]
-        if command == "audit" and ctx.is_project and ctx.project_file:
-            from kicad_tools.audit.auditor import ManufacturingAudit
-
-            # Use the same selection logic as the gate, including project.kct
-            # artifacts and the mtime-based base/routed preference.
-            audit = ManufacturingAudit(
-                (ctx.pcb_file.parent / ctx.project_file).resolve(), no_assembly=True
-            )
-            paths.extend(audit.pcb_path.with_suffix(suffix) for suffix in _GATE_INPUT_SUFFIXES)
-            paths.extend((audit.path, audit.schematic_path))
+        # Use the same selection logic as the gate, including project.kct
+        # artifacts and the mtime-based base/routed preference.
+        audit = ManufacturingAudit(
+            (ctx.pcb_file.parent / ctx.project_file).resolve(), no_assembly=True
+        )
+        paths = [
+            board.with_suffix(suffix)
+            for board in (pcb_file, audit.pcb_path)
+            for suffix in _GATE_INPUT_SUFFIXES
+        ]
+        paths.append(audit.path)
 
         digests: list[tuple[Path, str | None]] = []
         for path in dict.fromkeys(paths):
@@ -175,6 +189,9 @@ def _gate_inputs(ctx: PipelineContext, command: str) -> tuple[tuple[Path, str | 
                 digests.append((path, sha256_file(path)))
             except FileNotFoundError:
                 digests.append((path, None))
+        # Covers every referenced sheet; raises OSError when one cannot be read.
+        schematic = audit.schematic_path
+        digests.append((schematic, schematic_digest(schematic) if schematic.exists() else None))
         return tuple(digests)
     except (OSError, ValueError):
         # A file we cannot read or resolve is not evidence of unchanged inputs.
@@ -185,9 +202,9 @@ def _gate_inputs(ctx: PipelineContext, command: str) -> tuple[tuple[Path, str | 
 class _GateDocument:
     """A sign-off gate's parsed JSON document, kept for the run's summary (Issue #11839).
 
-    ``inputs`` digests the board-side files the gate read (:func:`_gate_inputs`),
-    so the summary can tell whether the document still describes the board on
-    disk once REPORT and EXPORT have run.
+    ``inputs`` digests the files behind what the summary reads from it
+    (:func:`_gate_inputs`), so the summary can tell whether the document still
+    describes the design on disk once REPORT and EXPORT have run.
     """
 
     command: str  # ``audit`` or ``check``
@@ -262,10 +279,12 @@ class PipelineContext:
         """The audit step's ``command`` document for the summary to reuse, or ``None``.
 
         ``None`` when the step did not run ``command`` or printed nothing
-        parseable, or when the selected board or its inputs changed during
-        or after the step. REPORT and EXPORT run in between, and ``kct export`` rewrites
-        the board and the ``.kicad_pro`` / ``.kicad_dru`` beside it.  The
-        caller then runs the command as before (Issue #11839).
+        parseable, when ``command`` is not a project-mode ``audit``, or when
+        the selected board, its siblings or the schematic hierarchy changed
+        during or after the step.  REPORT and EXPORT run in between, and
+        ``kct export`` rewrites the board and the ``.kicad_pro`` /
+        ``.kicad_dru`` beside it.  The caller then runs the command as before
+        (Issue #11839).
         """
         gate = self._gate
         if gate is None or gate.command != command or gate.inputs != _gate_inputs(self, command):

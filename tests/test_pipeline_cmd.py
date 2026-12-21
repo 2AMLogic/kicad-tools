@@ -6163,8 +6163,10 @@ class TestSummaryReusesGateDocument:
         assert "sync drift" in _summary_line(output, "Verdict")
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
-    def test_full_pcb_run_runs_check_once(self, mock_run, routed_pcb: Path, monkeypatch, capsys):
-        """PCB-only mode: the summary reuses the step's kct check document and still fetches kct audit."""
+    def test_full_pcb_run_fetches_check_again(
+        self, mock_run, routed_pcb: Path, monkeypatch, capsys
+    ):
+        """PCB-only mode: kct check has inputs the cache cannot establish, so it is run again."""
         monkeypatch.setenv("COLUMNS", "200")
         check_doc = _check_document("fail", errors=3)
         check_doc["violations"] = [
@@ -6178,11 +6180,11 @@ class TestSummaryReusesGateDocument:
         results = run_pipeline(ctx)
 
         assert len(results) == len(ALL_STEPS)
-        assert _gate_commands(mock_run) == ["check", "audit"]
+        assert _gate_commands(mock_run) == ["check", "check", "audit"]
         assert ctx._check_data == check_doc
         output = capsys.readouterr().out
         assert "3 errors (2 clearance, 1 silk_overlap)" in _summary_line(output, "DRC")
-        # The commit message reads the same reused document
+        # The commit message reads the same fetched document
         assert "3 DRC errors" in _build_commit_message(ctx, results, check_data=ctx._check_data)
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
@@ -6217,23 +6219,6 @@ class TestSummaryReusesGateDocument:
         assert _gate_commands(mock_run) == ["audit", "check", "audit"]
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
-    def test_summary_fetches_check_again_when_export_rewrote_the_board(
-        self, mock_run, routed_pcb: Path
-    ):
-        """A board rewritten after the audit step is not the one the step described."""
-
-        def refill() -> None:
-            routed_pcb.write_text(ROUTED_PCB.replace('"VIN"', '"VIN2"'))
-
-        mock_run.side_effect = _answer_gates(
-            _check_document("pass"), _audit_document("ready"), on_export=refill
-        )
-
-        run_pipeline(self._pcb_ctx(routed_pcb), self.FROM_AUDIT)
-
-        assert _gate_commands(mock_run) == ["check", "check", "audit"]
-
-    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
     def test_summary_fetches_audit_again_when_export_rewrote_the_board(
         self, mock_run, project_with_pcb
     ):
@@ -6253,10 +6238,10 @@ class TestSummaryReusesGateDocument:
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
     def test_summary_fetches_again_when_export_wrote_a_rule_sibling(
-        self, mock_run, routed_pcb: Path
+        self, mock_run, project_with_pcb
     ):
-        """kct export emits the board's .kicad_dru, a DRC input the step's check never saw."""
-        dru = routed_pcb.with_suffix(".kicad_dru")
+        """kct export emits the board's .kicad_dru, which the step never saw."""
+        dru = project_with_pcb[1].with_suffix(".kicad_dru")
 
         mock_run.side_effect = _answer_gates(
             _check_document("pass"),
@@ -6266,9 +6251,9 @@ class TestSummaryReusesGateDocument:
             ),
         )
 
-        run_pipeline(self._pcb_ctx(routed_pcb), self.FROM_AUDIT)
+        run_pipeline(self._project_ctx(project_with_pcb), self.FROM_AUDIT)
 
-        assert _gate_commands(mock_run) == ["check", "check", "audit"]
+        assert _gate_commands(mock_run) == ["audit", "check", "audit"]
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
     def test_summary_reuses_across_a_byte_identical_rewrite_of_the_rule_siblings(
@@ -6327,23 +6312,74 @@ class TestSummaryReusesGateDocument:
         assert "1 schematic-only" in _summary_line(capsys.readouterr().out, "Sync")
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
-    def test_summary_fetches_when_board_changes_during_gate(self, mock_run, routed_pcb):
-        answer = _answer_gates(
-            [_check_document("pass"), _check_document("fail", errors=3)],
-            _audit_document("ready"),
-        )
+    def test_summary_fetches_when_board_changes_during_gate(self, mock_run, project_with_pcb):
+        pcb_file = project_with_pcb[1]
+        answer = _answer_gates(_check_document("pass"), _audit_document("ready"))
 
         def save_during_gate(cmd, **kwargs):
             result = answer(cmd, **kwargs)
-            if "check" in cmd:
-                routed_pcb.write_text(ROUTED_PCB.replace('"VIN"', '"VIN2"'))
+            if "audit" in cmd:
+                pcb_file.write_text(pcb_file.read_text() + "\n")
             return result
 
         mock_run.side_effect = save_during_gate
-        ctx = self._pcb_ctx(routed_pcb)
-        run_pipeline(ctx, self.FROM_AUDIT)
+        run_pipeline(self._project_ctx(project_with_pcb), self.FROM_AUDIT)
+        assert _gate_commands(mock_run) == ["audit", "check", "audit"]
+
+    @pytest.mark.parametrize("edit", ["rename", "delete"])
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_fetches_when_a_child_sheet_changes(
+        self, mock_run, project_with_pcb, capsys, edit
+    ):
+        """The sync counts depend on every sheet, not only the root schematic."""
+        fixtures = Path(__file__).parent / "fixtures" / "hierarchical"
+        project_dir = project_with_pcb[1].parent
+        for sheet in fixtures.glob("*.kicad_sch"):
+            name = "project.kicad_sch" if sheet.name == "root.kicad_sch" else sheet.name
+            (project_dir / name).write_text(sheet.read_text())
+        nested = project_dir / "nested.kicad_sch"
+
+        def change_sheet() -> None:
+            if edit == "rename":
+                nested.write_text(nested.read_text().replace('"C2"', '"C99"'))
+            else:
+                nested.unlink()
+
+        mock_run.side_effect = _answer_gates(
+            _check_document("pass"),
+            [
+                _audit_document("ready"),
+                _audit_document("not_ready", sync={"schematic_only_count": 1}),
+            ],
+            on_export=change_sheet,
+        )
+
+        run_pipeline(self._project_ctx(project_with_pcb), self.FROM_AUDIT)
+
+        assert _gate_commands(mock_run) == ["audit", "check", "audit"]
+        assert "1 schematic-only" in _summary_line(capsys.readouterr().out, "Sync")
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_reads_check_fresh_after_a_waiver_is_removed(
+        self, mock_run, routed_pcb, capsys
+    ):
+        """A sidecar edit changes DRC findings while the board bytes stay put."""
+        waivers = routed_pcb.with_name("routed.kct-waivers.json")
+        waivers.write_text('{"waivers": [{"rule": "connectivity"}]}')
+        failed_check = _check_document("fail", errors=3)
+        failed_check["violations"] = [
+            {"type": "connectivity", "severity": "error", "message": f"v{i}"} for i in range(3)
+        ]
+        mock_run.side_effect = _answer_gates(
+            [_check_document("pass"), failed_check],
+            _audit_document("ready"),
+            on_export=lambda: waivers.write_text('{"waivers": []}'),
+        )
+
+        run_pipeline(self._pcb_ctx(routed_pcb), self.FROM_AUDIT)
+
         assert _gate_commands(mock_run) == ["check", "check", "audit"]
-        assert ctx._check_data["summary"]["errors"] == 3
+        assert "3 errors" in _summary_line(capsys.readouterr().out, "DRC")
 
     @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
     def test_summary_fetches_on_second_run_without_audit(self, mock_run, routed_pcb, capsys):
