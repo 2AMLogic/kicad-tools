@@ -66,23 +66,19 @@ def _warn_deprecated_flag(flag: str, replacement: str) -> None:
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Build the ``kicad-drc`` argument parser.
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Declare every option ``kct drc`` and ``kicad-drc`` share on *parser*.
 
-    Factored out of :func:`main` so the parity test can compare it against the
-    unified ``kct drc`` subparser (Issue #6898).
+    Both entry points register their options from this one declaration:
+    :func:`build_parser` puts it on the standalone ``kicad-drc`` parser and
+    ``kct drc`` puts it on its own subcommand parser, so a new option is
+    declared once and the two help texts cannot drift apart (Issue #11835).
+
+    The input positional and ``--rules`` / ``--compare`` are left to
+    :func:`build_parser`: ``kct drc`` requires its ``report``, while
+    ``kicad-drc``'s ``input`` is optional because those two deprecated modes
+    run without one.
     """
-    parser = argparse.ArgumentParser(
-        prog="kicad-drc",
-        description="Run DRC on PCBs or parse DRC reports",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
-    )
-    parser.add_argument(
-        "input",
-        nargs="?",
-        help="PCB (.kicad_pcb) to check or DRC report (.json/.rpt) to parse",
-    )
     parser.add_argument(
         "--format",
         choices=["table", "json", "summary"],
@@ -162,16 +158,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Number of copper layers (default: 2)",
     )
     parser.add_argument(
-        "--rules",
-        action="store_true",
-        help="Print manufacturer design rules and exit",
-    )
-    parser.add_argument(
-        "--compare",
-        action="store_true",
-        help="Compare design rules across manufacturers",
-    )
-    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -215,38 +201,73 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Save DRC report to this path",
     )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the standalone ``kicad-drc`` parser."""
+    parser = argparse.ArgumentParser(
+        prog="kicad-drc",
+        description="Run DRC on PCBs or parse DRC reports",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    parser.add_argument(
+        "input",
+        nargs="?",
+        help="PCB (.kicad_pcb) to check or DRC report (.json/.rpt) to parse",
+    )
+    add_arguments(parser)
+    parser.add_argument(
+        "--rules",
+        action="store_true",
+        help="Print manufacturer design rules and exit",
+    )
+    parser.add_argument(
+        "--compare",
+        action="store_true",
+        help="Compare design rules across manufacturers",
+    )
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Main entry point for kicad-drc command."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
+def run(args: argparse.Namespace) -> int:
+    """Run DRC as described by the already-parsed namespace *args*.
+
+    :func:`main` calls this after the standalone ``kicad-drc`` parser has run;
+    ``kct drc`` calls it with the namespace its own subcommand parser produced
+    from the same :func:`add_arguments` declaration, so no argument is parsed
+    twice (Issue #11835).
+
+    Only ``kicad-drc`` declares ``--rules`` / ``--compare`` and an optional
+    ``input``; ``kct drc`` names its required positional ``report``, so those
+    are read with a default.
+    """
     if args.mfr:
         args.mfr = get_profile(args.mfr).id
 
     # Mode: Compare manufacturers
-    if args.compare:
+    if getattr(args, "compare", False):
         _warn_deprecated_flag("--compare", "kct mfr compare")
         print_comparison(args.layers)
         return 0
 
     # Mode: Show manufacturer rules
-    if args.rules:
+    if getattr(args, "rules", False):
         _warn_deprecated_flag("--rules", "kct mfr rules")
         mfr = args.mfr or "jlcpcb"
         print_manufacturer_rules(mfr, args.layers)
         return 0
 
     # Require input for other modes
-    if not args.input:
-        parser.print_help()
+    input_file = getattr(args, "input", None) or getattr(args, "report", None)
+    if not input_file:
+        build_parser().print_help()
         print("\nError: input file required", file=sys.stderr)
         print("\nTo see design rules, run with --rules --mfr <manufacturer>", file=sys.stderr)
         print("To compare manufacturers, run with --compare", file=sys.stderr)
         return 1
 
-    input_path = Path(args.input)
+    input_path = Path(input_file)
 
     # Load the optional .kct_waivers.json sidecar (Issue #4691) BEFORE running
     # kicad-cli, so a bad explicit path fails fast.  Same load/degrade contract
@@ -468,6 +489,11 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     return exit_code
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point for ``kicad-drc``; ``kct drc`` calls :func:`run` directly."""
+    return run(build_parser().parse_args(argv))
 
 
 def _drc_exit_code(
