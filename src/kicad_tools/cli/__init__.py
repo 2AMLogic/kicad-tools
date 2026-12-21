@@ -377,32 +377,9 @@ def _dispatch_command(args) -> int:
         return drc_cmd(sub_argv)
 
     elif args.command == "bom":
-        from .bom_cmd import main as bom_cmd
+        from .bom_cmd import run as bom_run
 
-        sub_argv = [args.schematic]
-        if args.format != "table":
-            sub_argv.extend(["--format", args.format])
-        if args.group:
-            sub_argv.append("--group")
-        for pattern in args.exclude:
-            sub_argv.extend(["--exclude", pattern])
-        if args.include_dnp:
-            sub_argv.append("--include-dnp")
-        if args.sort != "reference":
-            sub_argv.extend(["--sort", args.sort])
-        # Issue #8907 / #8893: forward the stock/validation flags to the inner
-        # parser (a flag added only to the outer parser never reaches bom_cmd).
-        if args.check_availability:
-            sub_argv.append("--check-availability")
-        if args.check_distributor_stock:
-            sub_argv.append("--check-distributor-stock")
-        if args.no_cache:
-            sub_argv.append("--no-cache")
-        if args.validate:
-            sub_argv.append("--validate")
-        if args.quantity != 1:
-            sub_argv.extend(["--quantity", str(args.quantity)])
-        return bom_cmd(sub_argv)
+        return bom_run(args)
 
     elif args.command == "check":
         from .commands.validation import run_check_command
