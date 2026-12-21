@@ -1,8 +1,16 @@
 """Tests for kicad_tools.validate.netlist module (schematic-to-PCB sync)."""
 
+import json
+
 import pytest
 
 from kicad_tools.validate.netlist import NetlistValidator, SyncIssue, SyncResult
+from tests.conftest import (
+    WIRED_R1_PCB,
+    WIRED_R1_SCHEMATIC,
+    with_fiducial,
+    with_fiducial_symbol,
+)
 
 
 class TestSyncIssue:
@@ -746,6 +754,89 @@ class TestNetlistValidator:
         assert "NetlistValidator" in repr_str
         assert "schematic_symbols=" in repr_str
         assert "pcb_footprints=" in repr_str
+
+
+class TestBoardOnlyFootprints:
+    """``board_only`` marks a footprint "not in schematic"; with no symbol it is not an orphan."""
+
+    @staticmethod
+    def _write_pair(tmp_path, pcb_text: str, sch_text: str = WIRED_R1_SCHEMATIC):
+        sch_file = tmp_path / "test.kicad_sch"
+        pcb_file = tmp_path / "test.kicad_pcb"
+        sch_file.write_text(sch_text)
+        pcb_file.write_text(pcb_text)
+        return sch_file, pcb_file
+
+    @staticmethod
+    def _validate_strict_argv(sch_file, pcb_file) -> list[str]:
+        return [
+            "validate",
+            "--sync",
+            "--strict",
+            "--schematic",
+            str(sch_file),
+            "--pcb",
+            str(pcb_file),
+        ]
+
+    def test_board_only_footprint_without_symbol_raises_no_issue(self, tmp_path):
+        sch_file, pcb_file = self._write_pair(tmp_path, with_fiducial(WIRED_R1_PCB))
+
+        result = NetlistValidator(sch_file, pcb_file).validate()
+
+        assert result.issues == []
+        assert result.in_sync is True
+
+    def test_cli_strict_exits_0_with_board_only_footprint(self, tmp_path):
+        from kicad_tools.cli import main
+
+        sch_file, pcb_file = self._write_pair(tmp_path, with_fiducial(WIRED_R1_PCB))
+
+        assert main(self._validate_strict_argv(sch_file, pcb_file)) == 0
+
+    def test_cli_json_lists_no_issue_for_the_fiducial(self, tmp_path, capsys):
+        from kicad_tools.cli.validate_sync_cmd import main
+
+        sch_file, pcb_file = self._write_pair(tmp_path, with_fiducial(WIRED_R1_PCB))
+
+        exit_code = main([str(sch_file), str(pcb_file), "--format", "json"])
+        out = json.loads(capsys.readouterr().out)
+
+        assert exit_code == 0
+        assert out["issues"] == []
+        assert out["summary"]["orphaned_on_pcb"] == 0
+
+    @pytest.mark.parametrize(
+        "attr",
+        ["smd", "smd exclude_from_pos_files exclude_from_bom"],
+        ids=["no_flags", "bom_and_pos_excluded_only"],
+    )
+    def test_footprint_without_board_only_is_orphaned_as_before(self, tmp_path, attr: str):
+        sch_file, pcb_file = self._write_pair(tmp_path, with_fiducial(WIRED_R1_PCB, attr=attr))
+
+        result = NetlistValidator(sch_file, pcb_file).validate()
+
+        assert [i.reference for i in result.orphaned_on_pcb] == ["FID1"]
+        assert result.orphaned_on_pcb[0].is_warning
+        assert result.missing_on_pcb == []
+        assert result.in_sync is True
+
+    def test_cli_strict_still_exits_2_without_board_only(self, tmp_path):
+        from kicad_tools.cli import main
+
+        sch_file, pcb_file = self._write_pair(tmp_path, with_fiducial(WIRED_R1_PCB, attr="smd"))
+
+        assert main(self._validate_strict_argv(sch_file, pcb_file)) == 2
+
+    def test_board_only_footprint_with_symbol_pairs_with_it(self, tmp_path):
+        sch_file, pcb_file = self._write_pair(
+            tmp_path, with_fiducial(WIRED_R1_PCB), with_fiducial_symbol(WIRED_R1_SCHEMATIC)
+        )
+
+        result = NetlistValidator(sch_file, pcb_file).validate()
+
+        assert result.issues == []
+        assert result.in_sync is True
 
 
 class TestFootprintLibIdSync:

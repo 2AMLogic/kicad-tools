@@ -420,6 +420,9 @@ class SchematicPCBChecker:
 
         Returns:
             LVSResult with matches, unmatched PCB refs, and unmatched schematic refs.
+            A ``board_only`` footprint has no schematic symbol by design, so one
+            that has none is not listed as unmatched; it still matches a symbol
+            that carries its reference.
 
         Raises:
             ValueError: If no schematic path is available (constructed with
@@ -450,12 +453,15 @@ class SchematicPCBChecker:
         # Build PCB component dict
         pcb_components: dict[str, dict[str, str]] = {}
         pcb_pad_nets: dict[str, dict[str, str]] = {}  # ref -> {pad: net_name}
+        board_only_refs: set[str] = set()
         for fp in self.pcb.footprints:
             if fp.reference and not fp.reference.startswith("#"):
                 pcb_components[fp.reference] = {
                     "value": fp.value or "",
                     "footprint": fp.name or "",
                 }
+                if "board_only" in fp.attr_flags:
+                    board_only_refs.add(fp.reference)
                 pad_nets: dict[str, str] = {}
                 for pad in fp.pads:
                     if pad.net_name:
@@ -508,9 +514,10 @@ class SchematicPCBChecker:
             sch_components, pcb_components, pcb_pad_nets, unmatched_sch, unmatched_pcb, matches
         )
 
+        board_only_without_symbol = board_only_refs - sch_components.keys()
         return LVSResult(
             matches=matches,
-            unmatched_pcb=sorted(unmatched_pcb),
+            unmatched_pcb=sorted(unmatched_pcb - board_only_without_symbol),
             unmatched_sch=sorted(unmatched_sch),
         )
 
@@ -760,6 +767,11 @@ class SchematicPCBChecker:
             for fp in self.pcb.footprints
             if fp.reference and not fp.reference.startswith("#")
         }
+        board_only_refs = {
+            fp.reference
+            for fp in self.pcb.footprints
+            if fp.reference and "board_only" in fp.attr_flags
+        }
 
         # Find components missing from PCB
         for ref in sorted(sch_refs - pcb_refs):
@@ -779,7 +791,7 @@ class SchematicPCBChecker:
             )
 
         # Find extra components on PCB (not in schematic)
-        for ref in sorted(pcb_refs - sch_refs):
+        for ref in sorted(pcb_refs - sch_refs - board_only_refs):
             issues.append(
                 ConsistencyIssue(
                     issue_type="extra",

@@ -1,5 +1,6 @@
 """Tests for kicad_tools.validate.consistency module."""
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -10,6 +11,12 @@ from kicad_tools.validate.consistency import (
     ConsistencyIssue,
     ConsistencyResult,
     SchematicPCBChecker,
+)
+from tests.conftest import (
+    WIRED_R1_PCB,
+    WIRED_R1_SCHEMATIC,
+    with_fiducial,
+    with_fiducial_symbol,
 )
 
 
@@ -405,6 +412,62 @@ class TestSchematicPCBChecker:
         assert "SchematicPCBChecker" in repr_str
         assert "schematic_symbols=" in repr_str
         assert "pcb_footprints=" in repr_str
+
+
+class TestBoardOnlyFootprints:
+    """``board_only`` marks a footprint "not in schematic"; with no symbol it is not extra."""
+
+    @staticmethod
+    def _write_pair(tmp_path, pcb_text: str, sch_text: str = WIRED_R1_SCHEMATIC):
+        sch_file = tmp_path / "test.kicad_sch"
+        pcb_file = tmp_path / "test.kicad_pcb"
+        sch_file.write_text(sch_text)
+        pcb_file.write_text(pcb_text)
+        return sch_file, pcb_file
+
+    def test_board_only_footprint_without_symbol_is_not_extra(self, tmp_path):
+        sch_file, pcb_file = self._write_pair(tmp_path, with_fiducial(WIRED_R1_PCB))
+
+        result = SchematicPCBChecker(sch_file, pcb_file).check()
+
+        assert result.component_issues == []
+        assert result.is_consistent
+
+    def test_cli_json_lists_no_issue_for_the_fiducial(self, tmp_path, capsys):
+        from kicad_tools.cli.validate_consistency_cmd import main
+
+        sch_file, pcb_file = self._write_pair(tmp_path, with_fiducial(WIRED_R1_PCB))
+
+        exit_code = main(["--schematic", str(sch_file), "--pcb", str(pcb_file), "--format", "json"])
+        out = json.loads(capsys.readouterr().out)
+
+        assert exit_code == 0
+        assert out["issues"] == []
+        assert out["summary"]["component_issues"] == 0
+
+    @pytest.mark.parametrize(
+        "attr",
+        ["smd", "smd exclude_from_pos_files exclude_from_bom"],
+        ids=["no_flags", "bom_and_pos_excluded_only"],
+    )
+    def test_footprint_without_board_only_is_extra_as_before(self, tmp_path, attr: str):
+        sch_file, pcb_file = self._write_pair(tmp_path, with_fiducial(WIRED_R1_PCB, attr=attr))
+
+        result = SchematicPCBChecker(sch_file, pcb_file).check()
+
+        assert [i.issue_type for i in result.component_issues] == ["extra"]
+        assert result.component_issues[0].reference == "FID1"
+        assert result.component_issues[0].is_warning
+
+    def test_board_only_footprint_with_symbol_pairs_with_it(self, tmp_path):
+        sch_file, pcb_file = self._write_pair(
+            tmp_path, with_fiducial(WIRED_R1_PCB), with_fiducial_symbol(WIRED_R1_SCHEMATIC)
+        )
+
+        result = SchematicPCBChecker(sch_file, pcb_file).check()
+
+        assert result.component_issues == []
+        assert result.is_consistent
 
 
 class TestConsistencyResultOutput:
