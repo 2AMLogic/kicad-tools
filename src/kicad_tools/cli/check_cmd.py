@@ -5939,12 +5939,16 @@ def _via_row_text(row: dict) -> str:
     )
 
 
-def output_json(
+_PROJECT_RULES_OMITTED: Any = object()
+
+
+def _build_report_data(
     violations: list[DRCViolation],
     results: DRCResults,
     pcb_path: Path,
     mfr: str,
     layers: int,
+    *,
     meta: MetaCheckResult | None = None,
     routing_quality: dict | None = None,
     fabrication_process: dict | None = None,
@@ -5952,23 +5956,30 @@ def output_json(
     verdict: str | None = None,
     exit_code: int | None = None,
     scope: dict | None = None,
-    project_rules: list[dict] | None = None,
-    declared_deviations: list[dict] | None = None,
     copper_weights: dict | None = None,
     fab_dfm_parity: dict | None = None,
+    declared_deviations: list[dict] | None = None,
     path_ampacity_screenings: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
     bypass_returns: list[dict] | None = None,
     led_evaluations: list[dict] | None = None,
-) -> None:
-    """Output violations as JSON.
+    project_rules: Any = _PROJECT_RULES_OMITTED,
+) -> dict:
+    """Build the report :func:`output_json` prints and :func:`write_json_report` saves.
+
+    Issue #11774: one construction for both writers, so a field added here
+    reaches stdout and the ``--output`` file together.  Key order is part of
+    the contract: the saved report is the stdout report key for key, minus
+    ``project_rules``.
 
     Issue #8826: ``copper_weights`` (outer/inner oz + source) is emitted as a
     top-level object and names a ``--copper``-vs-stackup override as the
     ``stale_waiver_cause`` of stale ampacity waivers.
 
     Issue #8643: ``project_rules`` (``sidecars.project_rules_findings``) is
-    always emitted as a top-level list, empty when clean.
+    stdout-only: :func:`output_json` always emits it as a top-level list,
+    empty when clean, while :func:`write_json_report` leaves it unset and the
+    saved evidence keeps its schema.
 
     Issue #3750: when ``meta`` is provided (default mode), the envelope
     grows a top-level ``meta_checks`` field.  Legacy consumers that read
@@ -6034,7 +6045,8 @@ def output_json(
     summary_data["orphan_waivers"] = _orphan_waiver_count(results)
     if coverage is not None:
         summary_data.update(_coverage_summary(coverage))
-    # Issue #8131: gates can assert the attach-zone exemption was applied.
+    # Issues #8131 / #8262: gates reading stdout or the ``--output`` file
+    # can assert the attach-zone exemption was applied.
     summary_data.update(_attach_zone_summary(results))
 
     data: dict = {
@@ -6073,7 +6085,8 @@ def output_json(
     # Issue #8016: additive; omitted without --bbox/--refs/--nets.
     if scope is not None:
         data["scope"] = scope
-    data["project_rules"] = list(project_rules or [])
+    if project_rules is not _PROJECT_RULES_OMITTED:
+        data["project_rules"] = list(project_rules or [])
     # Issue #10803: additive; omitted when no declared path was screened.
     if path_ampacity_screenings:
         data["path_ampacity_screenings"] = path_ampacity_screenings
@@ -6085,6 +6098,61 @@ def output_json(
         data["bypass_returns"] = bypass_returns
     if led_evaluations:
         data["led_evaluations"] = led_evaluations
+    return data
+
+
+def output_json(
+    violations: list[DRCViolation],
+    results: DRCResults,
+    pcb_path: Path,
+    mfr: str,
+    layers: int,
+    meta: MetaCheckResult | None = None,
+    routing_quality: dict | None = None,
+    fabrication_process: dict | None = None,
+    coverage: dict | None = None,
+    verdict: str | None = None,
+    exit_code: int | None = None,
+    scope: dict | None = None,
+    project_rules: list[dict] | None = None,
+    declared_deviations: list[dict] | None = None,
+    copper_weights: dict | None = None,
+    fab_dfm_parity: dict | None = None,
+    path_ampacity_screenings: list[dict] | None = None,
+    ampacity_reconciliation: dict | None = None,
+    bypass_returns: list[dict] | None = None,
+    led_evaluations: list[dict] | None = None,
+) -> None:
+    """Output violations as JSON.
+
+    Issue #8643: ``project_rules`` (``sidecars.project_rules_findings``) is
+    always emitted as a top-level list, empty when clean -- the one field the
+    ``--output`` file does not carry.  Every other field is built by
+    :func:`_build_report_data`, shared with :func:`write_json_report` (Issue
+    #11774).
+    """
+    data = _build_report_data(
+        violations,
+        results,
+        pcb_path,
+        mfr,
+        layers,
+        meta=meta,
+        routing_quality=routing_quality,
+        fabrication_process=fabrication_process,
+        coverage=coverage,
+        verdict=verdict,
+        exit_code=exit_code,
+        scope=scope,
+        copper_weights=copper_weights,
+        fab_dfm_parity=fab_dfm_parity,
+        declared_deviations=declared_deviations,
+        path_ampacity_screenings=path_ampacity_screenings,
+        ampacity_reconciliation=ampacity_reconciliation,
+        bypass_returns=bypass_returns,
+        led_evaluations=led_evaluations,
+        project_rules=project_rules,
+    )
     print(json.dumps(data, indent=2))
 
 
@@ -6147,105 +6215,31 @@ def write_json_report(
 ) -> None:
     """Write DRC results as a JSON report file.
 
-    Issue #8826: ``copper_weights`` follows :func:`output_json`.
-
-    Issue #3750: ``meta_checks`` is added to the envelope when meta-mode
-    is active.  Omitted under ``--drc-only`` to preserve the legacy
-    on-disk schema.
-
-    Issue #4623: ``routing_quality`` follows the same OMIT-when-absent
-    convention (present in meta mode, omitted under ``--drc-only``).
-
-    Issue #5009: ``fabrication_process`` follows the same
-    OMIT-when-absent convention -- see :func:`output_json` for details.
-
-    Issue #11194: ``ampacity_reconciliation`` follows it too.
+    The payload is the stdout report without ``project_rules``, built by the
+    same :func:`_build_report_data` (Issue #11774); see it for the fields and
+    the OMIT-when-absent convention.
     """
-    error_count = sum(1 for v in violations if v.is_error)
-    warning_count = sum(1 for v in violations if v.is_warning)
-    info_count = sum(1 for v in violations if v.is_info)
-    waived_count = sum(1 for v in violations if v.is_waived)
-
-    violation_dicts = [v.to_dict() for v in violations]
-    _annotate_copper_stale_cause(violation_dicts, copper_weights)
-
-    summary_data: dict = {
-        "errors": error_count,
-        "warnings": warning_count,
-        "infos": info_count,
-        # Issue #4137: waived findings are counted distinctly and never
-        # contribute to ``passed`` (which keys off ``errors``).
-        "waived": waived_count,
-        "rules_checked": results.rules_checked,
-        # See ``output_json`` for the rationale on emitting this field
-        # alongside the aggregate ``rules_checked`` integer.  Issue
-        # #2660 / Epic #2556 Phase 4N.
-        "rules_checked_by_rule": dict(results.rules_checked_by_rule),
-        "passed": error_count == 0 and all(a.passed for a in results.mask_copper_assessments),
-    }
-    if results.suppressed_count > 0:
-        summary_data["suppressed"] = results.suppressed_count
-    # Issue #5946: stale evidence-bound waivers, and the coverage rollup.
-    # Counted on the unfiltered results so ``--errors-only`` cannot hide a
-    # stale waiver on a warning-severity finding.
-    summary_data["stale_waivers"] = sum(
-        1 for v in results.violations if getattr(v, "stale_waiver_hash", None)
+    data = _build_report_data(
+        violations,
+        results,
+        pcb_path,
+        mfr,
+        layers,
+        meta=meta,
+        routing_quality=routing_quality,
+        fabrication_process=fabrication_process,
+        coverage=coverage,
+        verdict=verdict,
+        exit_code=exit_code,
+        scope=scope,
+        copper_weights=copper_weights,
+        fab_dfm_parity=fab_dfm_parity,
+        declared_deviations=declared_deviations,
+        path_ampacity_screenings=path_ampacity_screenings,
+        ampacity_reconciliation=ampacity_reconciliation,
+        bypass_returns=bypass_returns,
+        led_evaluations=led_evaluations,
     )
-    summary_data["orphan_waivers"] = _orphan_waiver_count(results)
-    if coverage is not None:
-        summary_data.update(_coverage_summary(coverage))
-    # Issue #8262: parity with ``output_json`` -- gates reading the ``--output``
-    # file must see the attach-zone exemption state too.
-    summary_data.update(_attach_zone_summary(results))
-
-    data: dict = {
-        "file": portable_report_path(pcb_path),
-        "manufacturer": mfr,
-        # Issue #7190: bind the report to the PCB content it checked.
-        "pcb_sha256": _pcb_sha256_or_none(pcb_path),
-        "layers": layers,
-        "summary": summary_data,
-        "violations": violation_dicts,
-        "mask_copper_assessments": [a.to_dict() for a in results.mask_copper_assessments],
-        # Issue #8015: shared, versioned finding locators (additive).
-        **findings_payload(from_violation_dict(d) for d in violation_dicts),
-    }
-    if copper_weights is not None:
-        data["copper_weights"] = copper_weights
-    if declared_deviations:
-        data["declared_deviations"] = declared_deviations
-    if meta is not None:
-        data["meta_checks"] = meta.to_dict()
-    if routing_quality is not None:
-        data["routing_quality"] = routing_quality
-    if fabrication_process is not None:
-        data["fabrication_process"] = fabrication_process
-    if coverage is not None:
-        data["coverage"] = coverage
-    # Issue #8845: additive; present under --mfr jlcpcb only.
-    if fab_dfm_parity is not None:
-        data["fab_dfm_parity"] = fab_dfm_parity
-    # Issue #7230: additive top-level verdict/exit_code from the same call
-    # that decides the process exit.  ``summary.passed`` stays DRC-only.
-    if verdict is not None:
-        data["verdict"] = verdict
-    if exit_code is not None:
-        data["exit_code"] = exit_code
-    # Issue #8016: additive; omitted without --bbox/--refs/--nets.
-    if scope is not None:
-        data["scope"] = scope
-    # Issue #10803: parity with ``output_json`` -- gates reading the
-    # ``--output`` file see the screening records too.
-    if path_ampacity_screenings:
-        data["path_ampacity_screenings"] = path_ampacity_screenings
-    # Issue #11194: parity with ``output_json``.
-    if ampacity_reconciliation:
-        data["ampacity_reconciliation"] = ampacity_reconciliation
-    # Issue #11307: parity with ``output_json``.
-    if bypass_returns:
-        data["bypass_returns"] = bypass_returns
-    if led_evaluations:
-        data["led_evaluations"] = led_evaluations
     output_path.write_text(json.dumps(data, indent=2) + "\n")
 
 
