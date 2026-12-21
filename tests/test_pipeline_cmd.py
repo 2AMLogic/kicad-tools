@@ -6292,3 +6292,74 @@ class TestSummaryReusesGateDocument:
         run_pipeline(self._project_ctx(project_with_pcb), self.FROM_AUDIT)
 
         assert _gate_commands(mock_run) == ["audit", "check"]
+
+    @pytest.mark.parametrize("change_selection", [True, False])
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_fetches_when_selected_audit_board_changes(
+        self, mock_run, project_with_pcb, capsys, change_selection
+    ):
+        pro_file, pcb_file = project_with_pcb
+        routed = pcb_file.with_name("project_routed.kicad_pcb")
+        routed.write_text(ROUTED_PCB.replace('"VIN"', '"VIN2"'))
+        stamp = pcb_file.stat().st_mtime
+        os.utime(routed, (stamp + 10, stamp + 10))
+
+        def change_board():
+            if change_selection:
+                # A byte-identical export restore makes the base board newer.
+                pcb_file.write_bytes(pcb_file.read_bytes())
+                os.utime(pcb_file, (stamp + 20, stamp + 20))
+            else:
+                # The selected routed board changes while the base is untouched.
+                routed.write_text(ROUTED_PCB)
+                os.utime(routed, (stamp + 20, stamp + 20))
+
+        mock_run.side_effect = _answer_gates(
+            _check_document("pass"),
+            [
+                _audit_document("ready"),
+                _audit_document("not_ready", sync={"schematic_only_count": 1}),
+            ],
+            on_export=change_board,
+        )
+        run_pipeline(self._project_ctx(project_with_pcb), self.FROM_AUDIT)
+        assert _gate_commands(mock_run) == ["audit", "check", "audit"]
+        assert "1 schematic-only" in _summary_line(capsys.readouterr().out, "Sync")
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_fetches_when_board_changes_during_gate(self, mock_run, routed_pcb):
+        answer = _answer_gates(
+            [_check_document("pass"), _check_document("fail", errors=3)],
+            _audit_document("ready"),
+        )
+
+        def save_during_gate(cmd, **kwargs):
+            result = answer(cmd, **kwargs)
+            if "check" in cmd:
+                routed_pcb.write_text(ROUTED_PCB.replace('"VIN"', '"VIN2"'))
+            return result
+
+        mock_run.side_effect = save_during_gate
+        ctx = self._pcb_ctx(routed_pcb)
+        run_pipeline(ctx, self.FROM_AUDIT)
+        assert _gate_commands(mock_run) == ["check", "check", "audit"]
+        assert ctx._check_data["summary"]["errors"] == 3
+
+    @patch("kicad_tools.cli.pipeline_cmd.subprocess.run")
+    def test_summary_fetches_on_second_run_without_audit(self, mock_run, routed_pcb, capsys):
+        failed_check = _check_document("fail", errors=3)
+        failed_check["violations"] = [
+            {"type": "clearance", "severity": "error", "message": f"v{i}"} for i in range(3)
+        ]
+        mock_run.side_effect = _answer_gates(
+            [_check_document("pass"), failed_check],
+            _audit_document("ready"),
+        )
+        ctx = self._pcb_ctx(routed_pcb)
+        run_pipeline(ctx, [PipelineStep.AUDIT])
+        ctx.mfr = "pcbway"
+        mock_run.reset_mock()
+        results = run_pipeline(ctx, [PipelineStep.REPORT, PipelineStep.EXPORT])
+        assert _gate_commands(mock_run) == ["check", "audit"]
+        assert "3 errors" in _summary_line(capsys.readouterr().out, "DRC")
+        assert "3 DRC errors" in _build_commit_message(ctx, results, check_data=ctx._check_data)

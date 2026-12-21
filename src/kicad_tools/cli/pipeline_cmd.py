@@ -150,17 +150,35 @@ class PipelineResult:
 _GATE_INPUT_SUFFIXES = (".kicad_pcb", ".kicad_pro", ".kicad_dru")
 
 
-def _gate_inputs(pcb_file: Path) -> tuple[str | None, ...]:
-    """Digests of the board and its rule siblings; ``None`` for a file that is not there."""
+def _gate_inputs(ctx: PipelineContext, command: str) -> tuple[tuple[Path, str | None], ...] | None:
+    """Identify the gate's selected board and digest its board-side inputs."""
     from kicad_tools.core.package_publication import sha256_file
 
-    digests: list[str | None] = []
-    for suffix in _GATE_INPUT_SUFFIXES:
-        try:
-            digests.append(sha256_file(pcb_file.with_suffix(suffix)))
-        except OSError:
-            digests.append(None)
-    return tuple(digests)
+    try:
+        # The subprocess runs from pcb_file.parent and resolves its target there.
+        pcb_file = (ctx.pcb_file.parent / ctx.pcb_file).resolve()
+        paths = [pcb_file.with_suffix(suffix) for suffix in _GATE_INPUT_SUFFIXES]
+        if command == "audit" and ctx.is_project and ctx.project_file:
+            from kicad_tools.audit.auditor import ManufacturingAudit
+
+            # Use the same selection logic as the gate, including project.kct
+            # artifacts and the mtime-based base/routed preference.
+            audit = ManufacturingAudit(
+                (ctx.pcb_file.parent / ctx.project_file).resolve(), no_assembly=True
+            )
+            paths.extend(audit.pcb_path.with_suffix(suffix) for suffix in _GATE_INPUT_SUFFIXES)
+            paths.extend((audit.path, audit.schematic_path))
+
+        digests: list[tuple[Path, str | None]] = []
+        for path in dict.fromkeys(paths):
+            try:
+                digests.append((path, sha256_file(path)))
+            except FileNotFoundError:
+                digests.append((path, None))
+        return tuple(digests)
+    except (OSError, ValueError):
+        # A file we cannot read or resolve is not evidence of unchanged inputs.
+        return None
 
 
 @dataclass
@@ -174,7 +192,7 @@ class _GateDocument:
 
     command: str  # ``audit`` or ``check``
     data: dict
-    inputs: tuple[str | None, ...]
+    inputs: tuple[tuple[Path, str | None], ...]
 
 
 @dataclass
@@ -244,13 +262,13 @@ class PipelineContext:
         """The audit step's ``command`` document for the summary to reuse, or ``None``.
 
         ``None`` when the step did not run ``command`` or printed nothing
-        parseable, or when the board or its rule siblings were rewritten after
-        the step: REPORT and EXPORT run in between, and ``kct export`` rewrites
+        parseable, or when the selected board or its inputs changed during
+        or after the step. REPORT and EXPORT run in between, and ``kct export`` rewrites
         the board and the ``.kicad_pro`` / ``.kicad_dru`` beside it.  The
         caller then runs the command as before (Issue #11839).
         """
         gate = self._gate
-        if gate is None or gate.command != command or gate.inputs != _gate_inputs(self.pcb_file):
+        if gate is None or gate.command != command or gate.inputs != _gate_inputs(self, command):
             return None
         return gate.data
 
@@ -2092,11 +2110,12 @@ def _run_step_audit(ctx: PipelineContext, console: Console) -> PipelineResult:
     if ctx.verbose:
         _run_subprocess_step(cmd, ctx.pcb_file.parent, verbose=True)
 
+    inputs = _gate_inputs(ctx, cmd_name)
     returncode, stdout, stderr = _run_gate_document([*cmd, "--format", "json"], ctx.pcb_file.parent)
     data = _parse_gate_document(stdout)
-    ctx._gate = (
-        _GateDocument(cmd_name, data, _gate_inputs(ctx.pcb_file)) if data is not None else None
-    )
+    ctx._gate = None
+    if data is not None and inputs is not None and inputs == _gate_inputs(ctx, cmd_name):
+        ctx._gate = _GateDocument(cmd_name, data, inputs)
     return _classify_gate(cmd_name, returncode, data, stderr)
 
 
@@ -2697,6 +2716,9 @@ def run_pipeline(
     Returns:
         List of PipelineResult for each step executed.
     """
+    # Both documents belong to this invocation, even when a caller reuses ctx.
+    ctx._gate = None
+    ctx._check_data = None
     if steps is None:
         steps = list(ALL_STEPS)
 
