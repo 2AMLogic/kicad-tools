@@ -1407,6 +1407,35 @@ footprints, and `kct sync --apply` fills or corrects them on an existing board
 kct validate --sync project.kicad_sch board.kicad_pcb
 ```
 
+#### Several checks in one run
+
+`--sync`, `--connectivity`, `--consistency`, `--lvs` and `--placement` may be
+given together. Every selected check runs, each exactly as it does alone on
+the same arguments, in that order whatever order the flags are written in
+(#11793). Earlier releases ran only one of them and reported nothing about the
+rest.
+
+```bash
+kct validate --sync --lvs --schematic board.kicad_sch --pcb board_routed.kicad_pcb
+```
+
+Pass `--schematic` and `--pcb` so every check compares the same pair. The
+checks do not all read positional paths the same way (`--sync` takes a
+schematic and a PCB, `--lvs` one project file), and inputs that cannot serve
+every selected check are an error, never a skipped check.
+
+Exit codes: `1` when any check found errors or could not run, otherwise `2`
+when any check exited `2` (warnings with `--strict`), otherwise `0`. Text
+output is each check's own report followed by a `VALIDATE: PASSED` or
+`VALIDATE: FAILED` block with one line per check.
+
+`--format json` writes one document: each check's own document, unchanged,
+under `checks.<name>` (`sync`, `connectivity`, `consistency`, `lvs`,
+`placement`), each check's exit code under `check_exit_codes`, and the
+combined `verdict` (`pass`|`fail`) and `exit_code`. If a selected check cannot
+run, stdout stays empty and the reason is on stderr. A run with one mode flag
+writes that check's document alone, as before.
+
 #### Repeated circuit channels
 
 Use `--channel-intent` when a project specifies what each repeated circuit must contain.
