@@ -21,6 +21,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from kicad_tools.project import Project
 from kicad_tools.validate.consistency import (
@@ -28,6 +29,8 @@ from kicad_tools.validate.consistency import (
     ConsistencyResult,
     SchematicPCBChecker,
 )
+
+from ._gate import gate_exit_code, hidden_by_view_filter
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -142,20 +145,21 @@ def main(argv: list[str] | None = None) -> int:
     # Create filtered result for output
     filtered_result = ConsistencyResult(issues=issues)
 
+    hidden = hidden_by_view_filter(result.issues, issues)
+
+    exit_code, _ = gate_exit_code(
+        result.error_count, result.warning_count, strict=args.strict, style="drc"
+    )
+
     # Output
     if args.format == "json":
-        output_json(filtered_result, schematic_path, pcb_path)
+        output_json(filtered_result, schematic_path, pcb_path, hidden=hidden)
     elif args.format == "summary":
-        output_summary(filtered_result, schematic_path, pcb_path)
+        output_summary(filtered_result, schematic_path, pcb_path, hidden=hidden)
     else:
-        output_table(filtered_result, schematic_path, pcb_path, args.verbose)
+        output_table(filtered_result, schematic_path, pcb_path, args.verbose, hidden=hidden)
 
-    # Exit code
-    if filtered_result.error_count > 0:
-        return 1
-    elif filtered_result.warning_count > 0 and args.strict:
-        return 2
-    return 0
+    return exit_code
 
 
 def output_table(
@@ -163,6 +167,7 @@ def output_table(
     schematic_path: Path,
     pcb_path: Path,
     verbose: bool = False,
+    hidden: dict[str, int] | None = None,
 ) -> None:
     """Output issues as a formatted table."""
     print(f"\n{'=' * 60}")
@@ -174,10 +179,17 @@ def output_table(
     print("\nResults:")
     print(f"  Errors:     {result.error_count}")
     print(f"  Warnings:   {result.warning_count}")
+    if hidden:
+        print(
+            f"  Hidden:     {_hidden_text(hidden)} (--errors-only; still counted in the exit code)"
+        )
 
     if not result.issues:
         print(f"\n{'=' * 60}")
-        print("CONSISTENT - No issues found")
+        if hidden:
+            print("CONSISTENCY WARNING - issues hidden by --errors-only")
+        else:
+            print("CONSISTENT - No issues found")
         return
 
     # Group by domain
@@ -220,9 +232,19 @@ def _print_issue(issue: ConsistencyIssue, verbose: bool, indent: str = "  ") -> 
         print(f"{indent}    Type: {issue.issue_type} ({issue.domain})")
 
 
-def output_json(result: ConsistencyResult, schematic_path: Path, pcb_path: Path) -> None:
+def _hidden_text(hidden: dict[str, int]) -> str:
+    total = hidden["errors"] + hidden["warnings"]
+    return f"{total} hidden: {hidden['errors']} error(s), {hidden['warnings']} warning(s)"
+
+
+def output_json(
+    result: ConsistencyResult,
+    schematic_path: Path,
+    pcb_path: Path,
+    hidden: dict[str, int] | None = None,
+) -> None:
     """Output issues as JSON."""
-    data = {
+    data: dict[str, Any] = {
         "schematic": str(schematic_path),
         "pcb": str(pcb_path),
         "is_consistent": result.is_consistent,
@@ -235,10 +257,17 @@ def output_json(result: ConsistencyResult, schematic_path: Path, pcb_path: Path)
         },
         "issues": [i.to_dict() for i in result.issues],
     }
+    if hidden:
+        data["summary"]["hidden_by_view_filter"] = hidden
     print(json.dumps(data, indent=2))
 
 
-def output_summary(result: ConsistencyResult, schematic_path: Path, pcb_path: Path) -> None:
+def output_summary(
+    result: ConsistencyResult,
+    schematic_path: Path,
+    pcb_path: Path,
+    hidden: dict[str, int] | None = None,
+) -> None:
     """Output brief summary."""
     status = "CONSISTENT" if result.is_consistent else "INCONSISTENT"
     print(f"Schematic ↔ PCB: {status}")
@@ -259,6 +288,8 @@ def output_summary(result: ConsistencyResult, schematic_path: Path, pcb_path: Pa
     print("-" * 40)
     print(f"Total errors:     {result.error_count}")
     print(f"Total warnings:   {result.warning_count}")
+    if hidden:
+        print(f"Hidden by --errors-only: {_hidden_text(hidden)} (still counted)")
 
 
 if __name__ == "__main__":
