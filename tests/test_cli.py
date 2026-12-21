@@ -300,6 +300,81 @@ class TestDRCCommand:
         captured = capsys.readouterr()
         assert "Layer count: 4" in captured.out
 
+    @pytest.mark.parametrize(
+        ("argv", "shown"),
+        [
+            (["--format", "json", "--", "-report.rpt"], True),
+            (["--format", "json", "--net=-diffpair*", "report.rpt"], False),
+        ],
+        ids=["dash-prefixed-report", "attached-net-filter"],
+    )
+    def test_drc_entry_points_agree(
+        self,
+        fixtures_dir: Path,
+        tmp_path: Path,
+        monkeypatch,
+        capsys,
+        argv: list[str],
+        shown: bool,
+    ):
+        """`kct drc` and `kicad-drc` print the same JSON and exit code (Issue #11835).
+
+        `kct drc` rebuilt an argv for the standalone parser, which dropped the
+        end-of-options marker before a dash-prefixed report name and split an
+        attached ``--net=NAME`` into two tokens, so both of these rows exited 2
+        through ``kct drc`` while ``kicad-drc`` accepted them.
+        """
+        from kicad_tools.cli import main as cli_main
+        from kicad_tools.cli.drc_cmd import main as drc_cmd
+
+        for name in ("report.rpt", "-report.rpt"):
+            shutil.copy(fixtures_dir / "sample_drc.rpt", tmp_path / name)
+        monkeypatch.chdir(tmp_path)
+
+        results = {}
+        for entry, invoke in (
+            ("kicad-drc", drc_cmd),
+            ("kct drc", lambda a: cli_main(["drc", *a])),
+        ):
+            rc = invoke(list(argv))
+            captured = capsys.readouterr()
+            results[entry] = (rc, json.loads(captured.out))
+
+        assert results["kct drc"] == results["kicad-drc"]
+        rc, data = results["kct drc"]
+        # The sample report's errors gate the verdict; a view filter only
+        # hides them (Issue #7230).
+        assert rc == 1
+        assert data["source"] == argv[-1]
+        assert bool(data["violations"]) is shown
+
+    def test_drc_parsers_share_one_declaration(self):
+        """`kct drc` and `kicad-drc` declare the shared options identically."""
+        from kicad_tools.cli.drc_cmd import build_parser
+        from kicad_tools.cli.parser import create_parser
+
+        subparsers = next(
+            a for a in create_parser()._subparsers._group_actions if "drc" in a.choices
+        )
+
+        def declared(parser) -> dict:
+            """Map each action's dest to what a user can type and what it yields."""
+            return {
+                a.dest: (tuple(a.option_strings), a.choices, a.default, a.nargs)
+                for a in parser._actions
+            }
+
+        unified = declared(subparsers.choices["drc"])
+        standalone = declared(build_parser())
+        # kicad-drc alone takes an optional ``input`` plus the two deprecated
+        # modes that run without one (Issue #6898); kct drc requires ``report``.
+        assert set(standalone) - set(unified) == {"input", "rules", "compare"}
+        assert set(unified) - set(standalone) == {"report"}
+        shared = unified.keys() - {"report"}
+        assert {dest: standalone[dest] for dest in shared} == {
+            dest: unified[dest] for dest in shared
+        }
+
 
 class TestBOMCommand:
     """Tests for the BOM CLI command."""
