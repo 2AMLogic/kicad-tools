@@ -268,7 +268,9 @@ class TestErcRoundTrip:
     @staticmethod
     def _left_unresolved(report: ERCReport) -> list[tuple[str, float, float]]:
         return sorted(
-            (v.type_str, v.pos_x, v.pos_y) for v in report.violations if v.type in UNRESOLVED_TYPES
+            (v.type_str, v.pos_x, v.pos_y)
+            for v in report.violations
+            if v.type in UNRESOLVED_TYPES and not v.excluded
         )
 
     def test_board01_power_pins_without_flags(self, tmp_path):
