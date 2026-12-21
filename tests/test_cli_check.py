@@ -459,6 +459,117 @@ class TestCheckLayerAutoDetection:
         assert "auto-detect" in captured.out.lower()
 
 
+ADJACENT_OVERLAP_PCB = REPO_ROOT / "tests" / "fixtures" / "adjacent_overlap" / "board.kicad_pcb"
+BOARD_03_PCB = REPO_ROOT / "boards" / "03-usb-joystick" / "output" / "usb_joystick_routed.kicad_pcb"
+
+
+def _run_annular_ring_check(
+    entry: str, pcb: Path, layer_args: list[str], capsys, *, extra: tuple[str, ...] = ()
+) -> tuple[int, dict]:
+    """Run the JLCPCB annular-ring check through one entry point (Issue #11802).
+
+    ``entry="kct"`` goes through ``kicad_tools.cli:main`` -- the function the
+    installed ``kct`` console script calls -- so it exercises the unified
+    parser and the forwarding shim.  ``entry="standalone"`` calls
+    ``check_cmd.main`` directly, which is what
+    ``TestCheckLayerAutoDetection.test_explicit_layers_overrides_detection``
+    already covers and what the shim must agree with.
+    """
+    argv = [
+        str(pcb),
+        *layer_args,
+        "--mfr",
+        "jlcpcb",
+        "--drc-only",
+        "--only",
+        "annular_ring",
+        "--format",
+        "json",
+        *extra,
+    ]
+    if entry == "kct":
+        from kicad_tools.cli import main as kct_main
+
+        rc = kct_main(["check", *argv])
+    else:
+        from kicad_tools.cli.check_cmd import main as check_main
+
+        rc = check_main(argv)
+    return rc, json.loads(capsys.readouterr().out)
+
+
+class TestKctCheckHonorsExplicitLayers:
+    """Issue #11802: ``kct check`` must honor every explicit ``--layers``.
+
+    The unified parser used to default ``--layers`` to 2 and the shim
+    forwarded only ``!= 2``, so ``kct check --layers 2`` on a four-layer
+    board was judged against the detected four-layer DFM table while the
+    standalone checker used the two-layer one.
+    """
+
+    @pytest.mark.parametrize(
+        ("layer_args", "expected_layers"),
+        [
+            (["--layers", "2"], 2),
+            (["-l", "2"], 2),
+            ([], 4),
+            (["-l", "6"], 6),
+        ],
+        ids=["explicit-2", "explicit-2-short", "omitted-detects-4", "explicit-6-control"],
+    )
+    def test_both_entry_points_select_the_same_dfm_table(
+        self, layer_args: list[str], expected_layers: int, capsys
+    ):
+        """The committed four-layer fixture, checked at the issue's repro flags."""
+        reports = {}
+        for entry in ("kct", "standalone"):
+            rc, data = _run_annular_ring_check(
+                entry, ADJACENT_OVERLAP_PCB, layer_args, capsys, extra=("--copper", "1")
+            )
+            assert rc == 0, (entry, rc)
+            assert data["layers"] == expected_layers, (entry, data["layers"])
+            reports[entry] = data["copper_weights"]["dfm_table"]["entry"]
+
+        assert reports["kct"].startswith(f"{expected_layers}layer_"), reports
+        assert reports["kct"] == reports["standalone"], reports
+
+    @pytest.mark.parametrize("layer_args", [["--layers", "2"], ["-l", "2"]], ids=["long", "short"])
+    def test_explicit_two_layers_fails_board_03_on_both_entry_points(
+        self, layer_args: list[str], capsys
+    ):
+        """An explicit two-layer count changes the exit code, not just the report.
+
+        Board 03 is a four-layer board whose PTH annular rings clear the
+        four-layer floor but not the two-layer one.  Before the fix
+        ``kct check --layers 2`` exited 0 here while the standalone checker
+        exited 2.  If board 03 is ever regenerated so that it also clears
+        the two-layer floor, move this test to another fixture rather than
+        relaxing the exit-code assertion.
+        """
+        results = {
+            entry: _run_annular_ring_check(entry, BOARD_03_PCB, layer_args, capsys)
+            for entry in ("kct", "standalone")
+        }
+        for entry, (rc, data) in results.items():
+            assert rc == 2, (entry, rc)
+            assert data["exit_code"] == 2, (entry, data["exit_code"])
+            assert data["layers"] == 2, (entry, data["layers"])
+            assert data["copper_weights"]["dfm_table"]["entry"].startswith("2layer_"), entry
+            assert data["summary"]["errors"] > 0, (entry, data["summary"])
+
+        kct, standalone = results["kct"][1], results["standalone"][1]
+        assert [v["key"] for v in kct["violations"]] == [v["key"] for v in standalone["violations"]]
+
+    def test_omitted_layers_still_passes_board_03_at_detected_four(self, capsys):
+        """No override: both entry points keep detecting four layers (#1263)."""
+        for entry in ("kct", "standalone"):
+            rc, data = _run_annular_ring_check(entry, BOARD_03_PCB, [], capsys)
+            assert rc == 0, (entry, rc)
+            assert data["layers"] == 4, (entry, data["layers"])
+            assert data["copper_weights"]["dfm_table"]["entry"].startswith("4layer_"), entry
+            assert data["summary"]["errors"] == 0, (entry, data["summary"])
+
+
 def _swap_d1_pad_nets_in_pcb(src_pcb: Path, dest_pcb: Path) -> Path:
     """Copy ``src_pcb`` to ``dest_pcb`` with D1's pad nets swapped.
 

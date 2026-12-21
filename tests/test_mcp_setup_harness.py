@@ -91,6 +91,11 @@ class TestCodexRenderer:
         assert text.startswith('model = "o3"\n\n[mcp_servers.kct]\n')
         assert tomllib.loads(text)["mcp_servers"]["kct"]["command"] == KCT
 
+    def test_matching_stdio_command_with_url_is_still_a_conflict(self):
+        text = _golden("codex_new.out.toml") + 'url = "http://127.0.0.1:19991/mcp"\n'
+        with pytest.raises(ClientConfigError, match="HTTP"):
+            render_codex_config(text, KCT, ARGS)
+
     def test_paths_are_escaped(self):
         odd = 'C:\\Program Files\\kct "beta"\\kct.exe'
         text, _, _ = render_codex_config(None, odd, ARGS)
@@ -284,6 +289,26 @@ class TestCodexCli:
         assert rc == 1
         assert payload["success"] is False and "not valid TOML" in payload["error"]
         assert target.read_text() == "not = = toml\n"
+
+    @pytest.mark.parametrize("extra_args", [[], ["--dry-run"]], ids=["write", "preview"])
+    def test_refuses_existing_http_registration(self, sandbox, capsys, extra_args):
+        target = sandbox / "home" / ".codex" / "config.toml"
+        target.parent.mkdir(parents=True)
+        original = (
+            b'[mcp_servers.kct]\r\nurl = "http://127.0.0.1:19991/mcp"\r\n'
+            b'bearer_token_env_var = "KCT_TOKEN"\r\n'
+        )
+        target.write_bytes(original)
+
+        rc, out, _ = _setup(["--client", "codex", "--format", "json", *extra_args], capsys)
+        payload = json.loads(out)
+        assert rc == 1
+        assert payload["success"] is False
+        assert payload["written"] is False
+        assert payload["replaced"] is False
+        assert "HTTP" in payload["error"] and "stdio" in payload["error"]
+        assert "codex mcp remove kct" in payload["error"]
+        assert target.read_bytes() == original
 
     def test_project_flag_rejected(self, sandbox, capsys):
         rc, _, err = _setup(["--client", "codex", "--project"], capsys)
