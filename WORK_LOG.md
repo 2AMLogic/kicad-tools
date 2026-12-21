@@ -17,6 +17,15 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-21
+
+- **PR #11758**: fix(router): keep trunk-retention bumps from turning nearer pad exits
+- **Issue #11756** (closed): fix(router): guard skew-bump corner standoff generally instead of pinning Board 06 TX2 out of the retention pass
+
+### 2026-12-20
+
+- **PR #11762**: chore(release): v0.35.1
+
 ### 2026-12-19
 
 - **Issue #11759** (closed): Re-derive the 07rf DQS retention figure under the per-end corner-standoff bar (#11756)
