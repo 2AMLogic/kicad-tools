@@ -1351,7 +1351,11 @@ exhaustive only for default-applied checks. `fab_dfm_parity.incomplete_categorie
 names the danger-capable JLCDFM categories with no kct rule (static table data)
 plus, since #9234, the categories whose kct check did not complete this run
 (`solder_mask_opening_exposing_trace` whenever a default-applied
-`mask_to_copper` assessment is incomplete).
+`mask_to_copper` assessment is incomplete). With `--fab-dfm-result`, a category
+whose kct check did not complete is unmeasured in `fab_dfm_parity.comparison`:
+`kct_errors` and `kct_warnings` are `null` and `fab_only_danger` is `false`, the
+same form a category with no kct rule has, and its stanza row reads
+`kct n/a (not measured)`. The recorded fab counts are still reported (#11803).
 
 Exit codes: `0` pass (or `incomplete` with `--allow-incomplete`); `2` the check
 ran and the board fails (DRC errors, warnings with `--strict`, an ERC/LVS/manifest
