@@ -461,8 +461,10 @@ class RowComparison:
 
     ``None`` counts mean "not measured": ``kct_*`` is ``None`` when the row
     has no ``count_rule_ids`` (kct has no rule at all, so 0 would read as
-    "clean"); ``fab_*`` is ``None`` when the recorded result carries no entry
-    for the category.
+    "clean") or when a rule it counts from did not complete this run (issue
+    #11803: whatever the unfinished check emitted is not a total, and a zero
+    beside a fab danger would read as a defect kct missed); ``fab_*`` is
+    ``None`` when the recorded result carries no entry for the category.
     """
 
     category: str
@@ -470,8 +472,9 @@ class RowComparison:
     kct_warnings: int | None
     fab_danger: int | None
     fab_warning: int | None
-    #: The row's headline signal (AC 4): the fab recorded danger, kct covers
-    #: the category, and kct still reports zero errors.
+    #: The row's headline signal (AC 4): the fab recorded danger, kct measured
+    #: the category on this run, and kct still reports zero errors.  Never set
+    #: on an unmeasured row (``kct_errors is None``).
     fab_only_danger: bool = False
 
     def to_dict(self) -> dict:
@@ -631,7 +634,8 @@ def evaluate_parity(
     this run, e.g. ``("mask_to_copper",)`` -- every danger-capable row that
     counts findings from one of those rules (``count_rule_ids``, ignoring any
     ``#band`` qualifier) is also named in ``incomplete_categories``: the
-    fab-parity comparison for that category is unavailable on this run.  That
+    fab-parity comparison for that category is unavailable on this run, and
+    its :class:`RowComparison` (below) carries no kct totals.  That
     run-state subset does not by itself reach ``meta_checks`` or the verdict
     (see :attr:`ParityReport.table_incomplete`), which stay keyed on the
     static ``not_covered`` rows as in #9062.
@@ -640,20 +644,25 @@ def evaluate_parity(
     :class:`RowComparison` per row: kct error/warning counts over *findings*
     attributed by each row's ``count_rule_ids`` (the same ``is_error`` /
     ``is_warning`` predicates the headline totals use, so the tallies cannot
-    disagree) beside the fab's recorded danger/warning counts.  Rows kct does
-    not measure get ``None`` kct counts, not zero.
+    disagree) beside the fab's recorded danger/warning counts.  Rows kct did
+    not measure get ``None`` kct counts, not zero, and never
+    ``fab_only_danger``: a row with no ``count_rule_ids``, and (issue #11803)
+    any row counting from one of *incomplete_rules* -- danger-capable or not,
+    since a recorded fab danger beside an unmeasured zero would read as a kct
+    miss either way.  The fab counts are kept, and the findings themselves
+    stay in the report's violations.
     """
     if not applies_to(manufacturer):
         return None
     rule_gaps = {rule.split("#", 1)[0] for rule in incomplete_rules}
+
+    def rule_did_not_complete(row: ParityRow) -> bool:
+        return any(rule.split("#", 1)[0] in rule_gaps for rule in row.count_rule_ids)
+
     incomplete = tuple(
         r.category
         for r in table
-        if r.danger_capable
-        and (
-            r.status == "not_covered"
-            or any(rule.split("#", 1)[0] in rule_gaps for rule in r.count_rule_ids)
-        )
+        if r.danger_capable and (r.status == "not_covered" or rule_did_not_complete(r))
     )
     comparisons: tuple[RowComparison, ...] | None = None
     unmapped: tuple[str, ...] = ()
@@ -664,7 +673,7 @@ def evaluate_parity(
         for r in table:
             kct_errors: int | None
             kct_warnings: int | None
-            if r.count_rule_ids:
+            if r.count_rule_ids and not rule_did_not_complete(r):
                 ids = frozenset(r.count_rule_ids)
                 kct_errors = sum(1 for v in findings if attribution_key(v) in ids and v.is_error)
                 kct_warnings = sum(
@@ -703,7 +712,8 @@ def format_parity_stanza(report: ParityReport) -> str:
     Without a recorded result the output is byte-identical to the pre-#8940
     stanza (AC 2); with one, each row gains ``| kct ... | fab ...`` count
     columns, ``fab danger, kct 0 errors`` rows are visibly marked (AC 4), and
-    rows kct cannot measure read ``n/a`` rather than 0 (AC 7).
+    rows kct cannot measure -- or, since #11803, did not finish measuring on
+    this run -- read ``n/a`` rather than 0 (AC 7).
     """
     lines = [
         "",
@@ -744,8 +754,9 @@ def format_parity_stanza(report: ParityReport) -> str:
         )
     if report.run_incomplete_categories:
         # Run-state incompleteness (#9234): kct HAS a rule for these
-        # categories, but it did not complete this run, so the counts beside
-        # them are not comparable and a zero must not read as parity.
+        # categories, but it did not complete this run, so there is no kct
+        # total to compare -- the row above reads ``n/a`` (#11803), never a
+        # zero that would read as parity or as a kct miss.
         lines.append(
             "  INCOMPLETE (this run): "
             + ", ".join(report.run_incomplete_categories)
