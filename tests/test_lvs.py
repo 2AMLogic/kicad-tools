@@ -751,6 +751,25 @@ class TestLVSBoardOnlyFootprints:
         assert result.unmatched_sch == []
         assert not result.is_clean
 
+    @pytest.mark.parametrize(
+        ("first_attr", "second_attr", "expected"),
+        [
+            ("smd board_only", "smd", ["FID1"]),
+            ("smd", "smd board_only", ["FID1"]),
+            ("smd board_only", "smd board_only", []),
+        ],
+    )
+    def test_duplicate_reference_orphan_exemption(
+        self, tmp_path, sch_r1_c1, first_attr, second_attr, expected
+    ):
+        pcb_text = with_fiducial(PCB_R1_C1_EXACT, attr=first_attr)
+        pcb_text = with_fiducial(pcb_text, attr=second_attr, instance=2)
+        pcb = tmp_path / "duplicate.kicad_pcb"
+        pcb.write_text(pcb_text)
+        result = SchematicPCBChecker(sch_r1_c1, pcb).check_lvs()
+        assert result.unmatched_pcb == expected
+        assert result.is_clean == (not expected)
+
     def test_board_only_footprint_with_symbol_still_pairs_with_it(
         self, sch_r1_c1_fid1: Path, pcb_r1_c1_fid1_board_only: Path
     ):

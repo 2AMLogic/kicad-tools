@@ -459,6 +459,25 @@ class TestBoardOnlyFootprints:
         assert result.component_issues[0].reference == "FID1"
         assert result.component_issues[0].is_warning
 
+    @pytest.mark.parametrize(
+        ("first_attr", "second_attr", "expected"),
+        [
+            ("smd board_only", "smd", ["FID1"]),
+            ("smd", "smd board_only", ["FID1"]),
+            ("smd board_only", "smd board_only", []),
+        ],
+    )
+    def test_duplicate_reference_orphan_exemption(
+        self, tmp_path, first_attr, second_attr, expected
+    ):
+        pcb_text = with_fiducial(WIRED_R1_PCB, attr=first_attr)
+        pcb_text = with_fiducial(pcb_text, attr=second_attr, instance=2)
+        sch_file, pcb_file = self._write_pair(tmp_path, pcb_text)
+        result = SchematicPCBChecker(sch_file, pcb_file).check()
+        assert [(issue.issue_type, issue.reference) for issue in result.component_issues] == [
+            ("extra", ref) for ref in expected
+        ]
+
     def test_board_only_footprint_with_symbol_pairs_with_it(self, tmp_path):
         sch_file, pcb_file = self._write_pair(
             tmp_path, with_fiducial(WIRED_R1_PCB), with_fiducial_symbol(WIRED_R1_SCHEMATIC)

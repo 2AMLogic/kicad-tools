@@ -816,21 +816,22 @@ def _append_top_level_child(document: str, child: str) -> str:
     return f"{body[:-1]}{child})\n"
 
 
-def with_fiducial(pcb_text: str, attr: str = BOARD_ONLY_FIDUCIAL_ATTR) -> str:
+def with_fiducial(pcb_text: str, attr: str = BOARD_ONLY_FIDUCIAL_ATTR, *, instance: int = 1) -> str:
     """Return *pcb_text* with one fiducial footprint, FID1, appended.
 
     The footprint has the shape ``kct pcb add-fiducials`` writes: value
     ``Fiducial``, lib ID ``Fiducial:Fiducial_1mm_Mask2mm``, one unnetted pad
     and *attr* as its ``(attr ...)`` block, ``board_only`` by default.
+    *instance* gives duplicate-reference footprints distinct UUIDs and positions.
     """
     return _append_top_level_child(
         pcb_text,
         f"""  (footprint "Fiducial:Fiducial_1mm_Mask2mm"
     (layer "F.Cu")
-    (uuid "00000000-0000-0000-0000-00000000f1d1")
-    (at 130 100)
-    (property "Reference" "FID1" (at 0 -1.5 0) (layer "F.SilkS") (uuid "fp-fid1-ref"))
-    (property "Value" "Fiducial" (at 0 1.5 0) (layer "F.Fab") (uuid "fp-fid1-val"))
+    (uuid "00000000-0000-0000-0000-00000000f1d{instance}")
+    (at {120 + 10 * instance} 100)
+    (property "Reference" "FID1" (at 0 -1.5 0) (layer "F.SilkS") (uuid "fp-fid{instance}-ref"))
+    (property "Value" "Fiducial" (at 0 1.5 0) (layer "F.Fab") (uuid "fp-fid{instance}-val"))
     (attr {attr})
     (pad "" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask"))
   )

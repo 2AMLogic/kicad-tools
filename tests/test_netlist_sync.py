@@ -821,6 +821,23 @@ class TestBoardOnlyFootprints:
         assert result.missing_on_pcb == []
         assert result.in_sync is True
 
+    @pytest.mark.parametrize(
+        ("first_attr", "second_attr", "expected"),
+        [
+            ("smd board_only", "smd", ["FID1"]),
+            ("smd", "smd board_only", ["FID1"]),
+            ("smd board_only", "smd board_only", []),
+        ],
+    )
+    def test_duplicate_reference_orphan_exemption(
+        self, tmp_path, first_attr, second_attr, expected
+    ):
+        pcb_text = with_fiducial(WIRED_R1_PCB, attr=first_attr)
+        pcb_text = with_fiducial(pcb_text, attr=second_attr, instance=2)
+        sch_file, pcb_file = self._write_pair(tmp_path, pcb_text)
+        result = NetlistValidator(sch_file, pcb_file).validate()
+        assert [issue.reference for issue in result.orphaned_on_pcb] == expected
+
     def test_cli_strict_still_exits_2_without_board_only(self, tmp_path):
         from kicad_tools.cli import main
 
