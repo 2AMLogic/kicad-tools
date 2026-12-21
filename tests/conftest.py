@@ -310,10 +310,17 @@ def pytest_configure(config):
     """Register the xdist worker-crash guard with the controller (Issue #11065).
 
     The guard's hooks only act in the controller of a ``--dist loadgroup`` or
-    ``--dist loadscope`` session; registering it everywhere keeps local
-    ``pytest -n`` runs and the bulk CI job on the same code path.
+    ``--dist loadscope`` session; registering it wherever xdist is loaded keeps
+    local ``pytest -n`` runs and the bulk CI job on the same code path. It is
+    left out when the xdist plugin is not loaded (a plain ``uv sync`` without
+    the ``dev`` extra, or ``-p no:xdist``): its ``pytest_xdist_make_scheduler``
+    hook then has no specification, pluggy rejects the plugin, and pytest dies
+    with an internal error before collecting a test (Issue #11828). Such a
+    session has no ``--dist`` to guard and runs serially.
     """
     if hasattr(config, "workerinput"):
+        return
+    if not config.pluginmanager.has_plugin("xdist"):
         return
     from tests import xdist_replacement_followup
 
