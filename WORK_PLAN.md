@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T19:32:09Z (snapshot; compare against live labels)_
+_Generated: 2026-12-21T20:58:35Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,7 +18,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#11813**: Stop kct pipeline reporting a not-ready audit as passed and an unrepaired ERC error as fixed
+_None._
 
 ## Important
 
@@ -26,8 +26,6 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
 - **#11807**: kct validate --lvs reports board_only fiducials as unmatched PCB components and exits 1
-- **#11811**: Place kct fix-erc repairs at the ERC violation instead of the sheet origin on KiCad 10
-- **#11816**: kct check --drc-only table output closes with DRC PASSED when the DFM table has no entry and the run exits 2
 
 ## Ready
 
@@ -45,48 +43,31 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#11782**: Measure the annular ring at chamfered corners of plated pads
-- **#11783**: Retire the temporary solder-mask opt-out in manufacturing sign-off Gate 1
-- **#11788**: Reject scoped check reports when recording a whole-board fab DFM comparison
-- **#11790**: Let user-installed kct skills find their sibling files from a clean project
-- **#11791**: Remove the duplicate netlist model in cli/export_netlist.py: its unfixed node parser weakens the sch fix-annotation net-neutrality gate
-- **#11795**: Qualify the Ubuntu-packaged KiCad 10.0.8 build for the native mask check
-- **#11801**: Share the six design-rule summary rows printed by both manufacturer apply commands
-- **#11804**: Make the native DRC step in the agent guide fail on board errors
 - **#11807**: kct validate --lvs reports board_only fiducials as unmatched PCB components and exits 1
-- **#11811**: Place kct fix-erc repairs at the ERC violation instead of the sheet origin on KiCad 10
-- **#11813**: Stop kct pipeline reporting a not-ready audit as passed and an unrepaired ERC error as fixed
-- **#11814**: Share the copper-weight defaults used by check and export to select a DFM table entry
 - **#11817**: Credit native-permit waits in kct child processes to the launching test deadline
-- **#11818**: Refresh ROADMAP.md: it lists 15 closed issues as open work and still describes v0.31.0
 - **#11823**: Build the kct argument parser without loading check_cmd, numpy or shapely
-- **#11824**: Parse each manufacturer profile YAML once per process instead of 22 times at import
 - **#11826**: Make pytest coverage opt-in: every CI job already disables the default, so only local runs pay for it
 - **#11828**: Register the xdist crash guard only when xdist is loaded, so pytest runs without pytest-xdist installed
+- **#11835**: fix: kct drc re-parses a rebuilt argv, so it rejects arguments kicad-drc accepts
+- **#11839**: kct pipeline runs the audit gate two or three times per run
+- **#11840**: kct fix-erc places PWR_FLAGs off any wire, so power_pin_not_driven stays and pin_not_connected is added
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11796**: fix: refuse scoped kct check reports in the fab DFM comparison
-- **#11798**: fix: let user-installed kct skills find their sibling files from a clean project
-- **#11800**: fix: measure the annular ring at a chamfered pad corner
-- **#11808**: fix: use the shared netlist model in the sch fix-annotation gate
-- **#11821**: fix: give the agent guide a native DRC gate that fails on board errors
 - **#11829**: chore: make pytest coverage opt-in for local runs
 - **#11831**: fix: register the xdist crash guard only when xdist is loaded
-- **#11832**: docs: refresh ROADMAP.md to v0.35.1 and rebuild Now and Next
 - **#11833**: fix: keep board_only footprints out of kct validate orphan findings
-- **#11834**: fix(pipeline): report audit and ERC verdicts instead of exit codes
+- **#11837**: perf(cli): build the kct parser without loading numpy or shapely
+- **#11845**: fix(erc): place fix-erc PWR_FLAGs on the undriven power pin
+- **#11846**: fix: parse DRC arguments once so kct drc accepts what kicad-drc does
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
 - **#11771**: Bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the github-actions group across 1 directory *(held: champion critical-file hold)*
-- **#11810**: refactor: share manufacturer apply rule summaries — closes #11801
-- **#11812**: fix: run the mask check in manufacturing sign-off Gate 1 — closes #11783
-- **#11827**: refactor: share DFM-table copper-weight defaults between check and export — closes #11814
 
 ## Proposed
 
@@ -99,7 +80,9 @@ Issues carrying `loom:curated`.
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11807**: kct validate --lvs reports board_only fiducials as unmatched PCB components and exits 1 *(curated)*
-- **#11816**: kct check --drc-only table output closes with DRC PASSED when the DFM table has no entry and the run exits 2 *(curated)*
+- **#11835**: fix: kct drc re-parses a rebuilt argv, so it rejects arguments kicad-drc accepts *(curated)*
+- **#11839**: kct pipeline runs the audit gate two or three times per run *(curated)*
+- **#11840**: kct fix-erc places PWR_FLAGs off any wire, so power_pin_not_driven stays and pin_not_connected is added *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -120,14 +103,14 @@ Issues carrying `loom:curated`.
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 1 |
-| Very important | 1 |
-| Important | 4 |
+| Very important | 0 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 18 |
+| In Progress (`loom:building`) | 8 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 10 |
-| Approved PRs awaiting merge | 4 |
-| Curated | 8 |
+| PRs awaiting review | 6 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 10 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
