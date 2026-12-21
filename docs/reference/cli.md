@@ -1356,8 +1356,12 @@ plus, since #9234, the categories whose kct check did not complete this run
 Exit codes: `0` pass (or `incomplete` with `--allow-incomplete`); `2` the check
 ran and the board fails (DRC errors, warnings with `--strict`, an ERC/LVS/manifest
 sub-check FAILED) or is incomplete (a sub-check NOT RUN); `1` the tool could not
-run (file not found, parse error, usage error). `--drc-only` has no incomplete
-state. See [Sign-off exit codes](#sign-off-exit-codes).
+run (file not found, parse error, usage error). `--drc-only` skips the
+ERC/LVS/manifest sub-checks, so none of them can be NOT RUN. It does not gate on
+a default-applied `mask_to_copper` check that did not complete either, but it
+reports it: `verdict` is `incomplete` with `exit_code: 0`, and the table's
+closing line reads `DRC INCOMPLETE` (#11794). See
+[Sign-off exit codes](#sign-off-exit-codes).
 
 | Option | Description |
 |--------|-------------|
@@ -4992,7 +4996,7 @@ against it.
 | `kct erc` | `drc` | 1 | 2 | — | 1 |
 | `kct validate --sync` | `drc` | 1 | 2 | — | 1 |
 | `kct sch validate` | `sch` | 1 | 1 | 1 (a requested check did not run) | 1 |
-| `kct check` (meta rollup and `--drc-only`) | `check` | 2 | 2 | 2 (a sub-check NOT RUN; 0 with `--allow-incomplete`; none under `--drc-only`) | 1 |
+| `kct check` (meta rollup and `--drc-only`) | `check` | 2 | 2 | 2 (a sub-check NOT RUN; 0 with `--allow-incomplete`; `--drc-only` runs no sub-checks, and exits 0 with `verdict: "incomplete"` when the default mask check did not complete) | 1 |
 | `kct audit` | `check` | 2 | 2 | — (a could-not-verify gate reads as `warning`: 0, or 2 with `--strict`) | 1 |
 | `kct readiness` | — | 1 (`blocked`) | — | 1 (`unverified`) | 2 |
 | `kct fleet status` | — | 2 (any board not ship-ready, or no boards found) | — | — | — |

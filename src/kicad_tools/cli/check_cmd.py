@@ -3444,6 +3444,15 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             copper_weights=copper_weights,
             declared_deviations=declared_deviations,
             ampacity_reconciliation=checker.ampacity_reconciliation,
+            # Issue #11794: under --drc-only this table's closing line is the
+            # only verdict a human sees (no meta stanza follows it), so it
+            # must say ``incomplete`` when the JSON verdict does.  On the
+            # meta path the ``Overall:`` line already carries it.
+            incomplete_note=(
+                _DRC_ONLY_MASK_INCOMPLETE_NOTE
+                if drc_only and verdict == "incomplete" and check_verdict.mask_incomplete
+                else None
+            ),
         )
         if meta is not None:
             print_meta_check_stanza(meta, args.verbose)
@@ -3531,6 +3540,18 @@ class CheckVerdict:
     warning_count: int
     #: Issue #8845: fab DFM parity report (``--mfr jlcpcb`` only), else ``None``.
     fab_dfm_parity: Any = None
+    #: Issue #11794: a default-applied ``mask_to_copper`` assessment did not
+    #: pass and none of them failed -- the run's mask coverage is incomplete.
+    #: Under ``drc_only`` this is what turns a would-be ``pass`` into
+    #: ``incomplete`` without changing the exit code.
+    mask_incomplete: bool = False
+
+
+#: Issue #11794: the table's closing line when a ``--drc-only`` verdict is
+#: ``incomplete`` because the default-applied mask check did not complete.
+_DRC_ONLY_MASK_INCOMPLETE_NOTE = (
+    "Default mask_to_copper check did not complete (not gated under --drc-only)"
+)
 
 
 def evaluate_check_verdict(
@@ -3571,6 +3592,8 @@ def evaluate_check_verdict(
             disagreement (always a fail).
         mask_copper_default: The mask_to_copper request was applied by default
             (Issue #8842); a run that could not execute is ``incomplete``.
+            Under ``drc_only`` that verdict keeps exit code 0 (Issue #11794):
+            the verdict is honest, and ``--drc-only`` does not gate on it.
         dfm_incomplete: The stackup has no DFM-table entry (Issue #8839); a
             would-be ``pass`` becomes ``incomplete``.
         manufacturer: Manufacturer id; for the JLCPCB family a danger-capable
@@ -3692,17 +3715,29 @@ def evaluate_check_verdict(
         allow_incomplete=allow_incomplete,
         meta=meta,
     )
-    if (dfm_incomplete or (parity is not None and parity.table_incomplete)) and verdict == "pass":
-        # Reachable only under ``drc_only`` since #8949: without the meta
-        # rollup there is no ``Overall:`` line to keep honest (the branch is
-        # dead on the meta path -- a "pass" verdict there implies no
-        # incompleteness), but the exit code must still honour the
-        # incompleteness.
-        from ._gate import gate_exit_code
+    if verdict == "pass":
+        # Reachable only under ``drc_only`` since #8949: the meta rollup folds
+        # every incompleteness in, so a "pass" verdict on the meta path
+        # implies there is none.  Without the rollup there is no ``Overall:``
+        # line to keep honest, and the verdict has to be corrected here.
+        if dfm_incomplete or (parity is not None and parity.table_incomplete):
+            # The exit code must still honour this incompleteness.
+            from ._gate import gate_exit_code
 
-        exit_code, verdict = gate_exit_code(
-            0, 0, incomplete=True, allow_incomplete=allow_incomplete, style="check"
-        )
+            exit_code, verdict = gate_exit_code(
+                0, 0, incomplete=True, allow_incomplete=allow_incomplete, style="check"
+            )
+        elif drc_only and mask_incomplete:
+            # Issue #11794: the verdict stays honest -- the same assessment is
+            # ``incomplete`` on the meta path, and ``summary.passed`` and
+            # ``summary.coverage_blocking_unknown`` already say so -- but the
+            # exit code does not move: ``--drc-only`` does not gate on a
+            # default mask check that could not run (#8842), and board
+            # recipes gate on that exit code.  Checked after the DFM-table /
+            # parity leg so both incomplete at once still exits non-zero, and
+            # guarded on ``drc_only`` explicitly: on the meta path this
+            # incompleteness gates, so it must never be softened to exit 0.
+            verdict = "incomplete"
     return CheckVerdict(
         verdict=verdict,
         exit_code=exit_code,
@@ -3710,6 +3745,7 @@ def evaluate_check_verdict(
         error_count=error_count,
         warning_count=warning_count,
         fab_dfm_parity=parity,
+        mask_incomplete=bool(mask_incomplete),
     )
 
 
@@ -5149,6 +5185,7 @@ def output_table(
     copper_weights: dict | None = None,
     declared_deviations: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
+    incomplete_note: str | None = None,
 ) -> None:
     """Output violations as a formatted table.
 
@@ -5156,6 +5193,12 @@ def output_table(
     .reconcile_ampacity``) adds the net-level-vs-branch stanza under the
     headline counts whenever a net-level ampacity finding sits on copper a
     declared current path also judges.
+
+    Issue #11794: ``incomplete_note`` names why the run's verdict is
+    ``incomplete``; the closing line then reads ``DRC INCOMPLETE - <note>``
+    unless there are errors (a failure is never reported as incomplete).
+    ``None`` -- every caller but the ``--drc-only`` mask case -- leaves the
+    closing line as it was.
     """
     error_count = sum(1 for v in violations if v.is_error)
     warning_count = sum(1 for v in violations if v.is_warning)
@@ -5199,11 +5242,14 @@ def output_table(
 
     if not violations:
         print(f"\n{'=' * 60}")
-        print(
-            "DRC PASSED - No violations found"
-            if all(a.passed for a in results.mask_copper_assessments)
-            else "DRC NOT QUALIFIED - Requested mask coverage incomplete or failing"
-        )
+        if incomplete_note:
+            print(f"DRC INCOMPLETE - {incomplete_note}")
+        else:
+            print(
+                "DRC PASSED - No violations found"
+                if all(a.passed for a in results.mask_copper_assessments)
+                else "DRC NOT QUALIFIED - Requested mask coverage incomplete or failing"
+            )
         return
 
     # Issue #3803: render the manufacturing-vs-advisory category buckets so
@@ -5365,6 +5411,11 @@ def output_table(
     print(f"\n{'=' * 60}")
     if errors:
         print("DRC FAILED - Fix errors before manufacturing")
+    elif incomplete_note:
+        # Issue #11794: warnings must not hide an incomplete verdict (same
+        # shape as ``kct drc``'s ``DRC INCOMPLETE - ...; review warnings``).
+        suffix = "; review warnings" if warnings else ""
+        print(f"DRC INCOMPLETE - {incomplete_note}{suffix}")
     elif warnings:
         print("DRC WARNING - Review warnings")
     else:
