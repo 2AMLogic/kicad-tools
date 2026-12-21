@@ -30,49 +30,15 @@ BOARD = (
 _UUID = re.compile(r'\(uuid "?([0-9a-fA-F-]+)"?\)')
 
 
-def _run(tmp_path: Path, seed: str) -> tuple[list[str], str]:
-    out = tmp_path / f"out{seed}.kicad_pcb"
-    env = {**os.environ, "PYTHONHASHSEED": seed}
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "kicad_tools.cli",
-            "optimize-traces",
-            str(BOARD),
-            "-o",
-            str(out),
-            "--format",
-            "json",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=600,
-    )
-    assert proc.returncode == 0, proc.stderr
-    stats = json.loads(proc.stdout)["stats"]
-    return stats["connectivity_discarded_nets"], _UUID.sub("", out.read_text())
-
-
-@pytest.mark.skipif(not BOARD.exists(), reason="board 06 routed fixture missing")
-def test_connectivity_decisions_identical_across_hash_seeds(tmp_path):
-    discarded0, text0 = _run(tmp_path, "0")
-    discarded1, text1 = _run(tmp_path, "1")
-    assert discarded0 == discarded1
-    assert text0 == text1
-
-
-def _optimize(src: Path, out: Path, *extra: str) -> None:
-    # Issue #11745: every pass ends in a kicad-cli refill, which takes a permit
-    # from KCT_NATIVE_MAX_CONCURRENCY inside this child -- where no
-    # pytest-timeout deadline is armed, so a queue wait there is charged in
-    # full to the calling test's budget.  Take the permit here, in the worker,
-    # where the gate credits the wait (Issue #5572), and mark the child so its
-    # refill reuses it (the test_signoff_skill_e2e pattern, Issue #9128).
-    # Inert when the limit is unset.
+def _optimize(src: Path, out: Path, *extra: str, seed: str | None = None) -> str:
+    # Acquire in the pytest worker so its deadline gets credit for queue time.
+    # The optimizer's kicad-cli refill inherits the permit for this pass.
+    env = os.environ.copy()
+    if seed is not None:
+        env["PYTHONHASHSEED"] = seed
     with native_slot() as permit:
-        env = {**os.environ, ENV_HELD: "1"} if permit.bounded else None
+        if permit.bounded:
+            env[ENV_HELD] = "1"
         proc = subprocess.run(
             [
                 sys.executable,
@@ -90,6 +56,22 @@ def _optimize(src: Path, out: Path, *extra: str) -> None:
             timeout=600,
         )
     assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
+def _run(tmp_path: Path, seed: str) -> tuple[list[str], str]:
+    out = tmp_path / f"out{seed}.kicad_pcb"
+    stdout = _optimize(BOARD, out, "--format", "json", seed=seed)
+    stats = json.loads(stdout)["stats"]
+    return stats["connectivity_discarded_nets"], _UUID.sub("", out.read_text())
+
+
+@pytest.mark.skipif(not BOARD.exists(), reason="board 06 routed fixture missing")
+def test_connectivity_decisions_identical_across_hash_seeds(tmp_path):
+    discarded0, text0 = _run(tmp_path, "0")
+    discarded1, text1 = _run(tmp_path, "1")
+    assert discarded0 == discarded1
+    assert text0 == text1
 
 
 # Issue #11745: the #8297 regression needs a board the optimizer still rewrites.
