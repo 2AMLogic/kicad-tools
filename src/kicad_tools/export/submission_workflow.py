@@ -528,6 +528,11 @@ def kct_rule_counts(report: Any, board_sha: str | None = None) -> dict[str, int]
 
     With ``board_sha`` the report must carry a matching ``pcb_sha256`` so the
     counts cannot come from another board or revision.
+
+    A report carrying a ``scope`` record (``kct check --bbox/--refs/--nets``,
+    issue #8016) is refused: its out-of-scope findings were dropped before it
+    was written, so its counts are not the board's (issue #11788). Reports
+    without the optional field, older ones included, are whole-board.
     """
     if not isinstance(report, dict) or not isinstance(report.get("violations"), list):
         raise WorkflowError("kct check report must be a JSON object with a 'violations' list")
@@ -535,6 +540,12 @@ def kct_rule_counts(report: Any, board_sha: str | None = None) -> dict[str, int]
         raise WorkflowError(
             "kct check report is not for this --board: its pcb_sha256 "
             f"({report.get('pcb_sha256')!r}) does not match the board's sha256"
+        )
+    if report.get("scope") is not None:
+        raise WorkflowError(
+            "kct check report is scoped (--bbox/--refs/--nets): findings outside the scope "
+            "were dropped from it, and the fab DFM comparison needs a whole-board report. "
+            "Re-run kct check without --bbox/--refs/--nets and pass that report"
         )
     counts: dict[str, int] = {}
     for v in report["violations"]:
@@ -588,7 +599,8 @@ def sign_off_bundle(
     gerber zip, and writes ``tapeout.fab_review_signoff``.
 
     ``stage="fab-dfm"`` records the attested JLCDFM counts (``dfm_counts``) with
-    the kct per-rule counts from ``kct_report`` (a parsed ``kct check`` report)
+    the kct per-rule counts from ``kct_report`` (a parsed whole-board ``kct check``
+    report; a scoped one is refused, issue #11788)
     and the resulting ``mismatches`` as ``tapeout.fab_dfm`` (issue #8841). It
     needs a valid release sign-off, is advisory (nothing requires it) and never
     touches ``readiness.json``.

@@ -44,8 +44,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--kct-report",
-        help="--stage fab-dfm: the `kct check --output` JSON report for this board "
-        "(e.g. <board>/output/readiness-verification/kct-check.json)",
+        help="--stage fab-dfm: the whole-board `kct check --output` JSON report for this board "
+        "(e.g. <board>/output/readiness-verification/kct-check.json); a report scoped "
+        "with --bbox/--refs/--nets is refused",
     )
     parser.add_argument(
         "--readiness",

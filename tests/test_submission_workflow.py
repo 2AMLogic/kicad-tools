@@ -791,6 +791,50 @@ def test_fab_dfm_refuses_kct_report_for_another_board(env):
     assert (env["bundle"] / "manifest.json").read_bytes() == before
 
 
+def _scope_record(**flags):
+    """The ``scope`` block ``kct check --bbox/--refs/--nets --output`` writes (#8016)."""
+    from kicad_tools.validate.scope import CheckScope
+
+    return CheckScope.from_args(**flags).to_dict(findings_total=1, findings_in_scope=0)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        _scope_record(bbox="16,16,17,17"),
+        _scope_record(refs="R1"),
+        _scope_record(nets="GND"),
+        # The record's presence refuses, not its flag: the findings are already gone.
+        {**_scope_record(bbox="16,16,17,17"), "signoff_eligible": True},
+        {},
+    ],
+    ids=["bbox", "refs", "nets", "edited-eligible", "empty"],
+)
+def test_fab_dfm_refuses_scoped_kct_report_and_keeps_recorded_comparison(env, scope):
+    """Issue #11788: a scoped report dropped findings; it cannot stand for the whole board."""
+    board = _released(env)
+    recorded = _dfm(env, board)["fab_dfm"]  # whole-board: kct covers silkscreen_to_pad
+    assert [m["category"] for m in recorded["mismatches"]] == ["tht_to_smd"]
+    path = env["bundle"] / "manifest.json"
+    before = path.read_bytes()
+    # Same board sha; the scope filtered out the one silk_over_copper finding.
+    scoped = {**_kct(board, []), "scope": scope}
+    with pytest.raises(wf.WorkflowError, match="whole-board"):
+        _dfm(env, board, report=scoped)
+    assert path.read_bytes() == before
+
+
+def test_fab_dfm_accepts_unscoped_report_with_or_without_scope_field(env):
+    """A report that predates the optional ``scope`` field (#8016) is whole-board."""
+    board = _released(env)
+    legacy = _kct(board)
+    assert "scope" not in legacy
+    for report in (legacy, {**legacy, "scope": None}):
+        rec = _dfm(env, board, report=report)["fab_dfm"]
+        assert rec["kct_counts"] == {"silk_over_copper": 1}
+        assert [m["category"] for m in rec["mismatches"]] == ["tht_to_smd"]
+
+
 def test_fab_dfm_invalidated_by_gerber_change(env):
     board = _released(env)
     _dfm(env, board)
