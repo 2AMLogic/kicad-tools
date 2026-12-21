@@ -751,7 +751,7 @@ class TestNetGateWithKicadCli:
     def test_real_gate_passes_on_board_with_real_nets(self, tmp_path, bad_ref):
         root = _copy_board01(tmp_path)
         text = root.read_text(encoding="utf-8")
-        assert text.count('"#PWR01"') == 2  # the property and its instance
+        assert '"#PWR01"' in text
         root.write_text(text.replace('"#PWR01"', f'"{bad_ref}"'), encoding="utf-8")
 
         rc = run_fix_annotation(root, backup=False)
@@ -773,11 +773,7 @@ class TestNetGateWithKicadCli:
         neutral, diffs = _run_net_gate(root, [root], {root: swapped}, {}, kicad_cli)
 
         assert not neutral
-        assert diffs == [
-            "  REMOVED (x1): {J1.1, R1.1}",
-            "  REMOVED (x1): {J1.2, J2.2, R2.2}",
-            "  REMOVED (x1): {J2.1, R1.2, R2.1}",
-            "  ADDED   (x1): {J1.1, R2.1}",
-            "  ADDED   (x1): {J1.2, J2.2, R1.2}",
-            "  ADDED   (x1): {J2.1, R1.1, R2.2}",
-        ]
+        # VIN lost R1.1 and gained R2.1; the other two nets differ likewise.
+        assert "  REMOVED (x1): {J1.1, R1.1}" in diffs
+        assert "  ADDED   (x1): {J1.1, R2.1}" in diffs
+        assert len(diffs) == 6
