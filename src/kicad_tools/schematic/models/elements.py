@@ -397,7 +397,7 @@ class PowerSymbol:
         sym = SExp.list(
             "symbol",
             SExp.list("lib_id", self.lib_id),
-            at(self.x, self.y, self.rotation),
+            at(self.x, self.y, self.rotation, digits=6),
         )
         if self.mirror:
             sym.append(SExp.list("mirror", self.mirror))
@@ -454,8 +454,8 @@ class PowerSymbol:
         # Get position
         at_node = node["at"]
         atoms = at_node.get_atoms()
-        x = round(float(atoms[0]), 2)
-        y = round(float(atoms[1]), 2)
+        x = float(atoms[0])
+        y = float(atoms[1])
         rotation = float(atoms[2]) if len(atoms) > 2 else 0
         mirror_node = node.get("mirror")
         mirror = normalize_mirror(mirror_node.get_first_atom()) if mirror_node else ""

@@ -46,12 +46,12 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kicad_tools.drc.repair_plane_split import (
-    DEFAULT_MAX_SPAN_MM,
-    DEFAULT_MAX_TRANSFERS,
-    PlaneSplitResult,
-    repair_plane_splits,
+from kicad_tools.cli.repair_plane_split_options import DEFAULT_MAX_SPAN_MM as DEFAULT_MAX_SPAN_MM
+from kicad_tools.cli.repair_plane_split_options import (
+    DEFAULT_MAX_TRANSFERS as DEFAULT_MAX_TRANSFERS,
 )
+from kicad_tools.cli.repair_plane_split_options import add_repair_plane_split_args
+from kicad_tools.drc.repair_plane_split import PlaneSplitResult, repair_plane_splits
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -61,71 +61,6 @@ if TYPE_CHECKING:
 
 #: The one violation type that describes the environment, not the board (issue #6962).
 _ENVIRONMENT_ONLY = frozenset({"lib_footprint_issues"})
-
-
-def add_repair_plane_split_args(parser: argparse.ArgumentParser) -> None:
-    """Attach the ``repair-plane-split`` arguments to ``parser``."""
-    parser.add_argument("pcb", help="Path to .kicad_pcb file")
-    parser.add_argument(
-        "-o",
-        "--output",
-        dest="output",
-        help=(
-            "Output file path (default: overwrite input PCB). The output is refilled under the "
-            "input's project rules; copy its .kicad_pro/.kicad_dru beside it to keep them."
-        ),
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Plan and report the transfers (geometric gates only) without editing the board",
-    )
-    parser.add_argument(
-        "--format", choices=["text", "json"], default="text", help="Output format (default: text)"
-    )
-    parser.add_argument(
-        "--mfr",
-        default="jlcpcb",
-        help="Manufacturer whose rules score kct check's findings (default: jlcpcb)",
-    )
-    parser.add_argument(
-        "--layers",
-        type=int,
-        default=None,
-        help="Number of copper layers for the manufacturer rules (default: the board's)",
-    )
-    parser.add_argument(
-        "--max-transfers",
-        type=int,
-        default=DEFAULT_MAX_TRANSFERS,
-        help=f"Transfers to keep at most (default: {DEFAULT_MAX_TRANSFERS})",
-    )
-    parser.add_argument(
-        "--max-span-mm",
-        type=float,
-        default=DEFAULT_MAX_SPAN_MM,
-        help=f"Longest span of track one transfer moves, in mm (default: {DEFAULT_MAX_SPAN_MM})",
-    )
-    parser.add_argument(
-        "--net",
-        action="append",
-        default=None,
-        dest="nets",
-        help="Only this signal net may be transferred (repeatable; default: every net)",
-    )
-    parser.add_argument(
-        "--exclude-net",
-        action="append",
-        default=None,
-        dest="exclude_nets",
-        help="Never transfer this signal net (repeatable)",
-    )
-    parser.add_argument(
-        "--no-rule-set",
-        action="store_true",
-        help="Referee transfers with native DRC only, not kct check's rule set",
-    )
-    parser.add_argument("--quiet", action="store_true", help="Suppress progress output")
 
 
 # ---------------------------------------------------------------------------

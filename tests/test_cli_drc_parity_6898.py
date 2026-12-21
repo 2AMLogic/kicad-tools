@@ -1,8 +1,9 @@
 """Issue #6898: ``kct drc`` must expose the run-DRC options of ``kicad-drc``.
 
-Mirrors ``TestExportParserParity`` (#6881/#6882) and adds a forwarding test so
-an option added to the outer parser but not forwarded (the #3159/#4691 drift
-trap) fails here.
+Mirrors ``TestExportParserParity`` (#6881/#6882). Since #11835 both entry
+points register the shared options from ``drc_cmd.add_arguments`` and ``kct
+drc`` hands the parsed namespace straight to ``drc_cmd.run``, so the forwarding
+tests pin what ``run`` receives rather than a rebuilt argv.
 """
 
 import argparse
@@ -74,11 +75,11 @@ class TestDrcForwarding:
         filt = tmp_path / "f.toml"
         captured = {}
 
-        def fake(argv):
-            captured["argv"] = argv
+        def fake(args):
+            captured["args"] = args
             return 0
 
-        with patch("kicad_tools.cli.drc_cmd.main", side_effect=fake):
+        with patch("kicad_tools.cli.drc_cmd.run", side_effect=fake):
             rc = main(
                 [
                     "drc",
@@ -98,26 +99,24 @@ class TestDrcForwarding:
                 ]
             )
         assert rc == 0
-        argv = captured["argv"]
-        assert "--strict" in argv and "--verbose" in argv and "--suggest" in argv
-        assert "--keep-report" in argv
-        assert argv[argv.index("--category") + 1] == "routing"
-        assert argv[argv.index("--filter-config") + 1] == str(filt)
-        assert argv[argv.index("--output") + 1] == str(out)
-        # And the forwarded argv parses on the standalone parser.
-        ns = build_parser().parse_args(argv)
-        assert ns.strict and ns.verbose and ns.suggest and ns.keep_report
+        args = captured["args"]
+        assert args.report == str(report)
+        assert args.strict and args.verbose and args.suggest and args.keep_report
+        assert args.category == "routing"
+        assert args.filter_config == filt
+        assert args.output == out
+        assert args.mfr == "jlcpcb"
 
-    def test_output_omitted_not_forwarded(self, tmp_path):
+    def test_output_omitted_defaults_to_none(self, tmp_path):
         from kicad_tools.cli import main
 
         captured = {}
         with patch(
-            "kicad_tools.cli.drc_cmd.main",
-            side_effect=lambda a: captured.setdefault("argv", a) and 0,
+            "kicad_tools.cli.drc_cmd.run",
+            side_effect=lambda a: captured.setdefault("args", a) and 0,
         ):
             main(["drc", "x.json"])
-        assert "--output" not in captured["argv"]
+        assert captured["args"].output is None
 
 
 class TestDeprecationPointer:

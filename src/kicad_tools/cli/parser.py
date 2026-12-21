@@ -6,7 +6,6 @@ This module assembles the subparsers for each major command category.
 
 import argparse
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from kicad_tools import __version__
@@ -18,6 +17,10 @@ from kicad_tools import __version__
 # ``kicad_tools`` -- measured, and well under 1% of CLI startup.
 from kicad_tools.benchmark.cases import Difficulty
 from kicad_tools.cli.check_categories import CHECK_CATEGORIES
+from kicad_tools.cli.check_options import (
+    add_check_layers_argument,
+    add_check_scope_arguments,
+)
 from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
@@ -58,6 +61,12 @@ from kicad_tools.cli.parsers.models_and_docs import (
     _add_models_generate_parser as _add_models_generate_parser,
 )
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
+from kicad_tools.cli.repair_plane_split_options import add_repair_plane_split_args
+from kicad_tools.cli.transient_pair_stress_options import (
+    CAPTURE_CLASSES,
+    DEFAULT_CASE_COLUMNS,
+    DEFAULT_TIME_COLUMN,
+)
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
 __all__ = [
@@ -586,95 +595,13 @@ def _add_erc_parser(subparsers) -> None:
 
 def _add_drc_parser(subparsers) -> None:
     """Add DRC subcommand parser."""
-    from kicad_tools.drc.violation import ViolationCategory
+    from .drc_cmd import add_arguments as add_drc_arguments
 
     drc_parser = subparsers.add_parser("drc", help="Run DRC or parse a DRC report")
     drc_parser.add_argument(
         "report", help="PCB (.kicad_pcb) to check or DRC report (.json/.rpt) to parse"
     )
-    drc_parser.add_argument("--format", choices=["table", "json", "summary"], default="table")
-    drc_parser.add_argument("--errors-only", action="store_true")
-    drc_parser.add_argument(
-        "--strict", action="store_true", help="Exit with error code on warnings"
-    )
-    drc_parser.add_argument(
-        "--allow-incomplete",
-        action="store_true",
-        help=(
-            "Exit 0 instead of 2 when schematic parity did NOT RUN (no "
-            "schematic resolved, several candidates, one kicad-cli cannot "
-            "netlist, or a report that does not record whether parity ran). "
-            "Same name and meaning as kct check --allow-incomplete (Issue #7077)"
-        ),
-    )
-    drc_parser.add_argument(
-        "--ignore-unconnected",
-        action="store_true",
-        help=(
-            "Do not count unconnected-item (missing connection) findings toward "
-            "the verdict and exit code -- the old clearance-only semantics. By "
-            "default an unrouted board fails DRC (Issue #7096)"
-        ),
-    )
-    drc_parser.add_argument(
-        "--schematic",
-        type=Path,
-        default=None,
-        help=(
-            "Schematic for the parity check (default: resolved from the board "
-            "-- project.kct, then <base>.kicad_sch with _routed/_optimized/... "
-            "stripped).  kicad-cli only reads <pcb-stem>.kicad_sch, so kct "
-            "runs it on a temporary copy of the board folder with this "
-            "schematic under the board's name (Issue #7147).  Ignored for "
-            ".json/.rpt report input"
-        ),
-    )
-    drc_parser.add_argument(
-        "--type", "-t", dest="filter_type", help="Filter by violation type (partial match)"
-    )
-    drc_parser.add_argument("--net", help="Filter by net name")
-    drc_parser.add_argument(
-        "--category",
-        "-c",
-        choices=[c.value for c in ViolationCategory],
-        help="Filter by root-cause category (placement, routing, manufacturing, connectivity, cosmetic)",
-    )
-    drc_parser.add_argument(
-        "--mfr",
-        "-m",
-        type=normalize_manufacturer_name,
-        choices=get_all_manufacturer_names(),
-        help="Check against manufacturer design rules",
-    )
-    drc_parser.add_argument(
-        "--layers", "-l", type=int, default=2, help="Number of copper layers (default: 2)"
-    )
-    drc_parser.add_argument(
-        "--verbose", "-v", action="store_true", help="Show detailed violation information"
-    )
-    drc_parser.add_argument(
-        "--suggest", "-s", action="store_true", help="Show fix suggestions for each violation"
-    )
-    drc_parser.add_argument(
-        "--filter-config",
-        type=Path,
-        help="TOML file with [[drc.filters]] rules to suppress or reclassify violations",
-    )
-    drc_parser.add_argument(
-        "--keep-report", action="store_true", help="Keep the DRC report file after running"
-    )
-    drc_parser.add_argument("--output", "-o", type=Path, help="Save DRC report to this path")
-    drc_parser.add_argument(
-        "--waivers",
-        dest="waivers",
-        default=None,
-        help=(
-            "Path to a .kct_waivers.json sidecar (schema v2) waiving DRC "
-            "findings by rule + component-ref set; matched findings report as "
-            "WAIVED and are excluded from the error gate. Auto-discovered next "
-            "to the input when omitted (Issue #4691)"
-        ),
-    )
+    add_drc_arguments(drc_parser)
 
 
 def _add_bom_parser(subparsers) -> None:
@@ -752,12 +679,6 @@ def _add_transient_pair_stress_parser(subparsers) -> None:
     maps of #4411 imply.  The caller labels the capture class; no insulation
     rule is applied and the ``--voltage-map`` workflow is untouched.
     """
-    from kicad_tools.creepage.transient_stress import (
-        CAPTURE_CLASSES,
-        DEFAULT_CASE_COLUMNS,
-        DEFAULT_TIME_COLUMN,
-    )
-
     p = subparsers.add_parser(
         "transient-pair-stress",
         help=(
@@ -1027,8 +948,6 @@ def _add_check_parser(subparsers) -> None:
             "JLCPCB-family --mfr only; malformed input is an error."
         ),
     )
-    from .check_cmd import add_check_layers_argument, add_check_scope_arguments
-
     # Issue #11802: shared definition with check_cmd.py -- an int with a None
     # default, so an explicit ``--layers 2`` is distinguishable from an
     # omitted flag (which detects the count from the board).
@@ -5714,8 +5633,6 @@ def _add_repair_creepage_parser(subparsers) -> None:
 
 def _add_repair_plane_split_parser(subparsers) -> None:
     """Add repair-plane-split subcommand parser (Issue #11100)."""
-    from .repair_plane_split_cmd import add_repair_plane_split_args
-
     parser = subparsers.add_parser(
         "repair-plane-split",
         help="Join a split copper pour by moving a signal span or a layer-change via to the other outer layer",

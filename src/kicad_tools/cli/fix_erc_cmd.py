@@ -2,7 +2,7 @@
 """Automated ERC violation repair - inserts PWR_FLAG and no-connect markers.
 
 This command repairs common ERC violations:
-- power_pin_not_driven: inserts PWR_FLAG symbol near the violation
+- power_pin_not_driven: inserts a PWR_FLAG symbol on the undriven power pin
 - pin_not_connected: inserts no-connect marker at the pin position
 
 Usage:
@@ -177,7 +177,6 @@ def _get_erc_report(erc_report_path: str | None, sch_path: Path):
 
 _ROOT_SHEETS = frozenset(("", "/"))
 _POSITION_TOLERANCE_MM = 0.01
-_PWR_FLAG_OFFSET_MM = 2.54
 
 
 def _on_this_sheet(violation) -> bool:
@@ -204,21 +203,36 @@ class _RepairTargets:
             for pin in sym.symbol_def.pins:
                 if pin.unit not in (0, sym.unit):
                     continue
-                end = sym.pin_position(pin.number)
+                end = sym.pin_position(pin.number, digits=6)
                 self._pin_ends.append(end)
                 if pin.pin_type == "power_in":
                     self._power_pin_ends.append(end)
-        power_ends = [(pwr.x, pwr.y) for pwr in sch.power_symbols]
-        self._pin_ends.extend(power_ends)
-        self._power_pin_ends.extend(power_ends)
+        self._pin_ends.extend((pwr.x, pwr.y) for pwr in sch.power_symbols)
+        # A PWR_FLAG declares a driver rather than an undriven input.
+        self._power_pin_ends.extend(
+            (pwr.x, pwr.y) for pwr in sch.power_symbols if not pwr.is_power_flag
+        )
 
     def pin_end_at(self, x: float, y: float) -> bool:
         """Whether a symbol pin ends at (x, y)."""
-        return any(_same_position(end, (x, y)) for end in self._pin_ends)
+        return self.pin_position_at(x, y) is not None
 
-    def power_pin_end_at(self, x: float, y: float) -> bool:
-        """Whether a power-input pin ends at (x, y)."""
-        return any(_same_position(end, (x, y)) for end in self._power_pin_ends)
+    @staticmethod
+    def _matching_end(
+        ends: list[tuple[float, float]], position: tuple[float, float]
+    ) -> tuple[float, float] | None:
+        # Prefer exact matches; a rounded report must identify a unique endpoint.
+        if position in ends:
+            return position
+        matches = {end for end in ends if _same_position(end, position)}
+        return next(iter(matches)) if len(matches) == 1 else None
+
+    def pin_position_at(self, x: float, y: float) -> tuple[float, float] | None:
+        return self._matching_end(self._pin_ends, (x, y))
+
+    def power_pin_end_at(self, x: float, y: float) -> tuple[float, float] | None:
+        """The end of the power-input pin that ends at (x, y), if any."""
+        return self._matching_end(self._power_pin_ends, (x, y))
 
     def wire_ends_at(self, x: float, y: float) -> list[Wire]:
         """The wires still on the schematic with an end at (x, y)."""
@@ -233,7 +247,7 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
     """Apply ERC fixes to the schematic.
 
     Handles:
-    - power_pin_not_driven: insert PWR_FLAG at violation pos with +2.54mm Y offset
+    - power_pin_not_driven: insert PWR_FLAG at the undriven power pin's end
     - pin_not_connected: insert no-connect marker at pin position
     - wire_dangling / unconnected_wire_endpoint: remove the wire at the violation pos
     - unknown/other types: skip with warning
@@ -295,29 +309,36 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
                 file=sys.stderr,
             )
 
-    # Track positions to avoid inserting duplicates at the same location
-    pwr_flag_positions: set[tuple[float, float]] = set()
+    # Track positions to avoid inserting duplicates at the same location.  A
+    # PWR_FLAG already on the sheet counts, so a stale report adds nothing.
+    pwr_flag_positions: set[tuple[float, float]] = {
+        (pwr.x, pwr.y) for pwr in sch.power_symbols if pwr.is_power_flag
+    }
     no_connect_positions: set[tuple[float, float]] = set()
 
-    # Fix power_pin_not_driven: insert PWR_FLAG at violation coordinates + 2.54mm Y offset
+    # Fix power_pin_not_driven: insert PWR_FLAG on the undriven power pin's end.
+    # A PWR_FLAG pin ends at the flag's own position, so it joins a net only
+    # where that position is a point of it (issue #11840).
     for v in pwr_violations:
         position = v.position
-        if not _on_this_sheet(v) or position is None or not targets.power_pin_end_at(*position):
+        anchor = (
+            targets.power_pin_end_at(*position)
+            if _on_this_sheet(v) and position is not None
+            else None
+        )
+        if anchor is None:
             result.skipped_no_target += 1
             continue
 
-        pwr_x, pwr_y = position
-        pwr_y += _PWR_FLAG_OFFSET_MM  # Offset below the power rail wire
-        pos_key = (round(pwr_x, 2), round(pwr_y, 2))
-
-        if pos_key in pwr_flag_positions:
+        pwr_x, pwr_y = anchor
+        if anchor in pwr_flag_positions:
             result.skipped_duplicate += 1
             continue
 
-        pwr_flag_positions.add(pos_key)
+        pwr_flag_positions.add(anchor)
 
         if not dry_run:
-            sch.add_pwr_flag(pwr_x, pwr_y)
+            sch.add_pwr_flag(pwr_x, pwr_y, snap=False)
 
         result.pwr_flag_inserted += 1
         result.actions.append(
@@ -334,6 +355,13 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
     for v in nc_violations:
         position = v.position
         if not _on_this_sheet(v) or position is None:
+            result.skipped_no_target += 1
+            continue
+
+        # A no-connect marker on a flag's pin causes no_connect_connected.
+        # A flag can drive an otherwise open pin without clearing
+        # pin_not_connected in native ERC, so leave that finding unresolved.
+        if targets.pin_position_at(*position) in pwr_flag_positions:
             result.skipped_no_target += 1
             continue
 
@@ -512,8 +540,8 @@ def _print_text(result: FixERCResult, dry_run: bool) -> None:
     if result.skipped_no_target > 0:
         print(f"\n{'-' * 60}")
         print(f"NO REPAIR TARGET ({result.skipped_no_target} violation(s))")
-        print("  No position in the report, on another sheet, or no pin or wire end")
-        print("  at the reported position in this schematic; left untouched.")
+        print("  No position in the report, on another sheet, or no matching target at the")
+        print("  reported position (for a PWR_FLAG, a power-input pin end); left untouched.")
 
     print(f"\n{'=' * 60}")
 

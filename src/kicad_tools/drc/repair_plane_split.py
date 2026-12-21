@@ -76,6 +76,7 @@ from shapely.ops import unary_union  # type: ignore[import-untyped]
 from shapely.validation import make_valid  # type: ignore[import-untyped]
 
 from kicad_tools._shapely import require_shapely
+from kicad_tools.cli.repair_plane_split_options import DEFAULT_MAX_SPAN_MM, DEFAULT_MAX_TRANSFERS
 from kicad_tools.core.layers import via_spans_layer
 from kicad_tools.core.pcb_item_locks import BoardItemLocks
 from kicad_tools.router.board_clearance_rules import (
@@ -113,10 +114,6 @@ Referee = Callable[["PCB"], Mapping[str, int] | None]
 RULE_ID = "plane_split"
 #: The outer-layer pair a transfer moves copper between (a through via).
 OUTER_LAYERS: tuple[str, str] = ("F.Cu", "B.Cu")
-#: Longest span considered, in mm.
-DEFAULT_MAX_SPAN_MM = 15.0
-#: Transfers one run keeps at most.
-DEFAULT_MAX_TRANSFERS = 8
 #: Referee-rejected candidates tried per split and round before it is left alone
 #: (a rejected candidate is not tried again in the same run).
 REFEREE_TRIES = 4
