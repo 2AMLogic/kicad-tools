@@ -43,7 +43,11 @@ expansion. An explicit `--mask-copper-config` overrides the default policy,
 `--skip mask_to_copper` disables it, and runs without `--mfr` (or with a
 manufacturer that has no cited policy) stay opt-in. An unqualified KiCad build
 leaves the check incomplete and blocks sign-off. The coverage note names the
-available qualified releases.
+available qualified releases. The verdict is then `incomplete`: exit 2 from a
+plain `kct check`, and exit 0 under `--drc-only`, which reports the verdict but
+does not gate on it (#11794) — a script that needs the mask check to have run
+must read `verdict` (or `summary.coverage_blocking_unknown`), not only the exit
+code.
 `MaskCopperPolicy.warning_clearance_mm` enables the warning tier in custom
 requests too.
 
