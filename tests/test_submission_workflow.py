@@ -9,6 +9,7 @@ import pytest
 
 from kicad_tools.export import submission_workflow as wf
 from kicad_tools.parts.jlcpcb_api import ComponentInventory
+from kicad_tools.validate import fab_dfm_parity as fdp
 from tests.test_submission_plan import csv_bytes
 
 PCB = (
@@ -703,7 +704,8 @@ def _full(**over):
 
 DFM = _full(
     silkscreen_to_pad={"danger": 3, "warning": 1, "good": 5},  # covered by silk_over_copper
-    tht_to_smd={"danger": 5, "warning": 5, "good": 0},  # no kct rule
+    # covered by tht_smd_spacing; the default report holds none of its findings
+    tht_to_smd={"danger": 5, "warning": 5, "good": 0},
 )
 
 
@@ -735,7 +737,15 @@ def test_fab_dfm_records_counts_and_lists_uncovered_mismatch(env):
     rec = _dfm(env, board)["fab_dfm"]
     assert rec["counts"] == DFM
     assert rec["kct_counts"] == {"silk_over_copper": 1}
+    assert rec["kct_by_category"]["silkscreen_to_pad"] == 1
+    assert rec["kct_by_category"]["tht_to_smd"] == 0
     assert [m["category"] for m in rec["mismatches"]] == ["tht_to_smd"]
+    assert rec["mismatches"][0] == {
+        "category": "tht_to_smd",
+        "fab_danger": 5,
+        "kct_rules": ["tht_smd_spacing"],
+        "kct": 0,
+    }
     assert rec["gerber_sha256"] and rec["board_sha256"]
     assert rec["kct_report_pcb_sha256"] == rec["board_sha256"]
     assert rec["source"] == "JLCDFM, manual attestation"
@@ -846,7 +856,15 @@ def test_fab_dfm_invalidated_by_gerber_change(env):
 
 
 @pytest.mark.parametrize(
-    "breakage", ["counts_str", "row_str", "mismatch_missing_key", "no_mismatches"]
+    "breakage",
+    [
+        "counts_str",
+        "row_str",
+        "mismatch_missing_key",
+        "no_mismatches",
+        "by_category_str",
+        "by_category_count",
+    ],
 )
 def test_fab_dfm_hand_edited_record_is_clean_error(env, breakage):
     board = _released(env)
@@ -860,6 +878,10 @@ def test_fab_dfm_hand_edited_record_is_clean_error(env, breakage):
         rec["counts"]["fiducial"] = "x"
     elif breakage == "mismatch_missing_key":
         rec["mismatches"] = [{"fab_danger": 1}]
+    elif breakage == "by_category_str":
+        rec["kct_by_category"] = "x"
+    elif breakage == "by_category_count":
+        rec["kct_by_category"] = {"fiducial": "x"}
     else:
         del rec["mismatches"]
     path.write_text(json.dumps(m))
@@ -885,6 +907,143 @@ def test_fab_dfm_not_required_by_fab_review(env):
     board = _released(env)
     wf.sign_off_bundle(env["bundle"], board, "Bob", stage="fab-review")
     assert wf.preflight(env["bundle"], board).fab_dfm is None
+
+
+# --- Issue #11777: saved findings are attributed by the checker's parity table --
+
+BOARD02_REPORT = (
+    Path(__file__).resolve().parents[1]
+    / "boards/02-charlieplex-led/output/readiness-attempt/kct-check.json"
+)
+
+#: The five ``tht_smd_spacing`` warnings saved in the committed Board 02 report.
+BOARD02_THT = [
+    {
+        "rule_id": "tht_smd_spacing",
+        "severity": "warning",
+        "status": "warning",
+        "waived": False,
+        "fab_band": None,
+        "corner_class": None,
+        "message": f"THT/via to SMD pad ({pair})",
+    }
+    for pair in ("J1.1 to C2.1", "J1.1 to C2.2", "U1.1 to R5.2", "U1.8 to C1.1", "J2.5 to FID2.#0")
+]
+
+
+def test_fab_dfm_category_rules_are_the_checker_attribution():
+    """The sign-off reads the parity table's ``count_rule_ids``, never a second copy."""
+    rows = {r.category: r for r in fdp.PARITY_TABLE}
+    assert len(wf.DFM_CATEGORY_RULES) == 14
+    for cat, keys in wf.DFM_CATEGORY_RULES.items():
+        assert keys == rows[cat].count_rule_ids, cat
+        assert keys, f"{cat}: attested, yet no finding could be attributed to it"
+
+
+def test_fab_dfm_board02_saved_tht_findings_clear_the_mismatch(env):
+    """With the five saved findings kct counts 5; removed, the category is a mismatch."""
+    board = _released(env)
+    rec = _dfm(env, board, report=_kct(board, BOARD02_THT))["fab_dfm"]
+    assert rec["kct_counts"] == {"tht_smd_spacing": 5}
+    assert rec["kct_by_category"]["tht_to_smd"] == 5
+    assert [m["category"] for m in rec["mismatches"]] == ["silkscreen_to_pad"]
+    rec = _dfm(env, board, report=_kct(board, []))["fab_dfm"]
+    assert rec["kct_by_category"]["tht_to_smd"] == 0
+    assert {m["category"] for m in rec["mismatches"]} == {"silkscreen_to_pad", "tht_to_smd"}
+    (tht,) = [m for m in rec["mismatches"] if m["category"] == "tht_to_smd"]
+    assert tht["kct_rules"] == ["tht_smd_spacing"]
+
+
+def test_fab_dfm_replays_the_committed_board02_report():
+    """The committed report and its recorded board hash through the counting functions."""
+    report = json.loads(BOARD02_REPORT.read_text())
+    counts = _full(tht_to_smd=_ROW)
+
+    def tht(violations):
+        rep = {**report, "violations": violations}
+        by_category = wf.kct_category_counts(rep, report["pcb_sha256"])
+        mismatches = [m["category"] for m in wf.dfm_mismatches(counts, by_category)]
+        return by_category["tht_to_smd"], mismatches
+
+    saved = [v for v in report["violations"] if v.get("rule_id") == "tht_smd_spacing"]
+    assert len(saved) == 5, "the committed Board 02 report this replay pins has changed"
+    assert tht(report["violations"]) == (5, [])
+    assert tht([v for v in report["violations"] if v not in saved]) == (0, ["tht_to_smd"])
+
+
+@pytest.mark.parametrize("band", ["trace", "pad"])
+def test_fab_dfm_band_finding_clears_only_its_own_spacing_category(env, band):
+    """A ``physical_copper_gap`` finding is graded against one fab band (#8972)."""
+    board = _released(env)
+    own = f"{band}_spacing"
+    other = "pad_spacing" if band == "trace" else "trace_spacing"
+    report = _kct(
+        board, [{"rule_id": "physical_copper_gap", "severity": "error", "fab_band": band}]
+    )
+    rec = _dfm(env, board, counts=_full(**{own: _ROW, other: _ROW}), report=report)["fab_dfm"]
+    assert rec["kct_counts"] == {"physical_copper_gap": 1}
+    assert rec["kct_by_category"][own] == 1
+    assert rec["kct_by_category"][other] == 0
+    assert [m["category"] for m in rec["mismatches"]] == [other]
+    assert rec["mismatches"][0]["kct_rules"] == list(wf.DFM_CATEGORY_RULES[other])
+
+
+def test_fab_dfm_bend_counts_to_sharp_corner_and_junction_does_not(env):
+    """``#bend`` is the fab's category; ``#junction`` is kct-only over-reporting (#9037)."""
+    board = _released(env)
+    counts = _full(sharp_trace_corner=_ROW)
+
+    def corner(corner_class):
+        return _kct(
+            board,
+            [
+                {
+                    "rule_id": "sharp_trace_corner",
+                    "severity": "warning",
+                    "corner_class": corner_class,
+                }
+            ],
+        )
+
+    rec = _dfm(env, board, counts=counts, report=corner("bend"))["fab_dfm"]
+    assert rec["kct_by_category"]["sharp_trace_corner"] == 1
+    assert rec["mismatches"] == []
+    rec = _dfm(env, board, counts=counts, report=corner("junction"))["fab_dfm"]
+    assert rec["kct_counts"] == {"sharp_trace_corner": 1}
+    assert rec["kct_by_category"]["sharp_trace_corner"] == 0
+    assert [m["category"] for m in rec["mismatches"]] == ["sharp_trace_corner"]
+
+
+@pytest.mark.parametrize("severity", ["error", "warning", "info"])
+def test_fab_dfm_counts_attributed_findings_at_every_severity(env, severity):
+    board = _released(env)
+    report = _kct(board, [{"rule_id": "tht_smd_spacing", "severity": severity}])
+    rec = _dfm(env, board, report=report)["fab_dfm"]
+    assert rec["kct_by_category"]["tht_to_smd"] == 1
+    assert "tht_to_smd" not in {m["category"] for m in rec["mismatches"]}
+
+
+def test_fab_dfm_unattributed_findings_clear_no_category(env):
+    """A finding no attested category claims stays in the raw totals only."""
+    board = _released(env)
+    report = _kct(board, [{"rule_id": "silk_edge_clearance", "severity": "warning"}])
+    rec = _dfm(env, board, report=report)["fab_dfm"]
+    assert rec["kct_counts"] == {"silk_edge_clearance": 1}
+    assert set(rec["kct_by_category"].values()) == {0}
+    assert {m["category"] for m in rec["mismatches"]} == {"silkscreen_to_pad", "tht_to_smd"}
+
+
+def test_fab_dfm_record_from_an_earlier_kct_still_preflights(env):
+    """A manifest written before the per-category counts carry none; still readable."""
+    board = _released(env)
+    _dfm(env, board)
+    path = env["bundle"] / "manifest.json"
+    m = json.loads(path.read_text())
+    rec = m["tapeout"]["fab_dfm"]
+    del rec["kct_by_category"]
+    rec["mismatches"][0]["kct_rules"] = []
+    path.write_text(json.dumps(m))
+    assert "kct_by_category" not in wf.preflight(env["bundle"], board).fab_dfm
 
 
 # --- Issue #10431: the supplementary purchasing list, export through review page ---

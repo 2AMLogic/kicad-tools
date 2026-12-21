@@ -301,7 +301,7 @@ def test_fab_dfm_cli_prints_mismatch_and_exits_zero(env, tmp_path, capsys):
     so, args = _dfm_args(env, tmp_path, _full(tht_to_smd={"danger": 2, "warning": 0, "good": 1}))
     assert so.run(args) == 0
     out = capsys.readouterr().out
-    assert "MISMATCH" in out and "tht_to_smd" in out and "no mapped kct rule" in out
+    assert "MISMATCH" in out and "tht_to_smd" in out and "(tht_smd_spacing)" in out
 
 
 def test_fab_dfm_cli_refuses_unknown_category(env, tmp_path, capsys):
