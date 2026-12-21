@@ -18,6 +18,10 @@ import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kicad_tools.schematic.models import Schematic, Wire
 
 
 @dataclass
@@ -41,6 +45,7 @@ class FixERCResult:
     wires_removed: int = 0
     skipped_unknown: int = 0
     skipped_duplicate: int = 0
+    skipped_no_target: int = 0
     actions: list[FixAction] = field(default_factory=list)
 
     @property
@@ -170,13 +175,76 @@ def _get_erc_report(erc_report_path: str | None, sch_path: Path):
     return None
 
 
+_ROOT_SHEETS = frozenset(("", "/"))
+_POSITION_TOLERANCE_MM = 0.01
+_PWR_FLAG_OFFSET_MM = 2.54
+
+
+def _on_this_sheet(violation) -> bool:
+    """Whether a violation belongs to the schematic file being repaired."""
+    return violation.sheet in _ROOT_SHEETS
+
+
+def _same_position(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    return abs(a[0] - b[0]) <= _POSITION_TOLERANCE_MM and abs(a[1] - b[1]) <= _POSITION_TOLERANCE_MM
+
+
+class _RepairTargets:
+    """What the schematic holds at a position: pin ends, wire ends, no-connects.
+
+    Pin ends are collected once; wires and no-connects are read live because
+    the repairs applied during a run remove the former and add the latter.
+    """
+
+    def __init__(self, sch: Schematic) -> None:
+        self._sch = sch
+        self._pin_ends: list[tuple[float, float]] = []
+        self._power_pin_ends: list[tuple[float, float]] = []
+        for sym in sch.symbols:
+            for pin in sym.symbol_def.pins:
+                if pin.unit not in (0, sym.unit):
+                    continue
+                end = sym.pin_position(pin.number)
+                self._pin_ends.append(end)
+                if pin.pin_type == "power_in":
+                    self._power_pin_ends.append(end)
+        power_ends = [(pwr.x, pwr.y) for pwr in sch.power_symbols]
+        self._pin_ends.extend(power_ends)
+        self._power_pin_ends.extend(power_ends)
+
+    def pin_end_at(self, x: float, y: float) -> bool:
+        """Whether a symbol pin ends at (x, y)."""
+        return any(_same_position(end, (x, y)) for end in self._pin_ends)
+
+    def power_pin_end_at(self, x: float, y: float) -> bool:
+        """Whether a power-input pin ends at (x, y)."""
+        return any(_same_position(end, (x, y)) for end in self._power_pin_ends)
+
+    def wire_ends_at(self, x: float, y: float) -> list[Wire]:
+        """The wires still on the schematic with an end at (x, y)."""
+        return self._sch.find_wires(endpoint=(x, y))
+
+    def no_connect_at(self, x: float, y: float) -> bool:
+        """Whether a no-connect marker already sits at (x, y)."""
+        return any(_same_position((nc.x, nc.y), (x, y)) for nc in self._sch.no_connects)
+
+
 def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixERCResult:
     """Apply ERC fixes to the schematic.
 
     Handles:
     - power_pin_not_driven: insert PWR_FLAG at violation pos with +2.54mm Y offset
     - pin_not_connected: insert no-connect marker at pin position
+    - wire_dangling / unconnected_wire_endpoint: remove the wire at the violation pos
     - unknown/other types: skip with warning
+
+    A violation is repaired only when the report places it on this sheet and
+    the schematic holds the object the repair targets there: a power-input
+    pin end for a PWR_FLAG, an unconnected pin end for a no-connect marker, a
+    wire end for a wire removal.  Anything else is left untouched and counted
+    in ``skipped_no_target`` (violations that stay unfixed), so a report with
+    unusable positions never edits the file (issue #11811).  A dry run runs
+    the same checks and plans the same repairs without writing.
     """
     from kicad_tools.erc.violation import ERCViolationType
 
@@ -214,16 +282,10 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
             print("No auto-fixable ERC violations found. Nothing to fix.")
         return result
 
-    # Track positions to avoid inserting duplicates at the same location
-    pwr_flag_positions: set[tuple[float, float]] = set()
-    no_connect_positions: set[tuple[float, float]] = set()
+    from kicad_tools.schematic.models import Schematic
 
-    # Load schematic (only if we actually need to modify it)
-    sch = None
-    if not dry_run:
-        from kicad_tools.schematic.models import Schematic
-
-        sch = Schematic.load(sch_path)
+    sch = Schematic.load(sch_path)
+    targets = _RepairTargets(sch)
 
     # Warn about unknown violations
     for v in unknown_violations:
@@ -233,10 +295,19 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
                 file=sys.stderr,
             )
 
+    # Track positions to avoid inserting duplicates at the same location
+    pwr_flag_positions: set[tuple[float, float]] = set()
+    no_connect_positions: set[tuple[float, float]] = set()
+
     # Fix power_pin_not_driven: insert PWR_FLAG at violation coordinates + 2.54mm Y offset
     for v in pwr_violations:
-        pwr_x = v.pos_x
-        pwr_y = v.pos_y + 2.54  # Offset below the power rail wire
+        position = v.position
+        if not _on_this_sheet(v) or position is None or not targets.power_pin_end_at(*position):
+            result.skipped_no_target += 1
+            continue
+
+        pwr_x, pwr_y = position
+        pwr_y += _PWR_FLAG_OFFSET_MM  # Offset below the power rail wire
         pos_key = (round(pwr_x, 2), round(pwr_y, 2))
 
         if pos_key in pwr_flag_positions:
@@ -245,7 +316,7 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
 
         pwr_flag_positions.add(pos_key)
 
-        if not dry_run and sch is not None:
+        if not dry_run:
             sch.add_pwr_flag(pwr_x, pwr_y)
 
         result.pwr_flag_inserted += 1
@@ -261,17 +332,29 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
 
     # Fix pin_not_connected: insert no-connect marker at the pin position
     for v in nc_violations:
-        nc_x = v.pos_x
-        nc_y = v.pos_y
+        position = v.position
+        if not _on_this_sheet(v) or position is None:
+            result.skipped_no_target += 1
+            continue
+
+        nc_x, nc_y = position
         pos_key = (round(nc_x, 2), round(nc_y, 2))
 
         if pos_key in no_connect_positions:
             result.skipped_duplicate += 1
             continue
 
+        if not targets.pin_end_at(nc_x, nc_y) or targets.wire_ends_at(nc_x, nc_y):
+            result.skipped_no_target += 1
+            continue
+
+        if targets.no_connect_at(nc_x, nc_y):
+            result.skipped_duplicate += 1
+            continue
+
         no_connect_positions.add(pos_key)
 
-        if not dry_run and sch is not None:
+        if not dry_run:
             sch.add_no_connect(nc_x, nc_y)
 
         result.no_connect_inserted += 1
@@ -285,38 +368,49 @@ def _apply_fixes(sch_path: Path, report, *, dry_run: bool, quiet: bool) -> FixER
             )
         )
 
-    # Fix wire_dangling / unconnected_wire_endpoint: remove dangling wire at violation pos
-    wire_remove_positions: set[tuple[float, float]] = set()
+    # Fix wire_dangling / unconnected_wire_endpoint: remove the wires at the violation positions
+    gone_wires: list[Wire] = []
+    gone_wire_ends: list[tuple[float, float]] = []
     for v in wire_violations:
-        wx = v.pos_x
-        wy = v.pos_y
-        pos_key = (round(wx, 2), round(wy, 2))
-
-        if pos_key in wire_remove_positions:
-            result.skipped_duplicate += 1
+        positions = v.positions
+        if not _on_this_sheet(v) or not positions:
+            result.skipped_no_target += 1
             continue
 
-        wire_remove_positions.add(pos_key)
+        wires: list[Wire] = []
+        for wx, wy in positions:
+            for wire in targets.wire_ends_at(wx, wy):
+                if not any(wire is seen for seen in (*gone_wires, *wires)):
+                    wires.append(wire)
 
-        if not dry_run and sch is not None:
-            removed = sch.remove_wires_at((wx, wy))
-            if removed == 0:
-                # No wire found at exact position; skip silently
-                continue
+        if not wires:
+            if any(
+                _same_position(end, position) for position in positions for end in gone_wire_ends
+            ):
+                result.skipped_duplicate += 1
+            else:
+                result.skipped_no_target += 1
+            continue
+
+        for wire in wires:
+            gone_wires.append(wire)
+            gone_wire_ends.extend([(wire.x1, wire.y1), (wire.x2, wire.y2)])
+            if not dry_run:
+                sch.remove_wire(wire)
 
         result.wires_removed += 1
         result.actions.append(
             FixAction(
                 violation_type=v.type_str,
                 action="remove_wire",
-                x=wx,
-                y=wy,
+                x=positions[0][0],
+                y=positions[0][1],
                 description=v.description,
             )
         )
 
     # Save modified schematic
-    if not dry_run and sch is not None and result.total_fixed > 0:
+    if not dry_run and result.total_fixed > 0:
         sch.write(sch_path)
 
     return result
@@ -343,6 +437,7 @@ def _print_json(result: FixERCResult, dry_run: bool) -> None:
         "wires_removed": result.wires_removed,
         "skipped_unknown": result.skipped_unknown,
         "skipped_duplicate": result.skipped_duplicate,
+        "skipped_no_target": result.skipped_no_target,
         "actions": [
             {
                 "violation_type": a.violation_type,
@@ -371,6 +466,8 @@ def _print_summary(result: FixERCResult, dry_run: bool) -> None:
         print(f"  Skipped (unknown type): {result.skipped_unknown}")
     if result.skipped_duplicate > 0:
         print(f"  Skipped (duplicate position): {result.skipped_duplicate}")
+    if result.skipped_no_target > 0:
+        print(f"  No repair target in this schematic: {result.skipped_no_target}")
 
 
 def _print_text(result: FixERCResult, dry_run: bool) -> None:
@@ -411,6 +508,12 @@ def _print_text(result: FixERCResult, dry_run: bool) -> None:
 
     if result.skipped_duplicate > 0:
         print(f"SKIPPED ({result.skipped_duplicate} duplicate position violations)")
+
+    if result.skipped_no_target > 0:
+        print(f"\n{'-' * 60}")
+        print(f"NO REPAIR TARGET ({result.skipped_no_target} violation(s))")
+        print("  No position in the report, on another sheet, or no pin or wire end")
+        print("  at the reported position in this schematic; left untouched.")
 
     print(f"\n{'=' * 60}")
 

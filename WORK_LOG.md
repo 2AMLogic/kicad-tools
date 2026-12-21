@@ -19,6 +19,50 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-21
 
+- **PR #11806**: fix: admit Ubuntu-packaged KiCad 10.0.8 for native mask checks
+- **PR #11821**: fix: give the agent guide a native DRC gate that fails on board errors
+- **PR #11796**: fix: refuse scoped kct check reports in the fab DFM comparison
+- **PR #11798**: fix: let user-installed kct skills find their sibling files from a clean project
+- **PR #11800**: fix: measure the annular ring at a chamfered pad corner
+- **PR #11834**: fix(pipeline): report audit and ERC verdicts instead of exit codes
+- **PR #11808**: fix: use the shared netlist model in the sch fix-annotation gate
+- **PR #11827**: refactor: share DFM-table copper-weight defaults between check and export
+- **PR #11812**: fix: run the mask check in manufacturing sign-off Gate 1
+- **PR #11830**: fix: parse BOM arguments once so kct bom accepts what kicad-bom does
+- **PR #11822**: fix: honor an explicit --layers 2 in kct check
+- **PR #11792**: fix(export): use parity-table attribution in fab-DFM sign-off
+- **PR #11825**: fix(check): show an unfinished kct check as n/a in the fab comparison
+- **PR #11797**: fix: require the isolation gate in tapeout's by-hand pre-gate route
+- **PR #11819**: fix: hidden warnings still fail validate --consistency --strict
+- **PR #11820**: fix(check): report an incomplete verdict from --drc-only when the default mask check did not run
+- **PR #11785**: fix(mcp): register the install that ran mcp setup, not PATH's kct
+- **PR #11809**: fix: run every selected kct validate check when modes are combined
+- **PR #11786**: fix: preserve Codex HTTP registrations during MCP setup
+- **PR #11784**: refactor: build the kct check JSON report in one shared function
+- **PR #11770**: Bump astro from 7.4.13 to 7.4.14 in /site
+- **PR #11769**: Bump cmake from 4.4.5 to 4.5.1
+- **PR #11768**: Bump the uv-minor-patch group across 1 directory with 2 updates
+- **Issue #11795** (closed): Qualify the Ubuntu-packaged KiCad 10.0.8 build for the native mask check
+- **Issue #11804** (closed): Make the native DRC step in the agent guide fail on board errors
+- **Issue #11788** (closed): Reject scoped check reports when recording a whole-board fab DFM comparison
+- **Issue #11790** (closed): Let user-installed kct skills find their sibling files from a clean project
+- **Issue #11782** (closed): Measure the annular ring at chamfered corners of plated pads
+- **Issue #11813** (closed): Stop kct pipeline reporting a not-ready audit as passed and an unrepaired ERC error as fixed
+- **Issue #11791** (closed): Remove the duplicate netlist model in cli/export_netlist.py: its unfixed node parser weakens the sch fix-annotation net-neutrality gate
+- **Issue #11814** (closed): Share the copper-weight defaults used by check and export to select a DFM table entry
+- **Issue #11783** (closed): Retire the temporary solder-mask opt-out in manufacturing sign-off Gate 1
+- **Issue #11815** (closed): Parse BOM arguments once so kct bom accepts dash-prefixed schematic names and exclusion patterns
+- **Issue #11802** (closed): Share the layer-count argument so kct check honors an explicit --layers 2
+- **Issue #11777** (closed): Use current fab rule attribution in tapeout DFM attestations
+- **Issue #11803** (closed): Show an unmeasured solder-mask comparison when the native check is incomplete
+- **Issue #11789** (closed): Include the conditional isolation gate in the manual tapeout checklist
+- **Issue #11805** (closed): Preserve the strict consistency verdict when warnings are hidden
+- **Issue #11794** (closed): Report an incomplete verdict from kct check --drc-only when the default mask check did not run
+- **Issue #11778** (closed): Register the wheel installation that invoked MCP setup
+- **Issue #11793** (closed): Run both checks for kct validate --sync --lvs, the agent guide sign-off command
+- **Issue #11781** (closed): Refuse a Codex stdio registration that would invalidate an existing HTTP entry
+- **Issue #11774** (closed): Build the shared kct check JSON fields in one place
+- **Issue #11704** (closed): Slow Tests scheduled run is failing
 - **PR #11766**: test: credit native permit waits in trace determinism checks
 - **Issue #11765** (closed): Main verification CI is red
 - **PR #11758**: fix(router): keep trunk-retention bumps from turning nearer pad exits

@@ -1092,12 +1092,13 @@ def output_text(explanations: list[ViolationExplanation], report: ERCReport) -> 
         print(f"\n[{icon}] {severity} #{i}: {v.type_description}")
         print(f"    {v.description}")
 
-        if v.sheet or v.pos_x or v.pos_y:
+        position = v.position
+        if v.sheet or position is not None:
             loc_parts = []
             if v.sheet:
                 loc_parts.append(f"Sheet: {v.sheet}")
-            if v.pos_x or v.pos_y:
-                loc_parts.append(f"@ ({v.pos_x:.2f}, {v.pos_y:.2f})")
+            if position is not None:
+                loc_parts.append(f"@ ({position[0]:.2f}, {position[1]:.2f})")
             print(f"    Location: {' '.join(loc_parts)}")
 
         print(f"\n    Summary: {exp.summary}")
