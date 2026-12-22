@@ -3166,6 +3166,13 @@ class CppPathfinder:
         band_state = {"on": True}
 
         def _run_fresh_search(timeout_s: float, max_iters: int, *, reverse: bool = False):
+            # Issue #11860: every fresh search launched by this call (the
+            # slit-band retry, the escape-fence fallback, a #5599 restart, the
+            # goal-side probe) runs on a fresh copy of the entry budget, so it
+            # is clamped to this thread's search wall here.  A wall spent mid
+            # call leaves MIN_SEARCH_TIMEOUT_S rather than a second full
+            # budget; with no wall bound this is the identity.
+            timeout_s = _wall_deadline.clamp_search_wall(timeout_s) or 0.0
             if reverse:
                 # Issue #8486: the goal-side probe searches the SAME request with
                 # its two pads swapped, on the most permissive model the forward

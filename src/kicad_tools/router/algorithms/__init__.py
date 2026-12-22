@@ -32,6 +32,7 @@ from .negotiated import (
     calculate_history_increment,
     calculate_present_cost,
     demote_seg_seg_finalize,
+    derive_initial_pass_budget,
     derive_iter_per_net_cap,
     derive_per_net_cap,
     detect_oscillation,
@@ -69,6 +70,8 @@ __all__ = [
     "derive_per_net_cap",
     # Per-iteration per-net cap from remaining budget (Issue #3989)
     "derive_iter_per_net_cap",
+    # Initial-pass per-net cap and search wall from the time left (Issue #11860)
+    "derive_initial_pass_budget",
     # Adaptive parameter functions (Issue #633, #2333)
     "calculate_congestion_tuned_params",
     "calculate_history_increment",

@@ -364,6 +364,50 @@ def derive_iter_per_net_cap(
     return min(per_net_timeout, remaining_cap)
 
 
+def derive_initial_pass_budget(
+    per_net_timeout: float | None,
+    remaining_budget: float | None,
+) -> tuple[float | None, float | None]:
+    """Return ``(per-net cap, search wall seconds)`` for one initial-pass net.
+
+    Issue #11860.  The initial pass of the negotiated loop forwarded the
+    standing ``per_net_timeout`` unchanged (for ``kct route`` the 30 s CLI
+    default), and ``check_timeout()`` only runs between nets, so a net that
+    dropped to the pure-Python A* fallback with ~2 s of stage budget left ran
+    ~37 s.  The cap alone cannot bound that net: one ``route()`` call may run
+    several searches, each on a fresh copy of the cap (the slit-band retry)
+    or on the cap times the escape-hint multiplier.  Hence two values:
+
+    * the cap is the tighter of the standing cap and the time the stage has
+      left, floored at ``PER_NET_CAP_FLOOR_S`` -- so it changes only near the
+      deadline and an explicit ``--per-net-timeout`` is never loosened;
+    * the wall is that same floored remainder as an ABSOLUTE bound for the
+      whole net (every search in it), which the caller binds with
+      ``wall_deadline.search_wall``.
+
+    Unlike :func:`derive_iter_per_net_cap` the remainder is not scaled by
+    ``PER_NET_CAP_STAGE_FRACTION``: the initial pass routes every net once,
+    and a tenth of the remainder would also shorten nets that never fall
+    back.
+
+    Args:
+        per_net_timeout: The standing per-net cap (explicit
+            ``--per-net-timeout`` or :func:`derive_per_net_cap`'s value).
+        remaining_budget: Seconds left in the stage budget when the net
+            starts.  ``None`` => no stage budget (nothing is derived);
+            non-positive => already past the deadline, so the floor applies.
+
+    Returns:
+        ``(cap, wall_s)``.  With no stage budget both are the legacy values
+        ``(per_net_timeout, None)`` -- no wall is bound.
+    """
+    if remaining_budget is None:
+        return per_net_timeout, None
+    wall = max(PER_NET_CAP_FLOOR_S, float(remaining_budget))
+    cap = wall if per_net_timeout is None else min(float(per_net_timeout), wall)
+    return cap, wall
+
+
 def run_initial_pass_grace(
     grace_nets: list[int],
     route_fn: Callable[[int, float], list],

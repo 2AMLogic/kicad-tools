@@ -70,6 +70,7 @@ from .adaptive_grid import AdaptiveGridRouter
 from .algorithms import (
     GRACE_PASS_BUDGET_S,
     GRACE_PASS_TIER_CAPS_S,
+    PER_NET_CAP_FLOOR_S,
     PER_NET_CAP_STAGE_FRACTION,
     POST_NEGOTIATION_SWEEP_BUDGET_S,  # noqa: F401  (re-exported; used by negotiated_budget)
     POST_NEGOTIATION_SWEEP_PER_NET_S,  # noqa: F401  (re-exported; used by negotiated_budget)
@@ -84,6 +85,7 @@ from .algorithms import (
     calculate_history_increment,
     calculate_present_cost,
     demote_seg_seg_finalize,
+    derive_initial_pass_budget,
     derive_iter_per_net_cap,
     derive_per_net_cap,
     detect_oscillation,
@@ -14553,6 +14555,29 @@ class Autorouter:
                 parts.append(f"{secs_left:.1f}s of {float(timeout):.0f}s timeout left")
             return "unused budget: " + ", ".join(parts)
 
+        def initial_pass_net_budget() -> tuple[float | None, float | None, float | None]:
+            """``(per-net cap, search wall seconds, stage seconds left)`` for one
+            initial-pass net.
+
+            Issue #11860: ``check_timeout()`` runs only between nets, and the
+            initial pass used to hand every net the standing ``per_net_timeout``
+            unchanged (the 30 s CLI default for ``kct route``).  A net that
+            dropped to the pure-Python A* fallback with ~2 s of stage budget
+            left therefore ran ~37 s: the cap is not a wall for a net, since
+            one ``route()`` call may run several searches on fresh copies of
+            it.  Each net now gets the tighter of the standing cap and the
+            floored time left as its cap, and that same floored time left as
+            an absolute search wall around the whole net.  An explicit tighter
+            ``--per-net-timeout`` is never loosened.  On the deterministic
+            arm (#6475) no wall clock may decide reach, so nothing is derived
+            there; without a stage budget there is nothing to derive from.
+            """
+            if timeout is None or self._wall_clock_free_arm(deterministic_rescue):
+                return per_net_timeout, None, None
+            remaining = (start_time + timeout) - time.time()
+            cap, wall = derive_initial_pass_budget(per_net_timeout, remaining)
+            return cap, wall, remaining
+
         flush_print("\n--- Iteration 0: Initial routing with sharing ---")
         # Issue #5517: tag every commit from here to the grace pass as the
         # initial negotiated pass.  Set (rather than ``with``-scoped) because
@@ -14570,7 +14595,10 @@ class Autorouter:
         if region_router is not None:
 
             def route_fn_init(net: int, pf: float) -> list[Route]:
-                return self._route_net_negotiated(net, pf, per_net_timeout=per_net_timeout)
+                # Issue #11860: each worker thread binds its own net's wall.
+                cap, wall, _left = initial_pass_net_budget()
+                with _wall_deadline.search_wall(wall):
+                    return self._route_net_negotiated(net, pf, per_net_timeout=cap)
 
             def mark_fn_init(route: Route) -> None:
                 self.grid.mark_route_usage(route)
@@ -14607,9 +14635,34 @@ class Autorouter:
                     f"  [{pct:5.1f}%] Routing net {i + 1}/{total_nets}: {net_name}... ({elapsed_str()})"
                 )
 
-                routes = self._route_net_negotiated(
-                    net, present_factor, per_net_timeout=per_net_timeout
-                )
+                # Issue #11860: bound this net by the stage time left -- its
+                # cap, and an absolute search wall around the whole net so a
+                # fallback's second search or escape-hint multiplier cannot
+                # start on a fresh copy of the cap.
+                net_cap, net_wall, stage_left = initial_pass_net_budget()
+                if (
+                    timeout is not None
+                    and net_wall is not None
+                    and stage_left is not None
+                    and (
+                        (
+                            net_cap is not None
+                            and per_net_timeout is not None
+                            and net_cap < per_net_timeout
+                        )
+                        or stage_left <= PER_NET_CAP_FLOOR_S
+                    )
+                ):
+                    cap_text = "no per-net cap" if net_cap is None else f"{net_cap:.1f}s"
+                    flush_print(
+                        f"    ⏱ Stage budget nearly spent: net bounded to {cap_text} "
+                        f"({max(0.0, stage_left):.1f}s of {float(timeout):.0f}s left; "
+                        "issue #11860)"
+                    )
+                with _wall_deadline.search_wall(net_wall):
+                    routes = self._route_net_negotiated(
+                        net, present_factor, per_net_timeout=net_cap
+                    )
                 if routes:
                     net_routes[net] = routes
                     for route in routes:
