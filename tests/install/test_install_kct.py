@@ -28,7 +28,9 @@ from kicad_tools.agent_surfaces import PLACEHOLDER_RE, render
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = REPO_ROOT / "scripts" / "install-kct.sh"
-SKILLS_SRC = REPO_ROOT / ".claude" / "commands" / "kct"
+# The authored, harness-neutral skill sources the installer renders (#5950).
+# Never the repo's own .claude/commands/kct/: that is rendered output (#11787).
+SKILLS_SRC = REPO_ROOT / "src" / "kicad_tools" / "agent_skills" / "kct"
 CI_GATES_SRC = REPO_ROOT / "scripts" / "ci"
 
 # The four portable CI gates vendored into the consumer's .kct/ci/ (#4056).

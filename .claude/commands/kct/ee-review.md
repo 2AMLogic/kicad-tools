@@ -9,7 +9,7 @@ description: Produce an EE decision document (escalating intervention ladder + b
 
 Produce an **EE decision document** for an analog/placement-blocked board — an *escalating intervention ladder* plus *binding electrical constraints*, cited and confidence-graded — so a builder can execute the fix artifact-first without waiting on the owner's calendar.
 
-> **The `kct` namespace.** This skill lives in `{{skills-dir}}` — the **kicad-tools-native** agent-tool namespace, invoked as `{{skill:ee-review}}`. Keep kicad-tools' own agent tools in this namespace, *not* in the `loom` namespace: that one is installed *from* [rjwalters/loom](https://github.com/rjwalters/loom) and belongs to the loom framework. The `kct` namespace is deliberately harness-agnostic — it hosts kicad-tools-native skills that live alongside installable harness frameworks (loom, [rjwalters/anvil](https://github.com/rjwalters/anvil), or any future orchestrator). Future kicad-tools skills should follow this convention: kicad-tools-native tools go under `{{skills-dir}}`.
+> **The `kct` namespace.** This skill lives in `.claude/commands/kct/` — the **kicad-tools-native** agent-tool namespace, invoked as `/kct:ee-review`. Keep kicad-tools' own agent tools in this namespace, *not* in the `loom` namespace: that one is installed *from* [rjwalters/loom](https://github.com/rjwalters/loom) and belongs to the loom framework. The `kct` namespace is deliberately harness-agnostic — it hosts kicad-tools-native skills that live alongside installable harness frameworks (loom, [rjwalters/anvil](https://github.com/rjwalters/anvil), or any future orchestrator). Future kicad-tools skills should follow this convention: kicad-tools-native tools go under `.claude/commands/kct/`.
 
 > **Scope (advisory only).** This skill produces **decisions, not copper**. It reads the board artifact, the `kct net-status --why` classification, the issue thread, and published/textbook/app-note evidence, then writes a single decision document (one issue comment in issue mode, or one `<board>/EE_REVIEW.md` in board mode). It **never routes copper, never places parts, never edits the `.kicad_pcb`, and never self-applies a work label.** The human approval gate is preserved: the owner ratifies the ladder + constraints before any builder executes them. Execution is the existing artifact-first builder pipeline's job, referee-gated by `kicad-cli pcb drc --refill-zones`.
 >
@@ -124,7 +124,7 @@ These are non-negotiable. A document that violates any of them is not a valid EE
 - **Never fabricate paper contents.** An unavailable paper becomes `[confidence: low, paper unavailable — substituted with <fallback>]` on each affected claim (see protocol (b)). Do not summarize or quote a paper you have not read.
 - **Read-only.** Post exactly one comment (issue mode) or write exactly one file (board mode). Do not apply labels. Do not create issues (except via protocol (a), which files a `loom:architect` feature request — this is not exercised in the Phase-1 acceptance test). Do not edit the `.kicad_pcb`.
 
-## Canonical worked example — `{{skill:ee-review}} 3766`
+## Canonical worked example — `/kct:ee-review 3766`
 
 This is the acceptance exemplar. Applying this skill to **#3766's pre-decision state** — the 2026-07-05 stall-guard comment (4 ISENSE nets blocked: 3× `PLACEMENT_BOUND` + 1× `CONGESTION_SATURATED`, `--why` blocker distances measured on the committed artifact) — must produce a document structurally equivalent to the real 2026-07-09 EE review comment. That comment is the ground truth.
 

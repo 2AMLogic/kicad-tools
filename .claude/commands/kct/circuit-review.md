@@ -7,7 +7,7 @@ description: Review a schematic against each IC's datasheet before layout — pi
 
 # Circuit Review
 
-Review a schematic **against the datasheets of its ICs** and produce a cited findings document, so circuit-level mistakes are caught *before* layout, routing and tapeout. Every downstream gate (`kct check`, DRC, LVS, `{{skill:tapeout}}`) proves the board matches the schematic; none proves the schematic is *right*. This skill is that missing check.
+Review a schematic **against the datasheets of its ICs** and produce a cited findings document, so circuit-level mistakes are caught *before* layout, routing and tapeout. Every downstream gate (`kct check`, DRC, LVS, `/kct:tapeout`) proves the board matches the schematic; none proves the schematic is *right*. This skill is that missing check.
 
 > **Scope (advisory only).** This skill produces **findings, not edits**. It reads the schematic/netlist and datasheets and writes a single document. It **never edits the schematic or PCB, never changes a component value, and never self-applies a work label.** The owner ratifies each finding before anyone changes the design.
 
@@ -126,7 +126,7 @@ Write `<project>/CIRCUIT_REVIEW.md` (or post it as a single issue comment when t
 
 An IC whose datasheet could not be obtained goes in **ICs NOT reviewed**. It is never silently passed.
 
-**Open decisions are the hand-off.** Every `blocker` or `warning` finding gets one row in `### Open decisions`, written by the review with its Decision cell `open`. **The review itself never fills in a decision** — not `accepted`, not `fixed`, however obvious the call looks; deciding is the owner's act, and a review that decides for the owner is invalid. The owner edits the cell from `open` to `fixed` or to `accepted: <reason>`. `{{skill:tapeout}}` (Gate 4c) prints this table and refuses a tapeout while any row's Decision cell is still `open`. A review with no `blocker`/`warning` findings keeps the section, holding a single `none — no blocker or warning findings` line.
+**Open decisions are the hand-off.** Every `blocker` or `warning` finding gets one row in `### Open decisions`, written by the review with its Decision cell `open`. **The review itself never fills in a decision** — not `accepted`, not `fixed`, however obvious the call looks; deciding is the owner's act, and a review that decides for the owner is invalid. The owner edits the cell from `open` to `fixed` or to `accepted: <reason>`. `/kct:tapeout` (Gate 4c) prints this table and refuses a tapeout while any row's Decision cell is still `open`. A review with no `blocker`/`warning` findings keeps the section, holding a single `none — no blocker or warning findings` line.
 
 ## What this cannot check
 
@@ -141,11 +141,11 @@ State these in every output, specialised to the project:
 ## Limitations
 
 - **Single reviewer.** No automatic datasheet parsing; the reviewer reads the converted datasheet and reasons over it. There is no `kct` subcommand and no rule engine behind this skill — the three escapes are checklist items, not automated checks.
-- **Decisions gate tapeout; the review itself never decides.** `{{skill:tapeout}}` (Gate 4c) reads a `CIRCUIT_REVIEW.md` sitting beside the board, prints its Open-decisions table, and **refuses while any decision is still `open`** — so a datasheet contradiction cannot silently ride to fab the way a `note` finding once could. A board with no review document is unaffected: the review is advisory and never required. Run this skill before layout and keep the findings document beside the board so the gate can see it.
+- **Decisions gate tapeout; the review itself never decides.** `/kct:tapeout` (Gate 4c) reads a `CIRCUIT_REVIEW.md` sitting beside the board, prints its Open-decisions table, and **refuses while any decision is still `open`** — so a datasheet contradiction cannot silently ride to fab the way a `note` finding once could. A board with no review document is unaffected: the review is advisory and never required. Run this skill before layout and keep the findings document beside the board so the gate can see it.
 - **Advisory only.** The output is a proposal for the owner to ratify.
 
 ## References
 
 - Issue #8704 — the motivating schematic-level escapes (output RC corner in-band, strap/mode conflict, clamped logic input) that passed every existing gate.
-- `{{skill:ee-review}}` — sibling skill whose grounding and confidence conventions this one follows (it covers placement-blocked boards from a PCB; this one covers the schematic).
-- `{{skill:tapeout}}` — the downstream gate this review precedes.
+- `/kct:ee-review` — sibling skill whose grounding and confidence conventions this one follows (it covers placement-blocked boards from a PCB; this one covers the schematic).
+- `/kct:tapeout` — the downstream gate this review precedes.
