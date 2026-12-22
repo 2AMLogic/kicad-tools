@@ -160,7 +160,6 @@ mcp = [
 # C++ native router acceleration (requires C++ compiler)
 native = [
     "nanobind>=2.0",
-    "scikit-build-core>=0.8",
     "cmake>=3.15",
     "ninja>=1.10",
 ]
@@ -258,7 +257,6 @@ dev = [
     "rtree>=1.0",
     "numpy>=1.24",
     "requests>=2.28",
-    "responses>=0.23.0",
     "pyyaml>=6.0",
     "fastmcp>=4,<5",
     "pydantic>=2.0",
@@ -459,7 +457,6 @@ dev = [
     # of band, so an unrelated `uv sync` (e.g. adding `--extra placement`)
     # silently removed it and the next rebuild failed (issue #4412).
     "nanobind>=2.0",
-    "scikit-build-core>=0.8",
     "cmake>=3.15",
     "ninja>=1.10",
 ]

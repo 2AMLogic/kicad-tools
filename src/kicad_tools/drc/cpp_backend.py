@@ -97,12 +97,7 @@ def get_backend_info() -> dict:
         }
 
     reason = _CPP_IMPORT_ERROR or "Unknown error"
-    build_hint = (
-        "Build the C++ extension for faster DRC clearance checking:\n"
-        "  kct build-native\n"
-        "Or install with native support:\n"
-        "  pip install kicad-tools[native]"
-    )
+    build_hint = "Build the C++ extension for faster DRC clearance checking:\n  kct build-native"
 
     return {
         "backend": "python",

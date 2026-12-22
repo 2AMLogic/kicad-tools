@@ -4,12 +4,6 @@ set(PROJECT_NAME drc_cpp)
 project(${PROJECT_NAME} LANGUAGES CXX)
 
 # Python and nanobind setup
-if(SKBUILD)
-    set(Python_EXECUTABLE "${PYTHON_EXECUTABLE}")
-    set(Python_INCLUDE_DIR "${PYTHON_INCLUDE_DIR}")
-    set(Python_LIBRARY "${PYTHON_LIBRARY}")
-endif()
-
 if(CMAKE_VERSION VERSION_LESS 3.18)
     set(DEV_MODULE Development)
 else()
