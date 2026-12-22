@@ -31,9 +31,12 @@ drop it.
 ## Placeholder vocabulary
 
 Skill sources live in `src/kicad_tools/agent_skills/kct/*.md` (package data, so
-they ship in the wheel; issue #5950). `.claude/commands/kct/` is this repo's
-byte-identical copy: edit the package data, then run
-`uv run python scripts/sync_agent_skills.py --write` (a test fails on drift).
+they ship in the wheel; issue #5950). `.claude/commands/kct/` is this repo's own
+Claude Code install of them, with the placeholders filled in (issue #11787):
+edit the package data, then run
+`uv run kct skills install --harness claude-code --prune` from the repo root.
+`kct skills install --harness claude-code --check` exits 1 on drift, and a test
+runs the same check.
 The bodies are shared by every harness. They never hard-code an invocation syntax
 or install path. They use placeholders, which `kicad_tools.agent_surfaces.render`
 (called by `kct skills install`) and `scripts/install-kct.sh` fill in per harness:

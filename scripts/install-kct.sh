@@ -14,7 +14,7 @@
 #          .claude/commands/loom/ — coexists additively with Loom), plus a
 #          guarded <!-- BEGIN KICAD-TOOLS --> block in the target's CLAUDE.md.
 #        - codex: one .agents/skills/kct-<name>/SKILL.md per skill, generated
-#          from the SAME source .claude/commands/kct/<name>.md files (one
+#          from the SAME packaged source <name>.md files as claude's (one
 #          maintained source — the SKILL.md frontmatter carries only `name`/
 #          `description`, never Claude's `invocation`/`suggestedModel`), plus
 #          a guarded <!-- BEGIN KICAD-TOOLS --> block in the target's
@@ -69,7 +69,7 @@
 #                      (and on demand) it opens a PR moving the target to the
 #                      latest kicad-tools release on PyPI.
 #   --skills=<a,b,c>   Vendor only the listed skills (default: all *.md under
-#                      the source .claude/commands/kct/), for whichever
+#                      the source src/kicad_tools/agent_skills/kct/), for whichever
 #                      client(s) --client selects. README is always vendored
 #                      for claude (it documents the namespace); help is always
 #                      vendored for both clients (introspective meta-skill).
@@ -203,8 +203,9 @@ CLIENT_WANTS_CODEX=false
 info "Stage 1: resolve kicad-tools source root"
 KCT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [[ -f "$KCT_ROOT/pyproject.toml" ]] || error "source root missing pyproject.toml: $KCT_ROOT"
-# The packaged skills are the single source (issue #5950); the repo's
-# .claude/commands/kct/ is a byte-identical copy (scripts/sync_agent_skills.py).
+# The packaged skills are the single source (issue #5950). The repo's own
+# .claude/commands/kct/ is NOT a source: it is the rendered Claude Code install
+# of them (`kct skills install --harness claude-code`, issue #11787).
 SKILLS_SRC="$KCT_ROOT/src/kicad_tools/agent_skills/kct"
 [[ -d "$SKILLS_SRC" ]] || error "source root missing src/kicad_tools/agent_skills/kct/: $KCT_ROOT"
 CI_GATES_SRC="$KCT_ROOT/scripts/ci"
@@ -738,7 +739,7 @@ fi
 # `.agents/skills/<name>/SKILL.md` convention this repo's own Repo Skills
 # install already demonstrates (.agents/skills/repo/SKILL.md). Only for
 # --client codex|both (#4905). "One maintained source": each SKILL.md is
-# GENERATED from the same .claude/commands/kct/<name>.md file Stage 6 vendors
+# GENERATED from the same packaged source <name>.md file Stage 6 renders
 # — never hand-duplicated — but the frontmatter carries only `name` and
 # `description`. Claude-specific dispatch metadata (`invocation`,
 # `suggestedModel`) is deliberately dropped: Codex has no slash-command

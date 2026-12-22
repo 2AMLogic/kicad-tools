@@ -944,7 +944,7 @@ uv run ruff format . --check && uv run ruff check . && uv run pytest
 
 ## Agent Skills (`kct` namespace)
 
-kicad-tools ships its own Claude agent skills under `.claude/commands/kct/` (invoked as `/kct:<name>`), a harness-agnostic namespace kept separate from any installed orchestration framework. Nine skills ship today — `/kct:tapeout` (complete fab-ready export bundle or loud refusal), `/kct:manufacturing-readiness` (sign-off gates), `/kct:hv-isolation-loop` (mains/HV creepage design loop), `/kct:board-recipe-scaffold`, `/kct:layout-journal`, `/kct:ee-review` (advisory EE decision document for analog/placement-blocked boards), `/kct:circuit-review` (schematic-vs-datasheet review before layout), `/kct:submit-jlcpcb` (JLCPCB PCBA submission prep from a signed-off tapeout bundle; orders only through an opt-in, attended checkout leg the operator runs for a total they approve exactly), and `/kct:help` (introspective guide to the namespace). See [.claude/commands/kct/README.md](.claude/commands/kct/README.md) for the full contracts. The skill text is harness-neutral; [docs/agent-surfaces.md](docs/agent-surfaces.md) lists what each skill needs from Claude Code, Codex CLI or opencode.
+kicad-tools ships its own Claude agent skills under `.claude/commands/kct/` (invoked as `/kct:<name>`), a harness-agnostic namespace kept separate from any installed orchestration framework. Nine skills ship today — `/kct:tapeout` (complete fab-ready export bundle or loud refusal), `/kct:manufacturing-readiness` (sign-off gates), `/kct:hv-isolation-loop` (mains/HV creepage design loop), `/kct:board-recipe-scaffold`, `/kct:layout-journal`, `/kct:ee-review` (advisory EE decision document for analog/placement-blocked boards), `/kct:circuit-review` (schematic-vs-datasheet review before layout), `/kct:submit-jlcpcb` (JLCPCB PCBA submission prep from a signed-off tapeout bundle; orders only through an opt-in, attended checkout leg the operator runs for a total they approve exactly), and `/kct:help` (introspective guide to the namespace). See [.claude/commands/kct/README.md](.claude/commands/kct/README.md) for the full contracts. The skill sources are harness-neutral; [docs/agent-surfaces.md](docs/agent-surfaces.md) lists what each skill needs from Claude Code, Codex CLI or opencode.
 
 The skills ship inside the `kicad-tools` wheel (`kicad_tools/agent_skills/kct/`), so a plain `pip install kicad-tools` is enough; no clone of this repository is needed. Install them with `kct skills install`:
 
@@ -959,7 +959,7 @@ kct skills install --check               # exit 1 if the installed copy has drif
 kct skills locate tapeout                # where that skill's file is: the project's set, else --user
 ```
 
-Re-running is idempotent. `--prune` removes `kct` skill files the package no longer ships, and `--dry-run` previews. Edit skills in `src/kicad_tools/agent_skills/kct/`; `.claude/commands/kct/` is a synced copy (`uv run python scripts/sync_agent_skills.py --write`).
+Re-running is idempotent. `--prune` removes `kct` skill files the package no longer ships, and `--dry-run` previews. Edit skills in `src/kicad_tools/agent_skills/kct/`. This repository's own `.claude/commands/kct/` is the Claude Code install of them, so regenerate it from the repo root after an edit with `uv run kct skills install --harness claude-code --prune`; `--check` (and a test) fails while it is out of date.
 
 ## Using kicad-tools from Claude Code, Codex and opencode
 

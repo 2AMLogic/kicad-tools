@@ -1,4 +1,4 @@
-"""Consumer-generic acceptance gates for `.claude/commands/kct/` skills (issue #4057).
+"""Consumer-generic acceptance gates for the `kct` skill sources (issue #4057).
 
 The `kct` skill namespace is vendored into arbitrary consumer PCB-design repos by
 `scripts/install-kct.sh` (Epic #4054). Skills authored under #4057 must therefore be
@@ -10,6 +10,10 @@ These tests encode the curated grep-based acceptance gates so they are enforced 
 not just checked once at authoring time. ``ee-review.md`` was excluded from the
 path-literal gate here because it predates #4057; since #5954 its demo-board paths are
 gone and ``tests/test_agent_surface_neutrality.py`` gates every skill, ee-review included.
+
+The gates read the authored sources in ``src/kicad_tools/agent_skills/kct/``;
+this repo's ``.claude/commands/kct/`` is their rendered Claude Code install
+(issue #11787), where the ``{{skill:<name>}}`` placeholders are already filled.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-KCT_DIR = REPO_ROOT / ".claude" / "commands" / "kct"
+KCT_DIR = REPO_ROOT / "src" / "kicad_tools" / "agent_skills" / "kct"
 
 # Skills shipped by #4057 (ee-review.md predates this issue and is exempt from the
 # path-literal gate; README.md is the index, not a skill body).

@@ -1,10 +1,10 @@
 """Lint: agent-facing text stays harness-neutral (issue #5954, Epic #5952).
 
-The ``kct`` skills (``.claude/commands/kct/*.md``) are rendered into several
-agent harnesses, and the MCP tool descriptions reach whichever client launched
-``kct mcp serve``. Neither may assume Claude Code. This test fails when any of
-these patterns reappears in a skill body, a skill ``description``, or an MCP
-tool / parameter description:
+The ``kct`` skill sources (``src/kicad_tools/agent_skills/kct/*.md``) are
+rendered into several agent harnesses, and the MCP tool descriptions reach
+whichever client launched ``kct mcp serve``. Neither may assume Claude Code.
+This test fails when any of these patterns reappears in a skill body, a skill
+``description``, or an MCP tool / parameter description:
 
 * a Claude Code tool name (```Read```, ```Bash```, ``TodoWrite``,
   ``AskUserQuestion``, "the Task tool", ...) or a subagent assumption;
@@ -28,6 +28,10 @@ Exceptions
 
 The YAML frontmatter keys ``invocation`` and ``suggestedModel`` are Claude Code
 dispatch metadata: the Codex renderer drops them, so they are not linted.
+
+The lint reads the authored sources, never this repo's own
+``.claude/commands/kct/``: that directory is the *rendered* Claude Code install
+(issue #11787), so it names ``/kct:<name>`` and ``.claude/`` paths by design.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ import pytest
 from kicad_tools.agent_surfaces import HARNESSES, PLACEHOLDER_RE, render
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-KCT_DIR = REPO_ROOT / ".claude" / "commands" / "kct"
+KCT_DIR = REPO_ROOT / "src" / "kicad_tools" / "agent_skills" / "kct"
 SKILL_FILES = sorted(KCT_DIR.glob("*.md"))
 GUIDE_FILE = REPO_ROOT / "src" / "kicad_tools" / "agent_skills" / "AGENT_GUIDE.md"
 GUIDE_LABEL = "AGENT_GUIDE.md"

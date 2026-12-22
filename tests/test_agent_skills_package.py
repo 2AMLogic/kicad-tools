@@ -3,8 +3,10 @@
 The skills ship as package data in ``src/kicad_tools/agent_skills/kct/`` so a
 ``pip install kicad-tools`` carries them. These tests pin:
 
-* the repo copy ``.claude/commands/kct/`` stays byte-identical to the package
-  data (one source of truth);
+* the repo's own ``.claude/commands/kct/`` is the Claude Code install of the
+  package data: the packaged installer's ``--check`` is clean on a checkout,
+  the checked-in help listing runs verbatim, and ``--prune`` regenerates it
+  (#11787). One authored source, one drift check;
 * the wheel actually contains the skills;
 * ``kct skills install`` round-trips: install, ``--check`` clean, idempotent
   re-run, drift and stale-file detection, ``--prune``, and the codex and
@@ -44,15 +46,17 @@ from kicad_tools.agent_surfaces import PLACEHOLDER_RE, render
 from kicad_tools.cli import main
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+#: The authored, harness-neutral sources. Expected text is always read from here.
 PACKAGE_DIR = REPO_ROOT / "src" / "kicad_tools" / "agent_skills" / "kct"
-REPO_COPY_DIR = REPO_ROOT / ".claude" / "commands" / "kct"
+#: This repo's own Claude Code install root: what ``kct skills install
+#: --harness claude-code`` writes into when run at the repo root (#11787).
+REPO_CLAUDE_ROOT = REPO_ROOT / ".claude" / "commands"
+#: How a contributor regenerates the checked-in commands after editing a source.
+REGENERATE = "uv run kct skills install --harness claude-code --prune"
 
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
-import sync_agent_skills  # noqa: E402
 
-
-def _repo_skill_names() -> set[str]:
-    return {p.name for p in REPO_COPY_DIR.glob("*.md")}
+def _source_filenames() -> set[str]:
+    return {p.name for p in PACKAGE_DIR.glob("*.md")}
 
 
 def _model_hints() -> dict[str, str]:
@@ -62,7 +66,7 @@ def _model_hints() -> dict[str, str]:
     section is covered without a hand edit (issue #10717).
     """
     hints: dict[str, str] = {}
-    for path in sorted(REPO_COPY_DIR.glob("*.md")):
+    for path in sorted(PACKAGE_DIR.glob("*.md")):
         fields, body = split_frontmatter(path.read_text(encoding="utf-8"))
         if "## Model selection" in body:
             tier = fields.get("suggestedModel")
@@ -71,31 +75,76 @@ def _model_hints() -> dict[str, str]:
     return hints
 
 
-# --- one source of truth -----------------------------------------------------
+# --- one source of truth, one drift check (#11787) ----------------------------
 
 
-def test_repo_copy_matches_package_data() -> None:
-    drift = sync_agent_skills.find_drift(PACKAGE_DIR, REPO_COPY_DIR)
-    assert drift == [], (
-        "`.claude/commands/kct/` drifted from src/kicad_tools/agent_skills/kct/: "
-        f"{drift}. Edit the package data, then run "
-        "`uv run python scripts/sync_agent_skills.py --write`."
+def test_checked_in_claude_commands_are_the_packaged_install(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``kct skills install --harness claude-code --check`` is clean on a checkout.
+
+    The repo's ``.claude/commands/kct/`` is a Claude Code installation of the
+    packaged skills, not a copy of their unrendered sources, so the installer's
+    own check is the only drift check the directory has.
+    """
+    argv = ["skills", "install", "--harness", "claude-code", "--target", str(REPO_CLAUDE_ROOT)]
+    capsys.readouterr()
+    code = main([*argv, "--check"])
+    assert code == 0, (
+        "`.claude/commands/kct/` is not the Claude Code install of "
+        "src/kicad_tools/agent_skills/kct/. Edit the package data, then run "
+        f"`{REGENERATE}` at the repo root.\n{capsys.readouterr().out}"
     )
 
 
-def test_sync_script_write_repairs_drift(tmp_path: Path) -> None:
-    copy = tmp_path / "kct"
-    copy.mkdir()
-    (copy / "stale.md").write_text("old", encoding="utf-8")
-    (copy / "help.md").write_text("edited", encoding="utf-8")
-    assert sync_agent_skills.find_drift(PACKAGE_DIR, copy)
-    sync_agent_skills.write_copy(PACKAGE_DIR, copy)
-    assert sync_agent_skills.find_drift(PACKAGE_DIR, copy) == []
+def test_checked_in_help_listing_runs_verbatim(tmp_path: Path) -> None:
+    """The ``ls`` line of the checked-in ``/kct:help`` lists this checkout's commands."""
+    help_text = (REPO_CLAUDE_ROOT / "kct" / "help.md").read_text(encoding="utf-8")
+    assert not PLACEHOLDER_RE.search(help_text), "checked-in help.md is not rendered"
+    listing = subprocess.run(
+        ["bash", "-c", _listing_instruction(help_text)],
+        cwd=REPO_ROOT,
+        # The project's own set answers; the `kct skills locate` fallback must not run.
+        env=_kct_on_path(tmp_path / "bin", working=False),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert listing.returncode == 0, listing.stderr
+    listed = [Path(path) for path in listing.stdout.split()]
+    assert {path.name for path in listed} == _source_filenames()
+    assert all((REPO_ROOT / path).is_file() for path in listed)
+
+
+def test_checked_in_claude_commands_regenerate_with_prune(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hand edit and an obsolete file are both reported, and ``--prune`` restores the set."""
+    target = tmp_path / "commands"
+    shutil.copytree(REPO_CLAUDE_ROOT / "kct", target / "kct")
+    checked_in = {p.name: p.read_bytes() for p in (target / "kct").glob("*.md")}
+    (target / "kct" / "tapeout.md").write_text("hand edit\n", encoding="utf-8")
+    (target / "kct" / "retired-skill.md").write_text("old\n", encoding="utf-8")
+
+    argv = ["skills", "install", "--harness", "claude-code", "--target", str(target)]
+    capsys.readouterr()
+    assert main([*argv, "--check", "--format", "json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["drifted"] == ["kct/tapeout.md"]
+    assert report["stale"] == ["kct/retired-skill.md"]
+    assert report["missing"] == []
+
+    assert main([*argv, "--prune"]) == 0
+    assert main([*argv, "--check"]) == 0
+    # Regeneration reproduces the checked-in bytes, and a second run changes nothing.
+    assert {p.name: p.read_bytes() for p in (target / "kct").glob("*.md")} == checked_in
+    again = install_skills(target, prune=True)
+    assert again.written == [] and again.removed == []
 
 
 def test_packaged_sources_load_from_package() -> None:
     sources = packaged_skill_sources()
-    assert {s.filename for s in sources} == _repo_skill_names()
+    assert {s.filename for s in sources} == _source_filenames()
     assert any(s.is_readme for s in sources)
     assert "help" in {s.name for s in sources}
 
@@ -169,7 +218,7 @@ def test_built_wheel_contains_skills_and_installs_from_it(tmp_path: Path) -> Non
         pytest.skip("uv not available to build a wheel")
     model_hints = _model_hints()
     assert "help" in model_hints, (
-        f"derived no '## Model selection' skills from {REPO_COPY_DIR}: {model_hints}"
+        f"derived no '## Model selection' skills from {PACKAGE_DIR}: {model_hints}"
     )
     dist = tmp_path / "dist"
     result = subprocess.run(
@@ -185,7 +234,7 @@ def test_built_wheel_contains_skills_and_installs_from_it(tmp_path: Path) -> Non
         names = set(archive.namelist())
         archive.extractall(tmp_path / "site")
     shipped = {n.rsplit("/", 1)[1] for n in names if n.startswith("kicad_tools/agent_skills/kct/")}
-    assert shipped == _repo_skill_names()
+    assert shipped == _source_filenames()
     assert "kicad_tools/agent_skills/__init__.py" in names
     # The agent primer behind `kct agent-guide` ships beside the skills (#5960).
     assert "kicad_tools/agent_skills/AGENT_GUIDE.md" in names
@@ -215,7 +264,7 @@ def test_built_wheel_contains_skills_and_installs_from_it(tmp_path: Path) -> Non
         assert str(tmp_path / "site") in run.stderr, "imported kicad_tools from outside the wheel"
         assert check_installed(target, harness).in_sync
         if harness == "claude-code":
-            assert {p.name for p in (target / "kct").glob("*.md")} == _repo_skill_names()
+            assert {p.name for p in (target / "kct").glob("*.md")} == _source_filenames()
         for skill, hint in model_hints.items():
             path = target / skill_path.format(skill=skill)
             fields, body = split_frontmatter(path.read_text(encoding="utf-8"))
@@ -249,13 +298,13 @@ def test_built_wheel_contains_skills_and_installs_from_it(tmp_path: Path) -> Non
 def test_claude_code_install_round_trip(tmp_path: Path) -> None:
     target = tmp_path / "x"
     report = install_skills(target)
-    expected = {f"kct/{name}" for name in _repo_skill_names()}
+    expected = {f"kct/{name}" for name in _source_filenames()}
     assert set(report.written) == expected
     assert {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()} == expected
 
-    for name in _repo_skill_names():
+    for name in _source_filenames():
         installed = (target / "kct" / name).read_text(encoding="utf-8")
-        source = (REPO_COPY_DIR / name).read_text(encoding="utf-8")
+        source = (PACKAGE_DIR / name).read_text(encoding="utf-8")
         assert installed == render(source, "claude-code")
         assert not PLACEHOLDER_RE.search(installed), name
 
@@ -325,12 +374,12 @@ def test_codex_layout(tmp_path: Path) -> None:
 def test_opencode_layout(tmp_path: Path) -> None:
     """opencode gets ``kct/<name>.md`` commands (``/kct/<name>``) plus the README."""
     report = install_skills(tmp_path, "opencode")
-    expected = {f"kct/{name}" for name in _repo_skill_names()}
+    expected = {f"kct/{name}" for name in _source_filenames()}
     files = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()}
     assert files == expected == set(report.written)
 
     readme = (tmp_path / "kct" / "README.md").read_text(encoding="utf-8")
-    assert readme == render((REPO_COPY_DIR / "README.md").read_text(encoding="utf-8"), "opencode")
+    assert readme == render((PACKAGE_DIR / "README.md").read_text(encoding="utf-8"), "opencode")
 
     for source in packaged_skill_sources():
         if source.is_readme:
@@ -446,7 +495,7 @@ def test_cli_install_check_list(tmp_path: Path, capsys: pytest.CaptureFixture[st
     target = tmp_path / "x"
     assert main(["skills", "install", "--target", str(target), "--check"]) == 1
     assert main(["skills", "install", "--target", str(target)]) == 0
-    assert {p.name for p in (target / "kct").glob("*.md")} == _repo_skill_names()
+    assert {p.name for p in (target / "kct").glob("*.md")} == _source_filenames()
     assert main(["skills", "install", "--target", str(target), "--check"]) == 0
 
     capsys.readouterr()

@@ -2,9 +2,10 @@
 
 The skill sources live here as package data, in ``kct/*.md``, so a plain
 ``pip install kicad-tools`` carries them. This directory is the single source of
-truth: the repo's ``.claude/commands/kct/`` is a byte-identical copy, kept in
-step by ``scripts/sync_agent_skills.py`` and checked by
-``tests/test_agent_skills_package.py``.
+truth. The repo's own ``.claude/commands/kct/`` is an ordinary Claude Code
+install of it (issue #11787): regenerate it with ``kct skills install --harness
+claude-code --prune`` at the repo root after editing a source, and
+``tests/test_agent_skills_package.py`` fails when ``--check`` reports drift.
 
 The sources use the harness-neutral placeholders of
 :mod:`kicad_tools.agent_surfaces` (issue #5954). Installing renders them for

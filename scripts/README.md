@@ -30,7 +30,6 @@ Python helpers with `uv run python scripts/<name>.py`, from the repository root.
 | `release_plan.py` | Plan, gate and open the daily automated release PR; run by `.github/workflows/release-pr.yml` (#5776). |
 | `release_tag.py` | Tag a merged release, then create its GitHub Release once PyPI has it; called by `.github/workflows/release-tag.yml` (#5777). |
 | `render_agent_guidance.py` | Render the shared contributor guidance (`docs/contributing/agent-guidance.md`) into the marked blocks of `CLAUDE.md` and `AGENTS.md` (#5964). |
-| `sync_agent_skills.py` | Keep `.claude/commands/kct/` a byte-identical copy of the packaged skills in `src/kicad_tools/agent_skills/kct/` (`--write` after editing the package data; #5950). |
 | `update_3dmodel_manifest.py` | Regenerate `src/kicad_tools/data/kicad-3dmodels/manifest.json` from the stock 3D models that boards and package data reference; needs network (#7683). |
 
 ## Subdirectories
