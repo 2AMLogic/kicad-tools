@@ -5,7 +5,6 @@ This module provides tools for *creating and editing* PCB content:
 - PCB editing with design rule enforcement
 - Footprint pad position lookup
 - PCB block generation (common layouts like LDO, oscillator, etc.)
-- Manufacturer design rule helpers (Seeed Fusion, etc.)
 
 For *reading and parsing* existing PCB files, use ``kicad_tools.schema.pcb``.
 
@@ -15,11 +14,9 @@ Block-based layout is available via the ``blocks`` subpackage:
 
 from .board_geometry import BoardGeometry, has_shapely
 from .editor import (
-    AudioLayoutRules,
     Keepout,
     PCBEditor,
     Point,
-    SeeedFusion4Layer,
     Track,
     Via,
     Zone,
@@ -50,8 +47,6 @@ __all__ = [
     "Zone",
     "Keepout",
     "PCBEditor",
-    "SeeedFusion4Layer",
-    "AudioLayoutRules",
     # Footprints
     "Footprint",
     "FootprintLibrary",

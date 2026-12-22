@@ -737,7 +737,7 @@ class TestKiCadPCBExporter:
 # PCB Editor Tests
 # =============================================================================
 
-from kicad_tools.pcb.editor import AudioLayoutRules, PCBEditor, SeeedFusion4Layer, Track, Zone
+from kicad_tools.pcb.editor import PCBEditor, Track, Zone
 from kicad_tools.pcb.editor import Point as EditorPoint
 from kicad_tools.pcb.editor import Via as EditorVia
 
@@ -925,54 +925,6 @@ class TestPCBEditor:
         output_path = tmp_path / "output.kicad_pcb"
         editor.save(str(output_path))
         assert output_path.exists()
-
-
-class TestSeeedFusion4Layer:
-    """Tests for SeeedFusion4Layer design rules."""
-
-    def test_constants(self):
-        """Test design rule constants."""
-        assert SeeedFusion4Layer.MIN_TRACE_WIDTH == 0.1
-        assert SeeedFusion4Layer.MIN_VIA_DRILL == 0.2
-        assert SeeedFusion4Layer.RECOMMENDED_TRACE == 0.15
-
-    def test_power_trace_width(self):
-        """Test power trace width calculation."""
-        # 100mA should need ~0.1mm trace
-        width = SeeedFusion4Layer.power_trace_width(100)
-        assert width >= SeeedFusion4Layer.MIN_TRACE_WIDTH
-
-        # Higher current needs wider trace
-        width_high = SeeedFusion4Layer.power_trace_width(1000)
-        assert width_high > width
-
-
-class TestAudioLayoutRules:
-    """Tests for AudioLayoutRules helpers."""
-
-    def test_analog_ground_zone(self):
-        """Test analog ground zone calculation."""
-        zone = AudioLayoutRules.analog_ground_zone(100, 30)
-        assert len(zone) == 4
-        assert zone[0] == (0, 0)
-        assert zone[1] == (30, 0)
-
-    def test_star_ground_point(self):
-        """Test star ground point."""
-        center = (50, 25)
-        point = AudioLayoutRules.star_ground_point(center)
-        assert point == center
-
-    def test_clock_trace_length_match(self):
-        """Test clock trace length matching."""
-        source = (0, 0)
-        dest1 = (10, 0)  # 10mm
-        dest2 = (20, 0)  # 20mm
-
-        result = AudioLayoutRules.clock_trace_length_match(source, dest1, dest2)
-        assert result["length_diff_mm"] == pytest.approx(10.0)
-        assert result["shorter_path"] == "dest1"
-        assert result["serpentine_needed"] is True
 
 
 # =============================================================================
