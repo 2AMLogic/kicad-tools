@@ -84,8 +84,13 @@ pip install kicad-tools[cuda]
 # With Metal GPU acceleration (Apple Silicon Macs)
 pip install kicad-tools[metal]
 
-# With native C++ router backend
-pip install kicad-tools[native]
+# With native C++ router backend. The extra installs the build tools
+# (CMake, Ninja, nanobind); `kct build-native` then compiles the extension
+# with your C++ compiler.
+pip install "kicad-tools[native]"
+kct build-native
+kct build-native --check
+# Expected: "C++ backend: available (version 1.0.0)"
 
 # With CMA-ES placement optimization (kct optimize-placement / kct build --optimize-placement)
 pip install kicad-tools[placement]
