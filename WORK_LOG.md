@@ -19,8 +19,12 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #11863**: chore(loom): resync installed Loom to v0.20.165
+- **PR #11859**: test(route): give real-route audit tests a 180s timeout marker
+- **PR #11855**: chore(loom): resync installed Loom to v0.20.164
 - **PR #11848**: perf: reuse the audit step's gate document in the pipeline summary
 - **PR #11843**: fix: credit child-process permit waits to the launching test deadline
+- **Issue #11857** (closed): Main verification CI is red
 - **Issue #11839** (closed): kct pipeline runs the audit gate two or three times per run
 - **Issue #11817** (closed): Credit native-permit waits in kct child processes to the launching test deadline
 
