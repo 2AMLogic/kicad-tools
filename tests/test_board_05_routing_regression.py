@@ -132,7 +132,7 @@ def _parse_iter0_route_count(stdout: str) -> int | None:
         Routed 23/35 nets, overflow: 14 (178.4s)
 
     immediately after the initial-routing-with-sharing pass.  The two-phase
-    path (``two_phase.py`` / ``hierarchical.py``, default since #3452/#3499)
+    path (``two_phase.py``, default since #3452/#3499)
     emits the equivalent tally as::
 
         Initial pass: 23/39 nets, overflow: 14

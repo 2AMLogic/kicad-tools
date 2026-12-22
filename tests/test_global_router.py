@@ -8,6 +8,9 @@ Tests cover:
 5. Regression: existing routing strategies remain unaffected
 """
 
+import warnings
+from unittest.mock import patch
+
 import pytest
 
 from kicad_tools.router import DesignRules, Pad
@@ -780,13 +783,124 @@ class TestHierarchicalStrategyIntegration:
 
     def test_hierarchical_routing_runs(self, autorouter):
         """Hierarchical routing completes without errors."""
-        routes = autorouter.route_all_hierarchical(
-            num_cols=4,
-            num_rows=4,
-            use_negotiated=False,
-        )
+        routes = autorouter.route_all_hierarchical(use_negotiated=False)
         # Should return a list (may be empty if routing fails on small board)
         assert isinstance(routes, list)
+
+    def test_hierarchical_delegates_to_two_phase(self, autorouter):
+        """Issue #11775: the entry point forwards to the two-phase engine."""
+        sentinel = [object()]
+
+        def callback(progress, message, cancelable):
+            return True
+
+        with patch.object(autorouter, "route_all_two_phase", return_value=sentinel) as two_phase:
+            result = autorouter.route_all_hierarchical(
+                corridor_width_factor=3.5,
+                use_negotiated=False,
+                progress_callback=callback,
+                timeout=12.0,
+                per_net_timeout=4.0,
+            )
+
+        assert result is sentinel
+        two_phase.assert_called_once_with(
+            use_negotiated=False,
+            corridor_width_factor=3.5,
+            progress_callback=callback,
+            timeout=12.0,
+            per_net_timeout=4.0,
+        )
+
+    def test_hierarchical_defaults_match_the_cli_flag(self, autorouter):
+        """Issue #11775: a bare call runs what ``kct route --hierarchical`` runs."""
+        with patch.object(autorouter, "route_all_two_phase", return_value=[]) as two_phase:
+            autorouter.route_all_hierarchical()
+
+        two_phase.assert_called_once_with(
+            use_negotiated=True,
+            corridor_width_factor=2.0,
+            progress_callback=None,
+            timeout=None,
+            per_net_timeout=None,
+        )
+
+    def test_hierarchical_runs_shared_pre_route_setup(self, rules):
+        """Issue #11775: the entry point passes through ``_prepare_routing``.
+
+        The retired engine skipped it, so impedance-driven sizing, the
+        edge-keepout floor refresh and diff-pair partner wiring never ran
+        on this entry point.
+        """
+        # Signal names: the shared fixture's VCC / GND are pour nets, which
+        # both engines skip, so nothing would be routed through the setup.
+        router = Autorouter(width=20.0, height=20.0, rules=rules, force_python=True)
+        router.add_component(
+            ref="R1",
+            pads=[
+                {"number": "1", "x": 3.0, "y": 10.0, "net": 1, "net_name": "SIG_A"},
+                {"number": "2", "x": 17.0, "y": 10.0, "net": 1, "net_name": "SIG_A"},
+            ],
+        )
+        router.add_component(
+            ref="R2",
+            pads=[
+                {"number": "1", "x": 10.0, "y": 3.0, "net": 2, "net_name": "SIG_B"},
+                {"number": "2", "x": 10.0, "y": 17.0, "net": 2, "net_name": "SIG_B"},
+            ],
+        )
+
+        with (
+            patch.object(router, "_prepare_routing", wraps=router._prepare_routing) as prepare,
+            patch.object(
+                router,
+                "_resolve_impedance_for_net_classes",
+                wraps=router._resolve_impedance_for_net_classes,
+            ) as impedance,
+        ):
+            routes = router.route_all_hierarchical()
+
+        assert prepare.call_count == 1
+        assert impedance.call_count == 1
+        assert {route.net for route in routes} == {1, 2}
+
+    @pytest.mark.parametrize(
+        "args, kwargs",
+        [
+            ((), {"num_cols": 4}),
+            ((), {"num_rows": 4}),
+            ((), {"num_cols": 4, "num_rows": 4}),
+            ((4, 4), {}),
+        ],
+    )
+    def test_region_grid_arguments_are_deprecated_and_ignored(self, autorouter, args, kwargs):
+        """Issue #11775: ``num_cols`` / ``num_rows`` warn and reach nothing."""
+        with patch.object(autorouter, "route_all_two_phase", return_value=[]) as two_phase:
+            with pytest.warns(DeprecationWarning, match="num_cols.*num_rows.*no effect"):
+                autorouter.route_all_hierarchical(*args, **kwargs)
+
+        two_phase.assert_called_once_with(
+            use_negotiated=True,
+            corridor_width_factor=2.0,
+            progress_callback=None,
+            timeout=None,
+            per_net_timeout=None,
+        )
+
+    def test_region_grid_deprecation_points_at_the_caller(self, autorouter):
+        """The warning is attributed to the calling line, not to core.py."""
+        with patch.object(autorouter, "route_all_two_phase", return_value=[]):
+            with pytest.warns(DeprecationWarning) as caught:
+                autorouter.route_all_hierarchical(num_cols=4)
+
+        assert [w.filename for w in caught] == [__file__]
+
+    def test_no_deprecation_warning_without_region_grid_arguments(self, autorouter):
+        """Callers that never passed the grid dimensions see no warning."""
+        with patch.object(autorouter, "route_all_two_phase", return_value=[]):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", DeprecationWarning)
+                autorouter.route_all_hierarchical(use_negotiated=False, timeout=5.0)
 
     def test_hierarchical_via_advanced_entry_point(self, autorouter):
         """Hierarchical routing accessible via route_all_advanced."""
@@ -795,6 +909,21 @@ class TestHierarchicalStrategyIntegration:
             use_negotiated=False,
         )
         assert isinstance(routes, list)
+
+    def test_advanced_hierarchical_option_reaches_two_phase(self, autorouter):
+        """Issue #11775: ``use_hierarchical`` runs the two-phase engine, unwarned."""
+        with patch.object(autorouter, "route_all_two_phase", return_value=[]) as two_phase:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", DeprecationWarning)
+                autorouter.route_all_advanced(use_hierarchical=True, use_negotiated=True)
+
+        two_phase.assert_called_once_with(
+            use_negotiated=True,
+            corridor_width_factor=2.0,
+            progress_callback=None,
+            timeout=None,
+            per_net_timeout=None,
+        )
 
     def test_standard_routing_unchanged(self, autorouter):
         """Standard routing is not affected by hierarchical additions."""

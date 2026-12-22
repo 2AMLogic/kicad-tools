@@ -446,9 +446,9 @@ class TestExisting2540BehaviorPreserved:
     from Issue #2540 must continue to fire when overflow comparison is
     irrelevant (i.e. iteration 1 drops route count).
 
-    This is covered by ``test_route_all_negotiated_partial_state.py``
-    end-to-end; we add a focused unit check here on the comparator
-    semantics that underlie that test.
+    The corridor loop's restore is covered end-to-end by
+    ``test_best_state_tracking.py``; we add a focused unit check here on
+    the comparator semantics that underlie that test.
     """
 
     def test_lex_tuple_treats_lower_routed_as_worse(self):

@@ -636,15 +636,6 @@ src/kicad_tools/router/adaptive_grid.py	union-attr	Item "Router" of "Router | No
 src/kicad_tools/router/algorithms/evolutionary.py	no-any-return	Returning Any from function declared to return "list[Route]"
 src/kicad_tools/router/algorithms/evolutionary.py	unused-ignore	Unused "type: ignore" comment
 src/kicad_tools/router/algorithms/evolutionary.py	valid-type	Function "builtins.callable" is not valid as a type
-src/kicad_tools/router/algorithms/hierarchical.py	arg-type	Argument N to "NegotiatedRouter" has incompatible type "dict[Any, Any] | None"; expected "dict[str, NetClassRouting]"
-src/kicad_tools/router/algorithms/hierarchical.py	misc	callable? not callable
-src/kicad_tools/router/algorithms/hierarchical.py	misc	callable? not callable
-src/kicad_tools/router/algorithms/hierarchical.py	misc	callable? not callable
-src/kicad_tools/router/algorithms/hierarchical.py	misc	callable? not callable
-src/kicad_tools/router/algorithms/hierarchical.py	valid-type	Function "builtins.callable" is not valid as a type
-src/kicad_tools/router/algorithms/hierarchical.py	valid-type	Function "builtins.callable" is not valid as a type
-src/kicad_tools/router/algorithms/hierarchical.py	valid-type	Function "builtins.callable" is not valid as a type
-src/kicad_tools/router/algorithms/hierarchical.py	valid-type	Function "builtins.callable" is not valid as a type
 src/kicad_tools/router/algorithms/monte_carlo.py	misc	callable? not callable
 src/kicad_tools/router/algorithms/monte_carlo.py	misc	callable? not callable
 src/kicad_tools/router/algorithms/monte_carlo.py	no-any-return	Returning Any from function declared to return "list[Route]"
@@ -680,7 +671,6 @@ src/kicad_tools/router/cache.py	no-any-return	Returning Any from function declar
 src/kicad_tools/router/core.py	arg-type	Argument "route_net_fn" to "try_rip_reroute" of "ViaConflictManager" has incompatible type "Callable[[int], list[Route]]"; expected "None"
 src/kicad_tools/router/core.py	arg-type	Argument "route_net_fn" to "try_trace_rip_reroute" of "ViaConflictManager" has incompatible type "Callable[[int], list[Route]]"; expected "None"
 src/kicad_tools/router/core.py	arg-type	Argument "router" to "AdaptiveGridRouter" has incompatible type "CppPathfinder | Router"; expected "Router | None"
-src/kicad_tools/router/core.py	arg-type	Argument "router" to "HierarchicalRouter" has incompatible type "CppPathfinder | Router"; expected "Router"
 src/kicad_tools/router/core.py	arg-type	Argument "router" to "TwoPhaseRouter" has incompatible type "CppPathfinder | Router"; expected "Router"
 src/kicad_tools/router/core.py	arg-type	Argument N to "MSTRouter" has incompatible type "CppPathfinder | Router"; expected "Router"
 src/kicad_tools/router/core.py	arg-type	Argument N to "MSTRouter" has incompatible type "CppPathfinder | Router"; expected "Router"
