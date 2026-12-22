@@ -280,13 +280,20 @@ class TestInitialPassBudgetHandedToNets:
         seen = self._run(1.0, {"timeout": None, "per_net_timeout": 30.0})
         assert seen == [(30.0, None), (30.0, None), (30.0, None)]
 
-    def test_wall_clock_free_arm_gains_no_wall_clock_cap(self):
-        # Issue #6475's deterministic arm: an expansion cap is active and
-        # ``deterministic_rescue`` is on, so no wall clock may decide reach.
-        # The derivation is bypassed there (``per_net_timeout`` stays ``None``)
-        # and the initial pass must not add one.
+    @pytest.mark.parametrize("deterministic_rescue", [False, True])
+    @pytest.mark.parametrize("region_parallel", [False, True])
+    def test_iteration_bounded_initial_pass_has_no_wall(
+        self, deterministic_rescue, region_parallel
+    ):
         seen = self._run(
-            1.0, {"timeout": 60.0, "deterministic_rescue": True}, arm_expansion_cap=True
+            1.0,
+            {
+                "timeout": 60.0,
+                "deterministic_rescue": deterministic_rescue,
+                "region_parallel": region_parallel,
+                "region_parallel_min_nets_per_region": 0,
+            },
+            arm_expansion_cap=True,
         )
         assert seen == [(None, None), (None, None), (None, None)]
 
@@ -397,6 +404,20 @@ class TestBandRetryUnderTheWall:
         assert len(launches) == 2, "a gate-refused no-path search retries once gate-off"
         assert all(0.0 < launched <= 5.0 for launched in launches), launches
         assert launches[1] <= launches[0], "the retry must not start on a fresh budget"
+
+    @pytest.mark.requires_router_cpp
+    def test_cpp_launch_charges_grid_setup_to_the_wall(self, monkeypatch):
+        clock = _Clock()
+        monkeypatch.setattr(wall_deadline, "time", SimpleNamespace(monotonic=clock))
+        sync = CppPathfinder._sync_stored_routes
+
+        def timed_sync(self, grid):
+            sync(self, grid)
+            clock.now += 4.0
+
+        monkeypatch.setattr(CppPathfinder, "_sync_stored_routes", timed_sync)
+        with wall_deadline.search_wall(5.0):
+            assert _cpp_launch_budgets() == [1.0, _MIN]
 
     @pytest.mark.requires_router_cpp
     def test_cpp_fresh_searches_keep_their_budget_without_a_wall(self):

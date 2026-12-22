@@ -2623,6 +2623,10 @@ RouteResult Pathfinder::route_resumable(
     float emit_via_drill,
     const std::vector<PadChannelBudget>& pad_channel_budgets
 ) {
+    // Charge clearing the previous search, seeding the frontier and building
+    // the pad-cost lookup to the same budget as the search and its resumes.
+    const auto search_start = per_net_timeout_seconds > 0.0
+        ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     begin_route_geometry_context(partner_net);
     // Clear any previous search state
     clear_search_state();
@@ -2754,7 +2758,7 @@ RouteResult Pathfinder::route_resumable(
     // a pathological net could blow well past --per-net-timeout.
     search_has_deadline_ = (per_net_timeout_seconds > 0.0);
     if (search_has_deadline_) {
-        search_deadline_ = std::chrono::steady_clock::now()
+        search_deadline_ = search_start
             + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                 std::chrono::duration<double>(per_net_timeout_seconds));
     }

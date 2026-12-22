@@ -13944,7 +13944,8 @@ class Autorouter:
         # iteration backstop is the deterministic bound that prevents a
         # head-of-queue blowup; the outer stage ``timeout`` remains a safety
         # backstop.
-        if getattr(self, "_max_search_iterations", 0):
+        iteration_backstop = getattr(self, "_max_search_iterations", 0)
+        if iteration_backstop:
             if per_net_timeout is None:
                 # Issue #3881: when a tuned per-net cap is active it binds (the
                 # 12M backstop is the memory ceiling, not the per-net bound), so
@@ -14568,11 +14569,15 @@ class Autorouter:
             it.  Each net now gets the tighter of the standing cap and the
             floored time left as its cap, and that same floored time left as
             an absolute search wall around the whole net.  An explicit tighter
-            ``--per-net-timeout`` is never loosened.  On the deterministic
-            arm (#6475) no wall clock may decide reach, so nothing is derived
-            there; without a stage budget there is nothing to derive from.
+            ``--per-net-timeout`` is never loosened.  A pinned iteration
+            backstop with no per-net timeout already bounds the initial
+            search (#3877), independently of the rescue policy (#6475).
             """
-            if timeout is None or self._wall_clock_free_arm(deterministic_rescue):
+            if (
+                timeout is None
+                or (iteration_backstop and not per_net_timeout)
+                or self._wall_clock_free_arm(deterministic_rescue)
+            ):
                 return per_net_timeout, None, None
             remaining = (start_time + timeout) - time.time()
             cap, wall = derive_initial_pass_budget(per_net_timeout, remaining)

@@ -43,7 +43,7 @@ from kicad_tools.mcp.tools.routing import route_net_auto
 from kicad_tools.router import wall_deadline
 from kicad_tools.router.algorithms import PER_NET_CAP_FLOOR_S
 from kicad_tools.router.core import Autorouter
-from kicad_tools.router.cpp_backend import CppPathfinder
+from kicad_tools.router.cpp_backend import CppPathfinder, router_cpp
 
 # Wall-clock bound for the route-auto calls that hit a sealed pad (review of
 # PR #9629): the first C++ NO_PATH on an unroutable pad hands off to the
@@ -404,6 +404,25 @@ def _first_net(run: dict, name: str) -> dict:
     hits = [n for n in run["stages"][0]["nets"] if n["net"] == name]
     assert hits, f"{name} must be routed in the first negotiated stage"
     return hits[0]
+
+
+@pytest.mark.requires_router_cpp
+def test_deterministic_budget_alone_disables_initial_native_timeout(tmp_path, monkeypatch):
+    board = _wall_board(tmp_path)
+    out = tmp_path / "hand_routed.kicad_pcb"
+    argv = _route_argv(board, out) + ["--deterministic-budget", "--nets", "HAND"]
+
+    launches = []
+    route_resumable = router_cpp.Pathfinder.route_resumable
+
+    def record_launch(self, *args):
+        launches.append((args[18], args[19]))  # Native timeout and expansion limit
+        return route_resumable(self, *args)
+
+    monkeypatch.setattr(router_cpp.Pathfinder, "route_resumable", record_launch)
+    assert route_cmd._in_process_main_impl(argv) == 0
+    assert launches[0] == (0.0, route_cmd.DETERMINISTIC_BUDGET_PER_NET_ITERATIONS)
+    assert _segments_for_net(out.read_text(), "HAND")
 
 
 class TestInitialPassFallbackBound:
