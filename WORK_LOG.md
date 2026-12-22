@@ -17,8 +17,39 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-22
+
+- **PR #11848**: perf: reuse the audit step's gate document in the pipeline summary
+- **PR #11843**: fix: credit child-process permit waits to the launching test deadline
+- **Issue #11839** (closed): kct pipeline runs the audit gate two or three times per run
+- **Issue #11817** (closed): Credit native-permit waits in kct child processes to the launching test deadline
+
 ### 2026-12-21
 
+- **PR #11852**: chore(release): v0.36.0
+- **PR #11831**: fix: register the xdist crash guard only when xdist is loaded
+- **PR #11845**: fix(erc): place fix-erc PWR_FLAGs on the undriven power pin
+- **PR #11846**: fix: parse DRC arguments once so kct drc accepts what kicad-drc does
+- **PR #11837**: perf(cli): build the kct parser without loading numpy or shapely
+- **PR #11833**: fix: keep board_only footprints out of kct validate orphan findings
+- **PR #11829**: chore: make pytest coverage opt-in for local runs
+- **PR #11842**: fix(erc): place fix-erc repairs at the violation, not the sheet origin
+- **PR #11841**: perf: parse each manufacturer profile YAML once per process
+- **PR #11832**: docs: refresh ROADMAP.md to v0.35.1 and rebuild Now and Next
+- **PR #11838**: fix: close the --drc-only table with DRC INCOMPLETE for DFM gaps
+- **PR #11810**: refactor: share manufacturer apply rule summaries
+- **Issue #11828** (closed): Register the xdist crash guard only when xdist is loaded, so pytest runs without pytest-xdist installed
+- **Issue #11840** (closed): kct fix-erc places PWR_FLAGs off any wire, so power_pin_not_driven stays and pin_not_connected is added
+- **Issue #11835** (closed): fix: kct drc re-parses a rebuilt argv, so it rejects arguments kicad-drc accepts
+- **Issue #11823** (closed): Build the kct argument parser without loading check_cmd, numpy or shapely
+- **Issue #11849** (closed): Engine modules import the CLI parser via kicad_tools.cli.*_options (doubles direct engine import time)
+- **Issue #11807** (closed): kct validate --lvs reports board_only fiducials as unmatched PCB components and exits 1
+- **Issue #11826** (closed): Make pytest coverage opt-in: every CI job already disables the default, so only local runs pay for it
+- **Issue #11811** (closed): Place kct fix-erc repairs at the ERC violation instead of the sheet origin on KiCad 10
+- **Issue #11824** (closed): Parse each manufacturer profile YAML once per process instead of 22 times at import
+- **Issue #11818** (closed): Refresh ROADMAP.md: it lists 15 closed issues as open work and still describes v0.31.0
+- **Issue #11816** (closed): kct check --drc-only table output closes with DRC PASSED when the DFM table has no entry and the run exits 2
+- **Issue #11801** (closed): Share the six design-rule summary rows printed by both manufacturer apply commands
 - **PR #11806**: fix: admit Ubuntu-packaged KiCad 10.0.8 for native mask checks
 - **PR #11821**: fix: give the agent guide a native DRC gate that fails on board errors
 - **PR #11796**: fix: refuse scoped kct check reports in the fab DFM comparison
@@ -3691,102 +3722,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #7838**: feat: chain a --complete pass when the grid route leaves signal nets open
 - **Issue #7832** (closed): stuck classifier: board 05 VCP labelled PLACEMENT_BOUND although --complete routes it on current copper
 - **Issue #7831** (closed): router: chain the lattice --complete pass when grid negotiation leaves signal nets open (board 05 VCP -> 37/37 clean)
-
-### 2026-10-22
-
-- **PR #7844**: docs: update stale Board 07 CI suspension comments
-- **PR #7843**: feat(router): balanced bends and distinct gateways for lattice diff pairs (#7649)
-- **PR #7842**: chore(deps): bump opentelemetry-api from 1.39.1 to 1.45.1
-- **PR #7841**: test(board03): apply the #6885 retuner to the committed board 03 artifact, with receipts (#6730)
-- **PR #7840**: fix(board07): make --step pcb write the project file; authored-index cache fix (#7716)
-- **PR #7837**: feat(board07): route the recipe's differential pairs coupled (#5333)
-- **PR #7836**: chore(research): flag route-experiment rows whose stranded-pour oracle failed
-- **PR #7835**: feat(router): reserve pour-only 2-pad stitch sites by default (board 05 36/37)
-- **PR #7830**: test: make docker prefix model-mount test hermetic
-- **PR #7828**: feat(models): parametric 3D body generation with an optional CadQuery extra (#7687)
-- **PR #7826**: docs(research): record the #7688 embedded-checksum spike outcome (blocked)
-- **PR #7824**: test(board03): pin USB_D skew inside the 0.5 mm stretch by both checkers (#6730)
-- **PR #7823**: fix: keep hole-to-hole floor when collapsing committed via hairpins
-- **PR #7822**: fix(router): chamfer skew-bump feet at 0.02 mm instead of square (#7546)
-- **PR #7821**: chore(loom): resync installed Loom to v0.19.1209
-- **PR #7820**: fix(router): close board 07 DDR_DATA_BYTE_0 and keep achieved retune targets (#7815)
-- **PR #7819**: fix: deploy-site.sh requires a running Docker and aborts on render failure
-- **PR #7816**: docs(router): state the measured reason swapped pairs skip the pose trunk (#7769)
-- **PR #7814**: feat(router): square-foot skew bumps when the four-corner chamfer ladder can't fit (#7546)
-- **PR #7813**: fix(router): straighten history detours on converged diff pairs; prefer the longer coupled gateway (#7650)
-- **PR #7812**: fix(router): keep via-hairpin collapse off own SMT lands and shortcut unmovable hairpins
-- **PR #7811**: fix: route kct render through pinned Docker kicad-cli under KCT_KICAD_DOCKER=1
-- **PR #7802**: fix: fall back to pair centreline/per-leg tuners when mirror finds no N-side host
-- **PR #7800**: ci: gate board 07 --differential-pairs routing against a ratcheting baseline
-- **Issue #7818** (closed): Board 07 --differential-pairs: MIPI_DAT1 P/N vias placed 0.462 mm hole-to-hole (< 0.5 mm)
-- **Issue #7817** (closed): deploy-site.sh: selects Docker when it's installed but not running, then publishes stale renders
-- **Issue #7815** (closed): Board 07 --differential-pairs: DDR_DATA_BYTE_0 group retune unattainable (10.9 -> 5.9 mm), which discards the MIPI/TMDS group retune
-- **Issue #7810** (closed): KCT_KICAD_DOCKER=1 kct render silently uses host kicad-cli when one is installed
-- **Issue #7808** (closed): Board07 DQS: measure the merged via-hairpin collapse and finish order-independent DQS skew (split from #7782)
-- **Issue #7805** (closed): Board-07 skew/impedance regression from mirror-miss pair fallback (PR #7802 review)
-- **Issue #7799** (closed): kct route --length-match-groups never tries pair fallbacks on coupled rails (no_suitable_segment)
-- **Issue #7795** (closed): CI never exercises board 07's --differential-pairs path, so green board 07 jobs prove nothing for coupled-routing changes
-- **Issue #7790** (closed): Board 07 coupled geometry: DQS pair retune no-op and MIPI/TMDS residual skew after retune_pcb
-- **Issue #7769** (closed): Board07 DQS polarity-swap pair: no pose candidate, coupled skew 2.0 mm untunable
-- **Issue #7767** (closed): Board07 MIPI_DAT1 coupled pair keeps 0.31 mm skew: pose search fails and inline tuner gates on 0.5 mm max_length_delta
-- **Issue #7689** (closed): Site and readiness renders use the pinned or embedded model set and fail on incomplete 3D coverage
-- **Issue #7650** (closed): board 03: recover USB_D common-run and MCU-launch margin given up to route VBUS U2.5 (#7475)
-- **PR #7807**: docs(research): measure --reserve-pour-only-passives across boards 03-07
-- **PR #7804**: fix: retune HDMI_TMDS_LANES group in board 07 recipe and drop its allowance
-- **PR #7803**: refactor: dedupe coupled skew-limit lookup and cover gate, selection and swap routing
-- **PR #7801**: fix: anchor retune insertions after the net's last block by file offset
-- **PR #7784**: fix(router): collapse via hairpins in committed coupled legs
-- **Issue #7797** (closed): diffpair_routing: dedupe the skew-limit lookup and close the test gaps from the #7771/#7772/#7773 reviews
-- **Issue #7796** (closed): retune writer appends new copper after a net's last via, not its last block, so the read-order mismatch can return
-- **Issue #7794** (closed): router: measure --reserve-pour-only-passives across boards 03-07 and confirm board 05 pad-edge via (split from #7573)
-- **Issue #7782** (closed): Board07 DQS: joint-search via hairpins make kct check skew depend on segment order
-- **Issue #7550** (closed): Board 07 synthetic fixture: 6 diff pairs + 2 match groups over skew tolerance on the seed-42 re-route (identity-allowed in check_matchgroup_coverage.py)
-- **PR #7792**: fix: measure retune copper in board-file order so over-limit pairs are tuned
-- **Issue #7798** (closed): Committed boards/07-matchgroup-test/output/matchgroup_test.kicad_pcb is stale: it has no TMDS/MIPI nets
-- **Issue #7785** (closed): Verify pair group tuning on board 07's coupled --differential-pairs geometry
-- **Issue #7573** (closed): router: board 05 +5V/GND pour completeness depends on where nTRIP lands (C10 stitch sites unreserved)
-- **PR #7779**: fix(board07): retune TMDS_D1 pair skew and delete its gate allowance
-- **PR #7786**: fix: match board 07 MIPI lanes by flattening staircase legs and tuning pairs first
-- **Issue #7766** (closed): Board 07: DDR_DATA_BYTE_0 / MIPI_CSI_LANES group skew — pair members have no mirrorable N-side host for the group tuner
-- **PR #7783**: fix(router): fuse stepped joint-search pair legs before the in-router skew tune
-- **PR #7781**: test: match DDR_DATA_BYTE_0 in board 07 retune step
-- **PR #7778**: fix: gate retune skew bumps against foreign pads using the host's existing gap
-- **Issue #5784** (closed): Epic: adopt measured KiCadRoutingTools techniques (oracle completion, pose diff-pair search, N+1 rip-up)
-- **PR #7773**: fix: gate inline diff-pair length match on the enforced skew limit
-- **PR #7772**: fix(router): report explicit pose decline reason for polarity-swapped diff pairs
-- **PR #7771**: fix(router): prefer the coupled candidate that meets the pair's skew limit (#5333)
-- **PR #7770**: chore(ci): re-point board 07 MIPI/DDR group skew allowances to #7766
-- **Issue #7611** (closed): Board 07 fixture: DDR_DATA_BYTE_0 and MIPI_CSI_LANES group length skew over tolerance
-- **Issue #7349** (closed): Boards 06/07: enable diff-pair gap tightening on seed-42 re-routes and drop the impedance caps (#7344 PR 2)
-- **Issue #7669** (closed): bench: re-run PocketBeagle and STRF (zero-touch + tuned) after the #4945/#5302 fixes and add a dispatchable external-bench workflow
-- **Issue #5798** (closed): [Epic #5784] Phase 4: deconfound kct's match-group length tuning on board 07 (measure first)
-- **Issue #7768** (closed): Match-group tuner cannot lengthen coupled diff pairs: no corresponding N-side segment (board07 flag-on)
-- **PR #7591**: feat: gate diff-pair skew bumps on excursion, jog width and source proximity
-- **Issue #7521** (closed): Diff-pair skew compensation per best practice (Q16): exclude tuning bumps from uncoupled metric, emit KiCad tuning patterns, geometry gates, sourced per-class skew limits
-- **PR #7763**: feat: DRC-check retune-lengths output, remove inherited-near-miss opt-in
-- **Issue #7760** (closed): retune-lengths: run DRC after writing, then drop allow_inherited_near_miss opt-in
-- **PR #7761**: chore(loom): resync installed Loom to v0.19.1205
-- **PR #7759**: fix(router): bump-tune a coupled pair's skew when the inline comb is rejected
-- **Issue #7269** (closed): board 07 MIPI_DAT0: recover 0.038 mm skew lost to compare-and-keep (blocks #6858)
-- **Issue #6858** (closed): router: coupled pre-pass should keep the better of the joint-search and pose-centreline candidates (compare-and-keep; unblocks #6835)
-- **PR #7757**: fix(board03): route and commit the USB MCU pair at one width (0.25 mm, 93 ohm)
-- **Issue #7256** (closed): board 03: after #7163 a fresh arm C route fails usb_geometry (MCU launch 4.138/4.284 > 4 mm; USB width 0.30 -> 0.275)
-- **PR #7756**: docs(router): pin dormant impedance sizing for explicit targets without a stackup
-- **Issue #7755** (closed): router: explicit target_diff_impedance leaves impedance sizing dormant on the CLI path, and the resolver sizes every pair for F.Cu
-- **PR #7628**: fix: tune board 07's four skewed diff pairs and stop the skew gate vetoing inherited near-misses
-- **Issue #7612** (closed): Board 07 fixture: 4 diff pairs fail skew with no_suitable_segment (TMDS_D2, MIPI_DAT1, MIPI_DAT0, MIPI_CLK)
-- **Issue #7833** (closed): expand_route_experiment: flag rows whose route oracle stage failed (kicad-cli OOM 137 / docker unreachable) as unverified
-- **Issue #7829** (closed): test: test_docker_prefix_mounts_models_only_when_given is not hermetic (fails with a synced model cache)
-- **Issue #7716** (closed): router: Python-fallback A* inside relief rescue is load-dependent on board 07 (1,024 expansions in ~420 s)
-- **Issue #7687** (closed): Parametric 3D model generation for standard-package gaps (CadQuery, optional extra)
-- **Issue #7619** (closed): Board 07 fixture: DQS and TMDS_D1 diff pairs routed with unequal via counts (N leg +2 vias), causing multi-mm skew
-- **Issue #6730** (closed): boards 03/07: regenerate routed artifacts under kicad-cli-exact length (USB_D 1.246 mm, ADDR_BUS 1.0998 mm skew)
-- **Issue #5410** (closed): router: refine dynamic route halo rejection with physical clearance checks
-- **Issue #5333** (closed): Board07 coupled pre-pass exhausts all seven pair searches despite valid corridor guides
-- **Issue #5286** (closed): Board07 full recipe exports seven unexpected signal opens and clearance failures after stage-budget integration
-- **Issue #5240** (closed): CI runtime: reduce measured Test, Board06 E2E and diff-pair regression job medians
-- **Issue #5164** (closed): Stage and validate native zone refill for Board 07 via repairs before restoring CI
-- **Issue #3438** (closed): router: board 07 stuck at 28/31 — negotiated router cannot complete parallel pad-array bundles (DDR bundle ALONE routes 9/11)
 
 ### 2026-07-20 (evening)
 
