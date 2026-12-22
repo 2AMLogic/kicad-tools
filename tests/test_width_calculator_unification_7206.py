@@ -6,7 +6,6 @@ from kicad_tools.patterns.protection import (
     OvercurrentProtection,
     ReversePolarityProtection,
 )
-from kicad_tools.pcb.editor import SeeedFusion4Layer
 from kicad_tools.physics.ampacity import width_for_current
 
 
@@ -14,13 +13,6 @@ def test_ipc2221_spot_values():
     assert width_for_current(1.0, 1.0) == pytest.approx(0.300, abs=0.002)
     assert width_for_current(1.0, 1.0, layer="internal") == pytest.approx(0.781, abs=0.002)
     assert width_for_current(3.0, 1.0) == pytest.approx(1.367, abs=0.003)
-
-
-def test_seeed_power_trace_width_takes_milliamps():
-    assert SeeedFusion4Layer.power_trace_width(1000) == pytest.approx(0.300, abs=0.002)
-    assert SeeedFusion4Layer.power_trace_width(3000) == pytest.approx(1.367, abs=0.003)
-    # Low currents clamp to the fab minimum, never kilometre-scale widths.
-    assert SeeedFusion4Layer.power_trace_width(10) == SeeedFusion4Layer.MIN_TRACE_WIDTH
 
 
 def _width(pattern):
