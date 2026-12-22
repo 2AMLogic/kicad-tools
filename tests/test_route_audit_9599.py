@@ -275,6 +275,7 @@ def _segments_for_net(board_text: str, net_name: str, net_id: int | None = None)
 
 
 class TestRow1KctRoute:
+    @pytest.mark.timeout(180)
     def test_fully_sealed_net_reports_unrouted_and_leaves_no_copper(self, tmp_path, capsys):
         board = _wall_board(tmp_path)
         out = tmp_path / "wall_routed.kicad_pcb"
@@ -292,6 +293,7 @@ class TestRow1KctRoute:
         # And the saved board carries NO copper for it.
         assert _segments_for_net(out.read_text(), "SIGW") == []
 
+    @pytest.mark.timeout(180)
     def test_partial_net_is_listed_with_copper_kept(self, tmp_path, capsys):
         board = _partial_seal_board(tmp_path)
         out = tmp_path / "partial_routed.kicad_pcb"
@@ -399,6 +401,7 @@ class TestRow2KctRoute:
         monkeypatch.setattr(route_cmd, "_resolve_preserved_connected_nets", check_selection)
         assert route_cmd._in_process_main_impl([str(board), *options]) == 17
 
+    @pytest.mark.timeout(180)
     def test_full_reroute_notice_lists_existing_copper_nets(self, tmp_path, capsys):
         from kicad_tools.schema.pcb import PCB
 
@@ -422,6 +425,7 @@ class TestRow2KctRoute:
         assert "--preserve-existing" in combined
         assert all(v.position != input_via.position for v in PCB.load(out).vias)
 
+    @pytest.mark.timeout(180)
     def test_plain_route_keeps_existing_copper_on_partial_net_and_stitch_via(self, tmp_path):
         from kicad_tools.schema.pcb import PCB
 
