@@ -500,6 +500,9 @@ class Router:
         # ``last_route_deadline_iterations`` is the expansion count reached.
         self.last_route_deadline_hit: bool = False
         self.last_route_deadline_iterations: int = 0
+        # Issue #11860: the absolute ``time.monotonic()`` deadline the most
+        # recent one-way search ran under (``None`` = unbudgeted).
+        self.last_route_deadline: float | None = None
 
         # Issue #9019 (review): the own-net slit-band gate's telemetry.  A
         # refusal is one step the gate turned away; a fallback is one search
@@ -4937,6 +4940,11 @@ class Router:
         pay the gate's cost again and fail the same way.  The suspension is
         one search, never the router: the counter and the log line are the
         visible trace of every net routed gate-off.
+
+        Issue #11860: the retry is a second search, not a second budget.
+        Under a bound search wall both searches stop at that wall (each
+        ``_route_impl`` clamps its own deadline to it), so a net that drains
+        the gated search and retries cannot run past its stage budget.
         """
         band_gate_armed = (
             not self.relief_mode
@@ -5085,6 +5093,7 @@ class Router:
         self.last_route_iteration_limited = False
         self.last_route_deadline_hit = False  # Issue #6329
         self.last_route_deadline_iterations = 0
+        self.last_route_deadline = None  # Issue #11860
 
         # Issue #8414: the per-call wall clock starts HERE, before the
         # pre-search mask builders. On an HV board those builders (scalar
@@ -5258,6 +5267,10 @@ class Router:
         if per_net_timeout is not None and per_net_timeout > 0.0 and escape_dir is not None:
             setup_timeout = per_net_timeout * self._ESCAPE_HINT_DEADLINE_MULT
         setup_deadline = route_start + setup_timeout if setup_timeout is not None else None
+        # Issue #11860: under a bound search wall the deadline is ABSOLUTE --
+        # the multiplier widens the per-net budget, never the wall -- and an
+        # unbudgeted search (``per_net_timeout`` ``None``) gets the wall.
+        setup_deadline = _wall_deadline.clamp_search_wall_deadline(setup_deadline)
 
         # A* setup
         open_set: list[AStarNode] = []
@@ -5535,10 +5548,12 @@ class Router:
         # predicate continue to honour ``per_net_timeout`` exactly.
         # Issue #8645: the multiplier is decided once, up top (``setup_deadline``
         # shares it), so setup and search draw on one budget.
-        effective_timeout = setup_timeout
         # Issue #8414: measured from ``route_start`` (the top of the call), so
         # the pre-search setup above is charged to the same budget.
-        deadline = route_start + effective_timeout if effective_timeout is not None else None
+        # Issue #11860: ``setup_deadline`` is already clamped to the search
+        # wall, so the loop stops there too.
+        deadline = setup_deadline
+        self.last_route_deadline = deadline
         timeout_check_interval = 1024
         goal_rejected = False  # Issue #6098
 
@@ -7083,6 +7098,7 @@ class Router:
         self.last_route_iteration_limited = False
         self.last_route_deadline_hit = False
         self.last_route_deadline_iterations = 0
+        self.last_route_deadline = None  # Issue #11860
 
         if extra_goal_cells:
             return None
@@ -7398,6 +7414,9 @@ class Router:
             max_iterations = min(max_iterations, self._max_iterations_override)
 
         bidi_deadline = bidi_start + per_net_timeout if per_net_timeout is not None else None
+        # Issue #11860: absolute under a bound search wall (as in ``_route_impl``).
+        bidi_deadline = _wall_deadline.clamp_search_wall_deadline(bidi_deadline)
+        self.last_route_deadline = bidi_deadline
         bidi_deadline_hit = False
 
         while (forward_open or backward_open) and iterations < max_iterations:
