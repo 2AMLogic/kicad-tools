@@ -3246,6 +3246,13 @@ class CppPathfinder:
             # view the single aggregate ``elapsed`` cannot give.  Pure
             # observation: no budget, state or ordering is touched.
             _search_t0 = time.monotonic() if diag is not None else 0.0
+            # Exclude the routing net's own escape channels (#3143) and add
+            # under-body surcharges for components it does not connect to (#9622).
+            pad_budgets = (
+                self._filter_pad_channel_budgets_for_net(start.net)
+                + self._under_body_budgets_for_net(start.net)
+                + ([] if reverse or not fence_state["on"] else escape_fences)
+            )
             result = self._impl.route_resumable(
                 round(from_pad.x, 4),
                 round(from_pad.y, 4),
@@ -3275,7 +3282,9 @@ class CppPathfinder:
                 # Issue #3881: use the EFFECTIVE cap -- when the tuned per-net
                 # iteration cap is set it binds (clamped by the memory
                 # backstop); otherwise this is the memory backstop / heuristic.
-                timeout_s,
+                # Sample the net's wall after grid sync and budget preparation
+                # on every launch, including retries and the reverse probe.
+                _wall_deadline.clamp_search_wall(timeout_s) or 0.0,
                 max_iters,
                 # Issue #3130: per-net emit widths/diameters.  Forwarded so the
                 # C++-internal RouteResult carries per-net Segment.width and
@@ -3286,22 +3295,7 @@ class CppPathfinder:
                 emit_trace_width,
                 emit_via_diameter,
                 emit_via_drill,
-                # Issue #3143: per-pad lateral-channel budget.  Populated
-                # once per board by ``Router.route_with_escape`` via
-                # :meth:`set_pad_channel_budgets`.  Empty list (the
-                # default) keeps the C++ cost function pre-#3143
-                # identical; populated list nudges the search away from
-                # contested escape channels adjacent to dense-package
-                # pad rows.  Filtered per-net so the originating net of
-                # an escape pad is not penalised for routing through its
-                # OWN escape endpoint -- only contention from OTHER nets
-                # is shaped.
-                self._filter_pad_channel_budgets_for_net(start.net)
-                # Issue #9622: under-body surcharge budgets for nets with
-                # no pad on the fine-pitch component (empty on boards
-                # without one -- pre-#9622 behaviour).
-                + self._under_body_budgets_for_net(start.net)
-                + ([] if reverse else escape_fences if fence_state["on"] else []),
+                pad_budgets,
             )
             if diag is not None:
                 search = {
