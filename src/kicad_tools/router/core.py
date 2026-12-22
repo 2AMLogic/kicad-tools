@@ -13682,7 +13682,9 @@ class Autorouter:
             timeout: Optional timeout in seconds. If reached, returns best partial result.
             per_net_timeout: Wall-clock timeout in seconds for each per-net A* search
                 (Issue #1605). Prevents individual nets from monopolizing the router
-                on dense grids. Set to None to disable. Default: None (disabled).
+                on dense grids. With the default None, a positive stage timeout sets
+                a per-net cap of 10% of the stage budget, floored at 5 s. A pinned
+                iteration backstop disables this wall-clock cap derivation.
             use_targeted_ripup: If True, use targeted rip-up of blocking nets instead
                 of ripping up all nets through overused cells. This can improve
                 convergence by only displacing nets that actually block the failed

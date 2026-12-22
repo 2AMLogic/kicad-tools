@@ -35,6 +35,7 @@ from kicad_tools.router import wall_deadline
 from kicad_tools.router.algorithms import (
     PER_NET_CAP_FLOOR_S,
     derive_initial_pass_budget,
+    derive_per_net_cap,
 )
 from kicad_tools.router.core import Autorouter
 from kicad_tools.router.cpp_backend import CppGrid, CppPathfinder, router_cpp
@@ -64,8 +65,9 @@ class TestDeriveInitialPassBudget:
         assert derive_initial_pass_budget(None, None) == (None, None)
 
     def test_plentiful_budget_leaves_the_standing_cap_alone(self):
-        # 200 s left: the 30 s standing cap is well under the stage's wall.
-        assert derive_initial_pass_budget(30.0, 200.0) == (30.0, 200.0)
+        # A 300 s stage with no explicit cap already has a 30 s standing cap.
+        standing_cap = derive_per_net_cap(None, 300.0)
+        assert derive_initial_pass_budget(standing_cap, 40.0) == (30.0, 40.0)
 
     def test_remaining_budget_caps_a_net_near_the_deadline(self):
         # 12 s left: the net may use the 12 s the stage still has, no more.
@@ -79,7 +81,6 @@ class TestDeriveInitialPassBudget:
         assert derive_initial_pass_budget(30.0, -4.0) == (floor, floor)
         # No standing cap at all: the wall is the only budget.
         assert derive_initial_pass_budget(None, 2.0) == (floor, floor)
-        assert derive_initial_pass_budget(None, 40.0) == (40.0, 40.0)
 
     def test_explicit_tighter_cap_is_never_loosened(self):
         # An operator's ``--per-net-timeout 3`` stays 3 however much is left.
@@ -266,12 +267,22 @@ class TestInitialPassBudgetHandedToNets:
         for (_, wall), expected in zip(seen, (60.0, 59.0, 58.0), strict=True):
             assert wall is not None and expected - 0.5 <= wall <= expected
 
-    def test_derived_standing_cap_still_binds_between_floor_and_deadline(self):
-        # No explicit cap: the #3474 derivation (10% of a 60 s stage = 6 s)
-        # stays the cap while the wall is the whole time left.
-        seen = self._run(1.0, {"timeout": 60.0})
-        assert [cap for cap, _ in seen] == [6.0, 6.0, 6.0]
-        for (_, wall), expected in zip(seen, (60.0, 59.0, 58.0), strict=True):
+    @pytest.mark.parametrize(("stage_timeout", "expected_cap"), [(300.0, 30.0), (40.0, 5.0)])
+    @pytest.mark.parametrize("region_parallel", [False, True])
+    def test_derived_standing_cap_still_binds_between_floor_and_deadline(
+        self, stage_timeout, expected_cap, region_parallel
+    ):
+        seen = self._run(
+            1.0,
+            {
+                "timeout": stage_timeout,
+                "region_parallel": region_parallel,
+                "region_parallel_min_nets_per_region": 0,
+            },
+        )
+        assert [cap for cap, _ in seen] == [expected_cap] * 3
+        for elapsed, (_, wall) in enumerate(seen):
+            expected = stage_timeout - elapsed
             assert wall is not None and expected - 0.5 <= wall <= expected
 
     def test_no_stage_budget_hands_no_wall(self):
