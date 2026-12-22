@@ -903,21 +903,6 @@ def test_no_layer_table_means_no_missing_layer_warning(tmp_path: Path) -> None:
     assert missing_vscore_layers(tmp_path / "missing.kicad_pcb", ["User.2"]) == []
 
 
-def test_export_gerbers_script_warns_on_stderr(tmp_path: Path, capsys) -> None:
-    from kicad_tools.cli import export_gerbers as script
-
-    pcb = tmp_path / "b.kicad_pcb"
-    pcb.write_text(_NOTE_BOARD.format(extra=""))
-    with patch.object(script.subprocess, "run") as run:
-        script.export_gerbers(pcb, tmp_path / "out", Path("kicad-cli"), vscore_layers=["User.2"])
-    err = capsys.readouterr().err
-    assert "User.2" in err and "layer table" in err
-    assert (
-        "User.2"
-        in run.call_args_list[0].args[0][run.call_args_list[0].args[0].index("--layers") + 1]
-    )
-
-
 def test_kct_export_vscore_layer_reaches_gerber_config(tmp_path: Path, monkeypatch) -> None:
     from kicad_tools.cli import main as kct_main
     from kicad_tools.export.manufacturing import ManufacturingPackage, ManufacturingResult

@@ -712,7 +712,6 @@ layer is then plotted whether or not detection finds it:
 
 ```bash
 kct export panel.kicad_pcb --vscore-layer User.2      # repeatable
-python -m kicad_tools.cli.export_gerbers panel.kicad_pcb --vscore-layer User.2
 ```
 
 The Python equivalent is `GerberConfig(vscore_layers=["User.2"])`, or
