@@ -19,11 +19,28 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-22
 
+- **PR #11878**: chore(release): v0.37.0
+- **PR #11876**: fix: commit the rendered Claude commands and retire the raw-copy sync
+- **PR #11875**: fix: remove obsolete Seeed and audio PCB helpers
+- **PR #11870**: fix: delegate route_all_hierarchical() to two-phase, remove HierarchicalRouter
+- **PR #11873**: docs: show the native build and check commands in the README install example
+- **PR #11871**: fix(router): report the Python search deadline when mask setup times out
+- **PR #11867**: fix: remove standalone Seeed Gerber script that dropped inner layers
+- **PR #11868**: chore: remove unused scikit-build-core and responses dependencies
+- **PR #11865**: fix(router): bound initial-pass nets by the stage time left
 - **PR #11863**: chore(loom): resync installed Loom to v0.20.165
 - **PR #11859**: test(route): give real-route audit tests a 180s timeout marker
 - **PR #11855**: chore(loom): resync installed Loom to v0.20.164
 - **PR #11848**: perf: reuse the audit step's gate document in the pipeline summary
 - **PR #11843**: fix: credit child-process permit waits to the launching test deadline
+- **Issue #11787** (closed): Use the packaged installer to maintain the checked-in Claude commands
+- **Issue #11776** (closed): Remove caller-less SeeedFusion4Layer and AudioLayoutRules from pcb/editor.py (public-API removal, needs ruling)
+- **Issue #11775** (closed): Retire the duplicate HierarchicalRouter engine: no CLI/MCP path reaches it, and route_all_hierarchical() skips _prepare_routing
+- **Issue #11872** (closed): docs: show the native backend build step in the README installation example
+- **Issue #11866** (closed): Report the Python setup deadline on timeout and include fallback timing tests in native selection
+- **Issue #11779** (closed): Remove the standalone Seeed Gerber script cli/export_gerbers.py: superseded by kct export --mfr seeed, drops inner layers on 6-layer boards
+- **Issue #11780** (closed): Remove the never-wired scikit-build-core path (dependency, three dead if(SKBUILD) blocks) and the unused responses dev dependency
+- **Issue #11860** (closed): Router: initial negotiated pass gives a fallback net the full 30s per-net budget, so --timeout does not bound it
 - **Issue #11857** (closed): Main verification CI is red
 - **Issue #11839** (closed): kct pipeline runs the audit gate two or three times per run
 - **Issue #11817** (closed): Credit native-permit waits in kct child processes to the launching test deadline
