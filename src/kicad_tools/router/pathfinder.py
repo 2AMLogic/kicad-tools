@@ -501,7 +501,8 @@ class Router:
         self.last_route_deadline_hit: bool = False
         self.last_route_deadline_iterations: int = 0
         # Issue #11860: the absolute ``time.monotonic()`` deadline the most
-        # recent one-way search ran under (``None`` = unbudgeted).
+        # recent one-way search ran under (``None`` = unbudgeted).  Issue
+        # #11866: a stop in the pre-search mask setup reports it as well.
         self.last_route_deadline: float | None = None
 
         # Issue #9019 (review): the own-net slit-band gate's telemetry.  A
@@ -5271,6 +5272,10 @@ class Router:
         # the multiplier widens the per-net budget, never the wall -- and an
         # unbudgeted search (``per_net_timeout`` ``None``) gets the wall.
         setup_deadline = _wall_deadline.clamp_search_wall_deadline(setup_deadline)
+        # Issue #11866: recorded as soon as it is fixed, not just before the
+        # A* loop, so a mask builder that stops on it below reports the
+        # deadline too -- ``None`` there would read as an unbudgeted search.
+        self.last_route_deadline = setup_deadline
 
         # A* setup
         open_set: list[AStarNode] = []
@@ -5551,9 +5556,9 @@ class Router:
         # Issue #8414: measured from ``route_start`` (the top of the call), so
         # the pre-search setup above is charged to the same budget.
         # Issue #11860: ``setup_deadline`` is already clamped to the search
-        # wall, so the loop stops there too.
+        # wall, so the loop stops there too.  ``last_route_deadline`` already
+        # holds it (issue #11866: recorded before the mask builders).
         deadline = setup_deadline
-        self.last_route_deadline = deadline
         timeout_check_interval = 1024
         goal_rejected = False  # Issue #6098
 
