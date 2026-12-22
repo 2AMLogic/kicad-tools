@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,9 @@ import pytest
 from kicad_tools.cli import route_cmd
 from kicad_tools.mcp.tools.routing import route_net_auto
 from kicad_tools.router import wall_deadline
+from kicad_tools.router.algorithms import PER_NET_CAP_FLOOR_S
+from kicad_tools.router.core import Autorouter
+from kicad_tools.router.cpp_backend import CppPathfinder, router_cpp
 
 # Wall-clock bound for the route-auto calls that hit a sealed pad (review of
 # PR #9629): the first C++ NO_PATH on an unroutable pad hands off to the
@@ -206,11 +210,15 @@ def _route_argv(board: Path, out: Path) -> list[str]:
         str(board),
         "-o",
         str(out),
-        # 15s, not 25s: the sealed nets grind until this budget expires (the
-        # run is budget-bound, not work-bound), and every second of it lands
-        # on the test's wall clock.  The compact fixtures keep setup ~2s, so
-        # this still leaves ~7x headroom before the "deadline reached before
-        # attempt 1" failure mode a loaded host can produce.
+        # 15s, not 25s: the sealed SIG3 pad falls back to the pure-Python A*,
+        # whose search only a deadline ends.  Since #11860 that search is cut
+        # at the initial pass's per-net bound (the stage time left, floored at
+        # 5s), so the negotiated stage costs ~5s however long the grind would
+        # take; every second of it lands on the test's wall clock.  Before, the
+        # net ran ~30s under the standing per-net cap whatever --timeout said.
+        # The compact fixtures keep setup ~2s, so this still leaves ~7x
+        # headroom before the "deadline reached before attempt 1" failure mode
+        # a loaded host can produce.
         "--timeout",
         "15",
         # Both fixtures select a 0.10 mm grid. Pin it so the known-open
@@ -310,6 +318,195 @@ class TestRow1KctRoute:
             r"Partially connected nets \(1\):\s*SIG3: 2/3 pads connected", captured.out
         )
         assert _segments_for_net(out.read_text(), "SIG3")
+
+
+# ---------------------------------------------------------------------------
+# Issue #11860 -- the initial negotiated pass bounds a fallback net by the
+# stage time left
+# ---------------------------------------------------------------------------
+
+
+def _run_wall_board(tmp_path: Path, monkeypatch, *argv_extra: str) -> dict:
+    """Run ``_route_argv`` on ``_wall_board`` (``argv_extra`` appended) and
+    record what the run handed each net of its FIRST negotiated stage.
+
+    Per net: the cap and the search wall in force when the net started, its
+    wall time as a whole (native searches, Python fallback, commit), and one
+    entry per pure-Python fallback (budget, wall time, whether the per-net
+    deadline ended the search or its open set drained).  Also the stage's own
+    wall time and budget, which exclude the CLI's board setup.
+    """
+    board = _wall_board(tmp_path)
+    out = tmp_path / "wall_routed.kicad_pcb"
+    orig_net = Autorouter._route_net_negotiated
+    orig_fallback = CppPathfinder._try_python_fallback
+    orig_stage = Autorouter.route_all_negotiated
+    stages: list[dict] = []
+    counter = {"stage": -1}
+
+    def timed_stage(self, *args, **kwargs):
+        counter["stage"] += 1
+        entry = {"index": counter["stage"], "timeout": kwargs.get("timeout"), "nets": []}
+        stages.append(entry)
+        t0 = time.monotonic()
+        try:
+            return orig_stage(self, *args, **kwargs)
+        finally:
+            entry["elapsed"] = time.monotonic() - t0
+
+    def timed_net(self, net, present_factor, *args, **kwargs):
+        cap = kwargs.get("per_net_timeout", args[0] if args else None)
+        record = {
+            "net": self.net_names.get(net, f"Net {net}"),
+            "cap": cap,
+            "wall": search_wall_remaining(),
+            "fallbacks": [],
+        }
+        stages[-1]["nets"].append(record)
+        t0 = time.monotonic()
+        try:
+            return orig_net(self, net, present_factor, *args, **kwargs)
+        finally:
+            record["elapsed"] = time.monotonic() - t0
+
+    def timed_fallback(self, start, end, **kwargs):
+        t0 = time.monotonic()
+        try:
+            return orig_fallback(self, start, end, **kwargs)
+        finally:
+            py = self._py_router
+            stages[-1]["nets"][-1]["fallbacks"].append(
+                {
+                    "budget": kwargs.get("per_net_timeout"),
+                    "elapsed": time.monotonic() - t0,
+                    "deadline_hit": bool(getattr(py, "last_route_deadline_hit", False)),
+                    "drained": bool(getattr(py, "last_route_exhausted", False)),
+                }
+            )
+
+    # ``getattr`` so a router without the #11860 wall records ``None`` here
+    # (and the tests below fail on the missing bound) instead of raising
+    # inside the stage, where the CLI would swallow it as a failed attempt.
+    search_wall_remaining = getattr(wall_deadline, "search_wall_remaining", lambda: None)
+
+    monkeypatch.setattr(Autorouter, "route_all_negotiated", timed_stage)
+    monkeypatch.setattr(Autorouter, "_route_net_negotiated", timed_net)
+    monkeypatch.setattr(CppPathfinder, "_try_python_fallback", timed_fallback)
+
+    argv = _route_argv(board, out) + list(argv_extra)
+    rc = route_cmd._in_process_main_impl(argv)
+    assert stages, "the run must reach the negotiated stage"
+    return {"rc": rc, "stages": stages}
+
+
+def _first_net(run: dict, name: str) -> dict:
+    """The FIRST stage's record for ``name`` (later stages re-attempt nets)."""
+    hits = [n for n in run["stages"][0]["nets"] if n["net"] == name]
+    assert hits, f"{name} must be routed in the first negotiated stage"
+    return hits[0]
+
+
+@pytest.mark.requires_router_cpp
+def test_deterministic_budget_alone_disables_initial_native_timeout(tmp_path, monkeypatch):
+    board = _wall_board(tmp_path)
+    out = tmp_path / "hand_routed.kicad_pcb"
+    argv = _route_argv(board, out) + ["--deterministic-budget", "--nets", "HAND"]
+
+    launches = []
+    route_resumable = router_cpp.Pathfinder.route_resumable
+
+    def record_launch(self, *args):
+        launches.append((args[18], args[19]))  # Native timeout and expansion limit
+        return route_resumable(self, *args)
+
+    monkeypatch.setattr(router_cpp.Pathfinder, "route_resumable", record_launch)
+    assert route_cmd._in_process_main_impl(argv) == 0
+    assert launches[0] == (0.0, route_cmd.DETERMINISTIC_BUDGET_PER_NET_ITERATIONS)
+    assert _segments_for_net(out.read_text(), "HAND")
+
+
+class TestInitialPassFallbackBound:
+    """``--timeout`` bounds a net that drops to the pure-Python A* fallback.
+
+    On ``_wall_board`` the sealed pad of ``SIG3`` (U2:1) hands the net to the
+    fallback with the stage budget nearly spent.  The budget is only checked
+    between nets, so before #11860 that net ran ~30 s under the standing 30 s
+    per-net cap while ``--timeout`` said 15 s (measured 32-58 s of wall time).
+    """
+
+    @pytest.mark.timeout(180)
+    def test_fallback_net_returns_within_the_stage_bound(self, tmp_path, capsys, monkeypatch):
+        run = _run_wall_board(tmp_path, monkeypatch)
+
+        # Exit code and listing are unchanged: SIGW and SIG3 stay unroutable.
+        assert run["rc"] == 2
+        captured = capsys.readouterr()
+        assert re.search(r"Unrouted nets:.*SIGW", captured.out, re.S)
+        assert "SIG3: 2/3 pads connected" in captured.out
+        sig3 = _first_net(run, "SIG3")
+        assert sig3["fallbacks"], "SIG3 must exercise the pure-Python fallback on this fixture"
+
+        # The net ran under a wall, and its cap never exceeded that wall.
+        wall = sig3["wall"]
+        assert wall is not None, "an initial-pass net must run under a search wall"
+        assert sig3["cap"] is not None and sig3["cap"] <= wall + 0.01
+        # The bound is max(5s floor, stage time left) + 2s, counted over the
+        # whole net: native searches, the fallback and its retry alike.
+        assert sig3["elapsed"] <= max(PER_NET_CAP_FLOOR_S, wall) + 2.0, (
+            f"SIG3 ran {sig3['elapsed']:.1f}s with a {wall:.1f}s wall"
+        )
+        # Only a net near the deadline is bounded tighter than the standing
+        # cap; the fixture's stage budget is ~2.5s, so this one sits on the floor.
+        assert wall <= PER_NET_CAP_FLOOR_S + 0.5
+        assert sig3["fallbacks"][-1]["deadline_hit"], "the fallback search is cut by the wall"
+
+    @pytest.mark.timeout(240)
+    def test_lowering_timeout_shortens_the_fallback_run(self, tmp_path, capsys, monkeypatch):
+        # 15 and 5 would both sit on the 5s floor on this fixture (the CLI
+        # slices --timeout across its layer attempts, so 15 leaves SIG3 ~2.5s
+        # of stage budget); 60 leaves it ~10s, past the floor.
+        short = _run_wall_board(tmp_path, monkeypatch)
+        capsys.readouterr()
+        long = _run_wall_board(tmp_path, monkeypatch, "--timeout", "60")
+        capsys.readouterr()
+        for run in (short, long):
+            assert run["rc"] == 2
+
+        short_sig3, long_sig3 = _first_net(short, "SIG3"), _first_net(long, "SIG3")
+        for sig3 in (short_sig3, long_sig3):
+            assert sig3["fallbacks"], "SIG3 must exercise the pure-Python fallback"
+            assert sig3["wall"] is not None
+            assert sig3["elapsed"] <= max(PER_NET_CAP_FLOOR_S, sig3["wall"]) + 2.0
+        short_wall, long_wall = short_sig3["wall"], long_sig3["wall"]
+        assert short_wall is not None and long_wall is not None
+
+        # The larger budget must differ from the floor on this host, and must
+        # actually buy the search more time than it needs to drain; a host too
+        # loaded for the first or too fast for the second cannot show the
+        # shortening on this fixture.
+        if long_wall < short_wall + 3.0:
+            pytest.skip(
+                f"larger --timeout left SIG3 a {long_wall:.1f}s wall vs "
+                f"{short_wall:.1f}s (host too loaded for the budgets to differ)"
+            )
+        long_hit = long_sig3["fallbacks"][-1]["deadline_hit"]
+        if not long_hit and long_sig3["elapsed"] < short_wall + 4.0:
+            pytest.skip(
+                f"SIG3 drained in {long_sig3['elapsed']:.1f}s (host too fast to "
+                "show the shortening on this fixture)"
+            )
+
+        # Lowering --timeout shortened the net...
+        margin = min(1.5, 0.5 * (long_wall - short_wall))
+        assert long_sig3["elapsed"] >= short_sig3["elapsed"] + margin, (
+            f"SIG3 ran {long_sig3['elapsed']:.1f}s under a {long_wall:.1f}s wall but "
+            f"{short_sig3['elapsed']:.1f}s under a {short_wall:.1f}s wall"
+        )
+        # ...and with it the negotiated stage (CLI setup excluded).
+        short_stage, long_stage = short["stages"][0]["elapsed"], long["stages"][0]["elapsed"]
+        assert long_stage >= short_stage + margin, (
+            f"stage took {long_stage:.1f}s vs {short_stage:.1f}s"
+        )
 
 
 # ---------------------------------------------------------------------------

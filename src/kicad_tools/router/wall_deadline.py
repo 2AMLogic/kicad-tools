@@ -43,11 +43,27 @@ state the figure they measured rather than claim an exact bound.
 
 No deadline is installed outside an explicit :func:`deadline` block, so every
 normal routing call is unaffected (all helpers are identity functions then).
+
+The per-thread *search wall* (Issue #11860) is the second, narrower bound:
+:func:`search_wall` installs ``now + seconds`` for the enclosed block and
+:func:`clamp_search_timeout` clamps to it exactly as to an excursion
+deadline.  The negotiated initial pass binds one around each net so a net
+that drops to the pure-Python A* fallback cannot run past the stage budget:
+the per-net cap alone does not bound it, because one ``route()`` call may
+run several searches (the slit-band retry, the escape-hint multiplier), each
+of which would otherwise start on a fresh copy of the cap.  Unlike an
+excursion deadline the search wall is not process-wide -- the region-parallel
+initial pass routes nets on worker threads, each with its own wall -- and it
+is read ONLY by the search choke points.  It never reaches :func:`expired`,
+:func:`remaining` or :func:`abandon`, so binding one promises nothing about
+the result and leaves every pure-Python stage that polls the excursion
+deadline alone.
 """
 
 from __future__ import annotations
 
 import contextlib
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -57,6 +73,10 @@ from dataclasses import dataclass
 MIN_SEARCH_TIMEOUT_S: float = 0.01
 
 _deadline_monotonic: float | None = None
+
+# Issue #11860: this thread's search wall, as an absolute ``time.monotonic()``
+# deadline (``None`` / attribute absent when none is bound).
+_search_wall = threading.local()
 
 
 @dataclass
@@ -92,22 +112,76 @@ def expired() -> bool:
     return left is not None and left <= 0.0
 
 
-def clamp_search_timeout(per_net_timeout: float | None) -> float | None:
-    """Clamp one A* search's wall budget to the installed deadline.
+def search_wall_remaining() -> float | None:
+    """Seconds left before this thread's search wall (may be negative).
 
-    Returns ``per_net_timeout`` unchanged when no deadline is installed.
-    Otherwise returns ``min(per_net_timeout, remaining)`` -- an unbudgeted
-    search (``None`` / ``<= 0``) gets ``remaining`` -- floored at
-    :data:`MIN_SEARCH_TIMEOUT_S` so a spent deadline yields a near-instant
-    search failure rather than an unbounded one.
+    ``None`` when no search wall is bound on this thread.
     """
-    left = remaining()
+    wall: float | None = getattr(_search_wall, "deadline", None)
+    if wall is None:
+        return None
+    return wall - time.monotonic()
+
+
+def search_wall_deadline() -> float | None:
+    """The absolute ``time.monotonic()`` deadline of this thread's search wall."""
+    wall: float | None = getattr(_search_wall, "deadline", None)
+    return wall
+
+
+def _clamp_to(per_net_timeout: float | None, left: float | None) -> float | None:
+    """``min(per_net_timeout, left)`` against one bound.
+
+    An unbudgeted search (``None`` / ``<= 0``) gets ``left`` instead, and
+    ``left`` is floored at :data:`MIN_SEARCH_TIMEOUT_S`.  ``left is None``
+    (no such bound installed) returns ``per_net_timeout`` untouched.
+    """
     if left is None:
         return per_net_timeout
     left = max(MIN_SEARCH_TIMEOUT_S, left)
     if per_net_timeout is None or per_net_timeout <= 0:
         return left
     return min(float(per_net_timeout), left)
+
+
+def clamp_search_timeout(per_net_timeout: float | None) -> float | None:
+    """Clamp one A* search's wall budget to the tightest bound installed.
+
+    Returns ``per_net_timeout`` unchanged when neither an excursion deadline
+    nor a search wall is installed.  Otherwise returns
+    ``min(per_net_timeout, time left)`` -- an unbudgeted search
+    (``None`` / ``<= 0``) gets the time left -- floored at
+    :data:`MIN_SEARCH_TIMEOUT_S` so a spent bound yields a near-instant
+    search failure rather than an unbounded one.
+    """
+    lefts = [left for left in (remaining(), search_wall_remaining()) if left is not None]
+    return _clamp_to(per_net_timeout, min(lefts) if lefts else None)
+
+
+def clamp_search_wall(per_net_timeout: float | None) -> float | None:
+    """Clamp one A* search's wall budget to this thread's search wall alone.
+
+    Issue #11860: the choke point for a search that runs INSIDE a
+    :func:`search_wall` block after the entry clamp has already passed --
+    the C++ backend's slit-band and escape-fence retries each launch a
+    fresh search on a fresh copy of the entry budget.  Same shape as
+    :func:`clamp_search_timeout`; an excursion deadline is not consulted
+    here (the entry clamp already applied it).
+    """
+    return _clamp_to(per_net_timeout, search_wall_remaining())
+
+
+def clamp_search_wall_deadline(deadline: float | None) -> float | None:
+    """Clamp an absolute ``time.monotonic()`` search deadline to the search wall.
+
+    Issue #11860: the pure-Python search derives its deadline from the
+    entry budget times the escape-hint multiplier, which would start past
+    the wall.  ``None`` in, no wall bound -> ``None`` out (unbounded).
+    """
+    wall = search_wall_deadline()
+    if wall is None:
+        return deadline
+    return wall if deadline is None else min(deadline, wall)
 
 
 def clamp_epoch_deadline(epoch_deadline: float | None) -> float | None:
@@ -124,21 +198,44 @@ def clamp_epoch_deadline(epoch_deadline: float | None) -> float | None:
 
 @contextlib.contextmanager
 def suspended() -> Iterator[None]:
-    """Hide any installed deadline for the duration of a block.
+    """Hide every installed bound for the duration of a block.
 
     For work whose result must not depend on wall time (issue #7832: the
     stuck classifier's routability probe is bounded by an iteration count
     only, so its verdict is machine-independent).  Inside the block every
-    helper behaves as if no deadline were installed; the previous deadline
-    and excursion are restored on exit, including on an exception.
+    helper behaves as if no deadline were installed -- the search wall of
+    this thread included; the previous values are restored on exit,
+    including on an exception.
     """
     global _deadline_monotonic, _excursion
     saved = (_deadline_monotonic, _excursion)
+    saved_wall = getattr(_search_wall, "deadline", None)
     _deadline_monotonic, _excursion = None, None
+    _search_wall.deadline = None
     try:
         yield
     finally:
         _deadline_monotonic, _excursion = saved
+        _search_wall.deadline = saved_wall
+
+
+@contextlib.contextmanager
+def search_wall(seconds: float | None) -> Iterator[None]:
+    """Install ``now + seconds`` as this thread's search wall for a block.
+
+    Issue #11860.  ``None`` installs nothing.  A nested block never loosens
+    an outer wall.  The previous value is restored on exit, exception or
+    not.  Only the search choke points read it (:func:`clamp_search_timeout`
+    and the ``clamp_search_wall*`` helpers); see the module docstring.
+    """
+    previous = getattr(_search_wall, "deadline", None)
+    if seconds is not None:
+        mine = time.monotonic() + max(0.0, float(seconds))
+        _search_wall.deadline = mine if previous is None else min(previous, mine)
+    try:
+        yield
+    finally:
+        _search_wall.deadline = previous
 
 
 def abandon(reason: str) -> bool:
