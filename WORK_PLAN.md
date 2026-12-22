@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-21T22:14:19Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T00:28:45Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -42,19 +42,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#11817**: Credit native-permit waits in kct child processes to the launching test deadline
-- **#11828**: Register the xdist crash guard only when xdist is loaded, so pytest runs without pytest-xdist installed
-- **#11839**: kct pipeline runs the audit gate two or three times per run
-- **#11840**: kct fix-erc places PWR_FLAGs off any wire, so power_pin_not_driven stays and pin_not_connected is added
+_None._
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11831**: fix: register the xdist crash guard only when xdist is loaded
-- **#11843**: fix: credit child-process permit waits to the launching test deadline
-- **#11845**: fix(erc): place fix-erc PWR_FLAGs on the undriven power pin
-- **#11848**: perf: reuse the audit step's gate document in the pipeline summary
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -72,8 +66,6 @@ Issues carrying `loom:curated`.
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#11839**: kct pipeline runs the audit gate two or three times per run *(curated)*
-- **#11840**: kct fix-erc places PWR_FLAGs off any wire, so power_pin_not_driven stays and pin_not_connected is added *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -97,11 +89,11 @@ Issues carrying `loom:curated`.
 | Very important | 0 |
 | Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 4 |
+| In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 4 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 8 |
+| Curated | 6 |
 | Architect / Hermit proposals | 5 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
