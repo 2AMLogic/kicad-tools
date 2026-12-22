@@ -7,6 +7,146 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-22
+
+### Upgrade notes / behaviour changes
+
+- **Python callers of the hierarchical routing API** (Issue #11775).
+  `kicad_tools.router.algorithms.HierarchicalRouter` no longer exists: an
+  import of it fails. Call `Autorouter.route_all_two_phase()` (or
+  `Autorouter.route_all_hierarchical()`, now a delegate to it) instead.
+  `route_all_hierarchical()` keeps its name and arguments, but its routes can
+  differ from earlier releases: `num_cols` / `num_rows` are accepted with a
+  `DeprecationWarning` and have no effect (the two-phase engine derives its
+  own tile grid), the rip-up loop runs up to 20 iterations instead of 10, and
+  the console banner reads `Two-Phase Routing` instead of
+  `Hierarchical Routing`. Stop passing the two grid arguments; they will be
+  removed.
+
+- **Replace imports of `SeeedFusion4Layer` and `AudioLayoutRules` before upgrading**
+  (Issue #11776). For four-layer limits, import `get_profile` from
+  `kicad_tools.manufacturers` and use `rules = get_profile("seeed").get_design_rules(layers=4)`.
+  For `power_trace_width`, import `width_for_current` from `kicad_tools.physics.ampacity`.
+  Pass positive current in amps and copper weight in ounces, for example
+  `width_for_current(current_ma / 1000, 1.0)` for 1 oz copper. Apply
+  `rules.min_trace_width_mm` as the fabrication minimum. `AudioLayoutRules` has no replacement.
+
+- **Replace `python -m kicad_tools.cli.export_gerbers <board>` with `kct export <board> --mfr seeed`** (Issue #11779). The module is removed, so the old command now fails with `No module named kicad_tools.cli.export_gerbers`. The replacement produces a different package, so scripts that read the old output need these changes:
+
+  | `python -m kicad_tools.cli.export_gerbers` | `kct export <board> --mfr seeed` |
+  |---|---|
+  | Fixed four-layer stack (`F.Cu`, `In1.Cu`, `In2.Cu`, `B.Cu`) | Copper layers read from the board |
+  | Files renamed to `<board>.GTL`, `.GBL`, `.GKO`, ... | kicad-cli names: `<board>-F_Cu.gtl`, `<board>-B_Cu.gbl`, `<board>-Edge_Cuts.gm1`, ... (Issue #6163) |
+  | `--no-x2` legacy Gerbers | X2 attributes kept |
+  | One merged drill file, `<board>.XLN` | `<board>-PTH.drl` and `<board>-NPTH.drl` |
+  | `positions.csv` (kicad-cli's own columns, SMD only) | `cpl_seeed.csv` |
+  | `<board>_fab_notes.txt` | `README.txt` and `manifest.json` |
+  | `<board>_gerbers_<date>.zip` beside the output directory | `gerbers/gerbers.zip` inside it |
+  | `-o` names the Gerber directory (default `<pcb-dir>/../manufacturing/gerbers`) | `-o` names the package directory (default `<pcb-dir>/manufacturing/`) |
+  | `--preview` | `--dry-run` |
+  | `--vscore-layer LAYER` | `--vscore-layer LAYER`, unchanged |
+  | `--no-zip` | `--keep-gerber-files` keeps the individual files beside the ZIP |
+  | `--no-rename` | Not needed: files always keep kicad-cli's names |
+  | No preflight | Preflight runs unless `--skip-preflight` |
+  | Never edits the board | Can rewrite the board (silk legalisation pass, zone refill) and writes a generated `.kicad_dru` beside it |
+
+  To keep the board byte-identical, pass `--no-silk-fix --use-project-rules`, which needs the board's `.kicad_pro` beside it. `--no-silk-fix` alone stops the silk pass but not the zone refill. Add `--no-bom --no-report --no-project-zip` for a Gerber-and-placement package without the BOM, report and project archive.
+
+- Environments that relied on `scikit-build-core` arriving with
+  `kicad-tools[native]`, or on `responses` arriving with `kicad-tools[dev]`,
+  must now install that package themselves (Issue #11780). kicad-tools never
+  used either one; building the C++ backends is unchanged
+  (`kct build-native`).
+
+- `kct fix-erc` leaves the schematic untouched and exits non-zero for a `power_pin_not_driven` violation with no power-input pin of this sheet at its reported position, instead of inserting a floating PWR_FLAG and reporting a fix (Issue #11840). Such violations are counted under the new `skipped_no_target` key of `--format json`, and `--dry-run` now loads the schematic when the report holds a `power_pin_not_driven` violation, because the plan it prints depends on where the schematic's power pins are.
+
+### Fixed
+
+- **The native concurrency gate credits permit waits made by a test's child processes** (Issue #11817). With `KCT_NATIVE_MAX_CONCURRENCY` set, a `kct` child that launches `kicad-cli` queued behind the shared slots in a process with no pytest timer, so its queue time was charged in full to the launching test's `pytest-timeout` budget (PR #11766 measured 9.08 s queued, 0 s credited; a 61 s hold killed the test at its 60 s cap with the child still queued). A pytest worker whose deadline is armed now has every non-native child it launches report its tree's permit waits back, and credits them to its own deadline while blocked in `wait()` / `communicate()`, through the same per-test cap (`KCT_NATIVE_SLOT_CREDIT_SECONDS`). The worker learns of a wait up to one heartbeat plus one poll (about 1.25 s) after it starts, so a test with less budget than that left when its child starts queueing can still be killed. `subprocess` timeouts are not extended, and an explicit `KCT_NATIVE_SLOT_LOG` or observer directory keeps receiving every record, including the new `child_credit` record. `tests/test_optimize_traces_determinism.py` drops the permit-holding workaround it carried since #11765.
+
+- **The test suite runs without pytest-xdist installed** (Issue #11828).
+  `tests/conftest.py` registered the xdist worker-crash guard in every
+  controller session, and in a session where the xdist plugin is not loaded
+  pluggy rejects the plugin for implementing a hook without a specification,
+  so pytest died with `INTERNALERROR ... unknown hook
+  'pytest_xdist_make_scheduler'` and `no tests ran` (exit 3) before collecting
+  a test. A plain `uv sync` produces that environment (`pytest-xdist` is only
+  in the `dev` extra), and `-p no:xdist` reproduces it. The guard is now
+  registered only when xdist's scheduler hook specification is registered (however the plugin was loaded, including `-p xdist.plugin`): a session with xdist
+  behaves as before, and one without it runs its tests serially.
+
+- **`kct drc` accepts every argument `kicad-drc` accepts** (Issue #11835). The
+  unified CLI parsed the DRC command once, rebuilt an argument list for the
+  standalone parser and parsed that again; the rebuild dropped the
+  end-of-options marker before a dash-prefixed report name and split an
+  attached `--net=NAME` or `--type=NAME` into two tokens, so `kct drc --format
+  json -- -report.json` and `kct drc --format json '--net=-diffpair*'
+  report.json` both exited 2 while `kicad-drc` printed the report. Both entry
+  points now register the shared DRC options from one declaration and `kct drc`
+  hands the parsed values straight to the DRC handler, retiring the second,
+  hand-kept copy. `kct drc --help` gains the `--format`, `--errors-only` and
+  full `--waivers` descriptions the standalone help already carried.
+
+- **`kct fix-erc` places a PWR_FLAG on the undriven power pin instead of 2.54 mm below the reported position** (Issue #11840). A PWR_FLAG pin ends at the flag's own position, so the flag joins a net only where that position is a point of it; the old offset assumed a vertical wire below the power pin, and on a pin at the end of a horizontal wire the flag touched nothing: the command reported two fixes and exited 0 while both `power_pin_not_driven` errors stayed and two `pin_not_connected` errors joined them. The flag now goes at the power-input pin's end, where ERC reports the violation, and a violation is repaired only when such a pin of this sheet ends at the reported position. On Board 01 with both PWR_FLAGs deleted, ERC, `kct fix-erc`, ERC again reports neither `power_pin_not_driven`, `pin_not_connected` nor `no_connect_dangling` on kicad-cli 10.0.8. Placement preserves the pin’s schematic coordinates, even on a 25-mil grid, and only a flag on the same connection point suppresses insertion. If ERC also reports an open pin at that point, no conflicting no-connect marker is added and the unresolved violation keeps the exit status non-zero.
+
+- **`kct route --timeout` now bounds a net that falls back to the pure-Python A\* in the initial negotiated pass** (Issue #11860). The initial pass handed every net the standing `--per-net-timeout` (the 30 s default) however little of the stage budget was left, and checked the budget only between nets. A net that dropped to the fallback with about 2 s of stage budget left ran ~30 s while `--timeout` said 15 s (measured 32-58 s of wall time on the audit fixture). Each initial-pass net now gets the tighter of the standing cap and the stage time left, floored at 5 s, and that same floored time left is an absolute wall around the whole net: the slit-band retry, the 3x escape-hint allowance and the C++ backend's fresh retries all stop there instead of starting on a fresh copy of the cap. The same fixture now spends ~5 s on that net under `--timeout 15` and ~10 s under `--timeout 60`, and both runs exit 2 as before. If the caller omits the per-net timeout, the initial pass uses the existing 10% share of the stage budget (5 s minimum) as its standing cap. An explicit tighter cap still binds. Grid synchronization counts against the initial-pass wall. Each timed native search also counts its frontier setup against its own timeout, including outside the initial pass. Iteration-bounded initial searches keep their expansion limit with `--deterministic-budget` alone or with `--deterministic-rescue`. The rip-up loop keeps its #3989 per-iteration cap.
+
+- **The pure-Python router reports its deadline when mask setup times out** (Issue #11866). `Router.last_route_deadline` documents `None` as an unbudgeted search, but a search that ran out of time while building its clearance masks left it `None` beside `last_route_deadline_hit=True` and zero expansions. The deadline is now recorded before the mask builders run, so a setup stop reports the deadline it ran under. Routing results and timing are unchanged.
+
+### Changed
+
+- **`Autorouter.route_all_hierarchical()` now routes with the two-phase engine**
+  (Issue #11775). The method, and `route_all_advanced(use_hierarchical=True)`
+  which calls it, delegate to `route_all_two_phase()` -- the engine
+  `kct route --hierarchical` already ran -- so this Python entry point now
+  goes through the shared pre-route setup it used to skip (impedance-driven
+  sizing, the edge-keepout floor refresh, diff-pair partner wiring). The
+  duplicate `HierarchicalRouter` engine
+  (`kicad_tools.router.algorithms.hierarchical`) is removed. `kct route`, the
+  MCP tools and the board recipes never reached it and are unchanged.
+
+- **Removed `SeeedFusion4Layer` and `AudioLayoutRules` from `kicad_tools.pcb`**
+  (Issue #11776). The Seeed manufacturer profile provides four-layer design
+  limits, and `width_for_current` provides current-based trace sizing.
+  The audio layout helpers have no replacement.
+
+- **The standalone Seeed Gerber script `python -m kicad_tools.cli.export_gerbers` is removed** (Issue #11779). It was a second Gerber exporter that never read the board: it plotted a fixed four-layer stack, wrote fab notes saying "4-layer FR-4" for every board, and renamed only some of its files. On board 07's six-layer `matchgroup_test_routed.kicad_pcb` it exited 0 and printed "Ready for upload to Seeed Fusion" for a ZIP holding four copper files, with In3.Cu and In4.Cu absent. `kct export <board> --mfr seeed` is now the one Gerber export path. It reads the board's layer table and ships all six copper layers for the same board (both measured on kicad-cli 10.0.8). The `export_gerbers` MCP tool, `Project.export_gerbers`, `PCB.export_gerbers` and `kicad_tools.export.export_gerbers` are separate code on the shared exporter and are unchanged.
+
+- **The `native` extra no longer installs `scikit-build-core`** (Issue #11780).
+  The package is built by hatchling and the C++ extensions are built by
+  `kct build-native`, which calls `cmake` directly, so nothing ever ran it.
+  `kicad-tools[native]` and a default `uv sync` now install `nanobind`,
+  `cmake` and `ninja` only. The "Or install with native support:
+  pip install kicad-tools[native]" tail is gone from the router, placement and
+  DRC backend hints: the extra supplies build tooling, not a built backend, and
+  `kct build-native` remains the one step that produces it. The unused
+  `responses` package is dropped from the `dev` extra.
+
+- **This repository's own `.claude/commands/kct/` is now the Claude Code
+  install of the packaged skills** (Issue #11787). It was a byte-identical copy
+  of the harness-neutral sources, so the checked-in `/kct:help` told the reader
+  to run `ls {{skill-file:*}}` and `kct skills install --check` reported nine
+  of the ten files as drifted in a clean checkout. The files are now what
+  `kct skills install --harness claude-code` writes, and that command's
+  `--check` is the only drift check for the directory. Contributors edit
+  `src/kicad_tools/agent_skills/kct/` and regenerate from the repo root with
+  `uv run kct skills install --harness claude-code --prune`;
+  `scripts/sync_agent_skills.py` is removed. The wheel, `kct skills install`
+  and `scripts/install-kct.sh` write the same files as before for every
+  harness.
+
+### Performance
+
+- **`kct pipeline` on a project input runs `kct audit` once per run instead of
+  twice** (Issue #11839). The audit step parsed the gate's JSON document for its
+  verdict and then discarded it, and the final summary ran the same command
+  again. The summary now reuses that document. It fetches again as before when
+  the step did not run or printed nothing parseable, or when the selected board,
+  its `.kicad_pro` / `.kicad_dru` or any schematic sheet changed during or after
+  the step. A PCB-only input still runs `kct check` again for the summary: its
+  DRC findings depend on waiver and other sidecar files that the pipeline does
+  not track.
+
 ## [0.36.0] - 2026-12-21
 
 ### Upgrade notes / behaviour changes
@@ -22051,6 +22191,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.37.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.37.0
 [0.36.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.36.0
 [0.35.1]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.35.1
 [0.35.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.35.0
