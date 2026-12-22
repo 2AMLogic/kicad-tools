@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T13:20:24Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T15:39:56Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,13 +25,12 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
-- **#11860**: Router: initial negotiated pass gives a fallback net the full 30s per-net budget, so --timeout does not bound it
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#11866**: Report the Python setup deadline on timeout and include fallback timing tests in native selection
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -43,13 +42,16 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#11860**: Router: initial negotiated pass gives a fallback net the full 30s per-net budget, so --timeout does not bound it
+- **#11775**: Retire the duplicate HierarchicalRouter engine: no CLI/MCP path reaches it, and route_all_hierarchical() skips _prepare_routing
+- **#11779**: Remove the standalone Seeed Gerber script cli/export_gerbers.py: superseded by kct export --mfr seeed, drops inner layers on 6-layer boards
+- **#11780**: Remove the never-wired scikit-build-core path (dependency, three dead if(SKBUILD) blocks) and the unused responses dev dependency
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11867**: fix: remove standalone Seeed Gerber script that dropped inner layers
+- **#11868**: chore: remove unused scikit-build-core and responses dependencies
 
 ## Approved (Awaiting Merge)
 
@@ -67,14 +69,11 @@ Issues carrying `loom:curated`.
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#11860**: Router: initial negotiated pass gives a fallback net the full 30s per-net budget, so --timeout does not bound it *(curated)*
+- **#11866**: Report the Python setup deadline on timeout and include fallback timing tests in native selection *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#11775**: Retire the duplicate HierarchicalRouter engine: no CLI/MCP path reaches it, and route_all_hierarchical() skips _prepare_routing *(hermit)* *(held)*
 - **#11776**: Remove caller-less SeeedFusion4Layer and AudioLayoutRules from pcb/editor.py (public-API removal, needs ruling) *(hermit)* *(held)*
-- **#11779**: Remove the standalone Seeed Gerber script cli/export_gerbers.py: superseded by kct export --mfr seeed, drops inner layers on 6-layer boards *(hermit)* *(held)*
-- **#11780**: Remove the never-wired scikit-build-core path (dependency, three dead if(SKBUILD) blocks) and the unused responses dev dependency *(hermit)* *(held)*
 - **#11787**: Use the packaged installer to maintain the checked-in Claude commands *(hermit)* *(held)*
 
 ## Epics
@@ -89,14 +88,14 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 2 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| Important | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 3 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 0 |
+| PRs awaiting review | 2 |
 | Approved PRs awaiting merge | 1 |
 | Curated | 7 |
-| Architect / Hermit proposals | 5 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
 
