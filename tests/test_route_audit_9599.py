@@ -425,6 +425,7 @@ def test_deterministic_budget_alone_disables_initial_native_timeout(tmp_path, mo
     assert _segments_for_net(out.read_text(), "HAND")
 
 
+@pytest.mark.requires_router_cpp  # the fallback under test is the C++ backend's
 class TestInitialPassFallbackBound:
     """``--timeout`` bounds a net that drops to the pure-Python A* fallback.
 

@@ -134,6 +134,16 @@ def test_direct_search_reports_a_setup_deadline_stop() -> None:
     _stall_dilation(search, calls)
     start, end = (router.pads[key] for key in router.nets[1])
 
+    # The effective deadline is the one setup was handed (issue #11866).
+    setup_deadlines: list[float | None] = []
+    build_pairwise = search._pairwise_expanded_blocked
+
+    def recording_build(*args, deadline: float | None = None, **kwargs):
+        setup_deadlines.append(deadline)
+        return build_pairwise(*args, deadline=deadline, **kwargs)
+
+    search._pairwise_expanded_blocked = recording_build  # type: ignore[method-assign]
+
     t0 = time.monotonic()
     result = search.route(start, end, per_net_timeout=2.0)
     elapsed = time.monotonic() - t0
@@ -143,6 +153,11 @@ def test_direct_search_reports_a_setup_deadline_stop() -> None:
     assert search.last_route_deadline_iterations == 0
     assert elapsed <= 2.0 + STALL_S + 0.5
     assert len(calls) <= 3
+    # A bounded setup stop is not an unbudgeted search: it reports the
+    # deadline it ran under, which ``None`` would deny (issue #11866).
+    assert len(setup_deadlines) == 1 and setup_deadlines[0] is not None
+    assert t0 + 2.0 <= setup_deadlines[0] <= t0 + elapsed + 2.0
+    assert search.last_route_deadline == setup_deadlines[0]
 
 
 @pytest.mark.parametrize("per_net_timeout", [None, BUDGET_S])
