@@ -80,12 +80,7 @@ if info['available']:
         mkdir -p "$BUILD_DIR"
 
         # Configure with CMake
-        # NOTE: pass `-DPython_EXECUTABLE` (the variable cmake's FindPython
-        # module actually consumes), not `-DPYTHON_EXECUTABLE`. The per-module
-        # CMakeLists only forwards `PYTHON_EXECUTABLE` -> `Python_EXECUTABLE`
-        # under `if(SKBUILD)`, which is unset on this manual path, so the
-        # uppercase form is silently dropped and find_package(Python ...)
-        # falls back to whatever python3 is first on PATH.
+        # NOTE: FindPython reads `-DPython_EXECUTABLE`; `-DPYTHON_EXECUTABLE` is ignored.
         echo "Configuring..."
         cmake -B "$BUILD_DIR" -S "$PROJECT_ROOT" \
             -DCMAKE_BUILD_TYPE=Release \

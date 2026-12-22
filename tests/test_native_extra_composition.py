@@ -13,12 +13,18 @@ These tests pin the fix so it cannot silently regress:
   (the group a bare ``uv sync`` installs) and in the ``all`` extra.
 * ``_install_nanobind``'s failure message must name the ``native`` extra
   install hint rather than a bare ``pip install nanobind``.
+
+Issue #11780 removed ``scikit-build-core`` from that tooling: hatchling
+builds the package and ``kct build-native`` calls cmake directly, so nothing
+ever ran it. The extra therefore supplies build tooling, never a built
+backend, and the tests at the end of this file pin both halves of that.
 """
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 if sys.version_info >= (3, 11):
@@ -26,7 +32,12 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover - Python 3.10 fallback
     import tomli as tomllib
 
+import pytest
+
 import kicad_tools.cli.build_native_cmd as bnc
+import kicad_tools.drc.cpp_backend as drc_cpp_backend
+import kicad_tools.placement.cpp_backend as placement_cpp_backend
+import kicad_tools.router.cpp_backend as router_cpp_backend
 
 _PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"
 
@@ -107,3 +118,46 @@ def test_pillow_bound_in_all_extra() -> None:
     assert "pillow>=12" in [req.replace(" ", "") for req in all_extra], (
         "the `all` extra must list `pillow>=12` (issues #9274, #9281)"
     )
+
+
+def test_scikit_build_core_not_declared() -> None:
+    """No install set may carry ``scikit-build-core`` (issue #11780).
+
+    The build backend is hatchling and ``kct build-native`` invokes cmake
+    itself, so the package was installed by every default ``uv sync`` and by
+    ``kicad-tools[native]`` without anything ever running it.
+    """
+    data = _load_pyproject()
+    extras = data["project"]["optional-dependencies"]
+    for label, requirements in (
+        ("the `native` extra", extras["native"]),
+        ("the `all` extra", extras["all"]),
+        ("[dependency-groups] dev", data["dependency-groups"]["dev"]),
+    ):
+        assert "scikit-build-core" not in _names(requirements), (
+            f"{label} must not list scikit-build-core: nothing in this "
+            "repository runs it (issue #11780)"
+        )
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [router_cpp_backend, placement_cpp_backend, drc_cpp_backend],
+    ids=["router", "placement", "drc"],
+)
+def test_unavailable_backend_hint_names_only_build_native(
+    backend: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hint must not offer the ``native`` extra as a way to get a backend.
+
+    Installing the extra provides nanobind and cmake, not a compiled
+    extension; ``kct build-native`` is the one step that produces it
+    (issue #11780).
+    """
+    monkeypatch.setattr(backend, "_CPP_AVAILABLE", False)
+
+    hint = backend.get_backend_info()["build_hint"]
+
+    assert "kct build-native" in hint
+    assert "[native]" not in hint
+    assert "pip install" not in hint

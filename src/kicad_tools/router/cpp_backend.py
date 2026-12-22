@@ -964,12 +964,7 @@ def get_backend_info() -> dict:
     reason = _CPP_IMPORT_ERROR or "Unknown error"
 
     # Always provide an actionable build hint
-    build_hint = (
-        "Build the C++ extension for 10-100x faster routing:\n"
-        "  kct build-native\n"
-        "Or install with native support:\n"
-        "  pip install kicad-tools[native]"
-    )
+    build_hint = "Build the C++ extension for 10-100x faster routing:\n  kct build-native"
 
     # Provide platform-specific diagnostics for common issues
     diagnostic_hint = None

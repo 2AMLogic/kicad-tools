@@ -1,9 +1,12 @@
 # Root CMakeLists.txt for building C++ native extensions
-# This is used by scikit-build-core for pip install with native support
+# Driven by `kct build-native` and `scripts/build-cpp.sh`, which both run
+# cmake on this file. The Python package is built by hatchling and never
+# compiles these extensions: the `native` extra supplies the build tooling
+# (nanobind, cmake, ninja), not a built backend.
 #
 # Usage:
-#   pip install .[native]   # Build with C++ acceleration
-#   pip install .           # Pure Python (no C++ build)
+#   uv run kct build-native   # Build and install all three extensions
+#   ./scripts/build-cpp.sh    # Build all three, install the router extension
 #
 # Manual build (for development):
 #   cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
