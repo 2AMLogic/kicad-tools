@@ -145,6 +145,73 @@ class PipelineResult:
     reasons: list[str] = field(default_factory=list)
 
 
+#: The board-side files ``kct export`` rewrites: the board itself and the
+#: DRC-constraint siblings it emits beside the board.
+_GATE_INPUT_SUFFIXES = (".kicad_pcb", ".kicad_pro", ".kicad_dru")
+
+
+def _gate_inputs(ctx: PipelineContext, command: str) -> tuple[tuple[Path, str | None], ...] | None:
+    """Identify what the summary reads from a gate's document, or ``None``.
+
+    ``None`` means the inputs cannot be established, so the document is never
+    reused.  Only project-mode ``audit`` qualifies: the summary reads its
+    schematic/PCB sync counts, which come from the selected board and the
+    schematic hierarchy.  The summary reads ``check``'s DRC findings, which
+    also depend on auto-discovered waiver, net-class-map, courtyard,
+    body-envelope and current-path sidecars (and more as checks are added),
+    so ``check`` is always run again.
+    """
+    if command != "audit" or not (ctx.is_project and ctx.project_file):
+        return None
+
+    from kicad_tools.audit.auditor import ManufacturingAudit
+    from kicad_tools.core.package_publication import sha256_file
+    from kicad_tools.drc.report_binding import schematic_digest
+
+    try:
+        # The subprocess runs from pcb_file.parent and resolves its target there.
+        pcb_file = (ctx.pcb_file.parent / ctx.pcb_file).resolve()
+        # Use the same selection logic as the gate, including project.kct
+        # artifacts and the mtime-based base/routed preference.
+        audit = ManufacturingAudit(
+            (ctx.pcb_file.parent / ctx.project_file).resolve(), no_assembly=True
+        )
+        paths = [
+            board.with_suffix(suffix)
+            for board in (pcb_file, audit.pcb_path)
+            for suffix in _GATE_INPUT_SUFFIXES
+        ]
+        paths.append(audit.path)
+
+        digests: list[tuple[Path, str | None]] = []
+        for path in dict.fromkeys(paths):
+            try:
+                digests.append((path, sha256_file(path)))
+            except FileNotFoundError:
+                digests.append((path, None))
+        # Covers every referenced sheet; raises OSError when one cannot be read.
+        schematic = audit.schematic_path
+        digests.append((schematic, schematic_digest(schematic) if schematic.exists() else None))
+        return tuple(digests)
+    except (OSError, ValueError):
+        # A file we cannot read or resolve is not evidence of unchanged inputs.
+        return None
+
+
+@dataclass
+class _GateDocument:
+    """A sign-off gate's parsed JSON document, kept for the run's summary (Issue #11839).
+
+    ``inputs`` digests the files behind what the summary reads from it
+    (:func:`_gate_inputs`), so the summary can tell whether the document still
+    describes the design on disk once REPORT and EXPORT have run.
+    """
+
+    command: str  # ``audit`` or ``check``
+    data: dict
+    inputs: tuple[tuple[Path, str | None], ...]
+
+
 @dataclass
 class PipelineContext:
     """Context for pipeline execution."""
@@ -177,6 +244,7 @@ class PipelineContext:
     hv_threshold: float = 30.0
     erc_error_count: int = 0
     _check_data: dict | None = None  # cached kct check --format json result
+    _gate: _GateDocument | None = None  # the audit step's document, for the summary to reuse
 
     @property
     def layer_count(self) -> int:
@@ -206,6 +274,22 @@ class PipelineContext:
         if self.layers is None or self.layers == "auto":
             return []
         return ["--layers", str(self.layer_count)]
+
+    def reusable_gate(self, command: str) -> dict | None:
+        """The audit step's ``command`` document for the summary to reuse, or ``None``.
+
+        ``None`` when the step did not run ``command`` or printed nothing
+        parseable, when ``command`` is not a project-mode ``audit``, or when
+        the selected board, its siblings or the schematic hierarchy changed
+        during or after the step.  REPORT and EXPORT run in between, and
+        ``kct export`` rewrites the board and the ``.kicad_pro`` /
+        ``.kicad_dru`` beside it.  The caller then runs the command as before
+        (Issue #11839).
+        """
+        gate = self._gate
+        if gate is None or gate.command != command or gate.inputs != _gate_inputs(self, command):
+            return None
+        return gate.data
 
 
 def _has_routing_segments(pcb_file: Path) -> tuple[bool, int]:
@@ -1946,19 +2030,19 @@ def _check_reasons(data: dict) -> list[str]:
 
 
 def _classify_gate(
-    cmd_name: str, returncode: int | None, stdout: object, stderr: object
+    cmd_name: str, returncode: int | None, data: dict | None, stderr: object
 ) -> PipelineResult:
     """The audit step result for one run of ``kct audit`` / ``kct check``.
 
-    The classification comes from the verdict in the command's JSON
-    document (Issue #11813).  A failing verdict is still a soft result --
+    ``data`` is the command's parsed JSON document, ``None`` when it printed
+    none.  The classification comes from the verdict in that document
+    (Issue #11813).  A failing verdict is still a soft result --
     ``success`` stays ``True`` and the run's exit code is unchanged
     (Issue #1403) -- but the step says NOT READY or WARNING and why.  Without
     a verdict the exit code is all there is: 0 passes, 2 is the sign-off
     commands' code for a failing verdict they could not explain, anything
     else is a tool error and fails the step.
     """
-    data = _parse_gate_document(stdout)
     verdict = _gate_verdict(cmd_name, data)
     if data is None or verdict is None:
         if returncode not in (0, 2):
@@ -2003,6 +2087,10 @@ def _run_step_audit(ctx: PipelineContext, console: Console) -> PipelineResult:
     export keep running and the exit code is unchanged (Issue #1403) -- but
     the step line, the summary verdict and the JSON run document all say
     NOT READY and why.
+
+    The document is kept on the context: the summary reuses it in place of
+    a second run of this command, for as long as the board is unchanged
+    (Issue #11839).
     """
     # Use project-level audit if we have a .kicad_pro, else PCB-level check
     if ctx.is_project and ctx.project_file:
@@ -2041,8 +2129,13 @@ def _run_step_audit(ctx: PipelineContext, console: Console) -> PipelineResult:
     if ctx.verbose:
         _run_subprocess_step(cmd, ctx.pcb_file.parent, verbose=True)
 
+    inputs = _gate_inputs(ctx, cmd_name)
     returncode, stdout, stderr = _run_gate_document([*cmd, "--format", "json"], ctx.pcb_file.parent)
-    return _classify_gate(cmd_name, returncode, stdout, stderr)
+    data = _parse_gate_document(stdout)
+    ctx._gate = None
+    if data is not None and inputs is not None and inputs == _gate_inputs(ctx, cmd_name):
+        ctx._gate = _GateDocument(cmd_name, data, inputs)
+    return _classify_gate(cmd_name, returncode, data, stderr)
 
 
 def _run_step_report(ctx: PipelineContext, console: Console) -> PipelineResult:
@@ -2642,6 +2735,9 @@ def run_pipeline(
     Returns:
         List of PipelineResult for each step executed.
     """
+    # Both documents belong to this invocation, even when a caller reuses ctx.
+    ctx._gate = None
+    ctx._check_data = None
     if steps is None:
         steps = list(ALL_STEPS)
 
@@ -2766,8 +2862,15 @@ def run_pipeline(
             console.print("  Sync:       N/A (dry run)")
             console.print("  Verdict:    N/A (dry run)")
         else:
-            check_data = _fetch_check_results(ctx)
-            audit_data = _fetch_audit_results(ctx)
+            # The audit step already ran one of these commands and kept its
+            # document; the summary reuses it while the board is unchanged
+            # (Issue #11839).
+            check_data = ctx.reusable_gate("check")
+            if check_data is None:
+                check_data = _fetch_check_results(ctx)
+            audit_data = ctx.reusable_gate("audit")
+            if audit_data is None:
+                audit_data = _fetch_audit_results(ctx)
             ctx._check_data = check_data  # cache for _build_commit_message
             _print_final_summary(
                 ctx,
