@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T10:08:16Z (snapshot; compare against live labels)_
+_Generated: 2026-12-22T11:38:15Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,14 +18,14 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#11857**: Main verification CI is red
+_None._
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
 - **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
-- **#11857**: Main verification CI is red
+- **#11860**: Router: initial negotiated pass gives a fallback net the full 30s per-net budget, so --timeout does not bound it
 
 ## Ready
 
@@ -67,7 +67,7 @@ Issues carrying `loom:curated`.
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#11857**: Main verification CI is red *(curated)*
+- **#11860**: Router: initial negotiated pass gives a fallback net the full 30s per-net budget, so --timeout does not bound it *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -88,7 +88,7 @@ Issues carrying `loom:curated`.
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 0 |
-| Very important | 1 |
+| Very important | 0 |
 | Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 0 |
