@@ -18,8 +18,6 @@ from pathlib import Path
 
 import pytest
 
-from kicad_tools.native_concurrency import ENV_HELD, native_slot
-
 BOARD = (
     Path(__file__).parent.parent
     / "boards"
@@ -31,30 +29,29 @@ _UUID = re.compile(r'\(uuid "?([0-9a-fA-F-]+)"?\)')
 
 
 def _optimize(src: Path, out: Path, *extra: str, seed: str | None = None) -> str:
-    # Acquire in the pytest worker so its deadline gets credit for queue time.
-    # The optimizer's kicad-cli refill inherits the permit for this pass.
+    # Every pass ends in a kicad-cli refill that takes a permit inside this
+    # child, where no pytest-timeout deadline is armed. The child reports its
+    # queue time back to the worker, which credits it (Issue #11817), so no
+    # permit is held here for the child's non-native work.
     env = os.environ.copy()
     if seed is not None:
         env["PYTHONHASHSEED"] = seed
-    with native_slot() as permit:
-        if permit.bounded:
-            env[ENV_HELD] = "1"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "kicad_tools.cli",
-                "optimize-traces",
-                str(src),
-                "-o",
-                str(out),
-                *extra,
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "kicad_tools.cli",
+            "optimize-traces",
+            str(src),
+            "-o",
+            str(out),
+            *extra,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
     assert proc.returncode == 0, proc.stderr
     return proc.stdout
 
