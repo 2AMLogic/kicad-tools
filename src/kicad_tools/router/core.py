@@ -76,7 +76,6 @@ from .algorithms import (
     POST_NEGOTIATION_SWEEP_PER_NET_S,  # noqa: F401  (re-exported; used by negotiated_budget)
     POST_NEGOTIATION_SWEEP_PER_NET_SAFETY_BACKSTOP_S,  # noqa: F401  (re-exported; used by negotiated_budget)
     POST_NEGOTIATION_SWEEP_SAFETY_BACKSTOP_S,  # noqa: F401  (re-exported; used by negotiated_budget)
-    HierarchicalRouter,
     MonteCarloRouter,
     MSTRouter,
     NegotiatedRouter,
@@ -22067,76 +22066,57 @@ class Autorouter:
         return routes
 
     # =========================================================================
-    # HIERARCHICAL ROUTING (Issue #1095 - Phase A)
+    # HIERARCHICAL ROUTING (Issue #1095 - Phase A; two-phase delegate, #11775)
     # =========================================================================
-
-    def _create_hierarchical_router(self) -> HierarchicalRouter:
-        """Create a HierarchicalRouter with access to Autorouter state."""
-        return HierarchicalRouter(
-            grid=self.grid,
-            router=self.router,
-            rules=self.rules,
-            net_class_map=self.net_class_map,
-            nets=self.nets,
-            net_names=self.net_names,
-            pads=self.pads,
-            all_pads=self.all_pads,
-            routes=self.routes,
-            routing_failures=self.routing_failures,
-            get_net_priority=self._get_net_priority,
-            route_net=self.route_net,
-            route_net_with_corridor=self._route_net_with_corridor,
-            mark_route=self._mark_route,
-            pour_nets_without_zones=self._pour_nets_without_zones,
-        )
 
     def route_all_hierarchical(
         self,
-        num_cols: int = 10,
-        num_rows: int = 10,
+        num_cols: int | None = None,
+        num_rows: int | None = None,
         corridor_width_factor: float = 2.0,
         use_negotiated: bool = True,
         progress_callback: ProgressCallback | None = None,
         timeout: float | None = None,
         per_net_timeout: float | None = None,
     ) -> list[Route]:
-        """Route all nets using hierarchical global-to-detailed flow.
+        """Route all nets using the global-to-detailed (corridor) flow.
 
-        This strategy uses a RegionGraph to plan coarse routing corridors
-        for each net before performing detailed routing.
+        Issue #11775: this is a delegate to :meth:`route_all_two_phase`, the
+        engine ``kct route --hierarchical`` already runs.  The separate
+        fixed-region-grid engine this method used to drive is retired, so the
+        call now passes through ``_prepare_routing`` like every other
+        ``route_all_*`` entry point.
 
         Args:
-            num_cols: Number of region columns for the RegionGraph (default: 10)
-            num_rows: Number of region rows for the RegionGraph (default: 10)
+            num_cols: Deprecated and ignored; emits a ``DeprecationWarning``
+                when passed.  It sized the retired engine's fixed region
+                grid; the two-phase engine derives its own tile grid.
+            num_rows: Deprecated and ignored, as ``num_cols``.
             corridor_width_factor: Corridor width as multiple of clearance (default: 2.0)
             use_negotiated: Use negotiated congestion routing in detailed phase
             progress_callback: Optional callback for progress updates
             timeout: Optional global wall-clock timeout in seconds
-            per_net_timeout: Optional per-net A* timeout (Issue #2518) forwarded
-                to the hierarchical router's per-net pathfinder calls.
+            per_net_timeout: Optional wall-clock timeout per A* search
 
         Returns:
             List of Route objects (may be partial if timeout reached)
         """
-        # Issue #6062: the corridor driver routes through
-        # ``_route_net_with_corridor`` and never reaches ``_prepare_routing``
-        # or ``route_net``, so install the board keepout rule areas here
-        # (idempotent per grid).
-        self._install_grid_rule_area_keepouts()
-        h_router = self._create_hierarchical_router()
-        result = h_router.route_all(
-            num_cols=num_cols,
-            num_rows=num_rows,
-            corridor_width_factor=corridor_width_factor,
+        if num_cols is not None or num_rows is not None:
+            warnings.warn(
+                "route_all_hierarchical(num_cols=..., num_rows=...) has no effect: "
+                "the method now routes with the two-phase engine, which derives "
+                "its own tile grid (Issue #11775). The arguments will be removed; "
+                "stop passing them, or call route_all_two_phase() directly",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        return self.route_all_two_phase(
             use_negotiated=use_negotiated,
+            corridor_width_factor=corridor_width_factor,
             progress_callback=progress_callback,
             timeout=timeout,
             per_net_timeout=per_net_timeout,
         )
-        # Issue #2657 / Epic #2556 Phase 3H-cont: post-route diff-pair
-        # skew bookkeeping (see _finalize_routing docstring).
-        self._finalize_routing()
-        return result
 
     def _reset_for_new_trial(self):
         """Reset the router to initial state for a new trial."""
@@ -23154,9 +23134,10 @@ class Autorouter:
             monte_carlo_trials: Number of Monte Carlo trials (0 = disabled)
             use_negotiated: Use negotiated congestion routing
             use_two_phase: Use two-phase global+detailed routing
-            use_hierarchical: Use hierarchical global-to-detailed routing
-                (Issue #1095). This builds a RegionGraph for coarse-grid
-                corridor assignment before detailed routing.
+            use_hierarchical: Use global-to-detailed corridor routing
+                (Issue #1095) through :meth:`route_all_hierarchical`, which
+                runs the two-phase engine (Issue #11775) -- the same engine
+                as ``use_two_phase``, with that method's defaults.
             use_multi_resolution: Use multi-resolution routing with fine-grid
                 fallback for nets that fail on the coarse grid (Issue #1251).
             use_block_aware: Use per-block detail routing with sub-Pathfinders

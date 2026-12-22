@@ -276,8 +276,6 @@ def test_shared_net_terminals_on_duplicate_footprints_stay_distinct(tmp_path):
                 fp.position[0] + pcb.board_origin[0],
                 fp.position[1] + pcb.board_origin[1],
             )
-    hierarchy = router._create_hierarchical_router()
-    assert hierarchy.all_pads == router.all_pads
 
 
 @pytest.mark.parametrize("style", ["empty", "duplicate"])
