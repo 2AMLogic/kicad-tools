@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-22T22:20:15Z (snapshot; compare against live labels)_
+_Generated: 2026-12-23T07:48:50Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,7 +24,6 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(held)*
 - **#11879**: Slow Tests scheduled run is failing
 
 ## Ready
@@ -62,7 +61,6 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 Issues carrying `loom:curated`.
 
 - **#7487**: Re-rule or remove board 03 usb_geometry via-in-pad window exception by 2027-10-19 (#7457 / #7084 Q10) *(curated)* *(held)*
-- **#7776**: [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session *(curated)* *(held)*
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
@@ -85,13 +83,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 2 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 7 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 7 |
+| Curated | 6 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
