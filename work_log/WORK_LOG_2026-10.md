@@ -2,6 +2,75 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-23
+
+- **PR #7918**: fix: judge diffpair bench skew by the ps budget kct check uses
+- **Issue #7914** (closed): diffpair bench: kct_verdict.skew still judges the legacy mm thresholds, not kct check's ps budget
+- **PR #7917**: test: grade the live 06b diffpair guard inside kicad_toolchain_session (#7916)
+- **Issue #7916** (closed): test_diffpair_bench slow test fails since #7904: grades outside kicad_toolchain_session (KiCadToolchainRequired)
+- **PR #7911**: fix(board06): route MIPI_CLK on outer layers so its legs share a layer speed
+- **PR #7910**: fix(research): krt_compare.py grades on the pinned kicad-cli (#7903)
+- **Issue #7903** (closed): krt_compare.py kicad-cli DRC bypasses the pinned evidence toolchain
+- **PR #7909**: feat(router): tune diff-pair skew to the derived ps budget (single source with kct check)
+- **Issue #7893** (closed): Router and tuners tune to the derived ps skew budget (single source with kct check)
+- **PR #7906**: fix(router): grid search names the HV clearance when it walls a pad in (#7887)
+- **Issue #7887** (closed): Grid C++ search records an HV-walled pad as no_path, not pairwise_blocked (net-status --why loses the pairwise wording)
+- **PR #7905**: fix(router): hold a tail fold's top off its own return run by the clearance
+- **Issue #7902** (closed): router: tail fold's top and return run have no same-net clearance (A floors at W; gap 0 on the #7546 fixture)
+- **PR #7904**: fix(research): run bench kicad-cli verdicts on the pinned evidence toolchain (#7901)
+- **Issue #7901** (closed): diffpair_bench.py kicad-cli verdict bypasses the pinned toolchain (KCT_KICAD_DOCKER ignored)
+- **Issue #7864** (closed): router: 06rf USB3_RX1 one-sided fan skew fails at 1× (narrowed from #7649)
+- **Issue #7546** (closed): router: give generated trombone bumps 45° legs so kct and kicad-cli agree on plain meanders (#7521 follow-up)
+
+- **PR #7900**: test(router): pin lattice deadline stop line end to end with a voltage map active
+- **Issue #7881** (closed): lattice negotiation exhausts its deadline with the pairwise clearance matrix active; no way to tell timeout from infeasible
+- **PR #7899**: fix(router): pad-aware skew tuning -- own-copper rule, escape hosts, tail fold (#7891)
+- **Issue #7891** (closed): router: pad-aware skew tuning — let the tuner see the net's own pads and host bumps on escape stubs
+- **PR #7897**: feat(check): derived skew budgets in ps and time-domain diff-pair skew in kct check
+- **Issue #7892** (closed): Derived skew budgets in ps: one helper (−30 dB phase rule) and time-domain skew in kct check
+- **PR #7895**: test(router): pin 06rf USB3_RX1 pad-end stub limits at 1x (#7864 diagnosis)
+- **PR #7890**: perf(router): per-net partner row and node_clear bbox skip for lattice pairwise predicates
+- **PR #7889**: fix(router): length-balance crossing USB-C row-to-row ties (06rf USB2_D)
+- **Issue #7869** (closed): fix(router): USB2_D lattice pair needs a longer straight run for skew tuning (06rf)
+- **PR #7888**: fix(net-status): --why honours the router's pairwise declines (lattice reasons reach the sidecar)
+- **Issue #7879** (closed): net-status --why ignores voltage/class-pair clearance, so it calls pads routable that the router declines
+- **PR #7886**: docs: derive intra-pair skew limits from a differential-phase tolerance (research + proposal)
+- **Issue #7883** (closed): Derive intra-pair skew limits from a differential-phase tolerance at the operating frequency
+- **PR #7885**: fix(router): hold the pad class clearance under a voltage map in the lattice
+- **Issue #7880** (closed): lattice commits track-to-pad copper the post-route backstop then demotes under class-pair clearance
+- **PR #7882**: test(router): pin 06rf USB3_RX1 1x skew-tuner capacity limit (#7864)
+- **Issue #7861** (closed): Replay or discard quarantined stash da00b7cf (#5617 candidate-gather benchmark work)
+- **Issue #7863** (closed): Replay or discard quarantined stash 39250ba1 (#5664 clearance-kernel parity tests)
+- **PR #7877**: feat(check): model_coverage reads unknown for host-library 3D refs; LCSC guard scans VRML
+- **Issue #7743** (closed): Follow-ups from #7736: lcsc_guard should scan .wrl/.vrml; record 3D-coverage 'not evaluated' host-independently in kct check JSON
+- **Issue #7775** (closed): [Epic #5952] AGENTS.md parity: shared contributor-guidance source rendered into CLAUDE.md and AGENTS.md, with drift test
+- **PR #7873**: fix(router): undo an inline diff-pair comb that leaves the skew no smaller
+- **Issue #7548** (closed): Board 06 synthetic fixture: 9 diff pairs over max skew on the seed-42 re-route (identity-allowed in check_diffpair_coverage.py)
+- **PR #7871**: fix(router): hybrid parity accepts a longer via-equal pair that removes much skew
+- **Issue #7870** (closed): fix(router): USB3_RX2 hybrid leg selection leaves 5.7 mm skew untunable (06rf)
+- **PR #7866**: fix(router): SkewLedger walks gateway pair routes in copper order (#7864)
+- **PR #7865**: docs: explain PTH annular-ring and hole-to-edge rules in DRC guide
+- **PR #7860**: fix(router): offer gateway-first pair declines the hybrid retry
+- **PR #7849**: refactor(board-05): apply silk DFM corrections during generation, not routing replay
+- **Issue #7862** (closed): Replay or discard quarantined stash b0c6a741 (#5059 native PTH rules test + docs)
+- **Issue #7858** (closed): router: board 03 USB_D[0] skips the hybrid retry on main and falls back to plain uncoupled
+- **Issue #7848** (closed): board 05: silk DFM corrections live in the routing.json replay step, so an unattended route carries 137 kct check warnings
+- **Issue #7834** (closed): board 05: CI/recipe job that routes from scratch unattended and gates on 100% nets + both DRC engines + LVS
+- **Issue #7649** (closed): router: source-side diff-pair skew avoidance; retire the Q35 2× interim bump excursion
+- **Issue #5550** (closed): Reconcile 4 outstanding loom-quarantine stashes left by the worktree reaper (issues 5201, 4982, 5216, 5004)
+- **PR #7850**: ci(board05): nightly unattended from-scratch route gate (#7834)
+- **PR #7854**: test: compare min-of-5 timings in segment-components perf guard
+- **PR #7851**: feat(router): gate skew bumps against SkewLedger sources
+- **Issue #7853** (closed): test flake: test_build_segment_components_faster_on_larger_net fails on Test job
+- **Issue #6447** (closed): [Epic #6441] Phase 5: coupling-preserving skew tuning from a skew ledger, and pair invariants for post-passes
+- **PR #7847**: feat(check): report chain (XNet) pair skew across series elements
+- **PR #7846**: feat(router): post-pass pair-skew invariant guard (DRC nudge + via-in-pad, retune)
+- **PR #7845**: feat(router): add SkewLedger attributing pair P/N skew to joints, vias and ties
+- **PR #7839**: fix: probe routability before labelling moderate-congestion nets PLACEMENT_BOUND
+- **PR #7838**: feat: chain a --complete pass when the grid route leaves signal nets open
+- **Issue #7832** (closed): stuck classifier: board 05 VCP labelled PLACEMENT_BOUND although --complete routes it on current copper
+- **Issue #7831** (closed): router: chain the lattice --complete pass when grid negotiation leaves signal nets open (board 05 VCP -> 37/37 clean)
+
 ### 2026-10-22
 
 - **PR #7844**: docs: update stale Board 07 CI suspension comments
