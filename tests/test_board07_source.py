@@ -3,6 +3,8 @@
 import importlib.util
 from pathlib import Path
 
+from tests._historical_fixture import historical_blob
+
 
 def test_reviewed_physical_source_matches_fresh_circuit(tmp_path):
     import json
@@ -120,8 +122,8 @@ ROOT07 = Path(__file__).resolve().parents[1] / "boards/07-matchgroup-test/real_d
 
 # The #8603 adoption re-optimized both physical boards, so the historical
 # repair records are verified against the last pre-adoption copper instead of
-# the live files. The squash merge keeps this commit reachable as an ancestor
-# of main, and the recorded digests keep the pin self-verifying.
+# the live files. The recorded digests and the snapshot's git blob id keep the
+# pin self-verifying (tests/_historical_fixture.py).
 PRE_ADOPTION_8603 = "8148a4d88"
 PRE_ADOPTION_SHA256_8603 = {
     "authored-source/sdram_demo.kicad_pcb": "51663e0156b541c9602bef2bf55266bbfde02545fb5264a2909fdd4cf4b7163a",
@@ -131,13 +133,8 @@ PRE_ADOPTION_SHA256_8603 = {
 
 def _pre_adoption_board(name: str, tmp_path) -> Path:
     import hashlib
-    import subprocess
 
-    repo = Path(__file__).resolve().parents[1]
-    blob = subprocess.check_output(
-        ["git", "show", f"{PRE_ADOPTION_8603}:boards/07-matchgroup-test/real_design/{name}"],
-        cwd=repo,
-    )
+    blob = historical_blob(PRE_ADOPTION_8603, f"boards/07-matchgroup-test/real_design/{name}")
     assert hashlib.sha256(blob).hexdigest() == PRE_ADOPTION_SHA256_8603[name]
     target = tmp_path / name.replace("/", "_")
     target.write_bytes(blob)

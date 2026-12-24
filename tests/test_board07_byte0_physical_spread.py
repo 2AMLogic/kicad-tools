@@ -24,12 +24,13 @@ import pytest
 from kicad_tools.analysis.trace_length import TraceLengthAnalyzer
 from kicad_tools.physics import Stackup
 from kicad_tools.schema.pcb import PCB
+from tests._historical_fixture import historical_blob
 
 ROOT = Path(__file__).resolve().parents[1] / "boards/07-matchgroup-test/real_design"
 
 # The #8603 adoption re-optimized both physical boards, so the historical
-# reconstruction below reads the last pre-adoption reviewed copper from git
-# instead of the live file.
+# reconstruction below reads the last pre-adoption reviewed copper from its
+# vendored snapshot instead of the live file.
 PRE_ADOPTION_8603 = "8148a4d88"
 PRE_ADOPTION_REVIEWED_SHA256_8603 = (
     "cb1a2322eba616ebee1c1f66231cf05f898c7213d5e380deb19060bbdd900011"
@@ -37,18 +38,9 @@ PRE_ADOPTION_REVIEWED_SHA256_8603 = (
 
 
 def _pre_adoption_reviewed(tmp_path) -> Path:
-    import hashlib
-    import subprocess
-
-    repo = Path(__file__).resolve().parents[1]
-    blob = subprocess.check_output(
-        [
-            "git",
-            "show",
-            f"{PRE_ADOPTION_8603}:boards/07-matchgroup-test/real_design/"
-            "reviewed-routing/sdram_demo.kicad_pcb",
-        ],
-        cwd=repo,
+    blob = historical_blob(
+        PRE_ADOPTION_8603,
+        "boards/07-matchgroup-test/real_design/reviewed-routing/sdram_demo.kicad_pcb",
     )
     assert hashlib.sha256(blob).hexdigest() == PRE_ADOPTION_REVIEWED_SHA256_8603
     target = tmp_path / "reviewed-pre-adoption.kicad_pcb"
@@ -173,9 +165,7 @@ def test_byte0_carries_no_loop_on_any_net(analyzer, reviewed_board, validate):
         )
 
 
-def test_repair_leaves_tolerances_and_authored_source_alone(record, tmp_path):
-    import subprocess
-
+def test_repair_leaves_tolerances_and_authored_source_alone(record):
     constraints = json.loads(
         (ROOT.parent / "output/sdram_constraints.json").read_text(encoding="utf-8")
     )
@@ -186,14 +176,9 @@ def test_repair_leaves_tolerances_and_authored_source_alone(record, tmp_path):
     # authored-source, so the live file legitimately differs.
     assert (
         hashlib.sha256(
-            subprocess.check_output(
-                [
-                    "git",
-                    "show",
-                    "8148a4d88:boards/07-matchgroup-test/real_design/"
-                    "authored-source/sdram_demo.kicad_pcb",
-                ],
-                cwd=Path(__file__).resolve().parents[1],
+            historical_blob(
+                PRE_ADOPTION_8603,
+                "boards/07-matchgroup-test/real_design/authored-source/sdram_demo.kicad_pcb",
             )
         ).hexdigest()
         == record.INPUT_SHA256[record.AUTHORED]

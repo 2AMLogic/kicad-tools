@@ -1,5 +1,6 @@
 """Regression controls for the six-layer board 07 optimizer/retune experiment."""
 
+import hashlib
 import importlib.util
 import json
 from collections import Counter
@@ -14,6 +15,7 @@ from shapely.geometry import LineString, Point
 
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string
+from tests._historical_fixture import historical_blob
 
 try:
     import tomllib
@@ -114,17 +116,8 @@ def test_escape_ownership_ends_at_the_recorded_physical_pad_and_via(recipe, tmp_
     # The record was measured against the pre-adoption authored copper, whose
     # A9 escape was still the fragmented 30+-segment staircase; the #8603
     # adoption simplified it in place.
-    import hashlib
-    import subprocess
-
-    repo = Path(__file__).resolve().parents[1]
-    blob = subprocess.check_output(
-        [
-            "git",
-            "show",
-            "8148a4d88:boards/07-matchgroup-test/real_design/authored-source/sdram_demo.kicad_pcb",
-        ],
-        cwd=repo,
+    blob = historical_blob(
+        "8148a4d88", "boards/07-matchgroup-test/real_design/authored-source/sdram_demo.kicad_pcb"
     )
     assert (
         hashlib.sha256(blob).hexdigest()

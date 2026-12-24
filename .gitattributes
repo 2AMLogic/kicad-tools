@@ -10,5 +10,11 @@
 # Preserve exported CSV line endings and checked source bytes on every platform.
 boards/** -text
 
+# Vendored copies of past revisions carry the digests their tests check
+# (tests/_historical_fixture.py, Issue #11897). Keep their bytes exact too.
+tests/fixtures/board04_unrepaired_10664_stm32_devboard_routed.kicad_pcb -text
+tests/fixtures/board07_pre8603_authored_source.kicad_pcb -text
+tests/fixtures/board07_pre8603_reviewed_routing.kicad_pcb -text
+
 # Native PDF cross-reference records contain significant trailing spaces.
 boards/**/*.pdf binary

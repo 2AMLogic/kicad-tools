@@ -12,10 +12,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests._historical_fixture import historical_blob
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BOARD = REPO_ROOT / "boards" / "04-stm32-devboard"
@@ -28,6 +29,7 @@ RECIPE = BOARD / "generate_design.py"
 
 #: The original ten-error revision and the current repaired board (#10752 / #11694).
 UNREPAIRED_REVISION = "b0a248c9e"
+UNREPAIRED_PATH = "boards/04-stm32-devboard/output/stm32_devboard_routed.kicad_pcb"
 UNREPAIRED_SHA256 = "ab4c02899b71e0a248d8133692f06c2e630135870b08364d6813fbe83fd592c6"
 REPAIRED_SHA256 = "88c3c9f411adfafdf5ef3f4c871d67f3560775dac7c3fadb6103919753bb1ce5"
 PAID_DRILL_RULES = frozenset(
@@ -155,22 +157,9 @@ def test_the_unrepaired_revision_still_reports_the_ten_mask_errors(tmp_path):
     """The control: the copper the issue measured fails the public mask check."""
     from kicad_tools.recipes.mask_repair import mask_error_count
 
-    shown = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(REPO_ROOT),
-            "show",
-            f"{UNREPAIRED_REVISION}:boards/04-stm32-devboard/output/stm32_devboard_routed.kicad_pcb",
-        ],
-        capture_output=True,
-        check=False,
-    )
-    if shown.returncode:
-        pytest.skip(f"revision {UNREPAIRED_REVISION} is not in this checkout's history")
     staged = tmp_path / "stm32_devboard_routed.kicad_pcb"
-    staged.write_bytes(shown.stdout)
-    assert hashlib.sha256(shown.stdout).hexdigest() == UNREPAIRED_SHA256
+    staged.write_bytes(historical_blob(UNREPAIRED_REVISION, UNREPAIRED_PATH))
+    assert hashlib.sha256(staged.read_bytes()).hexdigest() == UNREPAIRED_SHA256
     for suffix in (".kicad_pro", ".kicad_dru"):
         staged.with_suffix(suffix).write_bytes(ROUTED.with_suffix(suffix).read_bytes())
     errors = mask_error_count(staged, "jlcpcb-tier1")
