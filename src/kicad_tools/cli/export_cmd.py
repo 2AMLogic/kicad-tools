@@ -608,9 +608,8 @@ def build_manufacturing_config(
 ) -> ManufacturingConfig:
     """Build the ``PreflightConfig`` + ``ManufacturingConfig`` ``kct export`` uses.
 
-    Shared by :func:`run_export` and the MCP ``export_assembly`` tool (Issue
-    #7260) so both run the same preflight, strict-mode, unbuildable-BOM and
-    DRC-safety-floor gates.  Every default matches the ``kct export`` flag
+    Used by :func:`run_export` (Issue #7260) to run the preflight,
+    strict-mode, unbuildable-BOM and DRC-safety-floor gates.  Every default matches the ``kct export`` flag
     default.
     """
     from kicad_tools.export.manufacturing import ManufacturingConfig

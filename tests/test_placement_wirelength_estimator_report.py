@@ -350,35 +350,3 @@ def test_dry_run_quiet_stays_quiet(board, capsys) -> None:
     assert run_optimize_placement(str(board), dry_run=True, quiet=True) == 0
 
     assert "Wirelength estimators:" not in capsys.readouterr().out
-
-
-# ---------------------------------------------------------------------------
-# MCP: evaluate_placement
-# ---------------------------------------------------------------------------
-
-VOLTAGE_DIVIDER_PCB = str(
-    Path(__file__).parent.parent
-    / "boards"
-    / "01-voltage-divider"
-    / "output"
-    / "voltage_divider.kicad_pcb"
-)
-
-
-@pytest.mark.skipif(
-    not Path(VOLTAGE_DIVIDER_PCB).exists(),
-    reason="Voltage divider board not available",
-)
-def test_mcp_evaluate_placement_reports_both_estimators() -> None:
-    from kicad_tools.mcp.tools.optimize_placement import evaluate_placement
-
-    result = evaluate_placement(VOLTAGE_DIVIDER_PCB)
-
-    assert result["success"] is True
-    estimators = result["wirelength_estimators"]
-    assert estimators["scored"] == "centre", "the MCP objective is still centre-anchored"
-    assert estimators["pads_available"] is True
-    # Report-only: the scored breakdown is the centre-anchored number.
-    assert result["breakdown"]["wirelength"] == pytest.approx(
-        estimators["centre_anchored_mm"], abs=1e-3
-    )

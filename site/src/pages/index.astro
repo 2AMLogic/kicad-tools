@@ -13,7 +13,7 @@
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { projectVersion } from "../data/siteMetadata.ts";
-import { harnesses, harnessLabel, mcpTools, pythonMinimum, skills } from "../data/projectFacts.ts";
+import { harnesses, harnessLabel, pythonMinimum, skills } from "../data/projectFacts.ts";
 import { loadBoards } from "../data/loadBoards.ts";
 import { displayStatus, displayStatusLabel, boardDisplayName } from "../data/boardStatus.ts";
 import type { Board } from "../data/types.ts";
@@ -107,7 +107,7 @@ const featuredCards = FEATURED_SPECS.map((spec) => {
         <p class="eyebrow">
           <span class="neon-orange">2AM LOGIC</span>
           <span class="sep" aria-hidden="true">//</span>
-          PYTHON · CLI · MCP ({mcpTools.length} TOOLS) · C++ ROUTER
+          PYTHON · CLI · C++ ROUTER
         </p>
         <h1>Agent-native instruments<br />for KiCad hardware design.</h1>
         <p class="tagline">
@@ -228,8 +228,8 @@ const featuredCards = FEATURED_SPECS.map((spec) => {
             <pre><code>pip install kicad-tools
 kct --version</code></pre>
             <p>
-              Optional extras: <code>[mcp]</code> for the agent server,{" "}
-              <code>[native]</code> for the C++ router backend (<code>kct build-native</code>),{" "}
+              Optional extras: <code>[native]</code> for the C++ router backend{" "}
+              (<code>kct build-native</code>),{" "}
               <code>[all]</code> for everything.
             </p>
             <a href={`${DOCS}/getting-started.md`}>Installation guide →</a>
@@ -249,14 +249,13 @@ kct check board.kicad_pcb --mfr jlcpcb</code></pre>
           </li>
           <li>
             <h3><span class="step-n" aria-hidden="true">03</span>Connect an agent</h3>
-            <pre><code>pip install "kicad-tools[mcp]"
-kct mcp setup --client claude-code
-kct skills install
-kct agent-guide</code></pre>
+            <pre><code>kct skills install
+kct agent-guide
+kct check board.kicad_pcb --format json</code></pre>
             <p>
-              Registers the MCP server, installs the <code>kct</code> skills and
-              prints the agent primer. Supports <code>codex</code> and{" "}
-              <code>opencode</code> as well.
+              Installs the <code>kct</code> skills and prints the agent primer;
+              agents drive the CLI and read <code>--format json</code> output.
+              Supports <code>codex</code> and <code>opencode</code> as well.
             </p>
             <a href={`${REPO}#using-kicad-tools-from-claude-code-codex-and-opencode`}>Harness setup →</a>
           </li>
@@ -282,8 +281,8 @@ kct agent-guide</code></pre>
             <h3><code>kicad-tools</code></h3>
             <p>
               Pure-Python schematic/PCB manipulation, C++ A* &amp; negotiated autorouter
-              (10–100× speedup), LCSC parts catalog, JLCPCB DFM/LVS verification, and{" "}
-              {mcpTools.length} file-level MCP tools.
+              (10–100× speedup), LCSC parts catalog and JLCPCB DFM/LVS
+              verification, driven from Python, the CLI and AI agents.
             </p>
             <a href={REPO} target="_blank" rel="noopener noreferrer">
               2AMLogic/kicad-tools ↗
@@ -338,7 +337,7 @@ kct agent-guide</code></pre>
         </div>
         <p class="section-copy">
           Use the CLI for a single check, the Python API for a repeatable build recipe,
-          or the MCP server to give an agent structured access to your board.
+          <code>--format json</code> to give an agent structured access to your board.
         </p>
         <ul class="capability-list" role="list">
           <li>
@@ -412,13 +411,14 @@ kct agent-guide</code></pre>
           <li>
             <h3>Work with an agent</h3>
             <p>
-              The MCP server exposes {mcpTools.length} tools for board inspection,
-              placement sessions, routing, checks, parts and export.{" "}
+              An agent runs the same <code>kct</code> commands for board inspection,
+              placement, routing, checks, parts and export, and reads{" "}
+              <code>--format json</code>.{" "}
               {skills.length} packaged <code>kct</code> skills install for {harnessList};
               the skill text is shared across every harness.
             </p>
-            <code>kct mcp setup --client codex</code>
-            <a href={`${DOCS}/mcp/README.md`}>MCP server</a>
+            <code>kct skills install --harness codex</code>
+            <a href={`${DOCS}/reference/machine-output.md`}>JSON output</a>
             <a href={`${DOCS}/agent-surfaces.md`}>What each harness needs</a>
             <a href="#agent-skills">Packaged skills</a>
           </li>

@@ -920,14 +920,6 @@ class TestMissingMatplotlib:
         assert document["command"] == "board-view"
         assert "kicad-tools[visualization]" in document["error"]
 
-    def test_mcp_tool_reports_the_hint(self, board: Path):
-        from kicad_tools.mcp.tools.registry import TOOL_REGISTRY
-
-        result = TOOL_REGISTRY["board_view"].handler({"pcb_path": str(board)})
-        assert result["success"] is False
-        assert "kicad-tools[visualization]" in result["error_message"]
-        assert "_mcp_content" not in result
-
 
 # ---------------------------------------------------------------------------
 # CLI
@@ -998,74 +990,6 @@ class TestCli:
     def test_no_view_prints_usage(self, capsys):
         assert kct_main(["board-view"]) == 1
         assert "overview, net, layers, crop, list" in capsys.readouterr().out
-
-
-# ---------------------------------------------------------------------------
-# MCP tool
-# ---------------------------------------------------------------------------
-
-
-class TestMcpTool:
-    def test_registered_beside_screenshot_board(self):
-        from kicad_tools.mcp.tools.registry import TOOL_REGISTRY, list_tools
-
-        spec = TOOL_REGISTRY["board_view"]
-        assert spec.category == "screenshot"
-        assert {"screenshot_board", "board_view"} <= {t.name for t in list_tools("screenshot")}
-        properties = spec.parameters["properties"]
-        assert spec.parameters["required"] == ["pcb_path"]
-        assert properties["view"]["enum"] == ["overview", "net", "layers", "crop", "list"]
-        assert {"net", "window", "absolute", "max_size_px", "output_path"} <= set(properties)
-        # The description is the only guidance an MCP-only agent sees.
-        assert "hypothesis" in spec.description
-
-    def test_image_view_returns_text_plus_one_image_block(self, cut_board: Path, tmp_path: Path):
-        pytest.importorskip("matplotlib")
-        from kicad_tools.mcp.tools.registry import TOOL_REGISTRY
-
-        out = tmp_path / "mcp.png"
-        result = TOOL_REGISTRY["board_view"].handler(
-            {"pcb_path": str(cut_board), "view": "net", "net": "SIG", "output_path": str(out)}
-        )
-        assert result["success"], result["error_message"]
-        # Same result shape as screenshot_board ...
-        assert {"image_base64", "width_px", "height_px", "output_path", "error_message"} <= set(
-            result
-        )
-        assert result["output_path"] == str(out) and out.exists()
-        # ... plus the missing-link JSON.
-        assert set(result["missing_links"]) == {"OPEN", "SIG"}
-
-        content = result["_mcp_content"]
-        assert [block["type"] for block in content] == ["text", "image"]
-        assert content[1]["mimeType"] == "image/png"
-        assert content[1]["data"] == result["image_base64"]
-        meta = json.loads(content[0]["text"])
-        assert "image_base64" not in meta
-        assert meta["frame"] == "board-relative"
-        assert meta["missing_links"]["SIG"][0]["from"] in {"R1.1", "R2.1"}
-
-    def test_crop_window_and_list_view(self, cut_board: Path):
-        from kicad_tools.mcp.tools.registry import TOOL_REGISTRY
-
-        handler = TOOL_REGISTRY["board_view"].handler
-        listing = handler({"pcb_path": str(cut_board), "view": "list", "absolute": True})
-        assert listing["success"] and listing["frame"] == "sheet-absolute"
-        assert "_mcp_content" not in listing
-        assert listing["missing_links"]["SIG"][0]["length_mm"] == 15.0
-
-        if render_module.matplotlib_available():
-            crop = handler(
-                {
-                    "pcb_path": str(cut_board),
-                    "view": "crop",
-                    "window": [5, 5, 30, 25],
-                    "max_size_px": 600,
-                }
-            )
-            assert crop["success"], crop["error_message"]
-            assert max(crop["width_px"], crop["height_px"]) <= 600
-            assert len([b for b in crop["_mcp_content"] if b["type"] == "image"]) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1351,9 +1275,3 @@ class TestOverlayCli:
         assert document["drc_marker_count"] == 1
         assert "compare" in document and "net_classes" in document
         assert max(_png_size(out.read_bytes())) <= MAX_VISION_API_PX
-
-    def test_mcp_schema_exposes_the_overlays(self):
-        from kicad_tools.mcp.tools.registry import TOOL_REGISTRY
-
-        props = TOOL_REGISTRY["board_view"].parameters["properties"]
-        assert {"zones", "drc_report", "net_classes", "compare_to"} <= set(props)

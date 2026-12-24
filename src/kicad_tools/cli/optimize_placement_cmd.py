@@ -587,8 +587,7 @@ def snap_decoupling(
     IC signal-pin escape lanes), never adding an overlap/DRC/boundary
     violation. See :func:`~kicad_tools.placement.decoupling.snap_decoupling_caps`.
 
-    Shared by ``kct optimize-placement`` and the MCP ``optimize_placement``
-    tool (issue #6253). A no-op when *decoupling_groups* is empty/``None``.
+    Used by ``kct optimize-placement`` (issue #6253). A no-op when *decoupling_groups* is empty/``None``.
 
     *max_radius_mm* is the furthest a cap's supply pad may sit from its pin
     (issue #10142; ``--decoupling-radius``). Caps sharing a pin are snapped
@@ -676,8 +675,7 @@ def route_check_placement(
     output, stripped of old copper, and routed under ``--per-net-iterations
     <budget>``. Returns the accepted vector and the report.
 
-    Shared by ``kct optimize-placement --route-check`` and the MCP
-    ``optimize_placement`` tool's ``route_check`` option.
+    Used by ``kct optimize-placement --route-check``.
     """
     from kicad_tools.placement.route_check import (
         DEFAULT_ROUTE_CHECK_TIMEOUT_S,
@@ -1113,8 +1111,7 @@ def _parse_weights(weights_json: str | None) -> PlacementCostConfig:
 def weights_to_cost_config(data: dict | None) -> PlacementCostConfig:
     """Build the optimizer's :class:`PlacementCostConfig` from a weights dict.
 
-    Shared by ``kct optimize-placement --weights`` and the MCP
-    ``optimize_placement`` tool (issue #6253) so both score identically.
+    Used by ``kct optimize-placement --weights`` (issue #6253).
 
     Defaults to :class:`CostMode.LEXICOGRAPHIC` so that the optimizer's
     convergence check (issue #2821) can use the feasibility-sentinel
@@ -1542,8 +1539,8 @@ def _restores_interrupt_handlers(func: Callable[_P, _R]) -> Callable[_P, _R]:
     :func:`run_optimize_placement` installs :func:`_handle_placement_interrupt`
     for both signals, but several early ``return`` paths (no components, a
     bad ``--weights``, ``--dry-run``, ...) skipped the restore at the end.
-    In-process callers -- the MCP server, ``kct`` called from Python, a pytest
-    worker -- then kept a handler that answers a later SIGTERM with
+    In-process callers -- ``kct`` called from Python, a pytest worker --
+    then kept a handler that answers a later SIGTERM with
     ``sys.exit(130)``.  A handler is put back only if it is still ours, so one
     installed by someone else mid-run is never clobbered.
     """

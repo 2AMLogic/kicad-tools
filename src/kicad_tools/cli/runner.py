@@ -183,7 +183,7 @@ KICAD_CLI_PROBE_FAILED_TTL_ENV = "KCT_KICAD_CLI_PROBE_FAILED_TTL"
 #: A ``probe_failed`` lookup is reused for this many seconds (issue #5992) so a
 #: hanging kicad-cli does not cost the full probe+retry (~30s) on every lookup.
 #: Deliberately short: a process-lifetime cache would resurrect #5932 in
-#: long-lived processes (MCP server, daemons).
+#: long-lived processes (daemons).
 KICAD_CLI_PROBE_FAILED_TTL: float = 60.0
 
 _lookup_cache: list[KiCadCLILookup] = []

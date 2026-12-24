@@ -24,13 +24,11 @@ The negative control still asserts the two sign conventions differ at
 
 Affected sites covered by this module (one test class each):
 
-    1. ``mcp.tools.routing.route_net`` (line 274)
-    2. ``mcp.tools.routing._build_pad_positions`` (line 593)
-    3. ``cli.placement_cmd._estimate_routability`` (line 943)
-    4. ``reasoning.state.ComponentState._parse_*`` (lines 436, 485-486)
-    5. ``router.io.route_pcb`` (line 2244)
-    6. ``router.adaptive.AdaptiveAutorouter._add_component_to_router`` (line 181)
-    7. ``optim.place_route.PlaceRouteOptimizer._load_components_into_router`` (line 303)
+    1. ``cli.placement_cmd._estimate_routability`` (line 943)
+    2. ``reasoning.state.ComponentState._parse_*`` (lines 436, 485-486)
+    3. ``router.io.route_pcb`` (line 2244)
+    4. ``router.adaptive.AdaptiveAutorouter._add_component_to_router`` (line 181)
+    5. ``optim.place_route.PlaceRouteOptimizer._load_components_into_router`` (line 303)
 
 The canonical oracle used by all assertions is ``PCB.get_pad_position``
 or the equivalent inline forward transform (the two are identical).
@@ -199,123 +197,6 @@ def _rotated_pcb_text(rotation_deg: float) -> str:
   )
 )
 """
-
-
-# ---------------------------------------------------------------------------
-# Site 1: mcp.tools.routing.route_net (line 274)
-# ---------------------------------------------------------------------------
-
-
-class TestRouteNetRotation:
-    """``mcp.tools.routing.route_net`` collects pads per footprint and
-    forwards them to the Autorouter via ``add_component``.  Site at
-    line 274.
-
-    We patch ``Autorouter.add_component`` to capture the pad payloads.
-    The rotation regression bites during pad collection — well before
-    the actual route attempt — so the test does not need to run the A*
-    search, only verify the world positions handed to the router.
-    """
-
-    @pytest.mark.parametrize("rotation", ROTATIONS)
-    def test_pads_collected_with_canonical_rotation(
-        self, tmp_path: Path, rotation: float, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        pytest.importorskip("pydantic")
-
-        pcb_file = tmp_path / "rotated.kicad_pcb"
-        pcb_file.write_text(_rotated_pcb_text(rotation))
-
-        captured: dict[str, list[dict]] = {}
-
-        def fake_add_component(
-            self,
-            ref: str,
-            pads: list[dict],
-            *,
-            component_id: str | None = None,
-            duplicate_pad_numbers_are_jumpers: bool = False,
-        ) -> None:  # noqa: ANN001
-            captured[ref] = list(pads)
-
-        monkeypatch.setattr(
-            "kicad_tools.router.core.Autorouter.add_component",
-            fake_add_component,
-        )
-
-        # Patch route_net (the bound method on the Autorouter instance)
-        # so the function returns immediately after pad collection.
-        def fake_route_net(self, net_number):  # noqa: ANN001
-            return []
-
-        monkeypatch.setattr(
-            "kicad_tools.router.core.Autorouter.route_net",
-            fake_route_net,
-        )
-
-        from kicad_tools.mcp.tools.routing import route_net
-
-        # The route_net result will be "no routes" (because we mocked
-        # the routing call), but pad collection still ran.  Best-effort
-        # invocation — assertions are on captured.
-        with contextlib.suppress(Exception):
-            route_net(pcb_path=str(pcb_file), net_name="SIG1")
-
-        u1_pads = captured.get("U1")
-        assert u1_pads is not None, f"rotation={rotation}°: route_net did not load U1's pad"
-        assert len(u1_pads) == 1
-        pad = u1_pads[0]
-
-        expected = _canonical_world(FP_POS, rotation, PAD_LOCAL)
-        assert abs(pad["x"] - expected[0]) < EPS, (
-            f"rotation={rotation}°: route_net U1.1 x={pad['x']} differs "
-            f"from canonical {expected[0]}"
-        )
-        assert abs(pad["y"] - expected[1]) < EPS, (
-            f"rotation={rotation}°: route_net U1.1 y={pad['y']} differs "
-            f"from canonical {expected[1]}"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Site 2: mcp.tools.routing._build_pad_positions (line 593)
-# ---------------------------------------------------------------------------
-
-
-class TestBuildPadPositionsRotation:
-    """``_build_pad_positions`` returns a ``dict[net_number, [(x, y), ...]]``.
-    Site at line 593.
-
-    The U1 pad on SIG1 must land at the canonical world position.
-    """
-
-    @pytest.mark.parametrize("rotation", ROTATIONS)
-    def test_world_position_matches_get_pad_position(self, tmp_path: Path, rotation: float) -> None:
-        pytest.importorskip("pydantic")
-        from kicad_tools.mcp.tools.routing import _build_pad_positions
-        from kicad_tools.schema.pcb import PCB
-
-        pcb_file = tmp_path / "rotated.kicad_pcb"
-        pcb_file.write_text(_rotated_pcb_text(rotation))
-        pcb = PCB.load(str(pcb_file))
-
-        expected_u1 = pcb.get_pad_position("U1", "1")
-        assert expected_u1 is not None
-
-        positions = _build_pad_positions(pcb)
-        sig1_positions = positions[1]
-        # SIG1 has two pads: U1.1 (rotated) and U2.1 (at origin offset).
-        # Find U1's by closeness to expected.
-        u1_actual = min(
-            sig1_positions,
-            key=lambda p: (p[0] - expected_u1[0]) ** 2 + (p[1] - expected_u1[1]) ** 2,
-        )
-        assert abs(u1_actual[0] - expected_u1[0]) < EPS, (
-            f"rotation={rotation}°: x mismatch — got {u1_actual[0]}, expected {expected_u1[0]}"
-        )
-        assert abs(u1_actual[1] - expected_u1[1]) < EPS, (
-            f"rotation={rotation}°: y mismatch — got {u1_actual[1]}, expected {expected_u1[1]}"
-        )
 
 
 # ---------------------------------------------------------------------------

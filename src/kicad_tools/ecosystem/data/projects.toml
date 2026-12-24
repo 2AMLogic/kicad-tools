@@ -476,8 +476,8 @@ a language and compiler for describing boards as code (`.ato`), with \
 constraint solving, a package registry and parametric part selection via \
 its Faebryk library; it emits a netlist and updates a KiCad layout, but \
 deliberately stops at "place and route in KiCad". That is exactly where we \
-start, which makes the two complementary rather than competing. Our MCP \
-server exists because of this evaluation.\
+start, which makes the two complementary rather than competing. Our agent \
+interface grew out of this evaluation.\
 """
 
 [projects.skidl]
@@ -764,7 +764,7 @@ stars = 135
 last_push = "2026-09-28"
 last_verified = "2026-09-30"
 summary = """
-the closest peer to `kct mcp serve`: an MCP server that reads schematic \
+an MCP server that reads schematic \
 and PCB files offline (shelling out to `kicad-cli` for validation) to \
 trace pin-level connections and edit designs. Overlaps our read/analyze \
 tools; carries no router, LVS or fab-readiness gates. Its README claims \
@@ -981,7 +981,8 @@ reference in place of the archived Konnect. The most-starred KiCad MCP \
 server: ~250 fine-grained tools for project setup, schematic and board \
 editing, Freerouting, DRC/ERC, export, symbol and footprint creation and \
 JLCPCB parts lookup. It is the MIT predecessor of Konnect. Compared \
-tool-by-tool with `kct mcp serve` (pinned 628d320f): a wide imperative \
+tool-by-tool with our former MCP server (`kct mcp serve`, pinned \
+628d320f): a wide imperative \
 editing surface against our narrow session/verification one, so \
 complementary; parts alternatives, symbol library writes and schematic \
 cosmetic lint are worth borrowing under MIT with attribution. Its \
@@ -1017,7 +1018,7 @@ are first-order estimates rather than sign-off. Relicensed from MIT to \
 AGPL-3.0 (seen 2026-11-16). AGPL: ideas only.\
 """
 reeval_trigger = """
-Look at its profile model when we next touch MCP tool permissions or the \
+Look at its profile model when we next touch the \
 sign-off flow; its outcome KPIs (task outcome, corruption, required DRC \
 runs) are also worth comparing with ours once its qualification work \
 publishes results.\
@@ -1045,8 +1046,8 @@ PCB editing, placement, zones and DRC/ERC tools. Live-editor surface, so it \
 sits on the GUI side of our non-goals; read from README only, not run.\
 """
 reeval_trigger = """
-Diff its PCB-placement and schematic-analysis tool catalog against \
-`kct mcp serve`; being MIT, anything worth having can move with attribution.\
+Diff its PCB-placement and schematic-analysis tool catalog against the \
+`kct` CLI; being MIT, anything worth having can move with attribution.\
 """
 
 [projects.kicad-harness]
@@ -1099,7 +1100,7 @@ promise as `kct`, routed through an external router. Read from README only.\
 """
 reeval_trigger = """
 Re-read if a changelog claims routing completeness or DRC-clean output; \
-the 12-router tool-grouping idea is worth comparing with our MCP tool \
+the 12-router tool-grouping idea is worth comparing with our tool \
 economy work.\
 """
 

@@ -3,10 +3,8 @@ import { readdirSync } from "node:fs";
 import {
   extras,
   harnesses,
-  mcpTools,
   parseExtras,
   parseHarnesses,
-  parseMcpTools,
   parsePythonMinimum,
   parseSkill,
   pythonMinimum,
@@ -31,10 +29,8 @@ describe("project facts read from the repository", () => {
     }
   });
 
-  it("reads the harnesses and MCP tools the package registers", () => {
+  it("reads the harnesses the installer accepts", () => {
     expect(harnesses).toContain("claude-code");
-    expect(mcpTools.length).toBeGreaterThan(10);
-    expect(mcpTools).toContain("board_summary");
   });
 });
 
@@ -45,20 +41,13 @@ describe("project fact parsers", () => {
   });
 
   it("reads optional-dependency keys and fails when there are none", () => {
-    expect(parseExtras('[project.optional-dependencies]\nmcp = ["a"]\nall = [\n  "b",\n]\n[tool.x]\nz = 1\n')).toEqual(["mcp", "all"]);
+    expect(parseExtras('[project.optional-dependencies]\nparts = ["a"]\nall = [\n  "b",\n]\n[tool.x]\nz = 1\n')).toEqual(["parts", "all"]);
     expect(() => parseExtras("[project]\n")).toThrow();
   });
 
   it("reads the HARNESSES tuple", () => {
     expect(parseHarnesses('HARNESSES: tuple[str, ...] = ("claude-code", "codex")\n')).toEqual(["claude-code", "codex"]);
     expect(() => parseHarnesses("OTHER = ()\n")).toThrow();
-  });
-
-  it("reads module-level register_tool names and rejects duplicates", () => {
-    const src = 'def register_tool(\n    name: str,\n):\n    pass\n\nregister_tool(\n    name="a_tool",\n)\nregister_tool(\n    name="b_tool",\n)\n';
-    expect(parseMcpTools(src)).toEqual(["a_tool", "b_tool"]);
-    expect(() => parseMcpTools(src + 'register_tool(\n    name="a_tool",\n)\n')).toThrow();
-    expect(() => parseMcpTools("x = 1\n")).toThrow();
   });
 
   it("summarises a skill by its description's first sentence", () => {

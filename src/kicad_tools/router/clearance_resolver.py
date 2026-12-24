@@ -1572,11 +1572,10 @@ def resolve_routing_clearances(
     """Resolve ``trace_clearance`` / ``via_clearance`` for a routing tool (#6283).
 
     ``kct route`` resolves both values from the board's ``.kicad_pro`` /
-    ``.kicad_dru`` through its own CLI wrappers.  ``kct route-auto`` and the
-    MCP ``route_net`` tool took both from the ``.kicad_pcb`` alone
+    ``.kicad_dru`` through its own CLI wrappers.  ``kct route-auto`` took both from the ``.kicad_pcb`` alone
     (:meth:`~kicad_tools.router.io.ParsedDesignRules.to_design_rules`), so a
-    project rule the board's own DRC enforces was invisible to them.  This is
-    the one place those tools resolve the pair.
+    project rule the board's own DRC enforces was invisible to it.  This is
+    the one place it resolves the pair.
 
     * The trace base is :func:`resolve_base_clearance` with ``target_mm`` as a
       **non-explicit** target: a declared project rule above it raises it, and

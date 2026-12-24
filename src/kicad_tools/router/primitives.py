@@ -617,8 +617,8 @@ class Pad:
     invariant under a half-turn) or ``total_rot`` unchanged otherwise
     (covers every non-cardinal angle, e.g. 30 or 45 degrees, where the raw
     width/height are exactly the pre-rotation local dimensions).  A
-    construction site that never applies the cardinal swap (e.g. the MCP /
-    placement pad-dict builders, which read ``pad.size`` straight off the
+    construction site that never applies the cardinal swap (e.g. the placement
+    pad-dict builders, which read ``pad.size`` straight off the
     schema) simply passes the pad's full ABSOLUTE board angle -- that is
     the ``no swap fired`` case and is equally correct.  The default ``0.0``
     means "no

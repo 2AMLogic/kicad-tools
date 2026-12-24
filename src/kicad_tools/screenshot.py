@@ -2,7 +2,7 @@
 
 Captures board (and schematic) images via kicad-cli SVG export, converts
 them to PNG, and returns base64-encoded image data. Shared by ``kct
-screenshot``, the report figure generator and the MCP screenshot tools.
+screenshot`` and the report figure generator.
 """
 
 from __future__ import annotations

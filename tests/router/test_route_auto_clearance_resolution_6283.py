@@ -1,6 +1,6 @@
-"""``kct route-auto`` / MCP ``route_net`` resolve clearance from the project (Issue #6283).
+"""``kct route-auto`` resolves clearance from the project (Issue #6283).
 
-Before #6283 both tools built their :class:`~kicad_tools.router.rules.DesignRules`
+Before #6283 ``route_net_auto`` built its :class:`~kicad_tools.router.rules.DesignRules`
 from ``ParsedDesignRules.to_design_rules()``, which reads the ``.kicad_pcb``
 alone: a ``.kicad_pro`` board minimum or a ``.kicad_dru`` via rule that
 ``kicad-cli pcb drc`` enforces was invisible to them.  ``kct route`` already
@@ -119,27 +119,6 @@ def _pcb_only_rules(pcb: Path):
     return parse_pcb_design_rules(pcb.read_text())
 
 
-def _route_net_rules(pcb: Path, monkeypatch) -> object:
-    """The ``DesignRules`` the MCP ``route_net`` tool hands to its Autorouter."""
-    import kicad_tools.router as router_pkg
-    from kicad_tools.mcp.tools.routing import route_net
-
-    seen: dict = {}
-
-    class _Stop(Exception):
-        pass
-
-    class _SpyRouter:
-        def __init__(self, *, rules, **_kwargs):
-            seen["rules"] = rules
-            raise _Stop
-
-    monkeypatch.setattr(router_pkg, "Autorouter", _SpyRouter)
-    with pytest.raises(_Stop):
-        route_net(str(pcb), "SIG")
-    return seen["rules"]
-
-
 # ---------------------------------------------------------------------------
 # (a) / (c) / (d): the shared helper
 # ---------------------------------------------------------------------------
@@ -209,30 +188,6 @@ def test_a_sub_floor_declaration_is_raised_to_the_discovered_fab(tmp_path) -> No
     assert resolved.via_mm == pytest.approx(floor)
     assert resolved.warnings, "a sub-floor declaration must not be raised silently"
     assert "oshpark" in resolved.warnings[0]
-
-
-# ---------------------------------------------------------------------------
-# The MCP route_net tool (Autorouter path)
-# ---------------------------------------------------------------------------
-
-
-def test_route_net_builds_rules_from_the_project(tmp_path, monkeypatch) -> None:
-    pcb = _board(tmp_path, project=_project(min_clearance=0.2), dru=VIA_RULE_DRU.format(mm=0.3))
-
-    rules = _route_net_rules(pcb, monkeypatch)
-
-    assert rules.trace_clearance == pytest.approx(0.2)
-    assert rules.via_clearance == pytest.approx(0.3)
-
-
-def test_route_net_without_sidecars_is_unchanged(tmp_path, monkeypatch) -> None:
-    pcb = _board(tmp_path)
-    before = _pcb_only_rules(pcb).to_design_rules()
-
-    rules = _route_net_rules(pcb, monkeypatch)
-
-    assert rules.trace_clearance == before.trace_clearance
-    assert rules.via_clearance == before.via_clearance
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 """Question-specific board images for agents (issue #6316).
 
-``kct board-view`` and the ``board_view`` MCP tool both call
+``kct board-view`` calls
 :func:`board_view`.  See :mod:`kicad_tools.boardview.model` for the coordinate
 frames and the missing-link computation, and
 :mod:`kicad_tools.boardview.render` for the drawing.

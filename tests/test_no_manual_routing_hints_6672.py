@@ -10,9 +10,7 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
-from kicad_tools.mcp.tools.routing import _generate_suggestions
 from kicad_tools.router.fine_pitch import (
     ComponentGridAnalysis,
     FinePitchReport,
@@ -59,13 +57,6 @@ def test_fine_pitch_report_warnings_point_at_automation() -> None:
     assert not _MANUAL_ROUTING.search(text), text
     assert "kct net-status --why" in text
     assert "--fine-pitch-clearance" in text
-
-
-def test_mcp_route_net_suggestions_point_at_automation() -> None:
-    net_status = SimpleNamespace(net_name="SIG1")
-    suggestions = _generate_suggestions(net_status, [{}, {}, {}], pcb=None)
-    assert not any(_MANUAL_ROUTING.search(s) for s in suggestions), suggestions
-    assert any("kct net-status --why" in s for s in suggestions), suggestions
 
 
 def test_no_manual_routing_string_literals_in_src() -> None:

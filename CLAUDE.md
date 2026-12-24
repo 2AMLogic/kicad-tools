@@ -224,8 +224,7 @@ project's code may be reused here at all (**AGPL neighbours' code is never
 copied, but their behaviour may be reimplemented via the two-party clean-room
 protocol**, [`docs/clean-room.md`](docs/clean-room.md); **unlicensed and other
 `copyleft-ideas-only` neighbours are ideas-only, in both directions** -- never
-copy). Agents can reach the same data
-through the `ecosystem_list` / `ecosystem_show` MCP tools.
+copy).
 
 Adding or editing an entry means re-rendering the README block:
 `uv run python scripts/ecosystem_render.py --write`. A test fails if you

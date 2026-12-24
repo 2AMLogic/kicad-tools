@@ -212,37 +212,3 @@ def from_net_status(net: Any, origin: tuple[float, float] = (0.0, 0.0)) -> list[
             )
         )
     return found
-
-
-def from_clearance(result: Any, origin: tuple[float, float] = (0.0, 0.0)) -> list[Finding]:
-    """Adapt a ``ClearanceResult`` (MCP ``measure_clearance``).
-
-    Empty when the clearance passes.  Otherwise one finding located at the
-    closest approach (``min_location`` / ``min_layer``), with ``refs`` / ``pads``
-    from the two measured elements that realise the minimum.  Locations come
-    from the loaded (board-relative) PCB, so *origin* is added back.
-    """
-    if result.passes_rules:
-        return []
-    closest = min(result.clearances, key=lambda m: m.clearance_mm, default=None)
-    items = [closest.from_item, closest.to_item] if closest else []
-    refs, pads = split_items(items)
-    # Items given by name (not a ref) are nets.
-    nets = [n for n in (result.item1, result.item2) if n and not _REF_ONLY.match(n)]
-    required = result.required_clearance_mm
-    return [
-        Finding(
-            rule_id="measure_clearance.clearance",
-            severity="error",
-            message=(
-                f"Clearance between {result.item1} and {result.item2} is "
-                f"{result.min_clearance_mm:.4f} mm"
-                + (f" (required {required:.4f} mm)" if required is not None else "")
-            ),
-            refs=refs,
-            pads=pads,
-            nets=nets,
-            point=_shift(result.location, origin),
-            layer=result.layer or None,
-        )
-    ]

@@ -408,7 +408,6 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "ecosystem list": [],
     "ecosystem show": ["kicadroutingtools"],
     "ecosystem where-we-sit": [],
-    "mcp setup": ["--dry-run"],
     "ipc status": [],
     "ipc connect": [],
     "ipc push-routes": ["{pcb}"],
@@ -659,8 +658,6 @@ def _expand(argv: list[str], scratch: Path) -> list[str]:
 
 def _hermetic_env(scratch: Path) -> dict[str, str]:
     env = dict(os.environ)
-    # `mcp setup` reads $CLAUDE_CONFIG_DIR/.claude.json when it is set (#6418).
-    env.pop("CLAUDE_CONFIG_DIR", None)
     # A developer's synced 3D model cache must not leak in (#7683).
     env.pop("KCT_KICAD_3DMODEL_CACHE", None)
     home = scratch / "_home"

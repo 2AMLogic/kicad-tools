@@ -341,7 +341,6 @@ def create_parser() -> argparse.ArgumentParser:
     _add_tapeout_signoff_parser(subparsers)
     _add_clean_parser(subparsers)
     _add_impedance_parser(subparsers)
-    _add_mcp_parser(subparsers)
     _add_ipc_parser(subparsers)
     _add_init_parser(subparsers)
     _add_panel_parser(subparsers)
@@ -8691,103 +8690,6 @@ def _add_impedance_parser(subparsers) -> None:
         type=float,
         help="Maximum crosstalk %% (for spacing calculation mode)",
     )
-
-
-def _add_mcp_parser(subparsers) -> None:
-    """Add MCP server subcommand parser."""
-    mcp_parser = subparsers.add_parser(
-        "mcp",
-        help="MCP (Model Context Protocol) server for AI agents",
-        description="Start an MCP server for AI agent integration with KiCad tools.",
-    )
-    mcp_subparsers = mcp_parser.add_subparsers(dest="mcp_command", help="MCP subcommands")
-
-    # mcp serve subcommand
-    serve_parser = mcp_subparsers.add_parser(
-        "serve",
-        help="Start the MCP server",
-        description=(
-            "Start the MCP server with the specified transport. "
-            "Use stdio (default) for local MCP clients (Claude Code, Codex CLI, "
-            "opencode, Claude Desktop), "
-            "or http for web-based integrations."
-        ),
-    )
-    serve_parser.add_argument(
-        "--transport",
-        "-t",
-        choices=["stdio", "http"],
-        default="stdio",
-        help="Transport mode (default: stdio)",
-    )
-    serve_parser.add_argument(
-        "--host",
-        default="localhost",
-        help="Host address for HTTP mode (default: localhost)",
-    )
-    serve_parser.add_argument(
-        "--port",
-        "-p",
-        type=int,
-        default=8080,
-        help="Port for HTTP mode (default: 8080)",
-    )
-
-    # mcp setup subcommand
-    setup_parser = mcp_subparsers.add_parser(
-        "setup",
-        help="Configure MCP client integration",
-        description=(
-            "Auto-detect the kct binary and register `kct mcp serve` with an MCP "
-            "client: Claude Code (user scope: `claude mcp add-json --scope user`, "
-            "or a direct merge into ~/.claude.json / $CLAUDE_CONFIG_DIR/.claude.json "
-            "when `claude` is not on PATH; ./.mcp.json with --scope project), "
-            "Claude Desktop, Codex CLI "
-            "([mcp_servers.kct] in $CODEX_HOME/config.toml, default "
-            "~/.codex/config.toml) or opencode (the kct entry in "
-            "~/.config/opencode/opencode.json, or ./opencode.json with --project). "
-            "Existing config is preserved and re-running is a no-op."
-        ),
-    )
-    setup_parser.add_argument(
-        "--client",
-        "-c",
-        choices=["claude-code", "claude-desktop", "codex", "opencode"],
-        default="claude-code",
-        help="MCP client to configure: claude-code, claude-desktop, codex, opencode "
-        "(default: claude-code)",
-    )
-    setup_parser.add_argument(
-        "--project",
-        nargs="?",
-        const=".",
-        default=None,
-        metavar="DIR",
-        help="opencode only: write the project-level opencode.json in DIR "
-        "(default: current directory) instead of the user-level config",
-    )
-    setup_parser.add_argument(
-        "--scope",
-        choices=["user", "project"],
-        default=None,
-        help="claude-code only: user (default) registers the server in "
-        "~/.claude.json for every project; project writes ./.mcp.json",
-    )
-    setup_parser.add_argument(
-        "--opencode-schema",
-        choices=["auto", "v2", "v1"],
-        default="auto",
-        help="opencode only: config layout to write. v2 = mcp.servers.kct (opencode "
-        ">= 2), v1 = mcp.kct with enabled=true. auto (default) asks `opencode "
-        "--version`, then falls back to the existing file's layout, then v2",
-    )
-    setup_parser.add_argument(
-        "--dry-run",
-        "-n",
-        action="store_true",
-        help="Show what would be written without making changes",
-    )
-    add_format_flag(setup_parser)
 
 
 def _add_ipc_parser(subparsers) -> None:

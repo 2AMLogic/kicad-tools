@@ -113,7 +113,7 @@ NON_BOARD_EVIDENCE_SCOPES = (
 #: Doc directories whose absolute-looking paths are ``YOUR_USERNAME`` /
 #: ``name`` placeholders in setup instructions, not leaked host paths
 #: (Issue #9276). One entry per directory; keep this list short and audited.
-ALLOWED_PLACEHOLDER_DOC_DIRS = ("docs/mcp/",)
+ALLOWED_PLACEHOLDER_DOC_DIRS: tuple[str, ...] = ()
 
 
 def _committed_non_board_evidence() -> list[str]:

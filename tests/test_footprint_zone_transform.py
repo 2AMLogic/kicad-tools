@@ -498,19 +498,6 @@ def test_optimize_placement_writer_moves_the_footprint_not_its_children(tmp_path
     _assert_zones_match(_sheet_zones(written), _golden_sheet("move_rot90"))
 
 
-def test_mcp_optimize_placement_writer(tmp_path):
-    import numpy as np
-
-    from kicad_tools.mcp.tools.optimize_placement import _read_board_data, _write_placements_to_pcb
-    from kicad_tools.placement.vector import PlacementVector
-
-    components, _nets, _outline, _rules, origin = _read_board_data(str(BASE))
-    vector = PlacementVector(data=np.array([25.0, 25.0, 1.0, 0.0]))
-    out = tmp_path / "mcp.kicad_pcb"
-    _write_placements_to_pcb(str(BASE), str(out), vector, components, origin)
-    _assert_zones_match(_sheet_zones(PCB.load(str(out))), _golden_sheet("move_rot90"))
-
-
 @pytest.mark.parametrize(
     ("argv", "case"),
     [

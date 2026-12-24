@@ -187,11 +187,6 @@ CITED_SYMBOLS: tuple[tuple[str, str, str], ...] = (
         "_resolve_placement_feedback_anchors",
         "src/kicad_tools/cli/route_cmd.py",
     ),
-    (
-        "docs/placement-pad-anchoring-audit.md",
-        "_evaluate_vector",
-        "src/kicad_tools/mcp/tools/optimize_placement.py",
-    ),
     # docs/hv-pairwise-softstart-proof.md — the #4507 code-side
     # re-verification.  The load-bearing claim is that the foreign-pad
     # predicate is defined once and is now consulted from the coupled
@@ -231,31 +226,6 @@ CITED_SYMBOLS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "docs/konnect-item8-design-rules-audit.md",
-        "declare_interface",
-        "src/kicad_tools/mcp/tools/session.py",
-    ),
-    (
-        "docs/konnect-item8-design-rules-audit.md",
-        "declare_power_rail",
-        "src/kicad_tools/mcp/tools/session.py",
-    ),
-    (
-        "docs/konnect-item8-design-rules-audit.md",
-        "list_intents",
-        "src/kicad_tools/mcp/tools/session.py",
-    ),
-    (
-        "docs/konnect-item8-design-rules-audit.md",
-        "clear_intent",
-        "src/kicad_tools/mcp/tools/session.py",
-    ),
-    (
-        "docs/konnect-item8-design-rules-audit.md",
-        "start_session",
-        "src/kicad_tools/mcp/tools/registry.py",
-    ),
-    (
-        "docs/konnect-item8-design-rules-audit.md",
         "load_design_rules_from_yaml",
         "src/kicad_tools/manufacturers/base.py",
     ),
@@ -288,53 +258,6 @@ CITED_SYMBOLS: tuple[tuple[str, str, str], ...] = (
         "docs/konnect-item8-design-rules-audit.md",
         "append_decision",
         "src/kicad_tools/spec/parser.py",
-    ),
-    # docs/konnect-item1-toolset-economy-audit.md — the token measurement
-    # and notification-capability gap the decline verdict rests on (#4896).
-    (
-        "docs/konnect-item1-toolset-economy-audit.md",
-        "ToolSpec",
-        "src/kicad_tools/mcp/tools/registry.py",
-    ),
-    (
-        "docs/konnect-item1-toolset-economy-audit.md",
-        "register_tool",
-        "src/kicad_tools/mcp/tools/registry.py",
-    ),
-    (
-        "docs/konnect-item1-toolset-economy-audit.md",
-        "TOOL_REGISTRY",
-        "src/kicad_tools/mcp/tools/registry.py",
-    ),
-    (
-        "docs/konnect-item1-toolset-economy-audit.md",
-        "get_tools_list",
-        "src/kicad_tools/mcp/server.py",
-    ),
-    (
-        "docs/konnect-item1-toolset-economy-audit.md",
-        "MCPServer",
-        "src/kicad_tools/mcp/server.py",
-    ),
-    (
-        "docs/konnect-item1-toolset-economy-audit.md",
-        "create_fastmcp_server",
-        "src/kicad_tools/mcp/server.py",
-    ),
-    (
-        "docs/konnect-item1-toolset-economy-audit.md",
-        "RegistrySDKServer",
-        "src/kicad_tools/mcp/server.py",
-    ),
-    (
-        "docs/konnect-item1-toolset-economy-audit.md",
-        "listChanged",
-        "src/kicad_tools/mcp/server.py",
-    ),
-    (
-        "docs/konnect-item1-toolset-economy-audit.md",
-        "fastmcp>=4,<5",
-        "pyproject.toml",
     ),
     # docs/clearance-conformance.md — Epic #5509 Phase 1c's disagreement
     # table (#5515).  The document is GENERATED (from

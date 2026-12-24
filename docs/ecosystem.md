@@ -15,8 +15,8 @@ kct ecosystem list --relation upstream  # who produces files we consume
 kct ecosystem show kicadroutingtools    # one project, with our verdict
 ```
 
-Agents reach the same data through the `ecosystem_list` and `ecosystem_show`
-MCP tools. Issue #5839 has the design rationale.
+Agents reach the same data by adding `--format json`. Issue #5839 has the
+design rationale.
 
 ## Our invariants
 
@@ -103,7 +103,7 @@ Two consequences worth stating plainly:
   are anchored against our own codebase for exactly this reason.
 - A README claiming MIT is not a license. `Seeed-Studio/kicad-mcp-server`
   commits no `LICENSE` file, so we copy nothing from it even though its
-  offline-parsing approach is the closest peer to `kct mcp serve`.
+  offline-parsing approach is the closest peer to our read/analyze commands.
 
 One exception to "no code in either direction", by operator ruling of
 2026-11-19: the **behaviour** of the sources named in the Scope of

@@ -1,0 +1,577 @@
+"""Tests for the shared ``route_net_auto`` engine and the ``kct route-auto`` command.
+
+``route_net_auto`` and its helpers back ``kct route-auto`` from
+``kicad_tools.router.route_auto`` (issue #11885). They moved here from the
+removed MCP routing test module when the MCP server was removed (issue #11886).
+"""
+
+from pathlib import Path
+
+import pytest
+
+
+class TestRouteNetAuto:
+    """Tests for route_net_auto function (issue #1268 regression)."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "routing-diagnostic.kicad_pcb"
+
+    def test_no_attribute_error_on_fixture(self) -> None:
+        """route_net_auto must not raise AttributeError on a real PCB file.
+
+        Regression test for GH-1268: the old code assigned to the read-only
+        PCB.path property, causing ``AttributeError: can't set attribute 'path'``
+        on every real board.
+
+        The guard here is specifically "no exception, well-formed result." On
+        this fixture NET1 is a 3-pad net whose two most-distant pads sit on the
+        emitted two-terminal corridor while the middle pad P1=(7.05, 8.45) is
+        genuinely stranded, so the honest completion check (#4165) reports a
+        2/3 partial rather than success. That is the *correct* result — this
+        test therefore tolerates the honest partial and only asserts the call
+        did not raise and returned a well-formed dict.
+        """
+        from kicad_tools.router.route_auto import route_net_auto
+
+        # The fixture has NET1 with pads on three footprints (R1, U1, J1).
+        result = route_net_auto(
+            pcb_path=str(self.FIXTURE),
+            net_name="NET1",
+        )
+        # The call must return a dict (not raise) — this is the GH-1268 guard.
+        assert isinstance(result, dict)
+        assert "success" in result
+        assert result["net_name"] == "NET1"
+        # The result must be well-formed regardless of completion: success is a
+        # bool, and if it is not a full success it must be an honest partial
+        # (NOT an AttributeError crash and NOT the old "Insufficient pads" guard
+        # failing before the orchestrator even runs).
+        assert isinstance(result["success"], bool)
+        assert "Insufficient pads" not in (result.get("error_message") or "")
+        if not result["success"]:
+            # NET1 is genuinely partial on this fixture (2/3 pads), and that is
+            # the corrected #4165 behavior — assert the honest partial signal
+            # rather than the old false success.
+            assert result.get("partial") is True
+            assert result.get("pads_total") == 3
+            assert result.get("pads_connected", 0) < result["pads_total"]
+
+    def test_route_net_auto_routes_multi_pad_net(self) -> None:
+        """A multi-pad net feeds pads to the orchestrator and reports honestly.
+
+        Regression test for GH-1282: route_net_auto() was not passing pad
+        positions to the orchestrator, so every strategy guard returned
+        'Insufficient pads for global routing' even for nets with many pads.
+        The guard is that the pads DO reach the orchestrator (a strategy is
+        selected and applied) — NOT that every fixture net completes.
+
+        Post-#4165 the first strategy's two-terminal corridor joins the two
+        most-distant pads but strands the middle pad P1=(7.05, 8.45), so it is
+        demoted to a 2/3 partial and auto mode retries ``hierarchical``.  Since
+        #6107 that retry routes on the real board (every pad on its grid) and
+        completes the net, so the final result is a success *on the retry*.
+        """
+        from kicad_tools.router.route_auto import route_net_auto
+
+        # NET1 has 3 pads: R1:1, U1:1, J1:1
+        result = route_net_auto(
+            pcb_path=str(self.FIXTURE),
+            net_name="NET1",
+        )
+
+        assert isinstance(result, dict)
+        assert result["net_name"] == "NET1"
+        # GH-1282 guard: pads reached the orchestrator and a strategy ran —
+        # this must NOT be the pre-orchestrator "Insufficient pads" failure.
+        assert "Insufficient pads" not in (result.get("error_message") or "")
+        assert "strategy_used" in result
+        assert result["strategy_used"] != "unknown"
+        # #4165: the corridor alone is a 2/3 partial, so it is not what
+        # succeeded -- the hierarchical retry completed the net (#6107).
+        assert result["success"] is True, result.get("error_message")
+        assert result["strategy_used"] == "HIERARCHICAL_DIFF_PAIR"
+        assert result.get("pads_total") == 3
+        assert result.get("pads_connected") == 3
+        assert any("Succeeded on retry" in w for w in result.get("warnings", []))
+
+    def test_route_net_auto_single_pad_net_graceful_failure(self, tmp_path: Path) -> None:
+        """A net with only 1 pad should fail gracefully, not crash."""
+        from kicad_tools.router.route_auto import route_net_auto
+
+        pcb_text = """\
+(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (net 0 "")
+  (net 1 "SOLO")
+  (gr_line (start 0 0) (end 50 0) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 50 0) (end 50 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 50 40) (end 0 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 0 40) (end 0 0) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (footprint "R_0603"
+    (layer "F.Cu")
+    (at 10 10)
+    (attr smd)
+    (property "Reference" "R1")
+    (property "Value" "10k")
+    (pad "1" smd rect (at -0.5 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "SOLO"))
+    (pad "2" smd rect (at 0.5 0) (size 0.6 0.6) (layers "F.Cu") (net 0 ""))
+  )
+)
+"""
+        pcb_file = tmp_path / "single_pad.kicad_pcb"
+        pcb_file.write_text(pcb_text)
+
+        result = route_net_auto(pcb_path=str(pcb_file), net_name="SOLO")
+        assert isinstance(result, dict)
+        assert "success" in result
+        # Should fail gracefully (not enough pads to route) but not crash
+        assert result["success"] is False
+        assert "Insufficient pads" in (result.get("error_message") or "")
+
+    def test_pcb_path_property_not_overwritten(self) -> None:
+        """PCB.path should remain the value set by PCB.load(), not be monkey-patched."""
+        from kicad_tools.schema.pcb import PCB
+
+        pcb = PCB.load(str(self.FIXTURE))
+        original_path = pcb.path
+
+        # Importing route_net_auto and calling it should not change pcb.path
+        from kicad_tools.router.route_auto import route_net_auto
+
+        route_net_auto(pcb_path=str(self.FIXTURE), net_name="NET1")
+
+        # Reload to verify path is still correct
+        pcb2 = PCB.load(str(self.FIXTURE))
+        assert pcb2.path == original_path
+
+    def test_no_attribute_error_missing_outline(self, tmp_path: Path) -> None:
+        """route_net_auto falls back to default dimensions when outline is absent."""
+        from kicad_tools.router.route_auto import route_net_auto
+
+        # A minimal PCB without Edge.Cuts outline
+        pcb_text = """\
+(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+  )
+  (net 0 "")
+  (net 1 "VCC")
+  (footprint "R_0603"
+    (layer "F.Cu")
+    (at 10 10)
+    (attr smd)
+    (property "Reference" "R1")
+    (property "Value" "10k")
+    (pad "1" smd rect (at -0.5 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "VCC"))
+    (pad "2" smd rect (at 0.5 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "VCC"))
+  )
+)
+"""
+        pcb_file = tmp_path / "no_outline.kicad_pcb"
+        pcb_file.write_text(pcb_text)
+
+        result = route_net_auto(pcb_path=str(pcb_file), net_name="VCC")
+        assert isinstance(result, dict)
+        assert "success" in result
+
+
+class TestRouteAutoParserVerbose:
+    """Tests for the --verbose flag on route-auto subcommand (issue #1268)."""
+
+    def test_route_auto_parser_has_verbose_flag(self) -> None:
+        """kct route-auto --help should include -v/--verbose."""
+        from kicad_tools.cli.parser import create_parser
+
+        parser = create_parser()
+        # Parse a minimal route-auto invocation with --verbose
+        args = parser.parse_args(["route-auto", "board.kicad_pcb", "--net", "GND", "--verbose"])
+        assert args.verbose is True
+
+    def test_route_auto_parser_verbose_default_false(self) -> None:
+        """--verbose defaults to False when omitted."""
+        from kicad_tools.cli.parser import create_parser
+
+        parser = create_parser()
+        args = parser.parse_args(["route-auto", "board.kicad_pcb", "--net", "GND"])
+        assert args.verbose is False
+
+    def test_route_auto_parser_short_verbose_flag(self) -> None:
+        """-v should work as shorthand for --verbose."""
+        from kicad_tools.cli.parser import create_parser
+
+        parser = create_parser()
+        args = parser.parse_args(["route-auto", "board.kicad_pcb", "--net", "GND", "-v"])
+        assert args.verbose is True
+
+
+class TestRouteAutoCommandErrorHandling:
+    """Tests for error handling in run_route_auto_command (issue #1268)."""
+
+    def test_verbose_shows_traceback(self, capsys) -> None:
+        """With --verbose, the bare except handler should print a traceback."""
+        import types
+
+        from kicad_tools.cli.commands.routing import run_route_auto_command
+
+        # Build a fake args namespace that will trigger an error
+        args = types.SimpleNamespace(
+            pcb="/nonexistent/path/board.kicad_pcb",
+            net="GND",
+            output=None,
+            strategy="auto",
+            no_repair=False,
+            no_via_resolution=False,
+            dry_run=False,
+            verbose=True,
+        )
+
+        ret = run_route_auto_command(args)
+        assert ret == 1
+
+        captured = capsys.readouterr()
+        # The error message should be on stderr
+        assert "Error:" in captured.err
+        # With verbose, a traceback should also appear on stderr
+        assert "Traceback" in captured.err
+
+    def test_no_verbose_hides_traceback(self, capsys) -> None:
+        """Without --verbose, only the concise error line should appear."""
+        import types
+
+        from kicad_tools.cli.commands.routing import run_route_auto_command
+
+        args = types.SimpleNamespace(
+            pcb="/nonexistent/path/board.kicad_pcb",
+            net="GND",
+            output=None,
+            strategy="auto",
+            no_repair=False,
+            no_via_resolution=False,
+            dry_run=False,
+            verbose=False,
+        )
+
+        ret = run_route_auto_command(args)
+        assert ret == 1
+
+        captured = capsys.readouterr()
+        assert "Error:" in captured.err
+        # Without verbose, no traceback should appear
+        assert "Traceback" not in captured.err
+
+
+# ---------------------------------------------------------------------------
+# Tests: route_net_auto via-geometry override + board-derived aggregation (#4247)
+# ---------------------------------------------------------------------------
+
+
+def _two_pad_pcb_text(extra_net_classes: str = "") -> str:
+    """A minimal 2-pad net PCB that reaches the RoutingOrchestrator.
+
+    ``extra_net_classes`` is injected verbatim so a test can add net-class
+    blocks that drive ``parse_pcb_design_rules`` via-geometry aggregation.
+    """
+    return f"""\
+(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+{extra_net_classes}
+  (net 0 "")
+  (net 1 "NET1")
+  (gr_line (start 0 0) (end 50 0) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 50 0) (end 50 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 50 40) (end 0 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 0 40) (end 0 0) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (footprint "R_0603"
+    (layer "F.Cu")
+    (at 10 10)
+    (attr smd)
+    (property "Reference" "R1")
+    (property "Value" "10k")
+    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "NET1"))
+  )
+  (footprint "R_0603"
+    (layer "F.Cu")
+    (at 30 10)
+    (attr smd)
+    (property "Reference" "R2")
+    (property "Value" "10k")
+    (pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "NET1"))
+  )
+)
+"""
+
+
+class _FakeVia:
+    """Stand-in orchestrator via carrying the design-rule via geometry."""
+
+    def __init__(self, x: float, y: float, diameter: float, drill: float) -> None:
+        self.x = x
+        self.y = y
+        self.diameter = diameter
+        self.drill = drill
+        self.layers = None  # persist path falls back to ("F.Cu", "B.Cu")
+
+
+class _FakeResult:
+    """Minimal RoutingResult stand-in that emits a single via from the rules."""
+
+    def __init__(self, diameter: float, drill: float) -> None:
+        self.success = True
+        self.partial = False
+        self.strategy_used = "global"
+        self.segments: list = []
+        self.vias = [_FakeVia(20.0, 10.0, diameter, drill)]
+
+    def to_dict(self) -> dict:
+        return {
+            "success": True,
+            "strategy_used": self.strategy_used,
+            "metrics": {"via_count": 1},
+            "repair_actions": [],
+            "warnings": [],
+            "performance": {},
+        }
+
+
+def _install_capturing_orchestrator(monkeypatch):
+    """Patch RoutingOrchestrator to record the rules it receives.
+
+    The fake emits one via whose geometry mirrors the (possibly overridden)
+    ``rules`` so we can verify both the plumbing and that the geometry lands
+    on the persisted via.
+    """
+    captured: dict = {}
+
+    class _FakeOrchestrator:
+        max_strategy_retries = 3
+
+        def __init__(self, pcb, rules, **kwargs):
+            captured["rules"] = rules
+            self._select_strategy = None
+
+        def route_net(self, net, pads):
+            return _FakeResult(captured["rules"].via_diameter, captured["rules"].via_drill)
+
+    import kicad_tools.router.orchestrator as orch_mod
+
+    monkeypatch.setattr(orch_mod, "RoutingOrchestrator", _FakeOrchestrator)
+    return captured
+
+
+class TestRouteNetAutoViaOverride:
+    """route_net_auto via-drill/diameter override + max()-aggregation (#4247)."""
+
+    def test_explicit_override_reaches_orchestrator_and_via(self, tmp_path, monkeypatch):
+        """Explicit via_drill/via_diameter override board-derived geometry."""
+        from kicad_tools.router.route_auto import route_net_auto
+
+        captured = _install_capturing_orchestrator(monkeypatch)
+
+        pcb_file = tmp_path / "board.kicad_pcb"
+        pcb_file.write_text(_two_pad_pcb_text())
+        out_file = tmp_path / "out.kicad_pcb"
+
+        result = route_net_auto(
+            pcb_path=str(pcb_file),
+            net_name="NET1",
+            output_path=str(out_file),
+            via_drill=0.4,
+            via_diameter=0.8,
+        )
+
+        # Plumbing: the override reached the DesignRules handed to the orchestrator.
+        assert captured["rules"].via_drill == 0.4
+        assert captured["rules"].via_diameter == 0.8
+
+        # Landed on a persisted via.
+        assert result["success"] is True
+        assert result.get("vias_written", 0) == 1
+        saved = out_file.read_text()
+        assert "(size 0.8)" in saved
+        assert "(drill 0.4)" in saved
+
+    def test_partial_override_only_touches_given_field(self, tmp_path, monkeypatch):
+        """Passing only via_drill leaves the diameter board-derived."""
+        from kicad_tools.router.route_auto import route_net_auto
+
+        captured = _install_capturing_orchestrator(monkeypatch)
+
+        # Board Default net class => via_dia 0.6 / via_drill 0.3.
+        nc = '  (net_class "Default" (via_dia 0.6) (via_drill 0.3))\n'
+        pcb_file = tmp_path / "board.kicad_pcb"
+        pcb_file.write_text(_two_pad_pcb_text(extra_net_classes=nc))
+
+        route_net_auto(
+            pcb_path=str(pcb_file),
+            net_name="NET1",
+            via_drill=0.35,  # only drill overridden
+        )
+
+        assert captured["rules"].via_drill == 0.35
+        # Diameter still derives from the board's Default net class.
+        assert captured["rules"].via_diameter == 0.6
+
+    def test_board_derived_via_uses_max_aggregation(self, tmp_path, monkeypatch):
+        """With no override, a small-via class does not shrink the derived via (#4247)."""
+        from kicad_tools.router.route_auto import route_net_auto
+
+        captured = _install_capturing_orchestrator(monkeypatch)
+
+        nc = (
+            '  (net_class "Default" (via_dia 0.6) (via_drill 0.3))\n'
+            '  (net_class "Micro" (via_dia 0.45) (via_drill 0.2))\n'
+        )
+        pcb_file = tmp_path / "board.kicad_pcb"
+        pcb_file.write_text(_two_pad_pcb_text(extra_net_classes=nc))
+
+        route_net_auto(pcb_path=str(pcb_file), net_name="NET1")
+
+        # max() aggregation: the larger (spec-compliant) geometry wins, not the
+        # 0.45/0.20 that reproduced the original board-wide DRC violation.
+        assert captured["rules"].via_diameter == 0.6
+        assert captured["rules"].via_drill == 0.3
+
+
+# ---------------------------------------------------------------------------
+# Tests: _build_pads_for_net forward-rotation sign convention (issue #2788)
+# ---------------------------------------------------------------------------
+
+
+def _rotated_pcb_text(rotation_deg: float) -> str:
+    """Build a minimal 1-footprint, 1-net PCB with a known pad offset and
+    rotation.  The pad's local position has nonzero, distinct x/y so the
+    canonical and buggy (negated) rotation produce DIFFERENT world
+    coordinates at 45°/90°/270° — pure 0°/180° fixtures pass under both
+    sign conventions because cos is even and sin terms vanish, so this
+    fixture is intentionally asymmetric.
+
+    Board origin is implicitly (0, 0) (no setup block), isolating
+    rotation from origin-offset effects.
+    """
+    return f"""(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (net 0 "")
+  (net 1 "SIG1")
+
+  (gr_line (start 0 0) (end 50 0) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 50 0) (end 50 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 50 40) (end 0 40) (layer "Edge.Cuts") (stroke (width 0.1)))
+  (gr_line (start 0 40) (end 0 0) (layer "Edge.Cuts") (stroke (width 0.1)))
+
+  (footprint "Custom"
+    (layer "F.Cu")
+    (at 20 15 {rotation_deg})
+    (attr smd)
+    (property "Reference" "U1")
+    (property "Value" "ASYM")
+    (pad "1" smd rect (at 3.0 1.0) (size 0.6 0.6) (layers "F.Cu") (net 1 "SIG1"))
+  )
+)
+"""
+
+
+class TestBuildPadsForNetRotationSignConvention:
+    """Verify that _build_pads_for_net agrees with ``PCB.get_pad_position``
+    when projecting pad-local offsets into world coordinates.
+
+    Both use KiCad's negated-angle convention (verified vs pcbnew 10.0.1,
+    issue #3739, which overturned the standard-CCW form of #2788/#738).
+    This test asserts the two implementations agree with each other to
+    within 1e-9 mm; the dedicated pcbnew-oracle check lives in
+    ``tests/test_rotation_convention.py``.
+
+    Pure 0°/180° rotations pass under BOTH sign conventions, so the
+    parametrization MUST include {45°, 90°, 270°} to catch a divergence.
+    """
+
+    @pytest.mark.parametrize("rotation", [45.0, 90.0, 270.0])
+    def test_pad_world_position_matches_get_pad_position(
+        self, tmp_path: Path, rotation: float
+    ) -> None:
+        from kicad_tools.router.route_auto import _build_pads_for_net
+        from kicad_tools.schema.pcb import PCB
+
+        pcb_file = tmp_path / "rotated.kicad_pcb"
+        pcb_file.write_text(_rotated_pcb_text(rotation))
+
+        pcb = PCB.load(str(pcb_file))
+
+        # Canonical reference: PCB.get_pad_position uses KiCad's negated-angle
+        # forward rotation (core.geometry.rotate_pad_offset, #3739).
+        expected = pcb.get_pad_position("U1", "1")
+        assert expected is not None, (
+            f"Reference get_pad_position returned None for rotation={rotation}°"
+        )
+
+        pads = _build_pads_for_net(pcb, net_number=1, net_name="SIG1")
+        assert len(pads) == 1, (
+            f"rotation={rotation}°: expected exactly 1 pad on SIG1, got {len(pads)}"
+        )
+
+        actual = (pads[0].x, pads[0].y)
+        assert abs(actual[0] - expected[0]) < 1e-9, (
+            f"rotation={rotation}°: pad world x={actual[0]} differs from "
+            f"canonical {expected[0]} — sign convention regression."
+        )
+        assert abs(actual[1] - expected[1]) < 1e-9, (
+            f"rotation={rotation}°: pad world y={actual[1]} differs from "
+            f"canonical {expected[1]} — sign convention regression."
+        )
+
+    def test_negative_control_buggy_vs_canonical_differ(self) -> None:
+        """Sanity check: at each chosen rotation the canonical (CCW) and
+        buggy (negated) transforms produce noticeably different world
+        positions, so the parametrized test above can actually
+        distinguish a correct fix from the bug.
+
+        (If the fixture coordinates were symmetric — e.g., pad_local =
+        (0, 0) or (x, 0) at 180° — both sign conventions would yield the
+        same result and the test would silently pass against buggy code.)
+        """
+        import math
+
+        fp_pos = (20.0, 15.0)
+        pad_local = (3.0, 1.0)
+        for rot in (45.0, 90.0, 270.0):
+            rot_rad = math.radians(rot)
+            cos_r, sin_r = math.cos(rot_rad), math.sin(rot_rad)
+            canonical = (
+                fp_pos[0] + pad_local[0] * cos_r - pad_local[1] * sin_r,
+                fp_pos[1] + pad_local[0] * sin_r + pad_local[1] * cos_r,
+            )
+            # Buggy negated-rotation: cos same, sin flipped sign.
+            buggy = (
+                fp_pos[0] + pad_local[0] * cos_r + pad_local[1] * sin_r,
+                fp_pos[1] - pad_local[0] * sin_r + pad_local[1] * cos_r,
+            )
+            dx = abs(canonical[0] - buggy[0])
+            dy = abs(canonical[1] - buggy[1])
+            assert max(dx, dy) > 0.5, (
+                f"rotation={rot}°: fixture too symmetric — canonical="
+                f"{canonical}, buggy={buggy}; fixture pad_local must have "
+                f"nonzero, distinct x/y components."
+            )

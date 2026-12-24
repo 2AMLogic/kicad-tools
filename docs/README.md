@@ -31,7 +31,6 @@ Step-by-step guides for common tasks:
 | [Parametric 3D Models](guides/parametric-3d-models.md) | Generate missing STEP bodies with `kct models generate` |
 | [Package Envelopes](guides/package-envelopes.md) | Check 3D body height against declared worst-case package envelopes |
 | [Routing Benchmark Suite](guides/benchmarking.md) | Measure router quality and detect regressions |
-| [MCP Server](mcp/README.md) | Enable AI agents to interact via Model Context Protocol |
 | [Stackup Presets](guides/stackup-presets.md) | Named JLCPCB stackups and legacy migration |
 | [Physical Copper Gap](guides/physical-copper-gap.md) | Physical copper gap preflight in `kct check` |
 | [Mask-to-Copper](guides/mask-to-copper.md) | Checking mask-to-copper clearance and exposure |
@@ -131,7 +130,6 @@ kicad_tools/
 ├── datasheet/     # PDF parsing, pin extraction
 ├── export/        # Manufacturing export
 ├── reasoning/     # LLM-driven PCB layout
-├── mcp/           # MCP server for AI agent integration
 └── cli/           # Command-line interface
 ```
 

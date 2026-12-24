@@ -3,7 +3,7 @@
 Covers the controlled-vocabulary validation (the reason the registry is TOML
 with a loader rather than a markdown list), the packaging contract that keeps
 ``kct ecosystem`` working from an installed wheel, the committed registry's
-own integrity, and the CLI/MCP surfaces.
+own integrity, and the CLI surface.
 
 The drift-detection unit tests live in ``test_ecosystem_refresh.py``; the
 README render gate lives in ``test_ecosystem_readme_block.py``.
@@ -501,38 +501,6 @@ class TestCli:
         result = self._run()
         assert result.returncode == 1
         assert "Usage" in result.stdout
-
-
-class TestMcpTools:
-    """The MCP surface must agree with the CLI."""
-
-    def test_tools_are_registered(self) -> None:
-        from kicad_tools.mcp.tools.registry import get_tool
-
-        for name in ("ecosystem_list", "ecosystem_show"):
-            assert get_tool(name).category == "ecosystem"
-
-    def test_list_matches_registry(self) -> None:
-        from kicad_tools.mcp.tools.ecosystem import ecosystem_list
-
-        payload = ecosystem_list()
-        assert payload["count"] == len(load_registry())
-        assert "positioning" in payload
-
-    def test_show_matches_cli_payload(self) -> None:
-        from kicad_tools.mcp.tools.ecosystem import ecosystem_show
-
-        assert ecosystem_show("kibot") == load_registry().get("kibot").to_dict()
-
-    def test_bad_filter_returns_error_not_exception(self) -> None:
-        from kicad_tools.mcp.tools.ecosystem import ecosystem_list
-
-        assert "error" in ecosystem_list(category="nonsense")
-
-    def test_unknown_id_returns_error(self) -> None:
-        from kicad_tools.mcp.tools.ecosystem import ecosystem_show
-
-        assert "error" in ecosystem_show("nope")
 
 
 @pytest.mark.parametrize("project_id", ["kicadroutingtools", "pcbschemagen"])

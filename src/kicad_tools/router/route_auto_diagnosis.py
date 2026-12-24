@@ -137,8 +137,7 @@ def load_diagnosis_router(
     Every pad, every existing track and via (committed as routes, so the
     classifier's lift takes them off), the board-edge keepout and the keepout
     rule areas (#6008) -- on a grid at ``rules.grid_resolution``.  The
-    loader's progress lines go to stderr: ``route-auto --format json`` and the
-    MCP server both own stdout.
+    loader's progress lines go to stderr: ``route-auto --format json`` owns stdout.
     """
     from .io import load_pcb_for_routing
 

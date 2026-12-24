@@ -195,7 +195,7 @@ class RoutingResult:
     pads_total: int | None = None
 
     def to_dict(self) -> dict:
-        """Convert to dictionary for JSON serialization (e.g., MCP tools).
+        """Convert to dictionary for JSON serialization (``--format json``).
 
         Returns:
             Dictionary representation suitable for JSON serialization

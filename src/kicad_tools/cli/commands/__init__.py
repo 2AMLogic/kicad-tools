@@ -68,7 +68,6 @@ _HANDLER_MODULES: dict[str, str] = {
     "run_ipc_command": ".ipc",
     "run_lib_command": ".library",
     "run_mfr_command": ".manufacturer",
-    "run_mcp_command": ".mcp",
     "run_build_native_command": ".native",
     "run_optimize_placement_command": ".optimize_placement",
     "run_panel_command": ".panel",

@@ -166,28 +166,19 @@ print(f"Layers: {len(pcb.layers)}")
 print(f"Nets: {len(pcb.nets)}")
 ```
 
-## For AI Agent Integration
+## For AI Agents
 
-If you're using AI assistants like Claude to work with KiCad designs, install with MCP support:
+Agents drive `kicad-tools` through the same `kct` commands and add
+`--format json` for output they parse. To install the packaged `kct` skills
+for your agent harness and print the primer:
 
 ```bash
-pip install "kicad-tools[mcp]"
+kct skills install
+kct agent-guide
 ```
 
-Configure Claude Desktop to use kicad-tools:
-
-```json
-{
-  "mcpServers": {
-    "kicad-tools": {
-      "command": "python",
-      "args": ["-m", "kicad_tools.mcp.server"]
-    }
-  }
-}
-```
-
-See the [MCP Documentation](mcp/README.md) for full setup instructions.
+See [What each harness needs](agent-surfaces.md) and the
+[Machine Output reference](reference/machine-output.md).
 
 ## Next Steps
 

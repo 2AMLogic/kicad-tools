@@ -4,8 +4,7 @@
 ``.kicad_pcb``, routes one net through
 :class:`~kicad_tools.router.orchestrator.RoutingOrchestrator`, checks that
 every pad of the net is really connected by copper, and persists the produced
-segments and vias back onto the board. The ``route_net_auto`` MCP tool calls
-the same function.
+segments and vias back onto the board.
 """
 
 from __future__ import annotations
@@ -737,8 +736,7 @@ def _attach_unrouted_diagnosis(result_dict: dict, *, orchestrator, pads, **kwarg
     """Add ``unrouted`` / ``unrouted_diagnosis`` to a route-auto result (#6001).
 
     Never raises a regular exception -- a diagnostic must not fail the route
-    it explains -- and writes only to stderr: ``route-auto --format json`` and
-    the MCP server both own stdout (#5938).
+    it explains -- and writes only to stderr: ``route-auto --format json`` owns stdout (#5938).
     """
     import sys
 

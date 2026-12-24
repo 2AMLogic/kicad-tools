@@ -7,7 +7,6 @@
 export const PROJECT_FACT_SOURCES = [
   "pyproject.toml",
   "src/kicad_tools/agent_surfaces.py",
-  "src/kicad_tools/mcp/tools/registry.py",
   "src/kicad_tools/agent_skills/kct",
   "benchmarks/external/fleet_routers/results.json",
 ] as const;

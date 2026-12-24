@@ -94,8 +94,7 @@ rather than approximating:
 
 The `analysis` loader and every other caller of `_pad_shape_from_block` /
 `_schema_pad_shape` -- standalone pad parsing, `optim/place_route.py`,
-`mcp/tools/routing.py`, `cli/placement_cmd.py` -- keep rejecting custom
-geometry exactly as before. Support for fixed excluded copper is not
+`cli/placement_cmd.py` -- keep rejecting custom geometry exactly as before. Support for fixed excluded copper is not
 custom-pad target routing.
 
 On the pinned BeagleConnect Freedom input, custom pad U6.9 (B.Cu, GND, rect

@@ -8,6 +8,12 @@ against the live tree, every measurement re-run; see §2.
 is a *stub for a future issue*, listed in this document rather than filed
 (issue creation is serialized in this repo).
 
+> **Superseded in part (2026-12-24, #11886).** kicad-tools removed its MCP
+> server, so the MCP front-end this audit lists beside `kct
+> optimize-placement` (`evaluate_placement` and `_evaluate_vector` under
+> `src/kicad_tools/mcp/tools/optimize_placement.py`) no longer exists. The CLI
+> findings are unaffected.
+
 > **Citation style — symbol anchors, not line numbers (repo policy #4764).**
 > This document originally cited source as `file.py:NNN`. Those citations
 > rotted three times in the eight days after it landed: PRs #4857 (M1),

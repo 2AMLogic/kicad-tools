@@ -1,10 +1,9 @@
 """Lint: agent-facing text stays harness-neutral (issue #5954, Epic #5952).
 
 The ``kct`` skill sources (``src/kicad_tools/agent_skills/kct/*.md``) are
-rendered into several agent harnesses, and the MCP tool descriptions reach
-whichever client launched ``kct mcp serve``. Neither may assume Claude Code.
-This test fails when any of these patterns reappears in a skill body, a skill
-``description``, or an MCP tool / parameter description:
+rendered into several agent harnesses. None may assume Claude Code.
+This test fails when any of these patterns reappears in a skill body or a
+skill ``description``:
 
 * a Claude Code tool name (```Read```, ```Bash```, ``TodoWrite``,
   ``AskUserQuestion``, "the Task tool", ...) or a subagent assumption;
@@ -130,27 +129,6 @@ def _skill_surfaces() -> Iterator[tuple[str, str]]:
         yield path.name, body
 
 
-def _description_strings(node: object) -> Iterator[str]:
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key == "description" and isinstance(value, str):
-                yield value
-            else:
-                yield from _description_strings(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _description_strings(item)
-
-
-def _mcp_surfaces() -> Iterator[tuple[str, str]]:
-    from kicad_tools.mcp.tools.registry import TOOL_REGISTRY
-
-    for name, spec in sorted(TOOL_REGISTRY.items()):
-        yield f"mcp:{name}", spec.description
-        for index, text in enumerate(_description_strings(spec.parameters)):
-            yield f"mcp:{name}[param {index}]", text
-
-
 # --- the lint -----------------------------------------------------------------
 
 
@@ -171,13 +149,6 @@ def test_skill_text_is_harness_neutral(path: Path) -> None:
         "kicad_tools.agent_surfaces, neutral wording, or a marked "
         "'> **Claude Code only' note with a fallback:\n" + "\n".join(hits)
     )
-
-
-def test_mcp_tool_descriptions_are_harness_neutral() -> None:
-    surfaces = list(_mcp_surfaces())
-    assert len(surfaces) > 20, "MCP tool registry looks empty; the lint would be vacuous"
-    hits = [hit for label, text in surfaces for hit in find_violations(label, text)]
-    assert not hits, "Claude-only text in MCP tool descriptions:\n" + "\n".join(hits)
 
 
 @pytest.mark.parametrize("path", SKILL_FILES, ids=lambda p: p.name)
@@ -216,7 +187,7 @@ def test_agent_guide_placeholders_render(harness: str | None) -> None:
 
 
 def test_allowlist_has_no_stale_entries() -> None:
-    surfaces = dict(_skill_surfaces()) | dict(_mcp_surfaces()) | dict(_guide_surfaces())
+    surfaces = dict(_skill_surfaces()) | dict(_guide_surfaces())
     for label, snippet in ALLOWLIST:
         assert label in surfaces and snippet in surfaces[label], (
             f"stale ALLOWLIST entry {(label, snippet)!r}: the text it excuses is gone"

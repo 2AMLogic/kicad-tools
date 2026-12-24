@@ -41,14 +41,6 @@ export function parseHarnesses(python: string): string[] {
   return names;
 }
 
-/** Tool names passed to module-level `register_tool(name=...)` calls. */
-export function parseMcpTools(python: string): string[] {
-  const names = [...python.matchAll(/^register_tool\(\s*name="([a-z0-9_]+)"/gm)].map((m) => m[1]);
-  if (names.length === 0) throw new Error("MCP registry declares no tools");
-  if (new Set(names).size !== names.length) throw new Error("MCP registry declares a tool twice");
-  return names;
-}
-
 export interface Skill {
   name: string;
   invocation: string;
@@ -69,7 +61,7 @@ export function parseSkill(markdown: string): Skill {
   return { name, invocation, summary };
 }
 
-const [PYPROJECT, SURFACES, MCP_REGISTRY, SKILLS_DIR] = PROJECT_FACT_SOURCES;
+const [PYPROJECT, SURFACES, SKILLS_DIR] = PROJECT_FACT_SOURCES;
 
 function loadSkills(): Skill[] {
   const files = readdirSync(resolve(repoRoot, SKILLS_DIR))
@@ -84,11 +76,10 @@ const pyproject = read(PYPROJECT);
 export const pythonMinimum = parsePythonMinimum(pyproject);
 export const extras = parseExtras(pyproject);
 export const harnesses = parseHarnesses(read(SURFACES));
-export const mcpTools = parseMcpTools(read(MCP_REGISTRY));
 export const skills = loadSkills();
 
 /** Extras the quick start names; the build fails if pyproject drops one. */
-export const QUICK_START_EXTRAS = ["mcp", "native", "all"] as const;
+export const QUICK_START_EXTRAS = ["native", "all"] as const;
 for (const extra of QUICK_START_EXTRAS) {
   if (!extras.includes(extra)) throw new Error(`pyproject.toml no longer declares the "${extra}" extra`);
 }

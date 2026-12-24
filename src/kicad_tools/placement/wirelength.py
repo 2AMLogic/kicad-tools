@@ -243,8 +243,8 @@ class WirelengthEstimatorReport:
 
         Args:
             ndigits: When not ``None``, round every millimetre/percentage
-                field to this many decimal places (the MCP surface rounds;
-                the CLI ``--format json`` document does not).
+                field to this many decimal places (the CLI ``--format json``
+                document does not round).
 
         Returns:
             A dict with the same field names as this dataclass.

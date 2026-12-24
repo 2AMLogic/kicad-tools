@@ -30,8 +30,7 @@ try:
     )
 except ImportError as e:
     raise ImportError(
-        "pydantic is required for the spec module. "
-        "Install it with: pip install 'kicad-tools[mcp]' or pip install pydantic"
+        "pydantic is required for the spec module. Install it with: pip install pydantic"
     ) from e
 
 

@@ -485,14 +485,6 @@ def test_only_the_cli_and_the_parts_leg_import_the_payment_module():
     assert importers == {"cli/submit_jlcpcb_cmd.py", "manufacturers/jlc_parts_cart.py"}
 
 
-def test_no_mcp_tool_reaches_submit_jlcpcb():
-    root = Path(pay.__file__).resolve().parents[1]
-    for path in (root / "mcp").rglob("*.py"):
-        text = path.read_text(encoding="utf-8")
-        assert "submit_jlcpcb" not in text and "jlc_payment" not in text, path
-        assert "jlc_parts_cart" not in text, path
-
-
 # --- 3. card data ----------------------------------------------------------
 
 

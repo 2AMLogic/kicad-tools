@@ -17,9 +17,8 @@ Example usage::
         version = client.get_version()
         print(f"Connected to KiCad {version}")
 
-The IPC client is separate from the MCP server (``kicad_tools.mcp``).
-The MCP server provides tools for AI agents; the IPC client communicates
-with KiCad itself.
+The IPC client is separate from the ``kct`` CLI: it communicates
+with a running KiCad instance directly.
 """
 
 from kicad_tools.ipc.board import BoardOperations
