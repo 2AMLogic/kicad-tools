@@ -17,6 +17,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #11888**: feat: expose kct placement place-unplaced, move code out of mcp
+- **Issue #11885** (closed): refactor(mcp): move shared routing and screenshot code out of kicad_tools.mcp; expose kct placement place-unplaced
+
 ### 2026-12-23
 
 - **Issue #7776** (closed): [Epic #5952] Validate kicad-tools in non-Claude harnesses: pcba-bench Codex CLI run and opencode/GLM-5.3 judge session
@@ -3638,46 +3643,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **Issue #7966** (closed): lattice pair path: constant 0.597 mm N-short intra-pair skew on every board 07 MIPI/TMDS pair
 - **PR #7965**: docs: add non-Claude harness pilot run plan, checklist and gap template
 - **Issue #7964** (closed): [Epic #5952] Prep the non-Claude harness pilot: run plan, checklist and gap template (docs only)
-
-### 2026-10-24
-
-- **Issue #7942** (closed): #7881 remainder: lattice deadline AC3 on a real run, a bigger pairwise speedup, and per-pair equivalence tests
-- **PR #7952**: fix(router): gap tightening squeezes runs whose partner rail is split into long pieces
-- **Issue #7951** (closed): Gap tightening run discovery still narrower than the impedance rule's partner-union coupling (residual of #7913 AC-R1)
-- **PR #7956**: fix(research): mark diffpair bench rows invalid when the pour oracle was skipped
-- **Issue #7955** (closed): diffpair_bench pairs run: mark oracle_unverified rows invalid (killed kicad-cli oracle still reads valid: true)
-- **PR #7954**: refactor(router): remove DifferentialPairRules.for_type and add the Phase 6 diff-pair benchmark table
-- **PR #7950**: fix(router): prefer the coupled candidate meeting the skew budget's length form; drop 07rf class skew caps
-- **PR #7945**: test(router): check pairwise row() against per-pair required() with populated map
-- **Issue #7913** (closed): 07rf: drop the hand-set class skew caps (blocked on impedance at re-routed TMDS breakout runs)
-- **PR #7947**: fix(router): forward --allow-offboard in chained --complete and hold tail-fold lead-in gap to clearance
-- **PR #7946**: test: skip subprocess bench-harness tests on toolchain refusal
-- **PR #7941**: chore(loom): resync installed Loom to v0.19.1218
-- **Issue #7944** (closed): Subprocess bench-harness tests fail instead of skipping without a pinned kicad-cli
-- **Issue #7943** (closed): Router follow-ups from #7905/#7908/#7923 reviews: --allow-offboard in chained --complete, tail-fold lead-in gap, regression-fixture library names
-- **PR #7940**: chore(deps): Bump zod from 4.5.4 to 4.6.7 in /site
-- **PR #7939**: chore(deps-dev): Bump fast-uri from 3.1.7 to 3.1.9 in /site
-- **PR #7936**: feat(lattice): mid-trunk via-pair move for the coupled search (#7932)
-- **PR #7934**: chore(deps): Bump brotlicffi from 1.2.0.1 to 1.2.1.0
-- **Issue #7932** (closed): lattice: mid-trunk via-pair move for the coupled search (split from #6445)
-- **Issue #7908** (closed): Board 06 recipe: MIPI_CLK and USB3_TX1 exceed their ps skew budget through layer imbalance (cap blocks the ps tuner)
-- **Issue #7896** (closed): 06rf USB3_TX1 exceeds its 4.0 ps skew budget in time (28.8 ps, length-matched to 0.015 mm, legs on In2.Cu vs In1.Cu)
-- **PR #7935**: chore(deps): Bump brotli from 1.2.0 to 1.2.1
-- **PR #7933**: chore(deps): Bump undici from 8.10.2 to 8.12.3 in /site
-- **PR #7930**: fix: gap tightening squeezes runs the impedance rule judges across fragmented partners
-- **PR #7928**: chore(deps): Bump setuptools from 83.0.0 to 84.1.0
-- **PR #7927**: chore(deps): Bump fastmcp from 4.0.11 to 4.1.2
-- **PR #7926**: test: re-pin board-06 coupled witness class-map hash after #7915
-- **PR #7921**: test(router): bound board 03 arm C route by iterations, fail loudly when time-starved (#7920)
-- **PR #7915**: fix(diffpair): derived skew budget wins over hand-set generator limits (06rf, board 06; 07rf protocols)
-- **Issue #7925** (closed): slow test test_coupled_board06 pins the pre-#7915 net_class_map hash (fails on main)
-- **Issue #7920** (closed): slow-tests: board 03 arm C route test fails copper-LVS when pour-net oracle completion runs out of --timeout budget
-- **Issue #7894** (closed): Remove hand-set class skew limits from board generators; derived budget wins; prune obsolete allowances
-- **Issue #7867** (closed): router: 06rf lattice bench row fails skew on USB3_RX2 (hybrid), USB3_RX1 and USB2_D after the pair tuner
-- **Issue #6446** (closed): [Epic #6441] Phase 4: budget-driven hybrid fallback — longest coupled trunk plus single-ended terminal legs
-- **Issue #6445** (closed): [Epic #6441] Phase 3: via pairs as a single move in the lattice coupled centreline
-- **PR #7923**: fix: skip placement-invalid nets in route's chained --complete pass (#7922)
-- **Issue #7922** (closed): CI Test (extended) red on main since 2026-10-23: test_production_layer_winner_keeps_placement[0.1] (assert 2 == 1)
 
 ### 2026-07-20 (evening)
 
