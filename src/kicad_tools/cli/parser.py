@@ -6451,6 +6451,49 @@ def _add_placement_parser(subparsers) -> None:
         "-q", "--quiet", action="store_true", help="Suppress progress output"
     )
 
+    # placement place-unplaced
+    placement_place_unplaced = placement_subparsers.add_parser(
+        "place-unplaced",
+        help="Place unplaced components (at origin or out of bounds) in a grid within the board",
+    )
+    placement_place_unplaced.add_argument("pcb", help="Path to .kicad_pcb file")
+    placement_place_unplaced.add_argument(
+        "-o",
+        "--output",
+        help="Output file path (default: modify in place)",
+    )
+    placement_place_unplaced.add_argument(
+        "--margin",
+        type=float,
+        default=2.0,
+        help="Edge margin in mm (default: 2.0)",
+    )
+    placement_place_unplaced.add_argument(
+        "--spacing",
+        type=float,
+        default=2.0,
+        help="Component spacing in mm (default: 2.0)",
+    )
+    placement_place_unplaced.add_argument(
+        "--schematic",
+        help="Schematic for cross-reference (reserved for future use)",
+    )
+    placement_place_unplaced.add_argument(
+        "--cluster",
+        action="store_true",
+        help="Group by net connectivity before placing",
+    )
+    placement_place_unplaced.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would be placed without modifying PCB",
+    )
+    add_format_flag(placement_place_unplaced)
+    placement_place_unplaced.add_argument("-v", "--verbose", action="store_true")
+    placement_place_unplaced.add_argument(
+        "-q", "--quiet", action="store_true", help="Suppress progress output"
+    )
+
     # placement refine
     placement_refine = placement_subparsers.add_parser(
         "refine", help="Interactive placement refinement session"

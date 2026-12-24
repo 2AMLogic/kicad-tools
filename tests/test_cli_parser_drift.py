@@ -1268,3 +1268,116 @@ def test_readiness_shim_forwards_baseline():
     with patch("kicad_tools.cli.readiness_cmd.main", return_value=0) as inner_main:
         run_readiness_command(args)
     assert "--baseline" not in inner_main.call_args[0][0]
+
+
+# ---------------------------------------------------------------------------
+# placement pair (Issue #11885):
+#   parser.py :: _add_placement_parser ("placement place-unplaced") ->
+#   commands/placement.py shim -> placement_cmd.main
+#
+# ``kct placement place-unplaced`` was implemented in placement_cmd.py and
+# dispatched by the shim, but the outer parser registered no
+# ``place-unplaced`` subcommand, so ``kct`` rejected it ("invalid choice")
+# and only the MCP tool reached it.
+# ---------------------------------------------------------------------------
+
+_PLACE_UNPLACED_DEFAULTS: dict[str, object] = {
+    "output": None,
+    "margin": 2.0,
+    "spacing": 2.0,
+    "schematic": None,
+    "cluster": False,
+    "dry_run": False,
+    "format": "text",
+    "verbose": False,
+    "quiet": False,
+}
+
+
+def _outer_placement_place_unplaced(argv: list[str]) -> argparse.Namespace:
+    from kicad_tools.cli.parser import create_parser
+
+    return create_parser().parse_args(["placement", "place-unplaced", "b.kicad_pcb", *argv])
+
+
+def _inner_placement_place_unplaced(
+    argv: list[str], global_prefix: list[str] = ()
+) -> argparse.Namespace:
+    """Run the ``kct`` parser, the shim and the inner parser; stop at dispatch."""
+    import kicad_tools.cli.placement_cmd as placement_cmd
+    from kicad_tools.cli import main as kct_main
+
+    captured: list[argparse.Namespace] = []
+    with patch.object(placement_cmd, "cmd_place_unplaced", lambda args: captured.append(args) or 0):
+        assert kct_main([*global_prefix, "placement", "place-unplaced", "b.kicad_pcb", *argv]) == 0
+    assert len(captured) == 1
+    return captured[0]
+
+
+def test_placement_place_unplaced_dry_run_json_through_kct(tmp_path, capsys):
+    """The accepted subcommand runs end to end and leaves the board untouched."""
+    import json
+
+    from kicad_tools.cli import main as kct_main
+    from tests.test_place_unplaced import BOARD_WITH_UNPLACED
+
+    board = tmp_path / "unplaced.kicad_pcb"
+    board.write_text(BOARD_WITH_UNPLACED)
+    before = board.read_text()
+
+    assert (
+        kct_main(["placement", "place-unplaced", str(board), "--dry-run", "--format", "json"]) == 0
+    )
+
+    document = json.loads(capsys.readouterr().out)
+    assert document["total_unplaced"] == 1
+    assert document["placed_refs"] == ["R1"]
+    assert document["dry_run"] is True
+    assert board.read_text() == before
+
+
+def test_placement_place_unplaced_rejected_missing_board_through_kct(capsys):
+    """A missing board is the inner command's error, not an argparse rejection."""
+    from kicad_tools.cli import main as kct_main
+
+    assert kct_main(["placement", "place-unplaced", "missing.kicad_pcb", "--quiet"]) == 1
+    assert "File not found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        ([], {}),
+        (["-o", "out.kicad_pcb"], {"output": "out.kicad_pcb"}),
+        (["--margin", "3.5"], {"margin": 3.5}),
+        (["--spacing", "4"], {"spacing": 4.0}),
+        (["--schematic", "s.kicad_sch"], {"schematic": "s.kicad_sch"}),
+        (["--cluster"], {"cluster": True}),
+        (["--dry-run"], {"dry_run": True}),
+        (["--format", "json"], {"format": "json"}),
+        (["-v"], {"verbose": True}),
+        (["-q"], {"quiet": True}),
+    ],
+)
+def test_placement_place_unplaced_flags_reach_inner_parser(argv, expected):
+    """Every ``kct`` flag arrives at the inner command with the value it carries outside."""
+    outer = _outer_placement_place_unplaced(argv)
+    inner = _inner_placement_place_unplaced(argv)
+
+    values = {**_PLACE_UNPLACED_DEFAULTS, **expected}
+    for field, value in values.items():
+        assert getattr(outer, field) == value, f"outer {field}"
+        assert getattr(inner, field) == value, f"inner {field}"
+
+
+def test_placement_place_unplaced_forwards_global_quiet():
+    """``kct -q placement place-unplaced`` reaches the inner command as ``--quiet``."""
+    assert _inner_placement_place_unplaced([], global_prefix=["-q"]).quiet is True
+
+
+def test_every_inner_place_unplaced_field_exists_on_the_outer_parser():
+    """No inner option may be unreachable through ``kct`` (the original gap)."""
+    outer_fields = set(vars(_outer_placement_place_unplaced([])))
+    inner_fields = set(vars(_inner_placement_place_unplaced([])))
+
+    assert inner_fields <= outer_fields, sorted(inner_fields - outer_fields)
