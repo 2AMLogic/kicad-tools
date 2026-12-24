@@ -26,6 +26,16 @@ EXTERNAL_BOARDS_ENV_VAR = "KICAD_TOOLS_EXTERNAL_BOARDS_DIR"
 # ``KCT_NATIVE_MAX_CONCURRENCY`` is set; idempotent with the package import.
 install_from_environment()
 
+# Issue #11897: CI's checkout is a blobless partial clone (#11358), so a test
+# that reads an old file with git downloads its blob while pytest runs. A DNS
+# failure at that moment failed five tests on main (run 51653615146), and a
+# control that skipped on any git failure would have hidden the same outage.
+# Tests take past file contents from vendored copies instead
+# (tests/_historical_fixture.py); this refuses the lazy fetch so a new read of
+# history fails at the test that asked, whatever the network. Inert outside a
+# partial clone, and ignored by git versions without GIT_NO_LAZY_FETCH.
+os.environ.setdefault("GIT_NO_LAZY_FETCH", "1")
+
 # Issue #9705: a test case that needs the C++ router backend FAILS when the
 # extension is not built, never silently skips. Before this, ~116 modules
 # carried per-file availability guards that turned every native case into a
