@@ -693,7 +693,7 @@ class GerberManufacturerPreset:
     Fusion and OSH Park all document accepting for KiCad uploads.  An
     earlier ``layer_rename`` map was never applied; it was removed rather
     than wired up because no supported fab requires a rename and the
-    downstream tools (MCP layer detection, readiness checks) parse the
+    downstream tools (layer detection, readiness checks) parse the
     kicad-cli names.  Every field here must be read by the exporter --
     ``tests/test_gerber_preset_fields.py`` fails on dead config.
     """

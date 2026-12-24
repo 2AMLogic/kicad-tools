@@ -60,18 +60,15 @@ gate cannot run, say which one and why. Do not report the board as clean.
 
 ## 4. Wiring up a harness
 
-Register the MCP server (`kct mcp serve`) with your harness. The command finds
-the absolute `kct` path and merges into the existing config:
-
-    kct mcp setup --client {claude-code,claude-desktop,codex,opencode}
-
-Install the packaged `kct` skills, rendered for your harness
-(`kct skills install --help` lists the supported harnesses):
+Agents drive `kct` through the CLI: run it from your harness's shell and add
+`--format json` for output you will parse. Install the packaged `kct` skills,
+rendered for your harness (`kct skills install --help` lists the supported
+harnesses):
 
     kct skills install --harness <harness>
 
 <!-- per-harness -->
-- `kct mcp setup --client <harness>` then `kct skills install --harness <harness>`
+- `kct skills install --harness <harness>`
 - skills land in `{{skills-dir}}`; invoke one as `{{skill:tapeout}} <board-path>`
 - `{{skill:help}}` lists every skill; `{{skills-readme}}` explains the namespace
 <!-- /per-harness -->

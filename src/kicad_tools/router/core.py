@@ -2810,7 +2810,7 @@ class Autorouter:
             )
             if abs(grid.resolution - self.rules.grid_resolution) > 1e-9:
                 # Issue #6875: record it so callers can report it (JSON
-                # ``grid`` block, ``route_pcb`` stats, the MCP tool).
+                # ``grid`` block, ``route_pcb`` stats).
                 self.grid_coarsening = {
                     "requested_mm": float(self.rules.grid_resolution),
                     "used_mm": float(grid.resolution),

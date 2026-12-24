@@ -154,8 +154,7 @@ jobs:
 
       # Issue #11376 (split from #11367): the jlcparts catalog cache plumbing
       # + network sync, copied from ci.yml's board-05-routing-regression job.
-      # tests/test_mcp_issue_7276.py::test_export_assembly_tier_omitted_and_jlcpcb
-      # runs a strict-preflight export whose bom_lcsc_stock check aborts with
+      # A strict-preflight export's bom_lcsc_stock check aborts with
       # "Stock not verified" when neither the parts cache nor the offline
       # catalog exists; the catalog is refreshed at most weekly.
       - name: Compute weekly jlcparts catalog cache key

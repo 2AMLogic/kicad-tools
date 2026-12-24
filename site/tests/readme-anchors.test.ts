@@ -88,8 +88,8 @@ describe("homepage and header documentation links (issue #8101)", () => {
   });
 
   it("extracts paths from every link form", () => {
-    expect(blobLinkPaths("href={`${DOCS}/mcp/README.md`} href={`${REPO}/blob/main/docs/README.md`}"))
-      .toEqual(["docs/mcp/README.md", "docs/README.md"]);
+    expect(blobLinkPaths("href={`${DOCS}/getting-started.md`} href={`${REPO}/blob/main/docs/README.md`}"))
+      .toEqual(["docs/getting-started.md", "docs/README.md"]);
     expect(blobLinkPaths("https://github.com/2AMLogic/kicad-tools/blob/main/CHANGELOG.md")).toEqual(["CHANGELOG.md"]);
   });
 });

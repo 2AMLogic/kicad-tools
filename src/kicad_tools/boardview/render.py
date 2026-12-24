@@ -7,8 +7,8 @@ matplotlib, the things that plot lacks: mm axes in a named coordinate frame,
 reference designators, pad net labels, one net highlighted, and the
 connections still missing as ratsnest lines.
 
-:func:`board_view` is the single entry point shared by ``kct board-view`` and
-the ``board_view`` MCP tool.  It never raises for a user error: the result
+:func:`board_view` is the single entry point behind ``kct board-view``.
+It never raises for a user error: the result
 dict carries ``success`` and ``error_message``, in the shape
 ``screenshot_board`` returns.
 
@@ -601,7 +601,7 @@ def _render(
     band = fig_h - rows * (m_top + _M_BOTTOM + h_mm * ppm)
 
     # A Figure with its own Agg canvas: no pyplot, so no global backend or
-    # figure registry is touched (this runs inside the MCP server process).
+    # figure registry is touched (this runs inside the CLI process).
     fig = Figure(figsize=(fig_w / _DPI, fig_h / _DPI), dpi=_DPI, facecolor=_BG)
     FigureCanvasAgg(fig)
     title = "\n".join(lines)

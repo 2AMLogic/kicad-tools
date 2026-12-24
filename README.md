@@ -12,7 +12,7 @@
 
 | Repository | Scope | Role |
 |---|---|---|
-| **[`kicad-tools`](https://github.com/2AMLogic/kicad-tools)** *(this repo)* | Headless Python CLI (`kct`), Python API, C++ router backend (10–100×), file-level MCP server & packaged `kct` skills | Batch schematic/PCB synthesis, placement, routing, JLCPCB DFM/LVS verification & fab export |
+| **[`kicad-tools`](https://github.com/2AMLogic/kicad-tools)** *(this repo)* | Headless Python CLI (`kct`), Python API, C++ router backend (10–100×) & packaged `kct` skills | Batch schematic/PCB synthesis, placement, routing, JLCPCB DFM/LVS verification & fab export |
 | **[`openkonnect`](https://github.com/2AMLogic/openkonnect)** | MIT clean-room MCP server over KiCad 10's live IPC API (built thin on `kicad-tools`) | Interactive editor control, live canvas selection (`show_findings`), placement & single-step undo |
 | **[`pcba-bench`](https://github.com/2AMLogic/pcba-bench)** | 10-board unattended agentic PCBA benchmark & 3-vendor blind judge protocol | End-to-end evaluation across quality, wall-clock time, and token cost from written customer briefs |
 
@@ -241,52 +241,19 @@ kct reason board.kicad_pcb --auto-route
 
 See `examples/llm-routing/` for complete examples.
 
-### MCP Server for AI Agents
+### Agents use the CLI
 
-Enable AI assistants like Claude to interact with KiCad designs via the Model Context Protocol:
-
-```bash
-# Install with MCP support
-pip install "kicad-tools[mcp]"
-
-# Run the MCP server
-kct mcp serve
-```
-
-Register the server with your agent harness. `kct mcp setup` finds the
-absolute `kct` path, merges into the existing config without touching other
-servers, and is a no-op when re-run (`--dry-run` previews, `--format json` for
-scripts):
+Agents drive `kicad-tools` through the same `kct` commands and add
+`--format json` for output they will parse. The packaged skills wrap the
+common workflows:
 
 ```bash
-kct mcp setup --client claude-code      # ~/.claude.json via `claude mcp add-json` (default; --scope project for ./.mcp.json)
-kct mcp setup --client claude-desktop   # Claude Desktop config
-kct mcp setup --client codex            # [mcp_servers.kct] in $CODEX_HOME/config.toml
-kct mcp setup --client opencode         # ~/.config/opencode/opencode.json (--project for ./opencode.json)
+kct check board.kicad_pcb --format json
+kct agent-guide
 ```
 
-Or configure Claude Desktop by hand (`~/Library/Application Support/Claude/claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "kicad-tools": {
-      "command": "python",
-      "args": ["-m", "kicad_tools.mcp.server"]
-    }
-  }
-}
-```
-
-Available MCP tools:
-- **Analysis**: `board_summary`, `get_drc_violations`, `measure_clearance`
-- **Export**: `export_gerbers`, `export_bom`, `export_assembly`
-- **Placement**: `placement_analyze`, `placement_suggestions`
-- **Sessions**: `start_session`, `query_move`, `apply_move`, `commit`, `rollback`
-- **Routing**: `route_net`, `route_net_auto`, `get_unrouted_nets`
-- **Optimization**: `optimize_placement`, `evaluate_placement`
-
-See `docs/mcp/` for complete documentation.
+See [Machine Output](docs/reference/machine-output.md) for the per-command
+JSON shapes and [What each harness needs](docs/agent-surfaces.md).
 
 ### Circuit Blocks
 
@@ -691,12 +658,11 @@ full list (every command and subcommand) lives in
 |---------|-------------|
 | `kct doctor` | Diagnose kicad-tools installation health (version-record drift) |
 | `kct build-native` | Build the C++ router backend for 10-100x faster routing |
-| `kct mcp serve` | Start MCP server for AI agent integration |
 
 Every `kct` subcommand that produces a result accepts `--format json` for
 machine-readable output (some older commands also keep `--json` as a legacy
-alias). A few commands are deliberately exempt -- e.g. `interactive`,
-`mcp serve` and `run` -- see
+alias). A few commands are deliberately exempt -- e.g. `interactive`
+and `run` -- see
 [Machine Output](docs/reference/machine-output.md) for the inventory,
 exemptions and per-command JSON shapes.
 
@@ -736,7 +702,6 @@ exemptions and per-command JSON shapes.
 | `reasoning` | LLM-driven PCB layout with chain-of-thought reasoning |
 | `progress` | Progress callbacks for long-running operations |
 | `datasheet` | Datasheet search, download, and PDF parsing |
-| `mcp` | MCP server for AI agent integration |
 | `pcb.layout` | Layout preservation for PCB regeneration |
 
 ## What's New
@@ -963,15 +928,16 @@ Re-running is idempotent. `--prune` removes `kct` skill files the package no lon
 
 ## Using kicad-tools from Claude Code, Codex and opencode
 
-Each harness needs two setup commands: one registers the MCP server, the other
-installs the `kct` skills in that harness's own format. The skill sources are
-shared, so every harness gets the same skills.
+Each harness needs one setup command: it installs the `kct` skills in that
+harness's own format. The skill sources are shared, so every harness gets the
+same skills. Agents call `kct` from the harness's shell and read `--format
+json` output.
 
-| Harness | MCP server | Skills | Invoke a skill |
-|---|---|---|---|
-| Claude Code | `kct mcp setup --client claude-code` | `kct skills install` (`.claude/commands/kct/`) | `/kct:<name>`, e.g. `/kct:tapeout <board-path>` |
-| Codex CLI | `kct mcp setup --client codex` | `kct skills install --harness codex` (`.agents/skills/kct-<name>/`) | Codex skills: `$kct-<name>`, e.g. `$kct-tapeout <board-path>` |
-| opencode | `kct mcp setup --client opencode` | `kct skills install --harness opencode` (`.opencode/commands/kct/`) | `/kct/<name>` |
+| Harness | Skills | Invoke a skill |
+|---|---|---|
+| Claude Code | `kct skills install` (`.claude/commands/kct/`) | `/kct:<name>`, e.g. `/kct:tapeout <board-path>` |
+| Codex CLI | `kct skills install --harness codex` (`.agents/skills/kct-<name>/`) | Codex skills: `$kct-<name>`, e.g. `$kct-tapeout <board-path>` |
+| opencode | `kct skills install --harness opencode` (`.opencode/commands/kct/`) | `/kct/<name>` |
 
 Add `--user` to `kct skills install` to install for every project. Then start
 the agent with the primer:
@@ -1016,7 +982,7 @@ weekly.
 
 ### Design as code (upstream of us)
 
-- **[atopile](https://github.com/atopile/atopile)** (MIT, Python, 3964★) -- **Ideas adopted.** A language and compiler for describing boards as code (`.ato`), with constraint solving, a package registry and parametric part selection via its Faebryk library; it emits a netlist and updates a KiCad layout, but deliberately stops at "place and route in KiCad". That is exactly where we start, which makes the two complementary rather than competing. Our MCP server exists because of this evaluation. Our evaluations: [docs/research/atopile-research-synthesis.md](docs/research/atopile-research-synthesis.md), [docs/research/faebryk-component-library.md](docs/research/faebryk-component-library.md), [docs/research/atopile-constraint-solving.md](docs/research/atopile-constraint-solving.md), [docs/research/atopile-interface-patterns.md](docs/research/atopile-interface-patterns.md), [docs/research/atopile-layout-reuse.md](docs/research/atopile-layout-reuse.md), [docs/research/atopile-lsp-analysis.md](docs/research/atopile-lsp-analysis.md), [docs/research/atopile-mcp-analysis.md](docs/research/atopile-mcp-analysis.md), [docs/research/atopile-package-registry.md](docs/research/atopile-package-registry.md), [docs/research/atopile-error-handling.md](docs/research/atopile-error-handling.md).
+- **[atopile](https://github.com/atopile/atopile)** (MIT, Python, 3964★) -- **Ideas adopted.** A language and compiler for describing boards as code (`.ato`), with constraint solving, a package registry and parametric part selection via its Faebryk library; it emits a netlist and updates a KiCad layout, but deliberately stops at "place and route in KiCad". That is exactly where we start, which makes the two complementary rather than competing. Our agent interface grew out of this evaluation. Our evaluations: [docs/research/atopile-research-synthesis.md](docs/research/atopile-research-synthesis.md), [docs/research/faebryk-component-library.md](docs/research/faebryk-component-library.md), [docs/research/atopile-constraint-solving.md](docs/research/atopile-constraint-solving.md), [docs/research/atopile-interface-patterns.md](docs/research/atopile-interface-patterns.md), [docs/research/atopile-layout-reuse.md](docs/research/atopile-layout-reuse.md), [docs/research/atopile-lsp-analysis.md](docs/research/atopile-lsp-analysis.md), [docs/research/atopile-mcp-analysis.md](docs/research/atopile-mcp-analysis.md), [docs/research/atopile-package-registry.md](docs/research/atopile-package-registry.md), [docs/research/atopile-error-handling.md](docs/research/atopile-error-handling.md).
 - **[SKiDL](https://github.com/devbisme/skidl)** (MIT, Python, 1675★) -- the original Python-as-schematic-capture tool: a program describes the circuit and SKiDL emits netlists, XML BOMs and (for KiCad 6-10) editable schematics, with its own ERC. Another upstream producer of the files we consume.
 - **[tscircuit](https://github.com/tscircuit/tscircuit)** (MIT, TypeScript, 2776★) -- **Evaluated and not adopted.** "React for Electronics" -- circuits described in TypeScript/React and compiled to its own Circuit JSON. Its `circuit-json-to-kicad` converter emits `.kicad_sch`, `.kicad_pcb` (with traces, vias and pours) and `.kicad_pro`, and `kicad-to-circuit-json` reads them back, so it is an upstream producer of the files we consume, like atopile and SKiDL. **Gated and not yet usable as a front end**: five representative designs were run through `kct check --mfr`, LVS and `kicad-cli pcb drc --refill-zones`, before and after re-routing with `kct route`, and all five failed. The blocking defect is that its schematic and PCB converters name the same net differently, so no emitted project can pass LVS at all; vias, netclass and silkscreen defaults also sit below every mainstream fab floor. Our parser reads the files without complaint, and `kct route` produced opens where tscircuit's own autorouter produced shorts. Six upstream defects were recorded with reproducers and re-verified on upstream HEAD (2026-10-18): three confirmed and tracked upstream, two fixed or covered upstream, one not a bug. The relation stays upstream/complementary. Our evaluation: [docs/research/tscircuit-evaluation.md](docs/research/tscircuit-evaluation.md).
 - **[component-importer-for-kicad](https://github.com/robertxdx/component-importer-for-kicad)** (MIT, Python, 55★) -- **Evaluated and not adopted.** Evaluated as a vendor-ZIP (SnapEDA / Ultra Librarian) ingestion backend for symbol and footprint import. Verdict was borrow-with-refactor rather than vendor: its headless modules are PyQt6-free and close to the surface we need, but a clean-room re-implementation of roughly 600 LoC plus a `kct ingest-zip` CLI is the smaller change. Not built yet. Our evaluation: [docs/research/component-importer-for-kicad-evaluation.md](docs/research/component-importer-for-kicad-evaluation.md).
@@ -1026,11 +992,11 @@ weekly.
 - **[Zeo](https://github.com/zeodotdev/zeo)** (AGPL-3.0, C++, 31★) -- a KiCad fork with an integrated AI agent sidebar and MCP server. Takes a complementary approach: live editor manipulation via IPC vs. our offline file-based analysis and optimization.
 - **[Konnect](https://github.com/mixelpixx/Konnect)** (AGPL-3.0, Rust, 1424★) -- **Ideas adopted.** Upstream was archived on 2026-10-26 (read-only, no further releases expected); it continues as Konnect-EDA (Orchis-ai-LLC), which is commercial closed-source software, so there is no source left to audit and no further capability audits are planned. The open replacement is our own clean-room openkonnect, with Konnect-EDA as the closed-source successor. The ideas we adopted stand on their own, and KiCAD-MCP-Server is now our agent-interface reference. A single-binary native KiCad 10 plugin exposing a very large LLM tool surface (228 tools in 21 toolsets) across schematic, layout, routing, placement, review and manufacturing. AGPL means no code can move between it and this MIT repo in either direction, so our engagement is capability-level only: we audited its connectivity primitives, its tool-economy design and its design-rule handling against our own surface. Five of its six connectivity primitives we already had; the sixth (near-miss auto-snap repair) was a real gap. Re-checked at v0.13: four new ideas adopted as follow-ups (visual baselines, truth-contract audit, honest-schema CI guard, SES provenance). Our evaluations: [docs/research/konnect-connectivity-audit.md](docs/research/konnect-connectivity-audit.md), [docs/konnect-item1-toolset-economy-audit.md](docs/konnect-item1-toolset-economy-audit.md), [docs/konnect-item8-design-rules-audit.md](docs/konnect-item8-design-rules-audit.md), [docs/research/konnect-v013-delta.md](docs/research/konnect-v013-delta.md).
 - **[copperhead](https://github.com/copperheadhq/copperhead)** (Apache-2.0, TypeScript, 312★) -- **Ideas adopted.** "cursor for circuit boards": a natural-language brief drives direct edits to `.kicad_sch` / `.kicad_pcb`, gated by an LLM-free `check` and wrapped in a git snapshot that auto-rolls-back on failure. It does not route, and verifies with `kicad-cli` ERC/DRC only -- no LVS, no manufacturing cross-gate. Its *process* design (design memory as committed artifacts, a constraints registry, a per-run audit trail) is the part worth borrowing. Note: moved from `chouhanindustries/copperhead` since our note was written. Our evaluation: [docs/research/copperhead-workflow-ideas.md](docs/research/copperhead-workflow-ideas.md).
-- **[Seeed-Studio/kicad-mcp-server](https://github.com/Seeed-Studio/kicad-mcp-server)** (no `LICENSE` committed, Python, 135★) -- the closest peer to `kct mcp serve`: an MCP server that reads schematic and PCB files offline (shelling out to `kicad-cli` for validation) to trace pin-level connections and edit designs. Overlaps our read/analyze tools; carries no router, LVS or fab-readiness gates. Its README claims MIT but the repo commits no LICENSE file, so we treat it as all-rights-reserved and copy nothing.
+- **[Seeed-Studio/kicad-mcp-server](https://github.com/Seeed-Studio/kicad-mcp-server)** (no `LICENSE` committed, Python, 135★) -- an MCP server that reads schematic and PCB files offline (shelling out to `kicad-cli` for validation) to trace pin-level connections and edit designs. Overlaps our read/analyze tools; carries no router, LVS or fab-readiness gates. Its README claims MIT but the repo commits no LICENSE file, so we treat it as all-rights-reserved and copy nothing.
 - **[circuit-skills](https://github.com/punkfab/circuit-skills)** (no `LICENSE` committed, Python, 9★) -- Claude Code skills for code-driven electronics: ngspice/Falstad circuit simulation, a tscircuit-placement -> KiCad IPC (`kipy`) route-and-DRC loop, board/enclosure fit co-design and 3D renders. Its `route_eval` harness now runs five routing backends on any KiCad board (two Freerouting versions, TraceMaker, the tscircuit router, and an experimental `srj-legal` that has TraceMaker re-route what KiCad's DRC rejects in tscircuit output) and keeps the best, with an optional fastroute backend and a PCBWorld D3 harness; it self-reports 0.98 Clean Pass on D3-A for `srj-legal`, unreproduced by us. Overlaps our `/kct:*` skills, but still assumes the tail is hand-finished in KiCad -- the opposite of our fully automated bar. No LICENSE committed, so ideas only; mining tracked in issue #5886. Our evaluations: [docs/research/circuit-skills-evaluation.md](docs/research/circuit-skills-evaluation.md), [docs/research/placement_score_calibration.md](docs/research/placement_score_calibration.md).
 - **[Backplane](https://github.com/BackplaneWorks/Backplane)** (MIT, Bend + TypeScript, 430★) -- an agentic KiCad/FreeCAD hub: Claude Code, Codex and others work on a local project while board, schematic and 3D viewers redraw each save in a browser, phone or desktop app. It snapshots the KiCad files after every tool call onto a hidden git ref (private index, never the user's) and compares any two versions as a uuid-keyed removed/changed/added board diff -- geometric only, no DRC or LVS. Agents get the exact `kicad-cli`, the canonical files and the KiStack skills. Its board diff is the idea we lacked for reviewing routing PRs (#6417). Note: moved from `i2cjak/Backplane` since our note was written. Our evaluation: [docs/research/backplane-kistack-evaluation.md](docs/research/backplane-kistack-evaluation.md).
 - **[KiStack](https://github.com/BackplaneWorks/kistack)** (MIT, Markdown (agent skills), 397★) -- **Evaluated and not adopted.** Ten human-written KiCad agent skills (553 lines of prose) for schematics, symbols (KLC), footprints (kicad-library-tools), layout, BOM, exports, Gerber review, panelizing and product renders; Backplane and kicadmium both ship it. Overlaps our `/kct:*` skills, but its layout skill tells agents to route by hand and avoid autorouters -- the opposite of our fully automated bar. Our evaluation: [docs/research/backplane-kistack-evaluation.md](docs/research/backplane-kistack-evaluation.md).
-- **[KiCAD-MCP-Server](https://github.com/mixelpixx/KiCAD-MCP-Server)** (MIT, Python + TypeScript, 2978★) -- actively developed again (pushed 2026-10-26) and now our agent-interface reference in place of the archived Konnect. The most-starred KiCad MCP server: ~250 fine-grained tools for project setup, schematic and board editing, Freerouting, DRC/ERC, export, symbol and footprint creation and JLCPCB parts lookup. It is the MIT predecessor of Konnect. Compared tool-by-tool with `kct mcp serve` (pinned 628d320f): a wide imperative editing surface against our narrow session/verification one, so complementary; parts alternatives, symbol library writes and schematic cosmetic lint are worth borrowing under MIT with attribution. Its Freerouting runner is not: we improve our own router rather than add a fallback (#7991). Our evaluation: [docs/research/kicad-mcp-server-evaluation.md](docs/research/kicad-mcp-server-evaluation.md).
+- **[KiCAD-MCP-Server](https://github.com/mixelpixx/KiCAD-MCP-Server)** (MIT, Python + TypeScript, 2978★) -- actively developed again (pushed 2026-10-26) and now our agent-interface reference in place of the archived Konnect. The most-starred KiCad MCP server: ~250 fine-grained tools for project setup, schematic and board editing, Freerouting, DRC/ERC, export, symbol and footprint creation and JLCPCB parts lookup. It is the MIT predecessor of Konnect. Compared tool-by-tool with our former MCP server (`kct mcp serve`, pinned 628d320f): a wide imperative editing surface against our narrow session/verification one, so complementary; parts alternatives, symbol library writes and schematic cosmetic lint are worth borrowing under MIT with attribution. Its Freerouting runner is not: we improve our own router rather than add a fallback (#7991). Our evaluation: [docs/research/kicad-mcp-server-evaluation.md](docs/research/kicad-mcp-server-evaluation.md).
 
 ### Fabrication and CI
 

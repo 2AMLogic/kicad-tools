@@ -6,7 +6,7 @@ grouped families (``tests/test_format_json_sweep.py``), batch 2 the 16
 mutating ``sch`` leaves (``tests/test_format_json_sweep_sch.py``) and batch 3
 the four families' holdouts (``tests/test_format_json_sweep_families.py``).
 
-**This batch sweeps the environment/integration singles** -- the five leaves
+**This batch sweeps the environment/integration singles** -- the four leaves
 that report on or configure ``kct``'s surroundings rather than a board file:
 
 * ``config``          -- all five modes (``--show`` / ``--paths`` / ``--init``
@@ -14,11 +14,8 @@ that report on or configure ``kct``'s surroundings rather than a board file:
 * ``ipc status``      -- socket discovery + live-KiCad handshake
 * ``ipc connect``     -- connection probe
 * ``ipc push-routes`` -- track/via push summary
-* ``mcp setup``       -- MCP client config wiring
 
-It finishes the ``ipc`` family outright and finishes ``mcp`` (``mcp serve`` is
-on the #4543 exemption list -- a long-running server whose machine contract is
-the MCP protocol itself).
+It finishes the ``ipc`` family outright.
 
 Same conventions as the three sibling modules (a separate file per batch so
 concurrent batches never conflict on a shared ``SWEPT_SURFACES`` literal):
@@ -54,7 +51,6 @@ SWEPT_SURFACES: dict[str, list[str]] = {
     "ipc connect": [],
     "ipc push-routes": ["board.kicad_pcb"],
     "ipc status": [],
-    "mcp setup": [],
 }
 
 
@@ -108,11 +104,6 @@ class TestOuterSurface:
         """The default stays text, so no existing invocation changes shape."""
         args = create_parser().parse_args([*command.split(), *SWEPT_SURFACES[command]])
         assert args.format == "text"
-
-    def test_mcp_serve_stays_exempt(self, leaves):
-        """`mcp serve` is on the #4543 exemption list, so it gains no flag."""
-        serve = leaves["mcp serve"]
-        assert not any("--format" in a.option_strings for a in serve._actions)
 
 
 # ---------------------------------------------------------------------------
@@ -536,94 +527,5 @@ class TestIpcPushRoutesEmission:
         rc, out = _run_ipc(["ipc", "push-routes", str(BOARD), "--dry-run"], capsys)
         assert "Error" in out or "Dry run" in out
         assert rc in (0, 1)
-        with pytest.raises(json.JSONDecodeError):
-            json.loads(out)
-
-
-# ---------------------------------------------------------------------------
-# mcp setup emission
-# ---------------------------------------------------------------------------
-
-
-def _run_mcp(argv, capsys):
-    from kicad_tools.cli.commands.mcp import run_mcp_command
-
-    rc = run_mcp_command(create_parser().parse_args(argv))
-    return rc, capsys.readouterr().out
-
-
-@pytest.fixture
-def claude_sandbox(tmp_path, monkeypatch):
-    """Keep `mcp setup` away from the real ~/.claude.json and `claude` CLI (#6418)."""
-    from kicad_tools.cli.commands import mcp as mcp_cmd
-
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setattr(mcp_cmd, "_find_claude_cli", lambda: None)
-    return home
-
-
-@pytest.mark.usefixtures("claude_sandbox")
-class TestMcpSetupEmission:
-    def test_dry_run_document(self, capsys):
-        rc, out = _run_mcp(["mcp", "setup", "--dry-run", "--format", "json"], capsys)
-        assert rc == 0
-        payload = json.loads(out)
-        assert payload["command"] == "setup"
-        assert payload["client"] == "claude-code"
-        assert payload["dry_run"] is True
-        assert payload["written"] is False
-        assert payload["replaced"] is False
-        assert payload["success"] is True
-        assert payload["method"] == "json-merge"
-        assert payload["scope"] == "user"
-        assert isinstance(payload["config_path"], str)
-        assert set(payload["server"]) == {"type", "command", "args", "env"}
-
-    def test_dry_run_is_deterministic(self, capsys):
-        argv = ["mcp", "setup", "--dry-run", "--format", "json"]
-        _, first = _run_mcp(argv, capsys)
-        _, second = _run_mcp(argv, capsys)
-        assert first == second
-
-    def test_write_document(self, claude_sandbox, capsys):
-        target = claude_sandbox / ".claude.json"
-        rc, out = _run_mcp(["mcp", "setup", "--format", "json"], capsys)
-        assert rc == 0
-        payload = json.loads(out)
-        assert payload["written"] is True
-        assert payload["replaced"] is False
-        assert payload["config_path"] == str(target)
-        written = json.loads(target.read_text())
-        assert written["mcpServers"]["kicad-tools"] == payload["server"]
-
-    def test_replacing_existing_entry_is_flagged(self, claude_sandbox, capsys):
-        target = claude_sandbox / ".claude.json"
-        target.write_text(json.dumps({"mcpServers": {"kicad-tools": {"command": "old"}}}))
-        rc, out = _run_mcp(["mcp", "setup", "--format", "json"], capsys)
-        assert rc == 0
-        assert json.loads(out)["replaced"] is True
-
-    def test_claude_desktop_client_is_reported(self, tmp_path, capsys):
-        target = tmp_path / "claude_desktop_config.json"
-        with patch(
-            "kicad_tools.cli.commands.mcp._get_claude_desktop_config_path", return_value=target
-        ):
-            rc, out = _run_mcp(
-                ["mcp", "setup", "--client", "claude-desktop", "--format", "json"], capsys
-            )
-        assert rc == 0
-        payload = json.loads(out)
-        assert payload["client"] == "claude-desktop"
-        assert payload["config_path"] == str(target)
-
-    def test_text_mode_is_not_json(self, capsys):
-        """Text mode prints prose plus an indented preview, not one document."""
-        rc, out = _run_mcp(["mcp", "setup", "--dry-run"], capsys)
-        assert rc == 0
-        assert "MCP client: claude-code" in out
         with pytest.raises(json.JSONDecodeError):
             json.loads(out)

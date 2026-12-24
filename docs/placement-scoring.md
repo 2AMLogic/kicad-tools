@@ -327,10 +327,6 @@ to the same dormant state instead of failing the run. The netlist export is skip
 **both** weights are 0. `--weights '{"group_cohesion": 0,
 "group_order": 0}'` turns both off.
 
-Composability note: the MCP `optimize_placement` and `evaluate_placement`
-tools build the same sheet map with the same weight gate, so MCP-driven runs
-score the schematic-group terms exactly like the CLI.
-
 ### Tuning knobs
 
 | Flag | Default | Meaning |

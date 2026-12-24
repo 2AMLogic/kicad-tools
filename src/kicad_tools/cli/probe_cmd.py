@@ -227,7 +227,7 @@ class ProbeItem:
 
 @dataclass
 class _ProbeOutcome:
-    """Internal result shared by the CLI runners and the MCP handlers."""
+    """Internal result shared by the CLI runners."""
 
     report: dict[str, Any]
     #: The board bytes as read before probing (apply's backup source).

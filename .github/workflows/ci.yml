@@ -365,7 +365,6 @@ jobs:
               - 'README.md'
               - 'pyproject.toml'
               - 'src/kicad_tools/agent_surfaces.py'
-              - 'src/kicad_tools/mcp/tools/registry.py'
               - 'src/kicad_tools/agent_skills/kct/**'
 
       # Issue #11386: the two repo-owned Champion regression suites pinned in

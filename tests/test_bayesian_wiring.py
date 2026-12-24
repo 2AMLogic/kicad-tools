@@ -23,13 +23,6 @@ def test_parser_rejects_unknown_strategy():
         create_parser().parse_args(["optimize-placement", "b.kicad_pcb", "--strategy", "nope"])
 
 
-def test_registry_enum_lists_bayesian():
-    from kicad_tools.mcp.tools.registry import get_tool
-
-    tool = get_tool("optimize_placement")
-    assert "bayesian" in tool.parameters["properties"]["strategy"]["enum"]
-
-
 def test_create_strategy_bayesian_without_ax(monkeypatch):
     from kicad_tools.cli.optimize_placement_cmd import _create_strategy
 

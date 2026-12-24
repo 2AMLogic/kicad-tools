@@ -767,28 +767,6 @@ class TestApplyChecked:
             main(["apply", str(board), str(_items_file(board.parent, _seg("SIG", 1, 1, 2, 2)))])
 
 
-class TestMcpTools:
-    def test_registered_and_callable(self, board, tmp_path):
-        from kicad_tools.mcp.tools.registry import TOOL_REGISTRY, get_tool
-
-        assert get_tool("probe_items") is not None
-        assert get_tool("apply_items_checked") is not None
-        items = [_seg("SIG", 105, 105, 112, 105)]
-
-        probe = TOOL_REGISTRY["probe_items"].handler({"pcb_path": str(board), "items": items})
-        assert probe["success"] is True and probe["error_count"] == 0
-
-        applied = TOOL_REGISTRY["apply_items_checked"].handler(
-            {"pcb_path": str(board), "items": items, "backup_path": str(tmp_path / "mb.bak")}
-        )
-        assert applied["success"] is True and applied["written"] == str(board)
-
-        bad = TOOL_REGISTRY["apply_items_checked"].handler(
-            {"pcb_path": str(board), "items": [_seg("SIG", 115, 105, 115, 112)]}
-        )
-        assert bad["success"] is False and bad["written"] is None
-
-
 class TestHelpShowsItemsFile:
     """``kct probe --help`` / ``kct apply --help`` carry the items-file example (Issue #11594).
 

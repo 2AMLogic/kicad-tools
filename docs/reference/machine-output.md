@@ -79,8 +79,7 @@ of their leaves but still had prose-only holdouts -- `datasheet` (3), `lib`
 (3), `parts` (2), `pcb` (2).
 
 The fourth batch swept the environment/integration singles -- `config`,
-`ipc status/connect/push-routes`, `mcp setup` (5) -- finishing the `ipc`
-family outright and finishing `mcp` (`mcp serve` is exempt).
+`ipc status/connect/push-routes` (4) -- finishing the `ipc` family outright.
 
 The fifth batch swept the board-artifact producers -- `board-metrics`,
 `create-pcb`, `panel`, `report generate`, `screenshot` (5).
@@ -140,12 +139,11 @@ reachable through `kct`:
 This issue owns the exemption classification; implementing the machine paths
 is the separate mechanical sweep **#4674**.
 
-### Exempt — no machine-output flag warranted (4)
+### Exempt — no machine-output flag warranted (3)
 
 | Command | Why exempt |
 |---|---|
 | `interactive` | Interactive REPL session; no single machine payload to emit. |
-| `mcp serve` | Long-running server; the machine contract *is* the MCP protocol. |
 | `run` | Executes a user-supplied Python script with kct's interpreter; stdout belongs to the script — the wrapper must not impose a format. |
 | `footprint generate` (outer stub) | Argv passthrough; the real machine surface lives on the passthrough shape subparsers, which have `--format json` as of #4543. |
 
@@ -309,11 +307,10 @@ handler, so — like the `sch` shim in batch 2 — it now emits the same
 that already had `--format json`. `tests/test_format_json_sweep_families.py`
 guards these 10 surfaces.
 
-**Done (fourth #4674 batch, 5 surfaces):** the environment/integration
+**Done (fourth #4674 batch, 4 surfaces):** the environment/integration
 singles — the leaves that report on or configure `kct`'s *surroundings*
-rather than a board file: `config`, `ipc status/connect/push-routes`,
-`mcp setup`. This finishes the `ipc` family outright and finishes `mcp`
-(`mcp serve` is exempt, above). Shapes:
+rather than a board file: `config`, `ipc status/connect/push-routes`. This
+finishes the `ipc` family outright. Shapes:
 
 | Command | Document |
 |---|---|
@@ -321,7 +318,6 @@ rather than a board file: `config`, `ipc status/connect/push-routes`,
 | `ipc status` | `{"command": "status", "socket", "connected", "kicad_version", "instances", "open_documents", "success"}` |
 | `ipc connect` | `{"command": "connect", "socket", "connected", "kicad_version", "success"}` |
 | `ipc push-routes` | `{"command": "push-routes", "pcb", "net_filter", "tracks", "vias", "dry_run", "pushed", "success"}` (`socket` once resolved) |
-| `mcp setup` | `{"command": "setup", "client", "config_path", "dry_run", "written", "replaced", "server", "success"}`; `--client codex\|opencode` (#5953) also carry `unchanged` (re-run was a no-op, so `written` is false), `server_name` (`"kct"`) and, for opencode, `opencode_schema` (`"v2"`\|`"v1"`); `--client claude-code` (#6418) carries `scope` (`"user"`\|`"project"`), `method` (`"claude-cli"`\|`"json-merge"`), `unchanged`, `server_name` (`"kicad-tools"`), `legacy_config` (path of a stale `~/.claude/mcp.json` entry, else null) and `cli_error` (why the `claude` CLI route fell back, else null); an unparseable existing config yields `success: false` plus `error`, exit 1 |
 
 Two conventions this batch establishes for the remaining long tail:
 
@@ -879,8 +875,7 @@ Shapes:
 
 `kct check`, `kct drc`, `kct detect-mistakes` and `kct net-status`
 (`--format json`) carry a top-level `schema_version` (int, currently `1`) and a
-`findings` array; the MCP `measure_clearance` result carries the same two keys
-(Issue #8015). Each entry follows
+`findings` array (Issue #8015). Each entry follows
 `src/kicad_tools/data/schemas/finding.schema.json`:
 
 | field | meaning |
@@ -900,10 +895,9 @@ frame (y grows downward), the frame KiCad displays. Verified per emitter:
 `detect-mistakes` measures on the loaded board (board-relative, Edge.Cuts
 origin subtracted), so its adapter adds the board origin back. The legacy
 `mistakes[].location` key is left unchanged (board-relative); use `findings`.
-`kct net-status` (`PadInfo.position`) and `measure_clearance` (`location`) are
-also board-relative -- both read the loaded `PCB` -- so their adapters add
-`PCB.board_origin` back too; the legacy `unconnected_pads[].position` and
-`location` keys stay board-relative. Checked on a board whose Edge.Cuts starts
+`kct net-status` (`PadInfo.position`) is also board-relative -- it reads the
+loaded `PCB` -- so its adapter adds `PCB.board_origin` back too; the legacy
+`unconnected_pads[].position` key stays board-relative. Checked on a board whose Edge.Cuts starts
 at (100, 100) with `U1` at `(at 115 115)`: `kct detect-mistakes --format json`
 reports `mistakes[].location == [15.0, 15.0]` and `findings[].point ==
 [115.0, 115.0]`. `PCB.board_origin` is the Edge.Cuts minimum corner;
@@ -915,17 +909,14 @@ shift any finding.
 unconnected pad, `bbox` spans two or more, `severity` is `info` for
 plane/pour-advisory nets and `error` otherwise) and one `net_status.stranded`
 finding per net with copper reaching no pad (`point` is `null`). Complete nets
-emit nothing. `measure_clearance` emits one `measure_clearance.clearance`
-finding when `passes_rules` is false (`point`/`layer` at the closest approach,
-`refs`/`pads` from the two closest elements) and an empty `findings` array
-otherwise.
+emit nothing.
 
 **Compatibility policy.** Additive fields keep the same `schema_version`.
 A renamed, removed or retyped field, or a changed meaning, bumps
 `schema_version`; the previous version is documented here for one minor
 release. Existing per-command keys (`violations`, `mistakes`, ...) are
-unaffected by this model. `kct net-status` and the MCP `measure_clearance`
-adapters are not yet part of the model.
+unaffected by this model. The `kct net-status` adapter is not yet part of
+the model.
 
 ## Interop note (survey idea 7)
 

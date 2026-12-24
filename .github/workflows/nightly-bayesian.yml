@@ -30,4 +30,4 @@ jobs:
         # test_bo_strategy.py importorskips ax; fail loudly if it was skipped.
         run: |
           uv run python -c "import ax, botorch"
-          uv run pytest -o addopts= tests/test_bo_strategy.py tests/test_optimize_placement_cmd.py tests/test_mcp_optimize_placement.py -k "bayesian or bo_ or BO" -rs --timeout=1500
+          uv run pytest -o addopts= tests/test_bo_strategy.py tests/test_optimize_placement_cmd.py -k "bayesian or bo_ or BO" -rs --timeout=1500

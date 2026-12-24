@@ -166,7 +166,7 @@ class BayesianOptStrategy(PlacementStrategy):
     def _population_size(self) -> int:
         """Candidates per suggest/observe round (alias of the batch size).
 
-        The optimize-placement CLI and MCP tool drive every strategy through
+        The optimize-placement CLI drives every strategy through
         ``strategy._population_size``; for Bayesian optimization this is the
         configured ``batch_size``.
         """

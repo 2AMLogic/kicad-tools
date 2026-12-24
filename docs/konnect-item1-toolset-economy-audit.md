@@ -6,6 +6,11 @@
 deliverable, not a code-change PR — see the Verdict section for why no
 implementation is bundled.
 
+> **Superseded in part (2026-12-24, #11886).** kicad-tools removed its MCP
+> server (`kicad_tools.mcp`, `kct mcp serve`). Every `src/kicad_tools/mcp/...`
+> anchor below describes the tree at the verified-at commit and no longer
+> resolves.
+
 > **Citation style — symbol anchors, not line numbers (repo policy #4764,
 > `tests/test_docs_source_citations.py`).** Every claim below is anchored on a
 > **symbol + file path**, not a line number, because `docs/*.md` is a policed

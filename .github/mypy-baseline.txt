@@ -440,17 +440,6 @@ src/kicad_tools/library/generators/sot.py	operator	Unsupported operand types for
 src/kicad_tools/manufacturers/base.py	import-untyped	Library stubs not installed for "yaml"
 src/kicad_tools/manufacturers/base.py	no-any-return	Returning Any from function declared to return "dict[str, Any]"
 src/kicad_tools/manufacturers/base.py	no-any-return	Returning Any from function declared to return "dict[str, float]"
-src/kicad_tools/mcp/server.py	no-any-return	Returning Any from function declared to return "dict[str, Any]"
-src/kicad_tools/mcp/tools/analysis.py	assignment	Incompatible types in assignment (expression has type "Net | None", variable has type "Net")
-src/kicad_tools/mcp/tools/analysis.py	no-any-return	Returning Any from function declared to return "float | None"
-src/kicad_tools/mcp/tools/explain.py	no-any-return	Returning Any from function declared to return "list[str]"
-src/kicad_tools/mcp/tools/explain.py	no-any-return	Returning Any from function declared to return "str"
-src/kicad_tools/mcp/tools/explain.py	no-any-return	Returning Any from function declared to return "str"
-src/kicad_tools/mcp/tools/explain.py	no-any-return	Returning Any from function declared to return "str"
-src/kicad_tools/mcp/tools/explain.py	union-attr	Item "None" of "Any | None" has no attribute "get"
-src/kicad_tools/mcp/tools/explain.py	union-attr	Item "None" of "Any | None" has no attribute "get"
-src/kicad_tools/mcp/tools/export.py	no-any-return	Returning Any from function declared to return "dict[Any, Any]"
-src/kicad_tools/mcp/tools/placement.py	union-attr	Item "None" of "Net | None" has no attribute "name"
 src/kicad_tools/operations/net_ops.py	assignment	Incompatible types in assignment (expression has type "GlobalLabel", variable has type "Label")
 src/kicad_tools/operations/net_ops.py	assignment	Incompatible types in assignment (expression has type "GlobalLabel", variable has type "Label")
 src/kicad_tools/operations/net_ops.py	assignment	Incompatible types in assignment (expression has type "HierarchicalLabel", variable has type "Label")

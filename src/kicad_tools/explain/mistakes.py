@@ -313,8 +313,7 @@ class MistakeDetector:
             compatibility. Callers that need the honest "did every check
             actually run" signal (issue #4899, mirroring #4011) should use
             :meth:`detect_with_coverage` instead, which is what
-            ``kct detect-mistakes`` and the ``detect_mistakes`` MCP tool
-            use by default.
+            ``kct detect-mistakes`` uses by default.
         """
         mistakes, _coverage = self.detect_with_coverage(pcb)
         return mistakes
@@ -467,8 +466,7 @@ def detect_mistakes_with_coverage(pcb: PCB) -> tuple[list[Mistake], list[CheckCo
     This is the recommended entry point when the caller needs to honor the
     #4011 vacuity-guard discipline: a check that could not run (e.g. a
     schematic-dependent check with no sibling schematic file) must not
-    silently look like a clean pass. ``kct detect-mistakes`` and the
-    ``detect_mistakes`` MCP tool use this function.
+    silently look like a clean pass. ``kct detect-mistakes`` uses this function.
 
     Args:
         pcb: The PCB to analyze

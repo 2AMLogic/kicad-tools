@@ -64,8 +64,8 @@ cannot make committed readiness evidence stale (Issue #7678).
   board (for example `boards/01-voltage-divider/output/`).
 - `src/data/projectFacts.ts`: facts the homepage states that change with the
   package (Python floor and extras from `pyproject.toml`, harnesses from
-  `agent_surfaces.py`, the MCP tool count from the tool registry, and the skill
-  list from `src/kicad_tools/agent_skills/kct/*.md` front matter), read at build
+  `agent_surfaces.py`, and the skill list from
+  `src/kicad_tools/agent_skills/kct/*.md` front matter), read at build
   time. Do not hand-write these numbers or lists into page copy; a fact that
   cannot be parsed fails the build. `src/data/projectFactSources.ts` lists the
   inputs, and fixture tests copy exactly those files.

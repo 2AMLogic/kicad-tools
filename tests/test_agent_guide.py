@@ -24,7 +24,7 @@ REQUIRED_TOPICS = {
     "two-engine sign-off": (
         "kicad-cli pcb drc --refill-zones --severity-error --exit-code-violations"
     ),
-    "harness setup": "kct mcp setup --client",
+    "harness setup": "kct skills install --harness",
     "native backend pitfall": "kct build-native --check",
     "stale kct pitfall": "which -a kct",
     "kicad-cli hang pitfall": "#5877",

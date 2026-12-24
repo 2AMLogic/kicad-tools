@@ -4,9 +4,16 @@ The pilot runs for Phase 3 of Epic #5952 are tracked in #7776. Record each
 start on that issue under the [existing authorization](#authorization).
 
 What the pilot must show (Epic #5952 success criterion): a pcba-bench
-kicad-tools-track run under Codex CLI uses the CLI, the MCP server and the
-skills with no harness-specific workaround, and a GLM-5.3 judge session under
-opencode can inspect a design with the same toolkit.
+kicad-tools-track run under Codex CLI uses the CLI and the skills with no
+harness-specific workaround, and a GLM-5.3 judge session under opencode can
+inspect a design with the same toolkit.
+
+**The `kct` MCP server was removed from kicad-tools**
+([#11886](https://github.com/2AMLogic/kicad-tools/issues/11886)); agents use
+the CLI with `--format json`. This page plans for the CLI and the skills. The
+pcba-bench supplement, its generated `TEST_INSTRUCTIONS.md` and its container
+setup still declare the server and need the matching change before a run at a
+release that no longer ships it.
 
 The pcba-bench side is defined by `PROTOCOL.md`, `JUDGING.md` and
 `judging/panel.toml` in [2AMLogic/pcba-bench](https://github.com/2AMLogic/pcba-bench).
@@ -41,16 +48,15 @@ pilot_env="$(mktemp -d)/venv"
 uv venv --python 3.12 "$pilot_env"
 source "$pilot_env/bin/activate"
 kct_pin="$(python -c 'import tomllib; print(tomllib.load(open("judging/panel.toml", "rb"))["kicad_tools_version"])')"
-uv pip install --python "$pilot_env/bin/python" "kicad-tools[mcp,native,parts]==$kct_pin"
+uv pip install --python "$pilot_env/bin/python" "kicad-tools[native,parts]==$kct_pin"
 kct --version
 kct build-native --check
 ```
 
-Include `parts` (`requests`) alongside `mcp,native`: `kct mcp serve` at `0.30.0`
-exposes `parts_lookup` and `parts_search`, while `[mcp]` alone omits `requests`
-([#11632](https://github.com/2AMLogic/kicad-tools/issues/11632)), and
-pcba-bench's generated `TEST_INSTRUCTIONS.md` at `c55728ae` still installs
-`kicad-tools[mcp,native]` without `parts`
+Include `parts` (`requests`) alongside `native` so `kct parts` can reach the
+LCSC API. The pin has to name a release that no longer ships the `mcp` extra
+(#11886). pcba-bench's generated `TEST_INSTRUCTIONS.md` at `c55728ae` still
+installs `kicad-tools[mcp,native]` without `parts`
 ([2AMLogic/pcba-bench#20](https://github.com/2AMLogic/pcba-bench/issues/20)).
 
 Record the commit and `kct --version` in the pre-run checklist. A fresh
@@ -67,13 +73,12 @@ has the contributor's run environment do the same.
 | Surface | How it is wired | Used by the run? |
 |---|---|---|
 | `kct` CLI | on `PATH`, `kct --version` matches the checked-out supplement and panel pin | yes |
-| MCP server | `kct mcp setup --client codex` writes `[mcp_servers.kct]` to `$CODEX_HOME/config.toml`; `codex mcp list` shows it | yes |
 | `kct` skills | `kct skills install --harness codex` renders them to `.agents/skills/kct-<name>/SKILL.md` | **not inside the timed run** (see below) |
 | Agent primer | `kct agent-guide --harness codex` | smoke check only |
 
 pcba-bench's kicad-tools supplement (`prompts/tools/kicad-tools.md`) declares
-the CLI and MCP server only, and PROTOCOL.md §7 disqualifies a run that uses a
-tool its supplement does not declare. So the skills are **not** part of the
+the CLI and the MCP server that kicad-tools has since removed, and PROTOCOL.md
+§7 disqualifies a run that uses a tool its supplement does not declare. So the skills are **not** part of the
 scored run. They are exercised in the pre-run smoke check (step 3 below) and
 in the optional Plan A2. Do not edit the supplement to add them: a different
 supplement is a different toolkit, and a change to it is a pcba-bench decision.
@@ -100,9 +105,9 @@ bench/start --track kicad-tools \
             --agent "codex-cli <version> / <gpt-6.1-sol|gpt-6-astra>" \
             --tools prompts/tools/kicad-tools.md --ceiling-minutes 60
 
-# 2. Follow the setup in submissions/<run-id>/TEST_INSTRUCTIONS.md.
-# It registers the pinned executable with "kct mcp setup --client codex".
-# Verify "codex mcp list" in that run's Codex home lists only kct.
+# 2. Follow the setup in submissions/<run-id>/TEST_INSTRUCTIONS.md, and record
+#    any step that still registers the removed MCP server (#11886) as a gap.
+#    Verify "kct --version" in that run's environment matches the pin.
 
 # 3. Smoke check, BEFORE the clock starts, in a scratch directory (not the workspace)
 cd "$(mktemp -d)"
@@ -136,9 +141,7 @@ gap (it is a documentation gap in this page).
 **macOS login-shell `PATH` caveat.** On macOS, Codex CLI spawns shell tool calls
 via `/bin/zsh -lc`, which sources `/etc/zprofile` (`path_helper`) and
 `~/.zprofile` (`brew shellenv`), reordering `/opt/homebrew/bin` and
-`/usr/local/bin` ahead of an inherited `PATH=<side>/kct/bin:$PATH` prefix even
-while MCP continues to invoke `<side>/kct/bin/kct` by absolute path from
-`codex-home/config.toml`
+`/usr/local/bin` ahead of an inherited `PATH=<side>/kct/bin:$PATH` prefix
 ([2AMLogic/pcba-bench#21](https://github.com/2AMLogic/pcba-bench/issues/21)).
 Before starting the clock on macOS, verify `zsh -lc 'which kct && kct --version'`
 under the launch environment so no global `/opt/homebrew/bin/kct` shim shadows
@@ -160,7 +163,7 @@ lands.
   the `git push` line for both.
 - `run.json` records toolkit `kicad-tools`, the agent and model, prompt hashes
   and the number of continue prompts.
-- The transcript shows `kct` CLI calls and `kct` MCP tool calls. It shows no
+- The transcript shows `kct` CLI calls. It shows no
   access to `2AMLogic/kicad-tools` `boards/` (PROTOCOL.md §7; `bench/finish`
   scans for it).
 
@@ -169,12 +172,11 @@ lands.
 The pilot's question is whether the toolkit works under Codex, not whether the
 boards score well. A pass needs **all** of:
 
-1. **Wiring.** `codex mcp list` shows `kct` before the run, and the transcript
-   contains at least one successful `kct` MCP tool call and at least one
-   `kct ... --format json` CLI call whose stdout parsed as a single JSON
-   document.
-2. **No workaround.** The agent reached `kct` and the MCP tools using only the
-   steps in the commands above. No hand-edited config, no `PATH` fix, no
+1. **Wiring.** `kct --version` matches the pin before the run, and the
+   transcript contains at least one `kct ... --format json` CLI call whose
+   stdout parsed as a single JSON document.
+2. **No workaround.** The agent reached `kct` using only the steps in the
+   commands above. No hand-edited config, no `PATH` fix, no
    wrapper script, no extra instruction to the agent. Anything else needed is a
    gap (below), and the run is then "pass with gaps" at best.
 3. **Protocol clean.** `bench/finish` reports no disqualification, and the
@@ -185,7 +187,7 @@ boards score well. A pass needs **all** of:
    rendered skills under `.agents/skills/`.
 
 A low or zero suite score does not fail the pilot. A board that fails because
-`kct` misbehaved (wrong JSON, hung command, MCP error) is a gap, and does.
+`kct` misbehaved (wrong JSON, hung command) is a gap, and does.
 
 ### Plan A2 (optional): skills under Codex
 
@@ -209,13 +211,11 @@ sign-off or a loud refusal, not a harness error. Cap: 15 minutes.
 The judge panel entry `vendor = "zhipu"`, `model = "glm-5.3"`,
 `harness = "opencode"` in `judging/panel.toml`. The judge inspects a design
 with `kicad-cli` and `kct` at the panel's pinned version, reads evidence
-files, and commits a judgement. The kicad-tools surfaces used are the CLI and,
-if the operator registers it, the MCP server.
+files, and commits a judgement. The kicad-tools surface used is the CLI.
 
 | Surface | How it is wired | Used? |
 |---|---|---|
 | `kct` CLI | on `PATH`, version exactly `panel.toml` `kicad_tools_version`; `judging/prepare` refuses a mismatch | yes |
-| MCP server | `kct mcp setup --client opencode --project` (project `opencode.json`) | optional; record whether it was registered |
 | Skills | `kct skills install --harness opencode` (`.opencode/commands/kct/`) | smoke check only |
 
 ### Inputs
@@ -236,7 +236,6 @@ if the operator registers it, the MCP server.
 ```bash
 # 1. Smoke check in a scratch directory, before the session
 cd "$(mktemp -d)"
-kct mcp setup --client opencode --project --dry-run
 kct skills install --harness opencode
 kct skills install --harness opencode --check
 cd -
@@ -386,22 +385,22 @@ comment on #5952.
 
 - **Harness**: <Codex CLI | opencode> <version>, model <id>
 - **kicad-tools**: <kct --version>, installed via <venv|uvx|...>
-- **Step**: <the exact step of the plan, for example "Plan A step 1:
-  `kct mcp setup --client codex`", or "during the run: first `kct route` call">
+- **Step**: <the exact step of the plan, for example "during the run: first
+  `kct route` call">
 - **Expected**: <what the plan or the docs say should happen>
 - **Observed**: <what happened, with the command and the relevant lines of
   output. Trim; no secrets, no tokens, no account names>
 - **Workaround**: <what got past it, or "none". Anything here means criterion
   "no workaround" was not met>
 - **Severity**: <blocks the run | needs a workaround | cosmetic>
-- **Surface**: <CLI | MCP server | skills | agent primer | docs | pcba-bench>
+- **Surface**: <CLI | skills | agent primer | docs | pcba-bench>
 - **Evidence**: <path or link to the transcript line, the run branch commit, or
   the config file (with values redacted)>
 
 ## Suggested fix (optional)
 
-<where in kicad-tools you think it belongs, for example `kct mcp setup` or the
-codex skill renderer. Leave out if unknown.>
+<where in kicad-tools you think it belongs, for example the CLI parser or the
+skill renderer. Leave out if unknown.>
 ```
 
 Gaps that belong to pcba-bench (its scripts, prompts or the supplement) are

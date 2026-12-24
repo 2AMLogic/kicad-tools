@@ -211,45 +211,70 @@ def test_net_status_stranded_only_has_null_point():
     jsonschema.validate(f.to_dict(), SCHEMA)
 
 
-def _clearance_result(tmp_path):
-    from kicad_tools.mcp.tools.analysis import measure_clearance
-    from tests.test_mcp_clearance import CLEARANCE_TEST_PCB
-
-    pcb = tmp_path / "c.kicad_pcb"
-    pcb.write_text(CLEARANCE_TEST_PCB)
-    return measure_clearance(str(pcb), "U1", "R1")
-
-
-def test_measure_clearance_passing_has_empty_findings(tmp_path):
-    d = _clearance_result(tmp_path).to_dict()
-    assert d["schema_version"] == SCHEMA_VERSION
-    assert d["findings"] == []
-    assert "min_clearance_mm" in d  # legacy keys intact
-
-
-def test_measure_clearance_failing_finding_validates_and_uses_file_frame(tmp_path):
-    from dataclasses import replace
-
-    result = _clearance_result(tmp_path)
-    assert result.board_origin == (100.0, 100.0)  # Edge.Cuts start of the fixture
-    failing = replace(result, passes_rules=False, required_clearance_mm=99.0)
-    d = failing.to_dict()
-    _validate(d["findings"])
-    (f,) = d["findings"]
-    assert f["point"] == pytest.approx([result.location[0] + 100.0, result.location[1] + 100.0])
-    assert f["layer"] == result.layer
-    assert set(f["refs"]) <= {"U1", "R1"} and f["refs"]
-    assert d["location"] == {"x": result.location[0], "y": result.location[1]}  # unchanged
+OFFSET_BOARD_PCB = """(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (generator_version "8.0")
+  (general (thickness 1.6) (legacy_teardrops no))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "NET1")
+  (net 2 "GND")
+  (net 3 "+3.3V")
+  (gr_rect (start 100 100) (end 160 150)
+    (stroke (width 0.1) (type default))
+    (fill none)
+    (layer "Edge.Cuts")
+  )
+  (footprint "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
+    (layer "F.Cu")
+    (uuid "00000000-0000-0000-0000-000000000100")
+    (at 115 115)
+    (property "Reference" "U1" (at 0 -3.5 0) (layer "F.SilkS") (uuid "ref-u1"))
+    (pad "1" smd rect (at -2.7 -1.905) (size 1.5 0.6) (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "NET1"))
+    (pad "2" smd rect (at -2.7 -0.635) (size 1.5 0.6) (layers "F.Cu" "F.Paste" "F.Mask") (net 2 "GND"))
+    (pad "3" smd rect (at -2.7 0.635) (size 1.5 0.6) (layers "F.Cu" "F.Paste" "F.Mask") (net 2 "GND"))
+    (pad "4" smd rect (at -2.7 1.905) (size 1.5 0.6) (layers "F.Cu" "F.Paste" "F.Mask") (net 3 "+3.3V"))
+    (pad "5" smd rect (at 2.7 1.905) (size 1.5 0.6) (layers "F.Cu" "F.Paste" "F.Mask") (net 3 "+3.3V"))
+    (pad "6" smd rect (at 2.7 0.635) (size 1.5 0.6) (layers "F.Cu" "F.Paste" "F.Mask") (net 0 ""))
+    (pad "7" smd rect (at 2.7 -0.635) (size 1.5 0.6) (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "NET1"))
+    (pad "8" smd rect (at 2.7 -1.905) (size 1.5 0.6) (layers "F.Cu" "F.Paste" "F.Mask") (net 3 "+3.3V"))
+  )
+  (footprint "Resistor_SMD:R_0402_1005Metric"
+    (layer "F.Cu")
+    (uuid "00000000-0000-0000-0000-000000000200")
+    (at 140 115)
+    (property "Reference" "R1" (at 0 -1.5 0) (layer "F.SilkS") (uuid "ref-r1"))
+    (pad "1" smd roundrect (at -0.51 0) (size 0.54 0.64) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net 1 "NET1"))
+    (pad "2" smd roundrect (at 0.51 0) (size 0.54 0.64) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net 2 "GND"))
+  )
+  (footprint "Resistor_SMD:R_0402_1005Metric"
+    (layer "F.Cu")
+    (uuid "00000000-0000-0000-0000-000000000300")
+    (at 140 125)
+    (property "Reference" "R2" (at 0 -1.5 0) (layer "F.SilkS") (uuid "ref-r2"))
+    (pad "1" smd roundrect (at -0.51 0) (size 0.54 0.64) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net 3 "+3.3V"))
+    (pad "2" smd roundrect (at 0.51 0) (size 0.54 0.64) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net 2 "GND"))
+  )
+  (segment (start 118.7 115) (end 130 115) (width 0.25) (layer "F.Cu") (net 1) (uuid "seg-1"))
+  (segment (start 130 115) (end 139.49 115) (width 0.25) (layer "F.Cu") (net 1) (uuid "seg-2"))
+)
+"""
 
 
 def test_detect_mistakes_real_run_on_nonzero_origin_board(tmp_path, capsys):
     """End-to-end carry-over from #8019: Edge.Cuts starts at (100, 100), U1 is
     placed at (115, 115) in the file, and the finding must say so."""
     from kicad_tools.cli.mistakes_cmd import main
-    from tests.test_mcp_clearance import CLEARANCE_TEST_PCB
 
     pcb = tmp_path / "offset.kicad_pcb"
-    pcb.write_text(CLEARANCE_TEST_PCB)
+    pcb.write_text(OFFSET_BOARD_PCB)
     main([str(pcb), "--format", "json"])
     out = capsys.readouterr().out
     data = json.loads(out[out.index("{") :])

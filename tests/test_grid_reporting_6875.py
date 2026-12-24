@@ -377,24 +377,3 @@ def test_route_auto_hierarchical_surfaces_grid_warning(monkeypatch):
 
     assert warning in result.warnings
     assert warning in result.to_dict()["warnings"]
-
-
-def test_mcp_route_net_reports_grid_and_coarsening(python_cap, tmp_path):
-    pytest.importorskip("pydantic")
-    from kicad_tools.mcp.tools.routing import route_net
-
-    pcb = tmp_path / "big.kicad_pcb"
-    pcb.write_text(_board(100, 80))
-
-    result = route_net(str(pcb), "SIG", output_path=str(tmp_path / "out.kicad_pcb"))
-
-    assert result.grid is not None
-    assert set(result.grid) == GRID_KEYS
-    payload = result.to_dict()
-    assert payload["grid"] == result.grid
-    # 100 x 80 mm at the board's 0.1 mm pitch is 1.6M cells, past the
-    # Python cap: the coarsening must be in the return value, not just a log.
-    assert result.grid["requested_mm"] == pytest.approx(0.1)
-    assert result.grid["coarsened"] is True
-    assert any("not the requested 0.1mm" in w for w in result.warnings)
-    assert payload["warnings"] == result.warnings

@@ -1,9 +1,9 @@
 # Agent surfaces: what each `kct` skill needs from its harness
 
-kicad-tools reaches agents through three surfaces: the `kct` CLI (`--format json`),
-the MCP server (`kct mcp serve`), and the `kct` skills. The CLI and MCP server
-behave the same in every harness. The skills are prose instructions, so they
-must not assume one harness either (issue #5954, Epic #5952). This page lists
+kicad-tools reaches agents through two surfaces: the `kct` CLI (`--format json`)
+and the `kct` skills. The CLI behaves the same in every harness. The skills are
+prose instructions, so they must not assume one harness either (issue #5954,
+Epic #5952). This page lists
 what each skill needs from the harness running it, and the rules that keep the
 skill text neutral.
 
@@ -186,9 +186,8 @@ as `render()` supports it (#5951); the guide needs no edit.
 ## Neutrality rules (enforced)
 
 `tests/test_agent_surface_neutrality.py` lints every skill body, every skill
-`description`, the agent primer (`AGENT_GUIDE.md`), and every MCP tool and
-parameter description in `kicad_tools.mcp.tools.registry.TOOL_REGISTRY`. It
-fails if it finds any of these:
+`description`, and the agent primer (`AGENT_GUIDE.md`). It fails if it finds
+any of these:
 
 - a Claude Code tool name (a backticked `` `Read` `` / `` `Bash` ``, "the Task tool",
   `TodoWrite`, `AskUserQuestion`, ...) or a subagent assumption. Write neutral

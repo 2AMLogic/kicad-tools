@@ -252,7 +252,6 @@ def test_guide_has_invocations_to_check() -> None:
     assert any(cmd.startswith("kct sync ") for cmd in GUIDE_COMMANDS)
     for harness in HARNESSES:
         assert f"kct skills install --harness {harness}" in GUIDE_COMMANDS
-        assert f"kct mcp setup --client {harness}" in GUIDE_COMMANDS
 
 
 @pytest.mark.parametrize("cmd", GUIDE_COMMANDS)
@@ -305,12 +304,12 @@ def test_checker_validates_route_against_the_real_route_parser(cmd: str) -> None
 def test_extractor_handles_wrapped_spans_and_brace_sets() -> None:
     text = (
         "Run `kct agent-guide --harness\n<harness>` or `uv run kct ...`.\n\n"
-        "    kct mcp setup --client {a,b}\n"
+        "    kct skills install --harness {a,b}\n"
     )
     assert extract_invocations(text) == [
         "kct agent-guide --harness <harness>",
-        "kct mcp setup --client a",
-        "kct mcp setup --client b",
+        "kct skills install --harness a",
+        "kct skills install --harness b",
     ]
 
 

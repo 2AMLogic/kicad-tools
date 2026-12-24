@@ -630,31 +630,3 @@ class TestCLIDispatch:
 
         rc = main(["place-unplaced", "/nonexistent/board.kicad_pcb", "--quiet"])
         assert rc == 1
-
-
-# ---------------------------------------------------------------------------
-# MCP tool registration test
-# ---------------------------------------------------------------------------
-
-
-class TestMCPRegistration:
-    """Test that the MCP tool is registered and callable."""
-
-    def test_tool_registered(self):
-        from kicad_tools.mcp.tools.registry import get_tool
-
-        tool = get_tool("placement_place_unplaced")
-        assert tool is not None
-        assert tool.category == "placement"
-        assert "pcb_path" in tool.parameters["properties"]
-
-    def test_mcp_handler_dry_run(self, tmp_path: Path):
-        from kicad_tools.mcp.tools.registry import get_tool
-
-        pcb_path = _write_pcb(tmp_path, BOARD_WITH_UNPLACED)
-        tool = get_tool("placement_place_unplaced")
-        assert tool is not None
-        result = tool.handler({"pcb_path": str(pcb_path), "dry_run": True})
-        assert result["total_unplaced"] >= 1
-        assert result["placed_count"] >= 1
-        assert result["dry_run"] is True

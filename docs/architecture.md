@@ -65,9 +65,7 @@ This document describes the high-level architecture of kicad-tools and how its m
 │  └─────────────────────────────────────────────────────────────────┘    │
 │                                                                          │
 │  ┌─────────────────────────────────────────────────────────────────┐    │
-│  │                         MCP Layer                                │    │
-│  │   MCP Server - FastMCP server for AI agent integration           │    │
-│  │   Tools - analyze, export, placement, session, routing           │    │
+│  │                        Layout Layer                              │    │
 │  │   Layout - Preserve placement across PCB regeneration            │    │
 │  └─────────────────────────────────────────────────────────────────┘    │
 │                                                                          │
@@ -142,14 +140,13 @@ bottom = pcb.footprints.filter(layer="B.Cu")
 
 The reasoning module enables LLMs to make strategic decisions while tools handle geometric execution:
 
-### MCP Layer
+### Layout Layer
 
 | Module | Purpose | Key Classes |
 |--------|---------|-------------|
-| `mcp/` | MCP server for AI agents | `MCPServer`, tools modules |
 | `layout/` | Layout preservation | `LayoutPreserver`, `HierarchicalMatcher` |
 
-The MCP layer enables AI assistants like Claude to interact with KiCad designs via the Model Context Protocol:
+The reasoning agent drives the layout tools from Python:
 
 ```python
 agent = PCBReasoningAgent.from_pcb("board.kicad_pcb")
@@ -289,7 +286,6 @@ The reasoning module separates **strategic decisions** (what to do) from **geome
 | Python 3.10+ | Type hints, pattern matching |
 | pydantic | Data validation |
 | rich | Terminal formatting |
-| httpx | LCSC API calls |
 | PyMuPDF | Datasheet PDF parsing |
 
 Optional:

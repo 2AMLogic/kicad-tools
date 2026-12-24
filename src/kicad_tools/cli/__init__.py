@@ -681,11 +681,6 @@ def _dispatch_command(args) -> int:
 
         return run_impedance_command(args)
 
-    elif args.command == "mcp":
-        from .commands.mcp import run_mcp_command
-
-        return run_mcp_command(args)
-
     elif args.command == "ipc":
         from .commands.ipc import run_ipc_command
 

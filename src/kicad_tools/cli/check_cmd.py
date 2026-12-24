@@ -3293,7 +3293,7 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
     # LVS + manifest; skipped under --drc-only to preserve the legacy
     # stdout/exit-code contract) and the verdict/exit code are computed by
     # :func:`evaluate_check_verdict`, the one implementation shared with
-    # every in-process caller (the MCP ``get_drc_violations`` tool).
+    # every in-process caller.
     # (``drc_only`` itself is resolved earlier, before the routing-quality
     # metrics block, #4651.)
     #
@@ -3599,8 +3599,8 @@ def evaluate_check_verdict(
     mask-to-copper assessment passed, and 0 warnings under ``strict``), runs
     the ERC + LVS + manifest meta rollup (:func:`run_meta_checks`, skipped
     under ``drc_only``) and folds both into :func:`_check_verdict`.  Shared by
-    ``kct check`` and in-process callers (the MCP ``get_drc_violations`` tool)
-    so a board gets one verdict regardless of interface.
+    ``kct check`` and in-process callers so a board gets one verdict
+    regardless of interface.
 
     Args:
         pcb_path: The board under check (schematic discovery starts here).

@@ -363,34 +363,6 @@ class TestCliRouteCheck:
         assert code == 1 and doc["success"] is False
 
 
-def test_mcp_tool_exposes_route_check(board01, tmp_path, monkeypatch):
-    from kicad_tools.mcp.tools.optimize_placement import optimize_placement
-
-    monkeypatch.setattr(rc, "bounded_route", lambda pcb, **kw: _outcome(2, requested=3))
-    calls = []
-    real = opc.route_check_placement
-
-    def spy(*args, **kwargs):
-        calls.append(kwargs["budget"])
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(
-        "kicad_tools.mcp.tools.optimize_placement.route_check_placement", spy, raising=True
-    )
-    out = tmp_path / "mcp.kicad_pcb"
-    result = optimize_placement(
-        str(board01),
-        max_iterations=3,
-        output_path=str(out),
-        route_check=True,
-        route_check_budget=99,
-    )
-    assert calls == [99]
-    assert result["route_check"]["budget"] == 99
-    # Every candidate "routes" equally, so stage A is accepted (or skipped).
-    assert result["route_check"]["accepted_stage"] in ("optimize", "decoupling_snap", "incumbent")
-
-
 # ---------------------------------------------------------------------------
 # Acceptance: a wirelength-better, less-routable move, real router
 # ---------------------------------------------------------------------------

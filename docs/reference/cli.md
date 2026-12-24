@@ -91,7 +91,6 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `optimize-traces` | Optimize PCB traces |
 | | `optim` | Placement / routing figure-of-merit tools |
 | **AI Integration** | `reason` | LLM-driven PCB layout reasoning |
-| | `mcp` | MCP server for AI agent integration |
 | | `decisions` | Query **machine**-recorded placement/routing rationale (read-only; distinct from `spec decide`) |
 | | `explain` | Explain design rules and DRC violations |
 | | `suggest` | Part suggestions and recommendations |
@@ -3726,9 +3725,8 @@ disk remains valid for inspection or resume. See
 `--auto-fix` runs the DRC repair pass after routing. If repair cannot be
 applied cleanly the partial output is **rolled back** so the file on disk
 matches what the router actually produced (issue #2852, #2853, #2861). The
-rollback path is wired through all four routing code paths
-(`Autorouter`, `RoutingOrchestrator`, MCP, reasoning agent) and surfaces as
-exit code 3. See the [Exit Codes](#exit-codes) table.
+rollback path is wired through every routing code path (`Autorouter`,
+`RoutingOrchestrator`, the reasoning agent) and surfaces as exit code 3. See the [Exit Codes](#exit-codes) table.
 
 **Examples:**
 ```bash
@@ -4040,9 +4038,7 @@ optimizer trajectories. See
 on a supply rail, the other on ground) is pulled onto the IC supply pin it
 serves by a `decoupling` affinity term (weight 2.0, on by default), and a snap
 pass after the optimizer moves each cap to the nearest free spot beside its
-pin. The MCP `optimize_placement` tool runs the same code (same weights keys,
-same defaults, same snap), so the two produce the same placement for the same
-board and seed; its result carries a `decoupling` list and the snap moves.
+pin.
 
 **Route check (`--route-check`, issue #6234).** No pre-route score reliably
 predicts which of two placements routes better (#5948: HPWL agrees with the
@@ -4060,8 +4056,7 @@ by `--route-check-budget` node expansions per net
 parts (`--no-placement-feedback`), and each candidate is routed from a private
 temporary copy with its old traces stripped. The text report prints each
 stage's incumbent and candidate numbers and its verdict; `--format json` adds
-a `route_check` object. The MCP `optimize_placement` tool takes the same
-`route_check` / `route_check_budget` options. Cost: a check route takes a few
+a `route_check` object. Cost: a check route takes a few
 seconds on board 01 (four parts) and several minutes on board 02, where
 negotiated rip-up rounds, not the per-net cap, dominate.
 
@@ -4154,33 +4149,6 @@ kct reason board.kicad_pcb --interactive
 kct reason board.kicad_pcb --export-state > state.json
 kct reason board.kicad_pcb --auto-route -o routed.kicad_pcb
 ```
-
----
-
-### `mcp`
-
-MCP server for AI agent integration.
-
-```bash
-kct mcp serve [options]
-```
-
-| Option | Description |
-|--------|-------------|
-| `--transport {stdio,http}`, `-t` | Transport mode (default: stdio) |
-| `--host HOST` | Host address for HTTP mode (default: localhost) |
-| `--port PORT`, `-p` | HTTP port (default: 8080) |
-
-**Examples:**
-```bash
-# Start stdio server (for Claude Desktop)
-kct mcp serve
-
-# Start HTTP server
-kct mcp serve --transport http --port 8080
-```
-
-See [MCP Documentation](../mcp/README.md) for configuration details.
 
 ---
 
@@ -5254,9 +5222,6 @@ Exit codes:
 With `--format json`, an error is still a single valid JSON document
 (`{"error": "..."}`) on stdout, per
 [machine-output.md](machine-output.md).
-
-Agents can reach the same data through the `ecosystem_list` and
-`ecosystem_show` MCP tools.
 
 ---
 
