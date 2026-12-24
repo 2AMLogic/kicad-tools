@@ -19,6 +19,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-24
 
+- **PR #11890**: feat: remove the kct MCP server, keeping the CLI
+- **PR #11894**: chore(loom): remove orphaned loom-reference command doc
+- **PR #11892**: chore(loom): resync installed Loom to v0.20.176
+- **Issue #11886** (closed): feat!: remove the kct MCP server, keeping the CLI
+- **Issue #11893** (closed): Orphaned `.claude/commands/loom/loom-reference.md` documents the retired Python daemon
 - **PR #11888**: feat: expose kct placement place-unplaced, move code out of mcp
 - **Issue #11885** (closed): refactor(mcp): move shared routing and screenshot code out of kicad_tools.mcp; expose kct placement place-unplaced
 
