@@ -58,8 +58,8 @@ function fmtBytes(bytes?: number): string {
 }
 
 function fmtRefereeConnections(row?: FleetRouterRow): string {
-  if (!row) return "—";
-  if (row.connectionsRouted === null || row.connectionsTotal === null) return "—";
+  if (!row) return "-";
+  if (row.connectionsRouted === null || row.connectionsTotal === null) return "-";
   return `${row.connectionsRouted}/${row.connectionsTotal}`;
 }
 
@@ -255,7 +255,7 @@ const hasTimingData =
 
       {!dossier.hasPcb && !dossier.hasSchematic && dossier.plates.length === 0 && (
         <p class="viewer-unavailable">
-          Interactive view unavailable — no staged PCB, schematic, or copper plates for this board.
+          Interactive view unavailable: no staged PCB, schematic, or copper plates for this board.
         </p>
       )}
     </div>
@@ -368,9 +368,9 @@ const hasTimingData =
                           {nc.coupled && <span class="tag-cyan">DIFF</span>}
                         </th>
                         <td>{nc.netCount}</td>
-                        <td>{nc.traceWidthMm !== null ? `${nc.traceWidthMm} mm` : "—"}</td>
-                        <td>{nc.clearanceMm !== null ? `${nc.clearanceMm} mm` : "—"}</td>
-                        <td>{nc.viaSizeMm !== null ? `${nc.viaSizeMm} mm` : "—"}</td>
+                        <td>{nc.traceWidthMm !== null ? `${nc.traceWidthMm} mm` : "-"}</td>
+                        <td>{nc.clearanceMm !== null ? `${nc.clearanceMm} mm` : "-"}</td>
+                        <td>{nc.viaSizeMm !== null ? `${nc.viaSizeMm} mm` : "-"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -595,7 +595,7 @@ const hasTimingData =
                         <code>{row.lcsc}</code>
                       </a>
                     ) : (
-                      "—"
+                      "-"
                     )}
                   </td>
                   <td>
@@ -789,7 +789,7 @@ const hasTimingData =
                     <tr>
                       <th scope="row"><code>{label}</code></th>
                       <td>
-                        {row?.outcome ?? "—"}
+                        {row?.outcome ?? "-"}
                         {row && row.lostConstraintsCount > 0 && (
                           <span class="muted-sub"> ({row.lostConstraintsCount} lost rules)</span>
                         )}
@@ -798,12 +798,12 @@ const hasTimingData =
                       <td class:list={[{ "cell-alert": (row?.drcErrors ?? 0) > 0 }]}>
                         {row?.drcErrors !== null && row?.drcErrors !== undefined
                           ? row.drcErrors
-                          : "—"}
+                          : "-"}
                       </td>
                       <td class:list={[{ "cell-alert": (row?.kctCheckErrors ?? 0) > 0 }]}>
                         {row?.kctCheckErrors !== null && row?.kctCheckErrors !== undefined
                           ? fmtRuleBreakdown(row.kctErrorsByRule)
-                          : "—"}
+                          : "-"}
                       </td>
                       <td>
                         {row?.cleanPass === true ? (
@@ -811,13 +811,13 @@ const hasTimingData =
                         ) : row?.cleanPass === false ? (
                           <span class="verdict-pill is-fail">FAIL</span>
                         ) : (
-                          "—"
+                          "-"
                         )}
                       </td>
                       <td class="num-cell">
                         {row?.wallS !== null && row?.wallS !== undefined
                           ? `${row.wallS.toFixed(2)}${row.timedOut ? " (T/O)" : ""}`
-                          : "—"}
+                          : "-"}
                       </td>
                     </tr>
                   ))}
@@ -850,7 +850,7 @@ const hasTimingData =
                   >
                     {pf.status}
                   </span>
-                  <code>{pf.name}</code> — {pf.message}
+                  <code>{pf.name}</code>: {pf.message}
                 </li>
               ))}
             </ul>
@@ -966,7 +966,7 @@ const hasTimingData =
       try {
         overlayEl.classList.add("viewer-error");
         overlayEl.innerHTML =
-          '<span class="viewer-loading-text">Interactive canvas unavailable — switch to any copper plate button above.</span>';
+          '<span class="viewer-loading-text">Interactive canvas unavailable: switch to any copper plate button above.</span>';
       } catch (e) {
         try { overlayEl.style.display = "none"; } catch (e2) {}
       }
@@ -1100,7 +1100,7 @@ const hasTimingData =
 
 <style>
   .dossier-console {
-    margin-top: 2rem;
+    margin-top: 0.9rem;
     border: 1px solid var(--border);
     border-radius: 4px;
     background: var(--card-bg);

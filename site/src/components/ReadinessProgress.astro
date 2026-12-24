@@ -22,7 +22,7 @@ const label = (name: string) => labels[name] ?? name.replaceAll("_", " ");
     <>
       {compact && board.readiness?.checked_at && <p>Checked <time datetime={board.readiness.checked_at}>{board.readiness.checked_at.slice(0, 10)}</time></p>}
       <ul aria-label="Verified check progress">
-        {checks.map(check => <li><strong>{label(check.name)}: {check.status === "not_run" ? "not run" : check.status}</strong>{!compact && check.detail ? ` — ${check.detail}` : ""}</li>)}
+        {checks.map(check => <li><strong>{label(check.name)}: {check.status === "not_run" ? "not run" : check.status}</strong>{!compact && check.detail ? `: ${check.detail}` : ""}</li>)}
       </ul>
       <p>Passed: this check passed for the recorded files. Failed: this check found a problem. Not run: no result was established. Unlisted checks have no reported result.</p>
     </>
@@ -30,6 +30,6 @@ const label = (name: string) => labels[name] ?? name.replaceAll("_", " ");
 </div>
 <style>
   .progress { font-size: 0.85rem; line-height: 1.5; overflow-wrap: anywhere; }
-  p { margin: 0.4rem 0; color: var(--muted, #9aa7b2); }
+  p { margin: 0.4rem 0; color: var(--muted); }
   ul { padding-left: 1.2rem; margin: 0.5rem 0; }
 </style>

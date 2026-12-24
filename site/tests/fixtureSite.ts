@@ -25,9 +25,12 @@ export function createFixtureSite(prefix: string): FixtureSite {
   for (const entry of ["src", "scripts", "package.json", "tsconfig.json"]) {
     cpSync(join(realSite, entry), join(site, entry), { recursive: true });
   }
-  // Astro's default cacheDir is under node_modules, which this fixture shares: concurrent builds
-  // would all rename their dependency bundle onto the same vite-sync/deps (issue #11309).
-  writeFileSync(join(site, "astro.config.mjs"), `import base from ${JSON.stringify(join(realSite, "astro.config.mjs"))};\nexport default { ...base, cacheDir: ${JSON.stringify(CACHE_DIR)} };\n`);
+  // Astro's default cacheDir and Vite's deps cache live under node_modules, which this fixture
+  // shares: concurrent builds would otherwise race on the same vite-sync/deps or .vite/deps (#11309).
+  writeFileSync(
+    join(site, "astro.config.mjs"),
+    `import base from ${JSON.stringify(join(realSite, "astro.config.mjs"))};\nexport default { ...base, cacheDir: ${JSON.stringify(CACHE_DIR)}, vite: { ...base.vite, cacheDir: ${JSON.stringify(`${CACHE_DIR}/vite`)} } };\n`,
+  );
   symlinkSync(join(realSite, "node_modules"), join(site, "node_modules"), "dir");
   return { root, site, boards, cacheDir: join(site, CACHE_DIR) };
 }

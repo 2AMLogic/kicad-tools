@@ -57,7 +57,7 @@ function rawReportUrl(report: (typeof reports)[number]): string {
 }
 
 function fmtFleetRules(row: FleetRouterRow): string {
-  if (row.kctCheckErrors === null) return "—";
+  if (row.kctCheckErrors === null) return "-";
   if (row.kctCheckErrors === 0) return "0";
   const parts = Object.entries(row.kctErrorsByRule).map(([k, v]) => `${v} ${k}`);
   return parts.length > 0 ? `${row.kctCheckErrors} (${parts.join(", ")})` : String(row.kctCheckErrors);
@@ -100,7 +100,8 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>kicad-tools.org — routing status &amp; manufacturing referee</title>
+    <link rel="icon" type="image/webp" href="/2am.webp" />
+    <title>kicad-tools.org · Routing status &amp; manufacturing referee</title>
     <meta
       name="description"
       content="Frozen fleet-router manufacturing referee (kct route vs TraceMaker vs fastroute) and dated external-board routing evidence."
@@ -177,29 +178,29 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
                         <td>
                           {row.connectionsRouted !== null && row.connectionsTotal !== null
                             ? `${row.connectionsRouted}/${row.connectionsTotal}`
-                            : "—"}
+                            : "-"}
                         </td>
                         <td class:list={[{ alert: (row.drcErrors ?? 0) > 0 }]}>
-                          {row.drcErrors !== null ? row.drcErrors : "—"}
+                          {row.drcErrors !== null ? row.drcErrors : "-"}
                         </td>
                         <td class:list={[{ alert: (row.kctCheckErrors ?? 0) > 0 }]}>
                           {fmtFleetRules(row)}
                         </td>
-                        <td>{row.viaCount !== null ? row.viaCount : "—"}</td>
-                        <td>{row.wirelengthMm !== null ? row.wirelengthMm.toFixed(2) : "—"}</td>
+                        <td>{row.viaCount !== null ? row.viaCount : "-"}</td>
+                        <td>{row.wirelengthMm !== null ? row.wirelengthMm.toFixed(2) : "-"}</td>
                         <td>
                           {row.cleanPass === true ? (
                             <span class="pill-pass">True</span>
                           ) : row.cleanPass === false ? (
                             <span class="pill-fail">False</span>
                           ) : (
-                            "—"
+                            "-"
                           )}
                         </td>
                         <td>
                           {row.wallS !== null
                             ? `${row.wallS.toFixed(2)}${row.timedOut ? " (TIMEOUT)" : ""}`
-                            : "—"}
+                            : "-"}
                         </td>
                       </tr>
                     );
@@ -226,7 +227,7 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
         {runs.map(run => <BenchmarkRun run={run} />)}
         {pendingRuns.length > 0 && <ul class="pending-runs">{pendingRuns.map(c => <li>
           <strong>{deepPcbReferenceFor(c.board)?.name ?? c.board} · {c.protocol}: not tested in the dated collection</strong>
-          {" "}— no committed report is available. This is an evidence gap, not a routing failure or success.
+          {": "}no committed report is available. This is an evidence gap, not a routing failure or success.
         </li>)}</ul>}
         <p class="pending-runs">The PCBWorld D3-A baseline (<code>kct bench external --suite pcbworld</code>,
           <a href={`${REPO}/blob/main/benchmarks/external/results/2026-10-15-pcbworld-d3a/README.md`} target="_blank" rel="noopener noreferrer">2026-10-15</a>)
@@ -251,9 +252,9 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
               .
             </>
           ) : (
-            " — no reports are currently committed."
+            ": no reports are currently committed."
           )}
-          {" "}This is a record of a past attempt, not a live result — see{" "}
+          {" "}This is a record of a past attempt, not a live result; see{" "}
           <a href={RESULTS_README_URL} target="_blank" rel="noopener noreferrer"
             >results/README.md</a
           > for the raw writeup. Page last built <strong>{buildDateLabel}</strong>.
@@ -267,7 +268,7 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
             output; their input-board measurements and elapsed attempt durations are labeled below. </>
           )}
           Public, honest, and reproducible from a clean
-          checkout — see <a href={EPIC_URL} target="_blank" rel="noopener noreferrer"
+          checkout. See <a href={EPIC_URL} target="_blank" rel="noopener noreferrer"
             >Epic #4932</a
           > for the original benchmark harness design and{" "}
           <a href={RELABEL_EPIC_URL} target="_blank" rel="noopener noreferrer">Epic #5278</a>
@@ -294,26 +295,26 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
         <p class="section-copy">
           Every headline number (completion, via count, wirelength) is
           re-measured directly from the <code>.kicad_pcb</code> file on disk
-          at measurement time, never from a router-internal counter — that
+          at measurement time, never from a router-internal counter; that
           methodology is consistent across every run this repository
           produces. It does <strong>not</strong> by itself make these numbers
           comparable to DeepPCB's own published figures: those come from a
           different environment and toolchain that this repository has not
           independently reproduced. The "Vendor reference" column below is
-          shown as separate, external context — not a validated
+          shown as separate, external context, not a validated
           apples-to-apples comparison. Two distinct protocols are reported,
           and results from one are <strong>never</strong> merged into the
           other:
         </p>
         <ul class="protocol-list" role="list">
           <li>
-            <strong>zero-touch</strong> — rules exactly as shipped, no
+            <strong>zero-touch</strong>: rules exactly as shipped, no
             netclass or diff-pair tuning. This mirrors DeepPCB's own
             vs-Quilter methodology and is what PocketBeagle and BeagleConnect
             Freedom are reported under below.
           </li>
           <li>
-            <strong>tuned</strong> — a declared per-board netclass / diff-pair
+            <strong>tuned</strong>: a declared per-board netclass / diff-pair
             configuration applied before routing, mirroring DeepPCB's own
             published STRF case study (USB 2.0 differential pairs at a
             90&nbsp;ohm target, SPI bus on a compact-via netclass). Currently
@@ -323,17 +324,17 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
         </ul>
         <p class="section-copy">
           Timing is <strong>refused, not fudged</strong>, when the C++ router
-          backend was not built for a given run — a Python-fallback runtime is
+          backend was not built for a given run; a Python-fallback runtime is
           never published as if it were representative. For a report whose
           attempt stopped before routing, the recorded duration is the{" "}
-          <strong>failed-attempt duration</strong> — how long the router ran
-          before its pre-route safety gates refused to proceed — never a
+          <strong>failed-attempt duration</strong> (how long the router ran
+          before its pre-route safety gates refused to proceed), never a
           successful route's speed; cells below say so explicitly. Both{" "}
           <code>kct check</code> and <code>kicad-cli pcb drc</code> are
           required slots per report: the former catches connectivity shorts
           the latter is blind to, the latter catches diff-pair / match-group
           rules the former can't express natively. Neither check count is
-          evidence of a connected or fully routed board by itself — a low or
+          evidence of a connected or fully routed board by itself; a low or
           zero violation count on an attempt that never placed copper simply
           means there was less board present to violate anything, not that
           the design is sound. A check that did not run always renders as{" "}
@@ -417,7 +418,7 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
                       <td>{fmtDiffPairs(report)}</td>
                       <td class:list={[{ warn: legacy || fallback }]}>{fmtOutcome(report)}</td>
                       <td class:list={[{ warn: fallback }]}>{fmtArtifactSource(report)}</td>
-                      <td class="ref-cell">{refCells.length > 0 ? refCells.join(" · ") : "—"}</td>
+                      <td class="ref-cell">{refCells.length > 0 ? refCells.join(" · ") : "-"}</td>
                     </tr>
                   );
                 })
@@ -433,7 +434,7 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
                     <tr class="pending-row">
                       <th scope="row">{board.name}</th>
                       <td colspan="11" class="pending-cell">
-                        No committed report in this repository — see{" "}
+                        No committed report in this repository; see{" "}
                         <a href={RESULTS_README_URL} target="_blank" rel="noopener noreferrer">
                           results/README.md
                         </a>{" "}
@@ -443,7 +444,7 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
                         </a>{" "}
                         for status
                       </td>
-                      <td class="ref-cell">{refCells.length > 0 ? refCells.join(" · ") : "—"}</td>
+                      <td class="ref-cell">{refCells.length > 0 ? refCells.join(" · ") : "-"}</td>
                     </tr>
                   );
                 })
@@ -459,7 +460,7 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
           is how long the failed attempt ran, never a successful route's
           speed. A <span class="warn">highlighted</span> connectivity or{" "}
           <code>kct check</code> cell means the board did not route 100% or
-          did not pass our own connectivity/clearance checks — see "Attempt
+          did not pass our own connectivity/clearance checks; see "Attempt
           outcome" below for why. Neither <code>kct check</code> nor{" "}
           <code>kicad-cli DRC</code> passing is evidence of a connected or
           fully routed board on its own.
@@ -475,8 +476,8 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
             <h2>Attempt outcome</h2>
             <p class="section-copy">
               Historical, dated observations from this snapshot for every
-              board that did not route 100% — no board-specific patching,
-              only generic router-capability issues. Following a link below
+              board that did not route 100% (no board-specific patching,
+              only generic router-capability issues). Following a link below
               shows that issue's <strong>current</strong> status; the text
               here describes only what this snapshot observed.
             </p>
@@ -489,12 +490,11 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
                   return (
                     <li>
                       <strong>{r.board_id}</strong> ({r.protocol}, recorded{" "}
-                      {fmtDateOnly(r.generated_at)} at tool commit <code>{r.tool_commit}</code>) —
-                      {" "}
+                      {fmtDateOnly(r.generated_at)} at tool commit <code>{r.tool_commit}</code>):{" "}
                       {noOutput && (
                         <>
                           this attempt <strong>stopped before routing and produced no routed
-                          output</strong>: {" "}
+                          output</strong>:{" "}
                         </>
                       )}
                       {note.summary} Observed against{" "}
@@ -518,7 +518,7 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
         <h2>Reproduction</h2>
         <p class="section-copy">
           Every attempt above is reproducible from a clean checkout with the
-          pinned upstream commit and the exact harness command — running it
+          pinned upstream commit and the exact harness command. Running it
           again may not reproduce the same outcome if the router has changed
           since the snapshot's tool commit:
         </p>
@@ -529,7 +529,7 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
                 <code>{r.board_id}</code>: {r.board_source ?? "source not recorded"} @{" "}
                 <code>{r.board_commit ?? "unpinned"}</code> (kicad-tools{" "}
                 <code>{r.tool_commit}</code>, protocol <code>{r.protocol}</code>,
-                recorded {fmtDateOnly(r.generated_at)}) — raw report:{" "}
+                recorded {fmtDateOnly(r.generated_at)}), raw report:{" "}
                 <a href={rawReportUrl(r)} target="_blank" rel="noopener noreferrer">
                   {r.board_id}.{r.protocol}.json
                 </a>
@@ -539,8 +539,8 @@ const FAILURE_NOTES: Record<string, { issue: string; url: string; summary: strin
           {
             pendingBoards.map((b) => (
               <li>
-                <code>{b.slug}</code>: {b.repoUrl} @ <code>{b.commit}</code> — no committed
-                report in this repository
+                <code>{b.slug}</code>: {b.repoUrl} @ <code>{b.commit}</code> (no committed
+                report in this repository)
               </li>
             ))
           }
@@ -573,12 +573,12 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   main {
     max-width: 1240px;
     margin: 0 auto;
-    padding: 2rem 1.25rem 4rem;
+    padding: 1.5rem 1.25rem 3.5rem;
   }
 
   .fleet-referee {
     margin-top: 0;
-    margin-bottom: 2.5rem;
+    margin-bottom: 2.25rem;
     border-color: var(--neon-orange-dim);
   }
 
@@ -657,13 +657,13 @@ uv run kct bench external --board strf --tuned`}</code></pre>
 
   h1 {
     margin: 0.25rem 0 0.6rem;
-    font-size: clamp(1.6rem, 4vw, 2.4rem);
+    font-size: clamp(1.5rem, 3.6vw, 2.2rem);
   }
 
   .tagline {
     margin: 0;
     color: var(--muted);
-    font-size: 0.96rem;
+    font-size: 0.94rem;
     max-width: 75ch;
   }
 
@@ -689,22 +689,22 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   }
 
   section {
-    margin-top: 2.25rem;
-    padding: 1.4rem;
+    margin-top: 2rem;
+    padding: 1.3rem;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: 3px;
     background: var(--card-bg);
   }
 
   section h2 {
     margin: 0.2rem 0 0.75rem;
-    font-size: 1.25rem;
+    font-size: 1.2rem;
   }
 
   .section-copy {
     margin: 0 0 1rem;
     color: var(--muted);
-    font-size: 0.9rem;
+    font-size: 0.88rem;
     max-width: 78ch;
   }
 
@@ -719,7 +719,7 @@ uv run kct bench external --board strf --tuned`}</code></pre>
     margin: 0 0 1rem;
     padding: 0;
     display: grid;
-    gap: 0.75rem;
+    gap: 0.7rem;
     max-width: 85ch;
   }
 
@@ -727,7 +727,7 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   .annotation-list li,
   .repro-list li {
     color: var(--muted);
-    font-size: 0.9rem;
+    font-size: 0.88rem;
   }
 
   .protocol-list strong,
@@ -762,7 +762,7 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   th,
   td {
     text-align: left;
-    padding: 0.55rem 0.8rem;
+    padding: 0.52rem 0.78rem;
     border-bottom: 1px solid var(--border);
     font-size: 0.78rem;
     white-space: nowrap;
@@ -839,7 +839,7 @@ uv run kct bench external --board strf --tuned`}</code></pre>
 
   .repro-cmd {
     margin: 0 0 1rem;
-    padding: 1rem 1.1rem;
+    padding: 0.95rem 1.05rem;
     background: var(--night-950);
     border: 1px solid var(--border);
     border-radius: 3px;
@@ -854,20 +854,20 @@ uv run kct bench external --board strf --tuned`}</code></pre>
   }
 
   .current-runs {
-    margin-bottom: 2.5rem;
+    margin-bottom: 2.25rem;
   }
 
   .current-runs p,
   .pending-runs {
     color: var(--muted);
-    font-size: 0.9rem;
+    font-size: 0.88rem;
   }
 
   .methodology {
-    margin-top: 1.5rem;
-    padding: 1rem 1.25rem;
+    margin-top: 1.4rem;
+    padding: 0.95rem 1.2rem;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: 3px;
     background: var(--card-bg);
   }
 
@@ -875,7 +875,7 @@ uv run kct bench external --board strf --tuned`}</code></pre>
     cursor: pointer;
     color: var(--neon-cyan);
     font-family: var(--font-mono);
-    font-size: 0.92rem;
+    font-size: 0.9rem;
   }
 
   summary:focus-visible,
@@ -886,7 +886,7 @@ uv run kct bench external --board strf --tuned`}</code></pre>
 
   @media (max-width: 640px) {
     section {
-      padding: 1.1rem;
+      padding: 1.05rem;
     }
   }
 </style>

@@ -93,7 +93,8 @@ interface DetailProps {
 const { board, hasPrimary, hasFullPackage, extras, dossier, plateFallbacks } =
   Astro.props as DetailProps;
 
-const displayName = boardDisplayName(board);
+const displayName = boardDisplayName(board).replace(/\s*—\s*/g, " · ");
+const cleanDescription = board.description?.replace(/\s*—\s*/g, " · ");
 const isBuilt = board.status !== "no_artifacts";
 const needsKiCanvas = dossier.hasPcb || dossier.hasSchematic;
 
@@ -103,53 +104,54 @@ const statusLabel = displayStatusLabel(board);
 const mfgBase = `/boards/${board.slug}/manufacturing`;
 const hasDownloads = hasFullPackage || hasPrimary || extras.length > 0;
 
+const verified = ["ready", "blocked"].includes(board.readiness?.status ?? "");
+const checks = verified ? board.readiness?.checks ?? [] : [];
+const passedCount = checks.filter((c) => c.status === "passed").length;
+
 type Row = { label: string; value: string; alert?: boolean };
 const rows: Row[] = [];
-rows.push({ label: "Build Status", value: statusLabel, alert: statusVariant === "drc" || statusVariant === "lvs" });
+rows.push({ label: "Status", value: statusLabel, alert: statusVariant === "drc" || statusVariant === "lvs" });
 if (board.nets_routed_pct !== undefined) {
   rows.push({
-    label: board.readiness?.metrics?.nets_routed_pct !== undefined ? "Nets routed" : "Export report nets routed",
+    label: board.readiness?.metrics?.nets_routed_pct !== undefined ? "Routed" : "Export routed",
     value: `${board.nets_routed_pct.toFixed(1)}%`,
   });
 }
 if (board.drc_violations !== undefined) {
   rows.push({
-    label: board.readiness?.metrics?.drc_violations !== undefined ? "DRC violations" : "Export report DRC violations",
+    label: board.readiness?.metrics?.drc_violations !== undefined ? "DRC" : "Export DRC",
     value: `${board.drc_violations}`,
     alert: board.drc_violations > 0,
   });
 }
 if (board.layer_count !== undefined) {
-  rows.push({ label: "Layers", value: `${board.layer_count}` });
+  rows.push({ label: "Layers", value: `${board.layer_count}L` });
 } else if (dossier.stackupTiming.copperLayers > 0 && dossier.hasPcb) {
-  rows.push({ label: "Layers", value: `${dossier.stackupTiming.copperLayers}` });
+  rows.push({ label: "Layers", value: `${dossier.stackupTiming.copperLayers}L` });
 }
 if (board.board_size_mm !== undefined) {
   rows.push({
-    label: "Board Size",
+    label: "Board size",
     value: `${board.board_size_mm.width} × ${board.board_size_mm.height} mm`,
   });
 }
 if (board.model_coverage && typeof board.model_coverage.percent === "number") {
   const { covered, total, percent } = board.model_coverage;
-  rows.push({ label: "3D model coverage", value: `${percent}% (${covered}/${total})` });
+  rows.push({ label: "3D models", value: `${percent}% (${covered}/${total})` });
 }
 if (board.part_count !== undefined) {
   rows.push({ label: "Parts", value: `${board.part_count}` });
 } else if (dossier.bomCpl.totalPlacements > 0) {
-  rows.push({ label: "Parts (CPL placements)", value: `${dossier.bomCpl.totalPlacements}` });
+  rows.push({ label: "Placements", value: `${dossier.bomCpl.totalPlacements}` });
 }
 if (board.cost?.per_board_usd !== undefined) {
-  rows.push({ label: "Cost (per board)", value: `$${board.cost.per_board_usd.toFixed(2)}` });
+  rows.push({ label: "Unit BOM", value: `$${board.cost.per_board_usd.toFixed(2)}` });
 }
-if (board.cost?.batch_qty !== undefined) {
-  rows.push({ label: "Batch Qty", value: `${board.cost.batch_qty} boards` });
-}
-if (board.cost?.batch_total_usd !== undefined) {
-  rows.push({ label: "Batch Total", value: `$${board.cost.batch_total_usd.toFixed(2)}` });
-}
-if (board.manifest_generated_at !== undefined) {
-  rows.push({ label: "Data Generated", value: board.manifest_generated_at });
+if (board.cost?.batch_qty !== undefined && board.cost?.batch_total_usd !== undefined) {
+  rows.push({
+    label: `Batch (${board.cost.batch_qty})`,
+    value: `$${board.cost.batch_total_usd.toFixed(2)}`,
+  });
 }
 ---
 
@@ -158,98 +160,32 @@ if (board.manifest_generated_at !== undefined) {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/webp" href="/2am.webp" />
     <title>{displayName} · kicad-tools tapeout dossier</title>
-    {board.description && <meta name="description" content={board.description} />}
+    {cleanDescription && <meta name="description" content={cleanDescription} />}
     {needsKiCanvas && <script type="module" src="/vendor/kicanvas.js" />}
   </head>
   <body>
     <SiteHeader />
     <main id="main-content" tabindex="-1">
-      <p class="back-top">
-        <a href="/#demo-boards">← Back to worked hardware gallery</a>
-      </p>
-
       <header class="detail-header">
+        <div class="header-top">
+          <a class="back-link" href="/#demo-boards">← All boards</a>
+          {board.slug !== displayName && <span class="slug">BOARD // {board.slug}</span>}
+        </div>
         <div class="title-row">
           <h1>{displayName}</h1>
           <span class:list={["chip", `chip-${statusVariant}`]}>
             {statusLabel}
           </span>
         </div>
-        {board.slug !== displayName && <p class="slug">BOARD // {board.slug}</p>}
-        {board.description && <p class="desc">{board.description}</p>}
+        {cleanDescription && <p class="desc">{cleanDescription}</p>}
       </header>
 
       <TapeoutDossier board={board} dossier={dossier} />
 
-      <section class="readiness-summary" aria-label="Manufacturing readiness">
-        <h2>Manufacturing Readiness Receipt</h2>
-        {board.readiness?.checked_at && (
-          <p>
-            Checked <time datetime={board.readiness.checked_at}>{board.readiness.checked_at}</time>.
-          </p>
-        )}
-        {board.readiness?.mode === "pcb_only" && (
-          <p>Scope: bare PCB fabrication. Component procurement and assembly are not included.</p>
-        )}
-        {board.readiness?.mode === "assembly" && (
-          <p>Scope: PCB fabrication and assembly files.</p>
-        )}
-        {board.readiness?.manufacturer && (
-          <p>Fabrication tier: <code>{board.readiness.manufacturer}</code>.</p>
-        )}
-        {board.readiness?.blockers.length ? (
-          <ul>{board.readiness.blockers.map((reason) => <li>{reason}</li>)}</ul>
-        ) : null}
-        {board.readiness?.known_issues?.length ? (
-          <>
-            <h3>Known issues</h3>
-            <p>
-              Open issues recorded with this evidence. A defect keeps the board from ready;
-              exceptions and advisories are disclosed but do not.
-            </p>
-            <ul aria-label="Known issues">
-              {board.readiness.known_issues.map((entry) => (
-                <li>
-                  <a href={knownIssueHref(entry.issue)}>#{entry.issue}</a>{" "}
-                  <strong>{entry.kind}</strong>: {entry.summary} (recorded {entry.recorded})
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : null}
-        <ReadinessProgress board={board} />
-        {statusVariant !== "ready" && (
-          <p>Downloads are design artifacts and are not verified for ordering.</p>
-        )}
-      </section>
-
-      {!isBuilt && (
-        <p class="not-built">
-          Complete <code>board.json</code> summary metrics were not emitted in this build environment.
-          Any verified development checks and committed board artifacts are displayed above; they do
-          not establish an ordering-ready package or tested hardware.
-        </p>
-      )}
-
-      <RenderGallery board={board} plateFallbacks={plateFallbacks} />
-
-      <section class="metrics" aria-label="Board metrics">
-        <h2>Metrics</h2>
-        <table>
-          <tbody>
-            {rows.map((row) => (
-              <tr>
-                <th scope="row">{row.label}</th>
-                <td class:list={[{ alert: row.alert }]}>{row.value}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
-
       <section class="downloads" aria-label="Downloads">
-        <h2>Downloads</h2>
+        <h2>Fabrication &amp; Project Downloads</h2>
         {hasDownloads ? (
           <ul class="download-list">
             {hasFullPackage && (
@@ -279,9 +215,83 @@ if (board.manifest_generated_at !== undefined) {
         )}
       </section>
 
-      <footer class="back-bottom">
-        <a href="/#demo-boards">← Back to worked hardware gallery</a>
-      </footer>
+      <section class="readiness-summary" aria-label="Manufacturing readiness and metrics">
+        <div class="summary-bar">
+          <h2>Readiness &amp; Metrics Summary</h2>
+          <p class="receipt-meta">
+            {board.readiness?.checked_at && (
+              <>
+                Checked <time datetime={board.readiness.checked_at}>{board.readiness.checked_at}</time>
+              </>
+            )}
+            {board.readiness?.mode === "pcb_only" && " · Scope: bare PCB"}
+            {board.readiness?.mode === "assembly" && " · Scope: PCB + assembly"}
+            {board.readiness?.manufacturer && (
+              <>
+                {" · Fab: "}<code>{board.readiness.manufacturer}</code>
+              </>
+            )}
+            {checks.length > 0 && ` · ${passedCount}/${checks.length} checks passed`}
+          </p>
+        </div>
+
+        <dl class="metric-strip" aria-label="Board metrics">
+          {rows.map((row) => (
+            <div class="metric-cell">
+              <dt>{row.label}</dt>
+              <dd class:list={[{ alert: row.alert }]}>{row.value}</dd>
+            </div>
+          ))}
+        </dl>
+
+        {board.readiness?.blockers.length ? (
+          <ul class="blocker-list">
+            {board.readiness.blockers.map((reason) => (
+              <li>{reason}</li>
+            ))}
+          </ul>
+        ) : null}
+
+        {board.readiness?.known_issues?.length ? (
+          <ul class="issue-list" aria-label="Known issues">
+            {board.readiness.known_issues.map((entry) => (
+              <li>
+                <a href={knownIssueHref(entry.issue)}>#{entry.issue}</a>{" "}
+                <strong>{entry.kind}</strong>: {entry.summary} ({entry.recorded})
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {statusVariant !== "ready" && (
+          <p class="artifact-caveat">Downloads are design artifacts and are not verified for ordering.</p>
+        )}
+
+        {!isBuilt && (
+          <p class="artifact-caveat">
+            Complete <code>board.json</code> summary metrics were not emitted in this build environment.
+          </p>
+        )}
+
+        <div class="drawer-stack">
+          <details class="compact-drawer">
+            <summary>
+              Readiness check breakdown &amp; status legend
+              {checks.length > 0 ? ` (${passedCount}/${checks.length} passed)` : ""}
+            </summary>
+            <div class="drawer-body">
+              <ReadinessProgress board={board} />
+            </div>
+          </details>
+
+          <details class="compact-drawer">
+            <summary>Static 2D &amp; 3D reference renders (4 views)</summary>
+            <div class="drawer-body">
+              <RenderGallery board={board} plateFallbacks={plateFallbacks} />
+            </div>
+          </details>
+        </div>
+      </section>
     </main>
     <SiteFooter />
   </body>
@@ -289,189 +299,103 @@ if (board.manifest_generated_at !== undefined) {
 
 <style>
   main {
-    max-width: 1180px;
+    max-width: 1240px;
     margin: 0 auto;
-    padding: 1.5rem 1.25rem 4rem;
+    padding: 0.9rem 1.25rem 2.75rem;
   }
 
   a {
     color: var(--neon-cyan);
   }
 
-  .back-top,
-  .back-bottom {
-    margin: 0 0 1.25rem;
-    font-family: var(--font-mono);
-    font-size: 0.8rem;
+  .detail-header {
+    margin-bottom: 0.65rem;
   }
 
-  .back-top a,
-  .back-bottom a {
+  .header-top {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    margin-bottom: 0.25rem;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+  }
+
+  .back-link {
     text-decoration: none;
   }
 
-  .back-top a:hover,
-  .back-bottom a:hover {
+  .back-link:hover {
     text-decoration: underline;
   }
 
-  .back-bottom {
-    margin: 2.5rem 0 0;
-    padding-top: 1.5rem;
-    border-top: 1px solid var(--border);
-  }
-
-  .detail-header {
-    margin-bottom: 1.5rem;
+  .slug {
+    color: var(--neon-orange);
+    letter-spacing: 0.06em;
   }
 
   .title-row {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 0.75rem;
+    gap: 0.65rem;
   }
 
   .detail-header h1 {
     margin: 0;
-    font-size: clamp(1.55rem, 3.6vw, 2.3rem);
+    font-size: clamp(1.25rem, 2.3vw, 1.65rem);
+    line-height: 1.2;
     word-break: break-word;
   }
 
-  .detail-header .slug {
-    margin: 0.35rem 0 0;
-    color: var(--neon-orange);
-    font-family: var(--font-mono);
-    font-size: 0.76rem;
-    letter-spacing: 0.06em;
-  }
-
   .detail-header .desc {
-    margin: 0.65rem 0 0;
+    margin: 0.3rem 0 0;
     color: var(--muted);
-    max-width: 78ch;
+    font-size: 0.85rem;
+    max-width: 88ch;
   }
 
   .chip {
     display: inline-block;
-    padding: 3px 10px;
+    padding: 2px 8px;
     border-radius: 2px;
     font-family: var(--font-mono);
-    font-size: 0.7rem;
+    font-size: 0.66rem;
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
+    background: var(--night-900);
+    border: 1px solid var(--border);
+    color: var(--muted);
   }
 
   .chip-ready {
-    background: rgb(62 224 232 / 0.1);
-    border: 1px solid var(--neon-cyan);
+    border-color: var(--neon-cyan);
     color: var(--neon-cyan);
   }
 
   .chip-drc,
   .chip-lvs {
-    background: rgb(255 77 77 / 0.12);
-    border: 1px solid var(--neon-red);
+    border-color: var(--neon-red);
     color: var(--neon-red);
   }
 
   .chip-partial,
   .chip-blocked {
-    background: rgb(255 160 40 / 0.12);
-    border: 1px solid var(--neon-orange);
+    border-color: var(--neon-orange);
     color: var(--neon-orange);
   }
 
-  .chip-development,
-  .chip-unverified,
-  .chip-no_artifacts {
-    background: var(--card-bg);
-    border: 1px solid var(--border);
-    color: var(--muted);
-  }
-
-  .readiness-summary {
-    margin-top: 2.25rem;
-    padding: 1.2rem 1.25rem;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--card-bg);
-  }
-
-  .readiness-summary p {
-    color: var(--muted);
-    font-size: 0.88rem;
-    margin: 0.45rem 0;
-  }
-
-  .readiness-summary code {
-    background: var(--badge-bg);
-    padding: 0.08rem 0.35rem;
-    border-radius: 2px;
-    color: var(--text-strong);
-  }
-
-  .not-built {
-    margin: 1.5rem 0 0;
-    padding: 0.9rem 1.1rem;
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--neon-orange-dim);
-    border-radius: 4px;
-    background: var(--card-bg);
-    color: var(--muted);
-    font-size: 0.86rem;
-  }
-
   section {
-    margin-top: 2.25rem;
+    margin-top: 1.35rem;
   }
 
   section h2 {
-    margin: 0 0 0.9rem;
+    margin: 0 0 0.65rem;
     font-family: var(--font-mono);
-    font-size: 0.95rem;
+    font-size: 0.84rem;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-  }
-
-  .metrics table {
-    width: 100%;
-    border-collapse: collapse;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    overflow: hidden;
-    font-family: var(--font-mono);
-  }
-
-  .metrics th,
-  .metrics td {
-    text-align: left;
-    padding: 0.55rem 0.85rem;
-    border-bottom: 1px solid var(--border);
-    font-size: 0.82rem;
-  }
-
-  .metrics tr:last-child th,
-  .metrics tr:last-child td {
-    border-bottom: none;
-  }
-
-  .metrics th {
-    width: 38%;
-    color: var(--muted);
-    font-weight: 500;
-    background: var(--card-bg);
-  }
-
-  .metrics td {
-    font-weight: 600;
-    background: var(--night-950);
-    color: var(--text-strong);
-  }
-
-  .metrics td.alert {
-    color: var(--neon-red);
   }
 
   .download-list {
@@ -479,21 +403,20 @@ if (board.manifest_generated_at !== undefined) {
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
-    gap: 0.55rem;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 0.45rem;
   }
 
   .download-list a {
     display: flex;
     align-items: center;
-    gap: 0.4rem;
-    padding: 0.55rem 0.85rem;
+    padding: 0.45rem 0.75rem;
     border: 1px solid var(--border);
-    border-radius: 3px;
+    border-radius: 2px;
     background: var(--card-bg);
     color: var(--text-strong);
     font-family: var(--font-mono);
-    font-size: 0.78rem;
+    font-size: 0.75rem;
     text-decoration: none;
   }
 
@@ -507,6 +430,114 @@ if (board.manifest_generated_at !== undefined) {
   .no-downloads {
     margin: 0;
     color: var(--muted);
-    font-size: 0.88rem;
+    font-size: 0.84rem;
+  }
+
+  .readiness-summary {
+    padding: 0.95rem 1.05rem;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--card-bg);
+  }
+
+  .summary-bar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.35rem 1rem;
+    margin-bottom: 0.7rem;
+  }
+
+  .summary-bar h2 {
+    margin: 0;
+  }
+
+  .receipt-meta {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    color: var(--muted);
+  }
+
+  .receipt-meta code {
+    color: var(--text-strong);
+  }
+
+  .metric-strip {
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+    gap: 0.45rem;
+  }
+
+  .metric-cell {
+    padding: 0.45rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--night-950);
+  }
+
+  .metric-cell dt {
+    font-family: var(--font-mono);
+    font-size: 0.64rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+
+  .metric-cell dd {
+    margin: 0.16rem 0 0;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-strong);
+  }
+
+  .metric-cell dd.alert {
+    color: var(--neon-red);
+  }
+
+  .blocker-list,
+  .issue-list {
+    margin: 0.65rem 0 0;
+    padding-left: 1.15rem;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+
+  .artifact-caveat {
+    margin: 0.6rem 0 0;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+
+  .drawer-stack {
+    margin-top: 0.8rem;
+    display: grid;
+    gap: 0.45rem;
+  }
+
+  .compact-drawer {
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--night-950);
+  }
+
+  .compact-drawer summary {
+    cursor: pointer;
+    padding: 0.5rem 0.75rem;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--neon-cyan);
+  }
+
+  .drawer-body {
+    padding: 0.75rem 0.85rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .drawer-body :global(.render-gallery) {
+    margin-top: 0;
   }
 </style>

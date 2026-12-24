@@ -11,7 +11,8 @@ import SiteFooter from "../components/Footer.astro";
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
-    <title>Page not found — kicad-tools</title>
+    <link rel="icon" type="image/webp" href="/2am.webp" />
+    <title>Page not found · kicad-tools</title>
   </head>
   <body>
     <SiteHeader />
@@ -23,8 +24,8 @@ import SiteFooter from "../components/Footer.astro";
           That page or artifact does not exist at this route, or it has moved.
         </p>
         <div class="hero-links">
-          <a class="primary-link" href="/">Browse the gallery</a>
-          <a class="secondary-link" href="/benchmarks">Routing status</a>
+          <a class="primary-link" href="/">Browse worked boards</a>
+          <a class="secondary-link" href="/benchmarks">Benchmarks</a>
         </div>
       </header>
     </main>
@@ -41,7 +42,7 @@ import SiteFooter from "../components/Footer.astro";
   .page-header {
     padding: 2rem;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: 3px;
     background: var(--card-bg);
   }
   .eyebrow {
@@ -72,7 +73,7 @@ import SiteFooter from "../components/Footer.astro";
     background: var(--neon-orange);
     color: var(--night-950);
     padding: 0.6rem 1rem;
-    border-radius: 3px;
+    border-radius: 2px;
     text-decoration: none;
   }
   .secondary-link {

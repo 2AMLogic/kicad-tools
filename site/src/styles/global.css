@@ -1,41 +1,23 @@
 /* 2AM Logic Nocturnal-Neon brand tokens — Twin Peaks meets Teenage Engineering
-   Source of truth: marketing/brand/AESTHETIC.md & marketing/website/src/index.css */
+   Source of truth: marketing/brand/AESTHETIC.md & canonical-bench-spec.md */
 :root {
   color-scheme: dark;
 
-  /* Nocturnal ground & surface tokens */
+  /* Exact 11-token 2AM Logic Nocturnal-Neon palette */
   --night-950: #0b0e13;
   --night-900: #10141b;
   --night-800: #161b24;
   --night-700: #232a36;
   --fog-400: #8d97a5;
   --fog-200: #c6cdd6;
-  --fog-100: #e6ecf2;
-
-  /* Neon tube tokens */
   --neon-orange: #ffa028;
   --neon-orange-dim: #cc7d1a;
   --neon-cyan: #3ee0e8;
   --neon-cyan-dim: #2aa8b0;
-  /* STRICTLY reserved for real DRC/DFM violations and genuine alerts */
+  /* STRICTLY reserved for owl eyes and genuine DRC/DFM violations/errors */
   --neon-red: #ff4d4d;
 
-  /* Semantic aliases consumed across Astro components */
-  --bg: var(--night-950);
-  --surface-alt: var(--night-900);
-  --card-bg: var(--night-800);
-  --badge-bg: #11161f;
-  --border: var(--night-700);
-  --text: var(--fog-200);
-  --text-strong: var(--fog-100);
-  --muted: var(--fog-400);
-  --accent: var(--neon-cyan);
-  --accent-dim: var(--neon-cyan-dim);
-  --primary: var(--neon-orange);
-  --primary-dim: var(--neon-orange-dim);
-  --alert: var(--neon-red);
-
-  --font-sans:
+  --sans:
     ui-sans-serif,
     system-ui,
     -apple-system,
@@ -44,14 +26,33 @@
     Helvetica,
     Arial,
     sans-serif;
-  --font-mono:
+  --mono:
     ui-monospace,
     SFMono-Regular,
-    "SF Mono",
     Menlo,
     Monaco,
     Consolas,
+    "Liberation Mono",
+    "Courier New",
     monospace;
+
+  /* Semantic aliases mapped strictly to the canonical 11 tokens */
+  --bg: var(--night-950);
+  --surface-alt: var(--night-900);
+  --card-bg: var(--night-800);
+  --badge-bg: var(--night-900);
+  --border: var(--night-700);
+  --text: var(--fog-200);
+  --text-strong: #ffffff;
+  --muted: var(--fog-400);
+  --accent: var(--neon-cyan);
+  --accent-dim: var(--neon-cyan-dim);
+  --primary: var(--neon-orange);
+  --primary-dim: var(--neon-orange-dim);
+  --alert: var(--neon-red);
+
+  --font-sans: var(--sans);
+  --font-mono: var(--mono);
 }
 
 * {
@@ -65,21 +66,26 @@ body {
 }
 
 html {
-  background-color: var(--bg);
+  background-color: var(--night-950);
   color: var(--text);
   scroll-padding-top: 1.25rem;
   -webkit-font-smoothing: antialiased;
 }
 
 body {
-  background:
-    radial-gradient(960px 380px at 14% -6%, rgb(255 160 40 / 0.055), transparent 65%),
-    radial-gradient(860px 360px at 88% -4%, rgb(62 224 232 / 0.045), transparent 62%),
-    var(--bg);
+  background: var(--night-950);
   color: var(--text);
   font-family: var(--font-sans);
-  line-height: 1.55;
+  line-height: 1.5;
   min-height: 100vh;
+}
+
+/* Hard cuts only on interactive controls — neon cuts, it does not fade */
+a,
+button,
+input,
+summary {
+  transition: none !important;
 }
 
 h1,
@@ -97,7 +103,7 @@ kbd,
   font-family: var(--font-mono);
 }
 
-/* Neon tube glow — strictly for brand marks and lit instrument indicators */
+/* Neon tube glow — strictly for the 2AM LOGIC brand wordmark */
 .neon-orange {
   color: var(--neon-orange);
   text-shadow:
@@ -114,9 +120,64 @@ kbd,
     0 0 56px rgb(62 224 232 / 0.18);
 }
 
+/* Canonical 9s stepped owl blink — the sole page animation */
+@keyframes owl-blink {
+  0%, 89.9% { opacity: 0; }
+  90%, 92.4% { opacity: 1; }
+  92.5%, 93.4% { opacity: 0; }
+  93.5%, 96% { opacity: 1; }
+  96.1%, 100% { opacity: 0; }
+}
+
+.owl-sign {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 34px;
+  padding: 2px;
+  background: var(--night-950);
+  border: 1px solid var(--night-700);
+  flex-shrink: 0;
+  overflow: hidden;
+  text-decoration: none;
+}
+
+.owl-sign:hover {
+  border-color: var(--neon-orange-dim);
+}
+
+.owl-stack {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.owl-layer {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.owl-off {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  animation: owl-blink 9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .owl-off {
+    animation: none !important;
+    opacity: 0 !important;
+  }
+}
+
 .instrument-label {
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--muted);
@@ -124,7 +185,7 @@ kbd,
 
 :focus-visible {
   outline: 2px solid var(--neon-cyan);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 
 main {
