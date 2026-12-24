@@ -30,7 +30,6 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli.runner import find_kicad_cli
-from kicad_tools.mcp.tools.routing import route_net_auto
 from kicad_tools.router.board_clearance_rules import (
     KICAD_CONSTRAINT_KEYWORDS,
     BoardClearanceRules,
@@ -44,6 +43,7 @@ from kicad_tools.router.foreign_copper import board_holes, board_required_cleara
 from kicad_tools.router.layers import Layer
 from kicad_tools.router.orchestrator import RoutingOrchestrator
 from kicad_tools.router.primitives import Segment, Via
+from kicad_tools.router.route_auto import route_net_auto
 from kicad_tools.router.strategies import RoutingResult, RoutingStrategy
 from kicad_tools.schema.pcb import PCB
 

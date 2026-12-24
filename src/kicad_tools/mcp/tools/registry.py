@@ -1672,7 +1672,7 @@ register_tool(
 
 def _handler_route_net_auto(params: dict[str, Any]) -> dict[str, Any]:
     """Handle route_net_auto tool call."""
-    from kicad_tools.mcp.tools.routing import route_net_auto
+    from kicad_tools.router.route_auto import route_net_auto
 
     return route_net_auto(
         pcb_path=params["pcb_path"],
@@ -2273,7 +2273,7 @@ def _handler_screenshot_board(params: dict[str, Any]) -> dict[str, Any]:
     Returns a dict with a special ``_mcp_content`` key so that the MCP
     server can emit an ``image`` content block alongside the JSON text.
     """
-    from kicad_tools.mcp.tools.screenshot import screenshot_board
+    from kicad_tools.screenshot import screenshot_board
 
     result = screenshot_board(
         pcb_path=params["pcb_path"],
@@ -2507,7 +2507,7 @@ register_tool(
 
 def _handler_screenshot_schematic(params: dict[str, Any]) -> dict[str, Any]:
     """Handle screenshot_schematic tool call."""
-    from kicad_tools.mcp.tools.screenshot import screenshot_schematic
+    from kicad_tools.screenshot import screenshot_schematic
 
     result = screenshot_schematic(
         sch_path=params["sch_path"],

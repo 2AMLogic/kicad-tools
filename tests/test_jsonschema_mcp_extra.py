@@ -9,19 +9,23 @@ module scope.
 
 The distinction is load-bearing and invisible to CI: ``kicad_tools/mcp/__init__.py``
 re-exports from ``kicad_tools.mcp.server``, so importing *any*
-``kicad_tools.mcp`` submodule executes that module -- and three **core** CLI
-paths do exactly that, lazily, at run time:
+``kicad_tools.mcp`` submodule executes that module.  Until issue #11885 three
+**core** CLI paths did exactly that, lazily, at run time, through the modules
+that implemented them; those now live outside the package:
 
-* ``kct route-auto``  -> ``kicad_tools.mcp.tools.routing``
-* ``kct screenshot``  -> ``kicad_tools.mcp.tools.screenshot``
+* ``kct route-auto``  -> ``kicad_tools.router.route_auto``
+* ``kct screenshot``  -> ``kicad_tools.screenshot``
 * ``kct report`` / any ``import kicad_tools.report`` -> ``report/figures.py``
 
-A module-scope ``from jsonschema import validate`` therefore breaks all three on
-a core-only install.  Every CI job installs ``uv sync --frozen --extra dev``,
-which *has* ``jsonschema``, so no other test in the suite exercises a core-only
-import shape.  These tests do, by hiding the module with a ``sys.meta_path``
-blocker inside a fresh child interpreter (see ``_run_without_jsonschema`` for
-why it must not be done in the pytest process).
+The core modules are still exercised here so the import shape stays covered
+if one of them ever imports ``kicad_tools.mcp`` again.  A module-scope
+``from jsonschema import validate`` in ``mcp/server.py`` would then break all
+three on a core-only install.  Every CI job installs ``uv sync --frozen
+--extra dev``, which *has* ``jsonschema``, so no other test in the suite
+exercises a core-only import shape.  These tests do, by hiding the module with
+a ``sys.meta_path`` blocker inside a fresh child interpreter (see
+``_run_without_jsonschema`` for why it must not be done in the pytest
+process).
 """
 
 from __future__ import annotations
@@ -91,7 +95,7 @@ def _run_without_jsonschema(body: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Core CLI paths that lazily import kicad_tools.mcp must still work
+# Core CLI paths must not need the mcp extra
 # ---------------------------------------------------------------------------
 
 
@@ -99,9 +103,9 @@ def _run_without_jsonschema(body: str) -> None:
     "module",
     [
         # `kct route-auto` (cli/commands/routing.py)
-        "kicad_tools.mcp.tools.routing",
+        "kicad_tools.router.route_auto",
         # `kct screenshot` (cli/screenshot_cmd.py)
-        "kicad_tools.mcp.tools.screenshot",
+        "kicad_tools.screenshot",
         # `kct report` / report figures (report/figures.py)
         "kicad_tools.report",
         # The re-exporting package and the module itself, for completeness.
@@ -123,7 +127,7 @@ def test_route_auto_entrypoint_resolves_without_jsonschema() -> None:
     """The exact lazy import `kct route-auto` performs at run time."""
     _run_without_jsonschema(
         """
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
         assert callable(route_net_auto)
         """
     )

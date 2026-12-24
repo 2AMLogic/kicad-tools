@@ -241,8 +241,8 @@ def test_route_net_without_sidecars_is_unchanged(tmp_path, monkeypatch) -> None:
 
 
 def _orchestrator_rules(pcb: Path, monkeypatch):
-    from kicad_tools.mcp.tools.routing import route_net_auto
     from kicad_tools.router import orchestrator as orch_mod
+    from kicad_tools.router.route_auto import route_net_auto
 
     seen: dict = {}
     original_init = orch_mod.RoutingOrchestrator.__init__
@@ -283,7 +283,7 @@ def test_route_net_auto_keeps_traces_off_a_foreign_via_under_a_dru_rule(tmp_path
     ``DesignRules`` every strategy and the output gate start from -- is
     pinned by ``test_route_net_auto_routes_at_the_declared_values``.
     """
-    from kicad_tools.mcp.tools.routing import route_net_auto
+    from kicad_tools.router.route_auto import route_net_auto
 
     from .test_via_clearance_resolution_6280 import _sig_gap_to_foreign_via
 

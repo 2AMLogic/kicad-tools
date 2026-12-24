@@ -560,7 +560,7 @@ class TestScreenshotEmission:
     def test_board_document(self, board_copy, tmp_path, capsys):
         png = tmp_path / "shot.png"
         with patch(
-            "kicad_tools.mcp.tools.screenshot.screenshot_board",
+            "kicad_tools.screenshot.screenshot_board",
             return_value=_capture_result(png),
         ):
             rc, out = _run_screenshot(
@@ -583,7 +583,7 @@ class TestScreenshotEmission:
         png = tmp_path / "sch.png"
         result = _capture_result(png)
         result["layers_rendered"] = None
-        with patch("kicad_tools.mcp.tools.screenshot.screenshot_schematic", return_value=result):
+        with patch("kicad_tools.screenshot.screenshot_schematic", return_value=result):
             rc, out = _run_screenshot(
                 ["screenshot", str(sch), "-o", str(png), "--format", "json"], capsys
             )
@@ -596,7 +596,7 @@ class TestScreenshotEmission:
         png = tmp_path / "shot.png"
         argv = ["screenshot", str(board_copy), "-o", str(png), "--format", "json"]
         with patch(
-            "kicad_tools.mcp.tools.screenshot.screenshot_board",
+            "kicad_tools.screenshot.screenshot_board",
             return_value=_capture_result(png),
         ):
             _, first = _run_screenshot(argv, capsys)
@@ -624,7 +624,7 @@ class TestScreenshotEmission:
     def test_capture_failure_is_error_document(self, board_copy, tmp_path, capsys):
         png = tmp_path / "shot.png"
         with patch(
-            "kicad_tools.mcp.tools.screenshot.screenshot_board",
+            "kicad_tools.screenshot.screenshot_board",
             return_value=_capture_result(png, success=False, error="kicad-cli not found"),
         ):
             rc, out = _run_screenshot(
@@ -638,7 +638,7 @@ class TestScreenshotEmission:
     def test_text_mode_is_not_json(self, board_copy, tmp_path, capsys):
         png = tmp_path / "shot.png"
         with patch(
-            "kicad_tools.mcp.tools.screenshot.screenshot_board",
+            "kicad_tools.screenshot.screenshot_board",
             return_value=_capture_result(png),
         ):
             rc, out = _run_screenshot(["screenshot", str(board_copy), "-o", str(png)], capsys)

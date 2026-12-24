@@ -202,6 +202,8 @@ def run_placement_command(args) -> int:
             sub_argv.extend(["--margin", str(args.margin)])
         if getattr(args, "spacing", 2.0) != 2.0:
             sub_argv.extend(["--spacing", str(args.spacing)])
+        if getattr(args, "schematic", None):
+            sub_argv.extend(["--schematic", args.schematic])
         if getattr(args, "cluster", False):
             sub_argv.append("--cluster")
         if getattr(args, "dry_run", False):

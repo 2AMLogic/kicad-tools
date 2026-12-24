@@ -31,7 +31,6 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli import main as kct_main
-from kicad_tools.mcp.tools.routing import route_net_auto
 from kicad_tools.router.clearance_kernel import CLEARANCE_EPSILON_MM, KSegment, copper_gap
 from kicad_tools.router.foreign_copper import (
     KICAD_DEFAULT_CLEARANCE_MM,
@@ -41,6 +40,7 @@ from kicad_tools.router.foreign_copper import (
 from kicad_tools.router.layers import Layer
 from kicad_tools.router.orchestrator import RoutingOrchestrator
 from kicad_tools.router.primitives import Segment, Via
+from kicad_tools.router.route_auto import route_net_auto
 from kicad_tools.router.rules import DesignRules
 from kicad_tools.router.strategies import RoutingResult, RoutingStrategy
 from kicad_tools.schema.pcb import PCB
@@ -167,7 +167,7 @@ def test_hierarchical_board_route_uses_the_cpp_grid(tmp_path) -> None:
     """The C++ grid sees the obstacles, so the C++ search -- not a fallback -- routes."""
     orchestrator = _orchestrator(_copy(tmp_path, PAD))
     pcb = orchestrator.pcb
-    from kicad_tools.mcp.tools.routing import _build_pads_for_net
+    from kicad_tools.router.route_auto import _build_pads_for_net
 
     pads = _build_pads_for_net(pcb, 2, "/B")
     result = orchestrator._route_hierarchical("/B", None, pads)

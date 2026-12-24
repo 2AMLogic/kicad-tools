@@ -417,7 +417,7 @@ class TestRouteNetAutoNetClassMap:
     def test_gnd_net_skipped_via_net_class_map(self, pcb_with_gnd: Path) -> None:
         """GND net is detected as pour net and orchestrator returns success
         with a zone-fill warning instead of routing traces."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         result = route_net_auto(
             pcb_path=str(pcb_with_gnd),
@@ -434,7 +434,7 @@ class TestRouteNetAutoNetClassMap:
 
     def test_signal_net_still_routed(self, pcb_with_gnd: Path) -> None:
         """SPI_CLK (non-pour net) should still be routed normally."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         result = route_net_auto(
             pcb_path=str(pcb_with_gnd),
@@ -451,7 +451,7 @@ class TestRouteNetAutoNetClassMap:
     def test_classification_failure_falls_back(self, pcb_with_gnd: Path) -> None:
         """If classify_and_apply_rules() raises, routing proceeds without
         net_class_map (no crash)."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         with patch(
             "kicad_tools.router.net_class.classify_and_apply_rules",

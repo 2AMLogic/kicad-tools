@@ -191,7 +191,7 @@ class TestRouteAutoPersistsToPCB:
     )
     def test_route_auto_writes_segments_to_pcb(self, tmp_path):
         """``route_net_auto`` produces a PCB with non-zero segment delta."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         # Count segments in the input PCB.
         input_text = self.BOARD_07.read_text()
@@ -226,7 +226,7 @@ class TestRouteAutoPersistsToPCB:
     def test_route_auto_net_status_complete_after_success(self, tmp_path):
         """After successful route-auto, net-status reports the net complete."""
         from kicad_tools.analysis.net_status import NetStatusAnalyzer
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
         from kicad_tools.schema.pcb import PCB
 
         out_path = tmp_path / "routed_a0.kicad_pcb"
@@ -296,7 +296,7 @@ class TestPersistIsIdempotent:
         return PCB.create(width=100, height=100)
 
     def test_second_persist_does_not_double_segments(self):
-        from kicad_tools.mcp.tools.routing import _persist_routing_result_to_pcb
+        from kicad_tools.router.route_auto import _persist_routing_result_to_pcb
 
         pcb = self._fresh_pcb()
         result = _FakeResult(
@@ -324,7 +324,7 @@ class TestPersistIsIdempotent:
 
     def test_route_net_auto_twice_is_idempotent(self, tmp_path):
         """route_net_auto on the same net twice does not increase copper."""
-        from kicad_tools.mcp.tools.routing import (
+        from kicad_tools.router.route_auto import (
             _persist_routing_result_to_pcb,
             route_net_auto,  # noqa: F401  (import guards the public entrypoint)
         )

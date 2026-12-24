@@ -325,18 +325,18 @@ class TestCheckCairosvgProbe:
         with (
             patch.dict(sys.modules, {"cairosvg": fake_cairosvg}),
             patch(
-                "kicad_tools.mcp.tools.screenshot._try_preload_cairo_macos",
+                "kicad_tools.screenshot._try_preload_cairo_macos",
                 return_value=False,
             ),
         ):
-            from kicad_tools.mcp.tools.screenshot import _check_cairosvg
+            from kicad_tools.screenshot import _check_cairosvg
 
             assert _check_cairosvg() is False
 
     def test_returns_false_when_import_fails(self):
         """_check_cairosvg() returns False when cairosvg cannot be imported."""
         with patch.dict(sys.modules, {"cairosvg": None}):
-            from kicad_tools.mcp.tools.screenshot import _check_cairosvg
+            from kicad_tools.screenshot import _check_cairosvg
 
             assert _check_cairosvg() is False
 
@@ -348,7 +348,7 @@ class TestCheckCairosvgProbe:
         fake_cairosvg.svg2png = lambda **kwargs: b"\x89PNG"
 
         with patch.dict(sys.modules, {"cairosvg": fake_cairosvg}):
-            from kicad_tools.mcp.tools.screenshot import _check_cairosvg
+            from kicad_tools.screenshot import _check_cairosvg
 
             assert _check_cairosvg() is True
 

@@ -442,7 +442,7 @@ class TestRouteAutoEmission:
 
     def test_multi_net_document_has_one_entry_per_net(self, board, capsys):
         with patch(
-            "kicad_tools.mcp.tools.routing.route_net_auto",
+            "kicad_tools.router.route_auto.route_net_auto",
             side_effect=lambda net_name, **kw: _fake_route_result(net_name),
         ):
             rc, out = _run_route_auto(
@@ -462,7 +462,7 @@ class TestRouteAutoEmission:
             error_message="no corridor",
             alternative_strategies=[{"strategy": "HIERARCHICAL", "reason": "try wider"}],
         )
-        with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=failure):
+        with patch("kicad_tools.router.route_auto.route_net_auto", return_value=failure):
             rc, out = _run_route_auto(
                 ["route-auto", str(board), "--net", "NET1", "--format", "json"], capsys
             )
@@ -476,7 +476,7 @@ class TestRouteAutoEmission:
         partial = _fake_route_result(
             "NET1", success=False, partial=True, pads_connected=2, pads_total=3
         )
-        with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=partial):
+        with patch("kicad_tools.router.route_auto.route_net_auto", return_value=partial):
             rc, out = _run_route_auto(
                 ["route-auto", str(board), "--net", "NET1", "--format", "json"], capsys
             )
@@ -488,7 +488,7 @@ class TestRouteAutoEmission:
 
     def test_router_exception_is_error_document(self, board, capsys):
         with patch(
-            "kicad_tools.mcp.tools.routing.route_net_auto",
+            "kicad_tools.router.route_auto.route_net_auto",
             side_effect=ValueError("net 'NOPE' not found"),
         ):
             rc, out = _run_route_auto(
@@ -506,7 +506,7 @@ class TestRouteAutoEmission:
             print("=== Negotiated Congestion Routing ===")
             return _fake_route_result(net_name)
 
-        with patch("kicad_tools.mcp.tools.routing.route_net_auto", side_effect=chatty):
+        with patch("kicad_tools.router.route_auto.route_net_auto", side_effect=chatty):
             from kicad_tools.cli.commands.routing import run_route_auto_command
 
             rc = run_route_auto_command(

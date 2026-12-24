@@ -1,7 +1,8 @@
-"""Tests for MCP screenshot_board and screenshot_schematic tools.
+"""Tests for the screenshot pipeline and its MCP screenshot tools.
 
-Tests the screenshot pipeline: kicad-cli SVG export -> cairosvg PNG
-conversion -> base64 encoding -> MCP response.
+Tests the pipeline shared with ``kct screenshot`` (``kicad_tools.screenshot``):
+kicad-cli SVG export -> cairosvg PNG conversion -> base64 encoding, and the
+MCP tools built on it.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
-from kicad_tools.mcp.tools.screenshot import (
+from kicad_tools.screenshot import (
     _FALLBACK_RENDER_PX,
     DEFAULT_LAYERS,
     LAYER_PRESETS,
@@ -132,7 +133,7 @@ class TestScreenshotBoardErrors:
         assert result["success"] is False
         assert "Invalid file extension" in result["error_message"]
 
-    @patch("kicad_tools.mcp.tools.screenshot.find_kicad_cli", return_value=None)
+    @patch("kicad_tools.screenshot.find_kicad_cli", return_value=None)
     def test_kicad_cli_not_found(self, mock_find, tmp_path):
         """Missing kicad-cli returns error with install URL."""
         pcb_file = tmp_path / "board.kicad_pcb"
@@ -142,10 +143,8 @@ class TestScreenshotBoardErrors:
         assert "kicad-cli not found" in result["error_message"]
         assert "kicad.org/download" in result["error_message"]
 
-    @patch("kicad_tools.mcp.tools.screenshot._check_cairosvg", return_value=False)
-    @patch(
-        "kicad_tools.mcp.tools.screenshot.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli")
-    )
+    @patch("kicad_tools.screenshot._check_cairosvg", return_value=False)
+    @patch("kicad_tools.screenshot.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
     def test_cairosvg_not_installed(self, mock_find, mock_cairo, tmp_path):
         """Missing cairosvg returns error with install hint."""
         pcb_file = tmp_path / "board.kicad_pcb"
@@ -173,7 +172,7 @@ class TestScreenshotSchematicErrors:
         assert result["success"] is False
         assert "Invalid file extension" in result["error_message"]
 
-    @patch("kicad_tools.mcp.tools.screenshot.find_kicad_cli", return_value=None)
+    @patch("kicad_tools.screenshot.find_kicad_cli", return_value=None)
     def test_kicad_cli_not_found(self, mock_find, tmp_path):
         """Missing kicad-cli returns error with install URL."""
         sch_file = tmp_path / "schematic.kicad_sch"
@@ -333,7 +332,7 @@ class TestCheckCairosvgValueError:
         with (
             patch.dict(sys.modules, {"cairosvg": fake_cairosvg}),
             patch(
-                "kicad_tools.mcp.tools.screenshot._try_preload_cairo_macos",
+                "kicad_tools.screenshot._try_preload_cairo_macos",
                 return_value=False,
             ),
         ):
@@ -763,7 +762,7 @@ class TestMacosCairoLibDirs:
     def test_returns_empty_when_no_dirs_exist(self):
         """Returns empty list when none of the candidate dirs exist."""
         with patch.dict("os.environ", {}, clear=True):
-            with patch("kicad_tools.mcp.tools.screenshot.Path.is_dir", return_value=False):
+            with patch("kicad_tools.screenshot.Path.is_dir", return_value=False):
                 dirs = _macos_cairo_lib_dirs()
                 assert dirs == []
 
@@ -865,7 +864,7 @@ class TestTryPreloadCairoMacos:
         finder = intercept_cairo_imports(fake_svg2png)
 
         with patch(
-            "kicad_tools.mcp.tools.screenshot._macos_cairo_lib_dirs",
+            "kicad_tools.screenshot._macos_cairo_lib_dirs",
             return_value=[str(lib_dir)],
         ):
             result = _try_preload_cairo_macos()
@@ -895,7 +894,7 @@ class TestTryPreloadCairoMacos:
         with (
             patch.dict(sys.modules, {"cairosvg": fake_cairosvg}),
             patch(
-                "kicad_tools.mcp.tools.screenshot._macos_cairo_lib_dirs",
+                "kicad_tools.screenshot._macos_cairo_lib_dirs",
                 return_value=[str(lib_dir)],
             ),
         ):
@@ -924,7 +923,7 @@ class TestTryPreloadCairoMacos:
         finder = intercept_cairo_imports(failing_svg2png)
 
         with patch(
-            "kicad_tools.mcp.tools.screenshot._macos_cairo_lib_dirs",
+            "kicad_tools.screenshot._macos_cairo_lib_dirs",
             return_value=[str(lib_dir)],
         ):
             result = _try_preload_cairo_macos()
@@ -960,7 +959,7 @@ class TestTryPreloadCairoMacos:
         finder = intercept_cairo_imports(fake_svg2png)
 
         with patch(
-            "kicad_tools.mcp.tools.screenshot._macos_cairo_lib_dirs",
+            "kicad_tools.screenshot._macos_cairo_lib_dirs",
             return_value=[str(dir1), str(dir2)],
         ):
             result = _try_preload_cairo_macos()
@@ -981,7 +980,7 @@ class TestTryPreloadCairoMacos:
         with (
             patch.dict(sys.modules, {"cairosvg": fake_cairosvg}),
             patch(
-                "kicad_tools.mcp.tools.screenshot._macos_cairo_lib_dirs",
+                "kicad_tools.screenshot._macos_cairo_lib_dirs",
                 return_value=[],
             ),
         ):
@@ -1008,9 +1007,9 @@ class TestCheckCairosvgMacosAutoDetect:
 
         with (
             patch.dict(sys.modules, {"cairosvg": fake_cairosvg}),
-            patch("kicad_tools.mcp.tools.screenshot.sys") as mock_sys,
+            patch("kicad_tools.screenshot.sys") as mock_sys,
             patch(
-                "kicad_tools.mcp.tools.screenshot._try_preload_cairo_macos",
+                "kicad_tools.screenshot._try_preload_cairo_macos",
                 return_value=True,
             ) as mock_preload,
         ):
@@ -1031,9 +1030,9 @@ class TestCheckCairosvgMacosAutoDetect:
 
         with (
             patch.dict(sys.modules, {"cairosvg": fake_cairosvg}),
-            patch("kicad_tools.mcp.tools.screenshot.sys") as mock_sys,
+            patch("kicad_tools.screenshot.sys") as mock_sys,
             patch(
-                "kicad_tools.mcp.tools.screenshot._try_preload_cairo_macos",
+                "kicad_tools.screenshot._try_preload_cairo_macos",
             ) as mock_preload,
         ):
             mock_sys.platform = "linux"
@@ -1047,7 +1046,7 @@ class TestCheckCairosvgMacosAutoDetect:
         with (
             patch.dict(sys.modules, {"cairosvg": None}),
             patch(
-                "kicad_tools.mcp.tools.screenshot._try_preload_cairo_macos",
+                "kicad_tools.screenshot._try_preload_cairo_macos",
             ) as mock_preload,
         ):
             result = _check_cairosvg()
@@ -1063,7 +1062,7 @@ class TestCheckCairosvgMacosAutoDetect:
         with (
             patch.dict(sys.modules, {"cairosvg": fake_cairosvg}),
             patch(
-                "kicad_tools.mcp.tools.screenshot._try_preload_cairo_macos",
+                "kicad_tools.screenshot._try_preload_cairo_macos",
             ) as mock_preload,
         ):
             result = _check_cairosvg()
@@ -1082,9 +1081,9 @@ class TestCheckCairosvgMacosAutoDetect:
 
         with (
             patch.dict(sys.modules, {"cairosvg": fake_cairosvg}),
-            patch("kicad_tools.mcp.tools.screenshot.sys") as mock_sys,
+            patch("kicad_tools.screenshot.sys") as mock_sys,
             patch(
-                "kicad_tools.mcp.tools.screenshot._try_preload_cairo_macos",
+                "kicad_tools.screenshot._try_preload_cairo_macos",
                 return_value=False,
             ) as mock_preload,
         ):
@@ -1105,9 +1104,9 @@ class TestCheckCairosvgMacosAutoDetect:
 
         with (
             patch.dict(sys.modules, {"cairosvg": fake_cairosvg}),
-            patch("kicad_tools.mcp.tools.screenshot.sys") as mock_sys,
+            patch("kicad_tools.screenshot.sys") as mock_sys,
             patch(
-                "kicad_tools.mcp.tools.screenshot._try_preload_cairo_macos",
+                "kicad_tools.screenshot._try_preload_cairo_macos",
                 return_value=False,
             ),
         ):
@@ -1123,7 +1122,7 @@ class TestKilledKicadCli:
     def test_export_svg_killed_with_partial_output(self, tmp_path):
         from unittest.mock import MagicMock
 
-        from kicad_tools.mcp.tools.screenshot import _export_svg
+        from kicad_tools.screenshot import _export_svg
 
         svg = tmp_path / "out.svg"
 
@@ -1131,7 +1130,7 @@ class TestKilledKicadCli:
             svg.write_text("<svg><g")
             return MagicMock(returncode=-9, stdout="", stderr="")
 
-        with patch("kicad_tools.mcp.tools.screenshot.subprocess.run", side_effect=fake_run):
+        with patch("kicad_tools.screenshot.subprocess.run", side_effect=fake_run):
             ok, msg = _export_svg(
                 tmp_path / "b.kicad_pcb", svg, ["F.Cu"], kicad_cli=Path("/usr/bin/kicad-cli")
             )
@@ -1139,10 +1138,8 @@ class TestKilledKicadCli:
         assert not ok
         assert "SIGKILL" in msg
 
-    @patch("kicad_tools.mcp.tools.screenshot._check_cairosvg", return_value=True)
-    @patch(
-        "kicad_tools.mcp.tools.screenshot.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli")
-    )
+    @patch("kicad_tools.screenshot._check_cairosvg", return_value=True)
+    @patch("kicad_tools.screenshot.find_kicad_cli", return_value=Path("/usr/bin/kicad-cli"))
     def test_schematic_svg_killed_with_partial_output(self, mock_find, mock_cairo, tmp_path):
         from unittest.mock import MagicMock
 
@@ -1154,7 +1151,7 @@ class TestKilledKicadCli:
             (out_dir / "s.svg").write_text("<svg><g")
             return MagicMock(returncode=-9, stdout="", stderr="")
 
-        with patch("kicad_tools.mcp.tools.screenshot.subprocess.run", side_effect=fake_run):
+        with patch("kicad_tools.screenshot.subprocess.run", side_effect=fake_run):
             result = screenshot_schematic(sch_path=str(sch))
 
         assert result["success"] is False

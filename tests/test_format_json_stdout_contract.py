@@ -351,6 +351,7 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "placement align": ["{pcb}", "--components", "R1,C1", "--dry-run"],
     "placement distribute": ["{pcb}", "--components", "R1,C1,D1", "--dry-run"],
     "placement suggest": ["{pcb}"],
+    "placement place-unplaced": ["{pcb}", "--dry-run"],
     "optimize-placement": ["{pcb}", "--dry-run"],
     # -- analysis -----------------------------------------------------------
     "config": ["--show"],

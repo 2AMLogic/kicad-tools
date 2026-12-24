@@ -474,7 +474,7 @@ def test_route_auto_stages_and_promotes(board, tmp_path):
         return {"success": True, "partial": False, "net_name": net_name, "warnings": []}
 
     argv = ["route-auto", str(board), "--net", "GND", "-o", str(out), "--lint-gate"]
-    with patch("kicad_tools.mcp.tools.routing.route_net_auto", fake_route_net_auto):
+    with patch("kicad_tools.router.route_auto.route_net_auto", fake_route_net_auto):
         assert kct_main(argv) == 0
     assert seen and all(".lint-gate-" in str(p) for p in seen)
     assert out.exists()

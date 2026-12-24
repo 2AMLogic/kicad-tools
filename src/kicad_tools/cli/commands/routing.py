@@ -268,7 +268,7 @@ def _route_auto_one(
     via_drill = getattr(args, "via_drill", None)
     via_diameter = getattr(args, "via_diameter", None)
 
-    from kicad_tools.mcp.tools.routing import route_net_auto
+    from kicad_tools.router.route_auto import route_net_auto
 
     def _error_doc(message: str) -> dict:
         return {

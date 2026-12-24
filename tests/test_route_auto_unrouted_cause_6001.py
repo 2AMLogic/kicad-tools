@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli import main as kct_main
-from kicad_tools.mcp.tools.routing import route_net_auto
+from kicad_tools.router.route_auto import route_net_auto
 from kicad_tools.router.route_auto_diagnosis import (
     diagnose_route_auto_net,
     island_bridges,

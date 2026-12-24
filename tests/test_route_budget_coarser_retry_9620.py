@@ -34,7 +34,7 @@ from kicad_tools.cli.route_cmd import (
     _relocate_promoted_json_paths,
 )
 from kicad_tools.cli.route_deadline import RouteDeadlineExpired
-from kicad_tools.mcp.tools.routing import _resolve_route_auto_grid
+from kicad_tools.router.route_auto import _resolve_route_auto_grid
 from kicad_tools.router.stuck_classifier import write_search_failures_sidecar
 
 
@@ -1365,7 +1365,7 @@ def test_cli_forwards_grid_to_route_net_auto():
         "metrics": {},
         "warnings": [],
     }
-    with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=success) as mock:
+    with patch("kicad_tools.router.route_auto.route_net_auto", return_value=success) as mock:
         assert run_route_auto_command(args) == 0
     _, kwargs = mock.call_args
     assert kwargs["grid"] == "0.2"

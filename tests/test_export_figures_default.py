@@ -40,7 +40,7 @@ def _figure_deps_available() -> bool:
     """True when both kicad-cli and a working cairosvg are present."""
     try:
         from kicad_tools.cli.runner import find_kicad_cli
-        from kicad_tools.mcp.tools.screenshot import _check_cairosvg
+        from kicad_tools.screenshot import _check_cairosvg
     except ImportError:
         return False
     return find_kicad_cli() is not None and _check_cairosvg()
