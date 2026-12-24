@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-23T07:48:50Z (snapshot; compare against live labels)_
+_Generated: 2026-12-24T01:55:51Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -42,7 +42,7 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#11885**: refactor(mcp): move shared routing and screenshot code out of kicad_tools.mcp; expose kct placement place-unplaced
 
 ## PRs Awaiting Review
 
@@ -66,6 +66,7 @@ Issues carrying `loom:curated`.
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11879**: Slow Tests scheduled run is failing *(curated)*
+- **#11885**: refactor(mcp): move shared routing and screenshot code out of kicad_tools.mcp; expose kct placement place-unplaced *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -85,11 +86,11 @@ _None._
 | Very important | 0 |
 | Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 0 |
-| Held, no other bucket | 7 |
+| In Progress (`loom:building`) | 1 |
+| Held, no other bucket | 11 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 6 |
+| Curated | 7 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
