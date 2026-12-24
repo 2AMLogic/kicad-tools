@@ -74,7 +74,7 @@ def test_flags_forwarded_to_route_net_auto():
         "metrics": {},
         "warnings": [],
     }
-    with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=success) as mock_route:
+    with patch("kicad_tools.router.route_auto.route_net_auto", return_value=success) as mock_route:
         rc = run_route_auto_command(_args(via_drill=0.3, via_diameter=0.6))
 
     assert rc == 0
@@ -92,7 +92,7 @@ def test_omitting_flags_forwards_none():
         "metrics": {},
         "warnings": [],
     }
-    with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=success) as mock_route:
+    with patch("kicad_tools.router.route_auto.route_net_auto", return_value=success) as mock_route:
         rc = run_route_auto_command(_args())
 
     assert rc == 0

@@ -3,7 +3,7 @@
 Generates PCB renders (front, back, copper, assembly presets) and
 per-sheet schematic screenshots for inclusion in design review reports.
 
-Reuses the screenshot infrastructure from ``kicad_tools.mcp.tools.screenshot``
+Reuses the screenshot pipeline in ``kicad_tools.screenshot``
 (``screenshot_board``, ``_svg_to_png``, layer presets).
 """
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Sequence
 
 from kicad_tools.cli.runner import find_kicad_cli
-from kicad_tools.mcp.tools.screenshot import (
+from kicad_tools.screenshot import (
     _check_cairosvg,
     _svg_to_png,
     screenshot_board,

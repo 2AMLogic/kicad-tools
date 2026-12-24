@@ -960,7 +960,7 @@ class RoutingOrchestrator:
            positions (rotated into world coordinates with KiCad's
            negated-angle convention -- see core.geometry.rotate_pad_offset,
            #3739 -- mirroring
-           ``kicad_tools.mcp.tools.routing._build_pads_for_net``).
+           ``kicad_tools.router.route_auto._build_pads_for_net``).
 
         Returns ``None`` when neither shape is usable (e.g. mock PCBs in
         unit tests) so the EscapeRouter falls back to legacy

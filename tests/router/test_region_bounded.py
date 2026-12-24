@@ -583,7 +583,7 @@ class TestHoleToHoleFloor:
 class TestRouteAutoRegion:
     def test_unreachable_net_fails_with_message(self, tmp_path):
         """route_net_auto rejects a net with a pad outside the region."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         board = _board(
             [
@@ -605,7 +605,7 @@ class TestRouteAutoRegion:
 
     def test_degenerate_region_raises(self, tmp_path):
         """route_net_auto raises ValueError on a degenerate region box."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         board = _board(
             [
@@ -620,7 +620,7 @@ class TestRouteAutoRegion:
 
     def test_tuple_region_accepted(self, tmp_path):
         """route_net_auto accepts a pre-parsed (x1,y1,x2,y2) tuple region."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         board = _board(
             [
@@ -954,7 +954,7 @@ class TestStubReconnectionRouteAuto:
         SOLE confinement guarantee on this path -- rather than writing
         out-of-region copper.  See the class docstring.
         """
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         stripped = _make_stripped_stub_board(
             tmp_path,
@@ -996,7 +996,7 @@ class TestStubReconnectionRouteAuto:
         geometry-identical before and after the reconnection, and no NEW copper
         lands strictly outside the box.
         """
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         stripped = _make_stripped_stub_board(
             tmp_path,
@@ -1101,7 +1101,7 @@ class TestStubReconnectionRouteAuto:
         outside pad with no same-net boundary stub) must still return
         ``success=False`` with the clear "no same-net boundary stub" message.
         """
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         # R1 inside the box, R2 outside -- but NO trace/stub was ever created,
         # so there is nothing to reconnect to.

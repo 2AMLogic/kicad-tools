@@ -39,11 +39,11 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli import route_cmd
-from kicad_tools.mcp.tools.routing import route_net_auto
 from kicad_tools.router import wall_deadline
 from kicad_tools.router.algorithms import PER_NET_CAP_FLOOR_S
 from kicad_tools.router.core import Autorouter
 from kicad_tools.router.cpp_backend import CppPathfinder, router_cpp
+from kicad_tools.router.route_auto import route_net_auto
 
 # Wall-clock bound for the route-auto calls that hit a sealed pad (review of
 # PR #9629): the first C++ NO_PATH on an unroutable pad hands off to the

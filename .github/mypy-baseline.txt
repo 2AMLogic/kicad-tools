@@ -451,8 +451,6 @@ src/kicad_tools/mcp/tools/explain.py	union-attr	Item "None" of "Any | None" has 
 src/kicad_tools/mcp/tools/explain.py	union-attr	Item "None" of "Any | None" has no attribute "get"
 src/kicad_tools/mcp/tools/export.py	no-any-return	Returning Any from function declared to return "dict[Any, Any]"
 src/kicad_tools/mcp/tools/placement.py	union-attr	Item "None" of "Net | None" has no attribute "name"
-src/kicad_tools/mcp/tools/routing.py	unused-ignore	Unused "type: ignore" comment
-src/kicad_tools/mcp/tools/screenshot.py	import-untyped	Skipping analyzing "cairosvg": module is installed, but missing library stubs or py.typed marker
 src/kicad_tools/operations/net_ops.py	assignment	Incompatible types in assignment (expression has type "GlobalLabel", variable has type "Label")
 src/kicad_tools/operations/net_ops.py	assignment	Incompatible types in assignment (expression has type "GlobalLabel", variable has type "Label")
 src/kicad_tools/operations/net_ops.py	assignment	Incompatible types in assignment (expression has type "HierarchicalLabel", variable has type "Label")
@@ -1221,6 +1219,7 @@ src/kicad_tools/schematic/symbol_generator.py	operator	Unsupported right operand
 src/kicad_tools/schematic/symbol_generator.py	var-annotated	Need type annotation for "by_side" (hint: "by_side: dict[<type>, <type>] = ...")
 src/kicad_tools/schematic/symbol_generator.py	var-annotated	Need type annotation for "by_type" (hint: "by_type: dict[<type>, <type>] = ...")
 src/kicad_tools/schematic/symbol_generator.py	var-annotated	Need type annotation for "pins_by_side"
+src/kicad_tools/screenshot.py	import-untyped	Skipping analyzing "cairosvg": module is installed, but missing library stubs or py.typed marker
 src/kicad_tools/sexp/builders.py	assignment	Incompatible default for argument "justify" (default has type "None", argument has type "str")
 src/kicad_tools/sexp/parser.py	arg-type	Argument N to "append" of "list" has incompatible type "SExp"; expected "str | int | float | None"
 src/kicad_tools/sexp/parser.py	index	Value of type "SExp | None" is not indexable

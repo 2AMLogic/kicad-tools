@@ -488,7 +488,7 @@ def test_add_via_rejects_unknown_type(tmp_path):
 
 def test_mcp_persist_keeps_micro_and_drills_the_rest_through(tmp_path):
     """The MCP routing tool dropped ``is_micro`` and kept the logical pair."""
-    from kicad_tools.mcp.tools.routing import _persist_routing_result_to_pcb
+    from kicad_tools.router.route_auto import _persist_routing_result_to_pcb
 
     pcb, path = _load(tmp_path, _short_fixture_without_sig_vias())
     before = _vias(path.read_text())

@@ -359,8 +359,8 @@ def test_max_layers_flag_accepts_eight() -> None:
 
 
 def _hierarchical(tmp_path: Path, n: int):
-    from kicad_tools.mcp.tools.routing import _build_pads_for_net
     from kicad_tools.router.orchestrator import RoutingOrchestrator
+    from kicad_tools.router.route_auto import _build_pads_for_net
     from kicad_tools.router.rules import DesignRules
     from kicad_tools.schema.pcb import PCB
 
@@ -386,8 +386,8 @@ def _hierarchical(tmp_path: Path, n: int):
 
 @pytest.mark.parametrize("n", [2, 4, 8, 10])
 def test_hierarchical_board_grid_uses_board_copper_count(tmp_path: Path, n: int) -> None:
-    from kicad_tools.mcp.tools.routing import _build_pads_for_net
     from kicad_tools.router.orchestrator import RoutingOrchestrator
+    from kicad_tools.router.route_auto import _build_pads_for_net
     from kicad_tools.router.rules import DesignRules
     from kicad_tools.schema.pcb import PCB
 

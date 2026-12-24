@@ -62,11 +62,11 @@ from kicad_tools.mcp.tools.routing import (
     get_unrouted_nets,
     route_net,
 )
-from kicad_tools.mcp.tools.screenshot import (
+from kicad_tools.mcp.tools.workflow import create_pcb_from_schematic
+from kicad_tools.screenshot import (
     screenshot_board,
     screenshot_schematic,
 )
-from kicad_tools.mcp.tools.workflow import create_pcb_from_schematic
 
 __all__ = [
     # Registry exports

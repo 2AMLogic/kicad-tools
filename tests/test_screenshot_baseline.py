@@ -44,7 +44,7 @@ def fake_render(monkeypatch):
             "layers_rendered": ["F.Cu"],
         }
 
-    monkeypatch.setattr("kicad_tools.mcp.tools.screenshot.screenshot_board", render)
+    monkeypatch.setattr("kicad_tools.screenshot.screenshot_board", render)
     monkeypatch.setattr(sb, "renderer_identity", lambda: dict(state["identity"]))
     return state
 

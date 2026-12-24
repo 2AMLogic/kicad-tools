@@ -753,7 +753,7 @@ def test_rows_8_10_route_auto_partial_progress_is_reported(tmp_path: Path):
     written copper for the reachable pads is evidence the engine
     continued past that failure -- asserted per pad by geometry.
     """
-    from kicad_tools.mcp.tools.routing import route_net_auto
+    from kicad_tools.router.route_auto import route_net_auto
     from kicad_tools.validate.connectivity import ConnectivityValidator
 
     out_path = tmp_path / "out.kicad_pcb"

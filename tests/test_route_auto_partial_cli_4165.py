@@ -40,7 +40,7 @@ def test_partial_result_exits_nonzero_and_reports_kn(capsys):
         "strategy_used": "GLOBAL_WITH_REPAIR",
         "warnings": [],
     }
-    with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=partial):
+    with patch("kicad_tools.router.route_auto.route_net_auto", return_value=partial):
         rc = run_route_auto_command(_args())
 
     assert rc == 1
@@ -61,7 +61,7 @@ def test_partial_without_allow_partial_notes_copper_not_saved(capsys):
         "strategy_used": "GLOBAL_WITH_REPAIR",
         "warnings": [],
     }
-    with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=partial):
+    with patch("kicad_tools.router.route_auto.route_net_auto", return_value=partial):
         rc = run_route_auto_command(_args(allow_partial=False))
 
     assert rc == 1
@@ -80,7 +80,7 @@ def test_partial_with_allow_partial_reports_saved_segments(capsys):
         "segments_written": 4,
         "warnings": [],
     }
-    with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=partial):
+    with patch("kicad_tools.router.route_auto.route_net_auto", return_value=partial):
         rc = run_route_auto_command(_args(allow_partial=True))
 
     assert rc == 1  # still non-zero: the net is incomplete
@@ -97,7 +97,7 @@ def test_full_success_still_exits_zero(capsys):
         "metrics": {"total_length_mm": 12.0, "via_count": 0},
         "warnings": [],
     }
-    with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=ok):
+    with patch("kicad_tools.router.route_auto.route_net_auto", return_value=ok):
         rc = run_route_auto_command(_args(strategy="auto"))
 
     assert rc == 0
@@ -113,7 +113,7 @@ def test_hard_failure_exits_nonzero_without_partial_message(capsys):
         "error_message": "Global router failed to find corridor assignment",
         "warnings": [],
     }
-    with patch("kicad_tools.mcp.tools.routing.route_net_auto", return_value=fail):
+    with patch("kicad_tools.router.route_auto.route_net_auto", return_value=fail):
         rc = run_route_auto_command(_args())
 
     assert rc == 1

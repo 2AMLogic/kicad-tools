@@ -52,7 +52,7 @@ __all__ = [
     "net_window",
 ]
 
-#: Longest image side, in pixels (same value as ``mcp.tools.screenshot``).
+#: Longest image side, in pixels (same value as ``kicad_tools.screenshot``).
 MAX_VISION_API_PX = 1568
 MIN_SIZE_PX = 320
 #: Smallest acceptable length, in pixels, of the board's longer drawn side.

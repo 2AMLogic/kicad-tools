@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli import main as kct_main
-from kicad_tools.mcp.tools.routing import route_net_auto
+from kicad_tools.router.route_auto import route_net_auto
 from kicad_tools.schema.pcb import PCB
 from tests.test_grid_keepout_rule_areas_6008 import (
     BX0,
@@ -246,7 +246,7 @@ def test_hierarchical_layer_escalation_capped_at_board_copper(tmp_path: Path) ->
         rules=DesignRules(),
         layer_stack=detect_layer_stack(text),
     )
-    from kicad_tools.mcp.tools.routing import _build_pads_for_net
+    from kicad_tools.router.route_auto import _build_pads_for_net
 
     pads = _build_pads_for_net(pcb, 1, "/SIG")
     # Issue #6107: with a board file, the strategy routes on the board as

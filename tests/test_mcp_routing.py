@@ -1,4 +1,9 @@
-"""Tests for kicad_tools.mcp.tools.routing module."""
+"""Tests for the routing MCP tools and the shared ``route_net_auto`` engine.
+
+``get_unrouted_nets`` / ``route_net`` are MCP-only (``kicad_tools.mcp.tools.routing``);
+``route_net_auto`` and its helpers back ``kct route-auto`` from
+``kicad_tools.router.route_auto`` (issue #11885).
+"""
 
 from pathlib import Path
 
@@ -688,7 +693,7 @@ class TestRouteNetAuto:
         test therefore tolerates the honest partial and only asserts the call
         did not raise and returned a well-formed dict.
         """
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         # The fixture has NET1 with pads on three footprints (R1, U1, J1).
         result = route_net_auto(
@@ -728,7 +733,7 @@ class TestRouteNetAuto:
         #6107 that retry routes on the real board (every pad on its grid) and
         completes the net, so the final result is a success *on the retry*.
         """
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         # NET1 has 3 pads: R1:1, U1:1, J1:1
         result = route_net_auto(
@@ -753,7 +758,7 @@ class TestRouteNetAuto:
 
     def test_route_net_auto_single_pad_net_graceful_failure(self, tmp_path: Path) -> None:
         """A net with only 1 pad should fail gracefully, not crash."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         pcb_text = """\
 (kicad_pcb
@@ -800,7 +805,7 @@ class TestRouteNetAuto:
         original_path = pcb.path
 
         # Importing route_net_auto and calling it should not change pcb.path
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         route_net_auto(pcb_path=str(self.FIXTURE), net_name="NET1")
 
@@ -810,7 +815,7 @@ class TestRouteNetAuto:
 
     def test_no_attribute_error_missing_outline(self, tmp_path: Path) -> None:
         """route_net_auto falls back to default dimensions when outline is absent."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         # A minimal PCB without Edge.Cuts outline
         pcb_text = """\
@@ -1038,7 +1043,7 @@ class TestRouteNetAutoViaOverride:
 
     def test_explicit_override_reaches_orchestrator_and_via(self, tmp_path, monkeypatch):
         """Explicit via_drill/via_diameter override board-derived geometry."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         captured = _install_capturing_orchestrator(monkeypatch)
 
@@ -1067,7 +1072,7 @@ class TestRouteNetAutoViaOverride:
 
     def test_partial_override_only_touches_given_field(self, tmp_path, monkeypatch):
         """Passing only via_drill leaves the diameter board-derived."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         captured = _install_capturing_orchestrator(monkeypatch)
 
@@ -1088,7 +1093,7 @@ class TestRouteNetAutoViaOverride:
 
     def test_board_derived_via_uses_max_aggregation(self, tmp_path, monkeypatch):
         """With no override, a small-via class does not shrink the derived via (#4247)."""
-        from kicad_tools.mcp.tools.routing import route_net_auto
+        from kicad_tools.router.route_auto import route_net_auto
 
         captured = _install_capturing_orchestrator(monkeypatch)
 
@@ -1170,7 +1175,7 @@ class TestBuildPadsForNetRotationSignConvention:
     def test_pad_world_position_matches_get_pad_position(
         self, tmp_path: Path, rotation: float
     ) -> None:
-        from kicad_tools.mcp.tools.routing import _build_pads_for_net
+        from kicad_tools.router.route_auto import _build_pads_for_net
         from kicad_tools.schema.pcb import PCB
 
         pcb_file = tmp_path / "rotated.kicad_pcb"

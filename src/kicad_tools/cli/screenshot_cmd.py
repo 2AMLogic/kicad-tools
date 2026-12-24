@@ -199,7 +199,7 @@ def _baseline_step(args: argparse.Namespace, input_path: Path, result: dict, as_
 def _run(args: argparse.Namespace, input_path: Path, output_path: str, as_json: bool) -> int:
 
     # Import screenshot functions (lazy to avoid import cost)
-    from kicad_tools.mcp.tools.screenshot import screenshot_board, screenshot_schematic
+    from kicad_tools.screenshot import screenshot_board, screenshot_schematic
 
     if input_path.suffix == ".kicad_pcb":
         result = screenshot_board(

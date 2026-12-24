@@ -158,7 +158,7 @@ def test_pcb_path_measures_declared_span(tmp_path, via_text, expected, blind_bur
 
 
 def test_mcp_persist_keeps_blind_and_buried(tmp_path, caplog):
-    from kicad_tools.mcp.tools.routing import _persist_routing_result_to_pcb
+    from kicad_tools.router.route_auto import _persist_routing_result_to_pcb
 
     pcb, path = _board(tmp_path)
     result = SimpleNamespace(

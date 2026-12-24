@@ -701,7 +701,7 @@ class TestImage:
         pytest.importorskip("matplotlib")
 
     def test_cap_matches_the_screenshot_tools(self):
-        from kicad_tools.mcp.tools.screenshot import MAX_VISION_API_PX as screenshot_cap
+        from kicad_tools.screenshot import MAX_VISION_API_PX as screenshot_cap
 
         assert MAX_VISION_API_PX == screenshot_cap == 1568
 
