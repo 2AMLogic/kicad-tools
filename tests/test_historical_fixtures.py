@@ -34,24 +34,31 @@ def test_recorded_history_resolves_to_the_vendored_copies():
     bind the bytes.
     """
     for (revision, path), (_name, blob_id) in HISTORICAL_BLOBS.items():
-        commit = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            check=False,
-        )
-        if commit.returncode:
+        if _rev_parse(f"{revision}^{{commit}}").returncode:
             pytest.skip(f"revision {revision} is not among this checkout's commits")
-        resolved = subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", f"{revision}:{path}"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        resolved = _rev_parse(f"{revision}:{path}")
         assert resolved.returncode == 0 and resolved.stdout.strip() == blob_id, (
             f"{revision}:{path}: {resolved.stderr.strip() or resolved.stdout.strip()}"
         )
+
+
+def _rev_parse(spec: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            f"safe.directory={REPO_ROOT}",
+            "-C",
+            str(REPO_ROOT),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            spec,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def test_an_unrecorded_file_fails_naming_its_revision_and_path():
