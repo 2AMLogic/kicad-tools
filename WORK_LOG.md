@@ -19,6 +19,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-24
 
+- **Issue #11896** (closed): [Epic #<epic>] <Issue Title>
+- **Issue #11884** (closed): Remove the kct MCP server (tracker: #11885, #11886)
 - **PR #11890**: feat: remove the kct MCP server, keeping the CLI
 - **PR #11894**: chore(loom): remove orphaned loom-reference command doc
 - **PR #11892**: chore(loom): resync installed Loom to v0.20.176
