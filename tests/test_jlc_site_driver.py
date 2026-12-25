@@ -35,6 +35,14 @@ class FakePage:
     def exists(self, sel):
         return sel in self.state["elements"]
 
+    def count(self, sel):
+        element = self.state["elements"].get(sel)
+        return 0 if element is None else element.get("count", 1)
+
+    def fill(self, sel, value):
+        self.log.append(("fill", sel, value))
+        self.state["elements"][sel]["value"] = value
+
     def options(self, sel):
         return self.state["elements"][sel]["options"]
 
@@ -255,6 +263,78 @@ def test_tht_selects_standard_pcba():
 def test_guided_checklist_covers_every_step(inputs):
     text = "\n".join(drv.guided_checklist(SPEC, inputs))
     assert "THT" in text and "STOP" in text
+
+
+def test_pcba_quantity_is_the_board_quantity_entered_after_pcba_is_enabled(state, inputs, tmp_path):
+    page = FakePage(state)
+    run(page, inputs, tmp_path)
+    fill = ("fill", S["pcba_quantity"], str(SPEC.quantity))
+    assert page.log.index(("click", S["pcba_toggle"])) < page.log.index(fill)
+    assert page.value(S["pcba_quantity"]) == str(SPEC.quantity)
+
+
+@pytest.mark.parametrize("found", [0, 2])
+def test_missing_or_ambiguous_pcba_quantity_aborts_without_typing(state, inputs, tmp_path, found):
+    state["elements"][S["pcba_quantity"]]["count"] = found
+    page = FakePage(state)
+    with pytest.raises(drv.DriverAbort, match=f"found {found}") as exc:
+        run(page, inputs, tmp_path)
+    assert exc.value.step == "pcba_quantity"
+    assert not any(e[0] == "fill" for e in page.log)
+    assert not clicked(page, "save_to_cart")
+
+
+def test_pcba_quantity_readback_mismatch_aborts(state, inputs, tmp_path):
+    class Clamp(FakePage):
+        def fill(self, sel, value):
+            super().fill(sel, value)
+            self.state["elements"][sel]["value"] = "2"
+
+    page = Clamp(state)
+    with pytest.raises(drv.DriverAbort, match="read-back") as exc:
+        run(page, inputs, tmp_path)
+    assert exc.value.step == "pcba_quantity"
+    assert not clicked(page, "save_to_cart")
+
+
+@pytest.mark.parametrize("found", [0, 1, 3])
+def test_file_inputs_other_than_two_set_neither_file(state, inputs, tmp_path, found):
+    state["elements"][S["assembly_files"]]["count"] = found
+    page = FakePage(state)
+    with pytest.raises(drv.DriverAbort, match=f"found {found}") as exc:
+        run(page, inputs, tmp_path)
+    assert exc.value.step == "assembly_files"
+    assert [e[2] for e in page.log if e[0] == "file"] == ["gerbers.zip"]
+    assert not clicked(page, "save_to_cart")
+
+
+def test_bom_goes_to_the_first_file_input_and_cpl_to_the_second(state, inputs, tmp_path):
+    page = FakePage(state)
+    run(page, inputs, tmp_path)
+    assert [e for e in page.log if e[0] == "file"][1:] == [
+        ("file", "input[type=file] >> nth=0", "bom.csv"),
+        ("file", "input[type=file] >> nth=1", "cpl.csv"),
+    ]
+
+
+def test_depaneling_is_left_to_the_operator(state, inputs, tmp_path):
+    page = FakePage(state)
+    run(page, inputs, tmp_path)
+    assert not any(e[1] == S["depaneling"] for e in page.log)
+
+
+def test_recorded_and_unverified_selectors_are_split():
+    assert not set(drv.RECORDED_SELECTORS) & set(drv.UNVERIFIED_SELECTORS)
+    assert not any("data-kct" in v for v in drv.RECORDED_SELECTORS.values())
+    assert all("data-kct" in v for v in drv.UNVERIFIED_SELECTORS.values())
+
+
+def test_guided_checklist_names_depaneling_and_unticked_rows(inputs):
+    text = "\n".join(drv.guided_checklist(SPEC, inputs))
+    assert "depaneling" in text and "hint link does not set it" in text
+    assert "Tick every planned row" in text
+    assert "several BOM lines match one part" in text and "mixed prefixes" in text
+    assert "NEXT is not blocked" in text and "counter is not reliable" in text
 
 
 def test_static_no_network_or_order_paths():

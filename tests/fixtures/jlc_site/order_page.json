@@ -1,6 +1,9 @@
 {
  "_note": "SYNTHETIC page state, not a recorded JLC page: proves abort/gate logic only.",
  "elements": {
+  ".main-btn-group:has-text(\"PCBA Qty\") :is(input[placeholder=\"Custom Qty\"], input[aria-label=\"Custom Qty\"])": {
+   "value": ""
+  },
   "[data-kct=cart-link]": {
    "value": "https://cart.jlcpcb.com/shoppingCart/abc123"
   },
@@ -12,10 +15,14 @@
   "[data-kct=quote-total]": {
    "text": "$42.10"
   },
-  "[data-kct=save-to-cart]": {},
-  "input[type=file][data-kct=bom]": {},
-  "input[type=file][data-kct=cpl]": {},
-  "input[type=file][data-kct=gerber]": {},
+  "[data-testid=\"save-to-cart-btn\"]": {},
+  "[data-testid=\"smt-exclusive-select-S05\"]": {},
+  "input#uploadFile": {},
+  "input[type=file]": {
+   "count": 2
+  },
+  "input[type=file] >> nth=0": {},
+  "input[type=file] >> nth=1": {},
   "select[data-kct=assembly-side]": {
    "options": [
     "Top Side",
