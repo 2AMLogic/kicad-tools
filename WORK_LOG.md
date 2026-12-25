@@ -19,6 +19,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-24
 
+- **PR #11899**: test: vendor past-revision board snapshots so tests never fetch history
+- **Issue #11897** (closed): Main verification CI is red
 - **Issue #11896** (closed): [Epic #<epic>] <Issue Title>
 - **Issue #11884** (closed): Remove the kct MCP server (tracker: #11885, #11886)
 - **PR #11890**: feat: remove the kct MCP server, keeping the CLI
@@ -3642,14 +3644,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #7975**: chore(loom): resync installed Loom to v0.19.1227
 - **PR #7972**: fix(router): skip pair end-stub balancing for within-tolerance skew
 - **Issue #7970** (closed): slow-tests: test_armc_route_gives_usb_d_equal_vias_with_every_gate errors at setup (ROUTING FAILED: pour pads left unconnected)
-
-### 2026-10-25
-
-- **PR #7971**: chore(loom): resync installed Loom to v0.19.1225
-- **PR #7968**: fix(router): balance lattice pair turn skew at the end stubs
-- **Issue #7966** (closed): lattice pair path: constant 0.597 mm N-short intra-pair skew on every board 07 MIPI/TMDS pair
-- **PR #7965**: docs: add non-Claude harness pilot run plan, checklist and gap template
-- **Issue #7964** (closed): [Epic #5952] Prep the non-Claude harness pilot: run plan, checklist and gap template (docs only)
 
 ### 2026-07-20 (evening)
 
