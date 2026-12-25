@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T14:49:22Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T16:38:52Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,13 +25,14 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#11879**: Slow Tests scheduled run is failing
+- **#11902**: pth_annular_ring skips every plated slot, so non-jlcpcb profiles never judge an oval drill's ring
+- **#11903**: Measure the annular ring of plated pads with an offset drill instead of reporting them incomplete
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
 - **#11902**: pth_annular_ring skips every plated slot, so non-jlcpcb profiles never judge an oval drill's ring
-- **#11903**: Measure the annular ring of plated pads with an offset drill instead of reporting them incomplete
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -43,13 +44,14 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs
+- **#11903**: Measure the annular ring of plated pads with an offset drill instead of reporting them incomplete
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11905**: fix: use recorded JLCPCB selectors in the attended website driver (#8629)
 
 ## Approved (Awaiting Merge)
 
@@ -63,6 +65,7 @@ Issues carrying `loom:curated`.
 
 - **#7487**: Re-rule or remove board 03 usb_geometry via-in-pad window exception by 2027-10-19 (#7457 / #7084 Q10) *(curated)* *(held)*
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
+- **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11879**: Slow Tests scheduled run is failing *(curated)*
@@ -85,13 +88,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 2 |
-| In Progress (`loom:building`) | 0 |
-| Held, no other bucket | 9 |
-| PRs awaiting review | 0 |
+| Important | 3 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 2 |
+| Held, no other bucket | 8 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 7 |
+| Curated | 8 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
