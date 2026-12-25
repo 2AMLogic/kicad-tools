@@ -47,11 +47,11 @@
     }
   ],
   "engine": {
-    "kicad_tools_version": "0.33.0",
+    "kicad_tools_version": "0.37.0",
     "dirty": true,
     "manufacturer": "jlcpcb-tier1",
-    "commit": "baea1f57eff29060602327d4de97a47208c78b81",
-    "source_digest": "6cbc7d3eb6ec92570a3d55b4b8e0634c1d83d78d315bf56dd44db5c6d8c5927b",
+    "commit": "50d1790ca345ec99145c106c5ca95e15bb3b545b",
+    "source_digest": "b123aebc9ee7d52ef514fd3288d66344b7e7d0179b77740fa85386f68c2d941b",
     "kicad_cli_version": "10.0.6",
     "rules_digest": "8eaf6527c6ed4af95c762ccb56254bfef31b64778acec3c6587a66d065c3674a"
   },
@@ -190,7 +190,7 @@
     "output/readiness-verification/fill-saved/usb_joystick_routed.kicad_dru": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
     "output/readiness-verification/fill-saved/usb_joystick_routed.kicad_pcb": "9f3c091b7c8553e015c6200369f27ba30967955596cc5ca601970ced10707ee8",
     "output/readiness-verification/fill-saved/usb_joystick_routed.kicad_pro": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf",
-    "output/readiness-verification/kct-check.json": "92ae84133072ca143912f3fd12fa990f0646538e9198f5d1e808b5fc0d025925",
+    "output/readiness-verification/kct-check.json": "5e54bb2889dcc93adbcaa07c3d29312e837b0b456aa63ce3332e92b720a3ccf4",
     "output/readiness-verification/native-drc-raw.json": "066891f5a7c7cca6bd6fd69a321b3079e1906e2a2305ea682a94534d3d021a0e",
     "output/readiness-verification/native-drc.json": "08816d163504a8e0d87e4b1305d977b1d7e067ccf597a8ff0e6aa73f1ba253f2",
     "output/readiness-verification/refilled-native/native-drc-raw.json": "066891f5a7c7cca6bd6fd69a321b3079e1906e2a2305ea682a94534d3d021a0e",
