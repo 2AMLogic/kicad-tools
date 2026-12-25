@@ -103,9 +103,11 @@ and each plated through-hole pad's ring against the resolved stackup's
 floor is an `error`, and a via ring below the stackup's recorded warning band
 (0.15 mm on 4-layer 2 oz only) is a `warning`. Laser microvias carry their own
 floor and are not judged. A pad the rule cannot measure -- `custom`,
-`trapezoid`, an offset drill, a `padstack` -- reports `annular_ring_incomplete`
-at *info* rather than being cleared. The [DRC guide](drc-and-validation.md)
-carries the bands and the limits of the evidence.
+`trapezoid`, a `padstack` -- reports `annular_ring_incomplete` at *info*
+rather than being cleared; a plated pad whose drill is offset from its copper
+is measured against the true copper (issue #11903). The
+[DRC guide](drc-and-validation.md) carries the bands and the limits of the
+evidence.
 
 **Design decision: flattened board geometry, not exported gerbers.** The pass runs
 on the same per-layer copper union as the opt-in check: it exists and is tested,

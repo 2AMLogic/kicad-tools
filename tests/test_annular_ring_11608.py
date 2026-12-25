@@ -369,16 +369,22 @@ def test_unmeasurable_shapes_are_reported_at_info_not_guessed():
     assert by_shape["'trapezoid'"].message.endswith("not cleared: J1.2")
 
 
-def test_offset_drill_is_unmeasured():
+def test_offset_drill_is_measured_from_the_true_copper():
+    """Issue #11903: the offset thins the near side to 0 mm, an error, no longer unmeasured."""
     offset = (
         '(pad "1" thru_hole rect (at 0 0) (size 1.2 2.0) (drill 1.0 (offset 0.1 0)) '
         '(layers "*.Cu" "*.Mask") (net 1 "A") (uuid "o"))'
     )
     found = run(board(footprint("J1", offset)))
-    assert not graded(board(footprint("J1", offset)))
+    assert [v.rule_id for v in found] == [RULE_ID]
     (v,) = found
-    assert "1 plated pad(s) with an offset drill were not measured" in v.message
-    assert v.message.endswith("not cleared: J1.1")
+    assert v.severity == "error"
+    assert v.actual_value == 0.0
+    assert v.required_value == pytest.approx(pth_danger_2oz)
+    assert v.message == (
+        "PTH pad J1.1 (net 'A'): annular ring 0.0000mm is below the 0.2540mm "
+        "danger floor (pad 1.200mm, drill 1.000mm)"
+    )
 
 
 def test_padstack_pad_is_unmeasured():

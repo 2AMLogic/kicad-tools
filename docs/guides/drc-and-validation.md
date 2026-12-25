@@ -784,6 +784,7 @@ stackup's `dfm_thresholds` entry (issue #11608):
 | Via | `(diameter - drill) / 2` | below `annular_ring_via` `warning_mm`, where the entry records one | `warning` |
 | Plated through-hole pad | `(min(pad size x, y) - drill) / 2` (both drill axes for a slot) | below `annular_ring_pth` `danger_mm` | `error` |
 | Plated `roundrect` pad with a chamfered corner | the lesser of the row above and the copper the cut leaves (issue #11782) | below `annular_ring_pth` `danger_mm` | `error` |
+| Plated pad with an offset drill | the shortest distance from the drill to the pad's true copper, less the drill radius (issue #11903) | below `annular_ring_pth` `danger_mm` | `error` |
 
 Both edges are inclusive: a ring exactly at an edge is clean. The via warning
 band exists only where a stackup entry records one -- 0.15 mm on 4-layer 2 oz
@@ -796,10 +797,11 @@ error on a 2 oz entry (`annular_ring_pth` 0.254 mm) and clean on 2-layer 1 oz
 (0.18 mm).
 
 Laser microvias carry their own floor and are not judged, and non-plated holes
-have no ring. A pad the rule cannot measure -- `custom`, `trapezoid`, a drill
-offset from the pad centre, or a `padstack` whose per-layer copper the nominal
-size does not describe -- is listed as `annular_ring_incomplete` at *info*
-(unjudged, not cleared) instead of being guessed from its bounding box.
+have no ring. A pad the rule cannot measure -- `custom`, `trapezoid`, a
+`padstack` whose per-layer copper the nominal size does not describe, or a
+drill offset the file does not state as a number -- is listed as
+`annular_ring_incomplete` at *info* (unjudged, not cleared) instead of being
+guessed from its bounding box.
 
 A chamfered corner can be the closest copper to the drill, so a `roundrect`
 pad's ring is the lesser of the bounding formula and the straight cut of each
@@ -815,6 +817,27 @@ the cut is under about 0.009 mm nearer than a straight edge, `kicad-cli` still
 reports the edge and `kct check` the cut. The measurement covers `roundrect`
 pads with a centred round or oval drill; the two older rule ids below still
 grade the bounding formula.
+
+A `(drill ... (offset X Y))` moves the copper off the hole, never the hole off
+the pad, so an offset always thins the ring on one side (issue #11903). Such a
+pad is graded on its true copper: the shortest distance from the drill to the
+copper's boundary, less the drill's radius, counting a rounded corner, an oval
+end or a chamfered cut when one is nearer than any straight side. An oval
+drill is measured from the segment between its two ends. A 1.2 x 2.0 mm `rect`
+pad with a 1.0 mm drill and `(offset 0.1 0)` therefore reads 0 mm, where the
+bounding formula says 0.1 mm; the same pad at 1.8 x 2.0 mm reads 0.3 mm and is
+clean on 1 oz. The value is the same for `(offset 0.1 0)` and
+`(offset -0.1 0)` and at any pad or footprint rotation. A drill that reaches
+past the copper reads a negative ring, so a 0.2 mm offset on the 1.2 mm pad
+reads -0.1 mm and is an error. It matches `kicad-cli` 10.0.6 on the pinned
+image to the fourth decimal wherever the nearest copper is a straight side;
+where the nearest copper is round `kicad-cli` reads about 0.005 mm less than
+the true circle, and where the drill reaches past the copper it reports the
+magnitude, so a pad whose drill pokes 0.1 mm past its copper can pass a
+0.1000 mm floor there and fails here. Centred drills keep the closed forms
+above. The two older rule ids below still ignore the offset: `pth_annular_ring`
+grades `(min(pad size x, y) - drill) / 2` and can pass an offset pad whose
+real ring is zero.
 
 The error floor here is the floor the `dimensions` category
 (`dimension_annular_ring`) and `solder_mask` category (`pth_annular_ring`)
