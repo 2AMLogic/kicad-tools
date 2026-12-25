@@ -17,6 +17,16 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #11914**: chore(release): v0.38.0
+- **PR #11911**: chore(loom): resync installed Loom to v0.20.184
+- **PR #11908**: fix(core): remove the unused get_rule_defaults reader
+- **PR #11905**: fix: use recorded JLCPCB selectors in the attended website driver (#8629)
+- **Issue #11907** (closed): project_file.get_rule_defaults reads board.design_settings.rules.defaults, not where the minimums or defaults are written
+- **Issue #8629** (closed): submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs
+- **Issue #11883** (closed): Pilot the short Loom role prompts (promptProfile "auto")
+
 ### 2026-12-24
 
 - **PR #11899**: test: vendor past-revision board snapshots so tests never fetch history
