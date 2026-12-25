@@ -782,7 +782,7 @@ stackup's `dfm_thresholds` entry (issue #11608):
 |---|---|---|---|
 | Via | `(diameter - drill) / 2` | below `annular_ring_via` `danger_mm` | `error` |
 | Via | `(diameter - drill) / 2` | below `annular_ring_via` `warning_mm`, where the entry records one | `warning` |
-| Plated through-hole pad | `(min(pad size x, y) - drill) / 2` (both drill axes for a slot) | below `annular_ring_pth` `danger_mm` | `error` |
+| Plated through-hole pad | `min(size_x - drill_x, size_y - drill_y) / 2` (use the diameter for both axes of a round drill) | below `annular_ring_pth` `danger_mm` | `error` |
 | Plated `roundrect` pad with a chamfered corner | the lesser of the row above and the copper the cut leaves (issue #11782) | below `annular_ring_pth` `danger_mm` | `error` |
 
 Both edges are inclusive: a ring exactly at an edge is clean. The via warning
@@ -812,14 +812,19 @@ alone says 0.3000 mm, and the finding names the chamfered corner. The result is
 the same at any pad or footprint rotation. It matches `kicad-cli` 10.0.6 on the
 pinned image to the fourth decimal wherever the cut is the nearest copper; where
 the cut is under about 0.009 mm nearer than a straight edge, `kicad-cli` still
-reports the edge and `kct check` the cut. The measurement covers `roundrect`
-pads with a centred round or oval drill; the two older rule ids below still
-grade the bounding formula.
+reports the edge and `kct check` the cut.
 
-The error floor here is the floor the `dimensions` category
-(`dimension_annular_ring`) and `solder_mask` category (`pth_annular_ring`)
-already enforce for every manufacturer, so under `--mfr jlcpcb` a below-floor
-ring is listed once per rule id. `annular_ring` is fab-view gated: it runs only
+For every manufacturer, `pth_annular_ring` in the `solder_mask` category
+measures both axes of a centred slot and checks chamfered `roundrect`
+corners (issue #11902). For example, a 0.9 × 1.4 mm slot in a 1.0 × 1.6 mm
+oval pad leaves 0.05 mm of copper on the short axis, below OSH Park's
+0.127 mm minimum. For unsupported shapes, padstacks and offset drills,
+`pth_annular_ring` keeps the bounding estimate for round drills and skips
+slots. Only `annular_ring` lists unmeasured items.
+
+The `dimensions` category checks via rings with `dimension_annular_ring`.
+Under `--mfr jlcpcb`, `annular_ring` uses the same via and pad minimums,
+so a ring below the minimum appears once per applicable rule ID. It runs only
 when the effective `--mfr` is exactly `jlcpcb`, and other manufacturers report
 `skipped:opt_in:--mfr jlcpcb`. The fab's count does not split vias from
 component pads and no plated-pad warning edge was ever observed, which is why
