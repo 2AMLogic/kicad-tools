@@ -7,6 +7,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-25
+
+### Upgrade notes / behaviour changes
+
+- **Replace `kct mcp` with `kct` commands and `--format json` before upgrading** (Issue #11886).
+  The MCP server, `kct mcp setup` and the `mcp` extra are removed. A client
+  config that still registers the server (`[mcp_servers.kct]` in
+  `$CODEX_HOME/config.toml`, a `kicad-tools` or `kct` entry in `~/.claude.json`,
+  `./.mcp.json`, `claude_desktop_config.json` or `opencode.json`) fails to
+  start it: `kct mcp serve` exits with `invalid choice: 'mcp'`. Remove the
+  entry (`codex mcp remove kct`, `claude mcp remove kicad-tools`, or delete it
+  from the file) and point the agent at the CLI. Drop
+  `mcp` from install specs such as `pip install "kicad-tools[mcp]"` or
+  `kicad-tools[mcp,native]`, and drop `fastmcp` from environments that pinned
+  it only for `kct`. Scripts that import `kicad_tools.mcp` need the `kct` CLI
+  or the non-MCP modules; the routing entry point is
+  `kicad_tools.router.route_auto.route_net_auto` and the screenshot pipeline is
+  `kicad_tools.screenshot` (Issue #11885).
+
+- **`project_file.get_rule_defaults` is gone** (Issue #11907). If you import it,
+  read the loaded project dict directly: board minimums are in
+  `board.design_settings.rules`, and the values `apply_manufacturer_rules`
+  writes as defaults are in `board.design_settings.defaults`.
+
+### Fixed
+
+- **`kct submit-jlcpcb --website` uses the JLCPCB selectors recorded on the
+  live site** (Issue #8629): Gerber upload, the BOM and CPL file inputs (only
+  when exactly two exist) and "save to cart". The driver now enters the board
+  quantity as the PCBA quantity, and the `--guided` checklist covers the
+  depaneling service and rows JLC leaves unticked. These are recorded from one
+  attended run and not yet exercised by the driver. Other selectors are still
+  unverified placeholders, so a live run still stops after the Gerber upload.
+
+### Added
+
+- **`kct placement place-unplaced` is accepted by the `kct` parser** (Issue #11885).
+  The subcommand was implemented and dispatched but not registered, so `kct`
+  rejected it with `invalid choice: 'place-unplaced'` and only the
+  `placement_place_unplaced` MCP tool reached it. `kct placement place-unplaced
+  <pcb>` now places the components parked at the sheet origin or outside the board
+  outline into a grid, with `--margin`, `--spacing`, `--cluster`, `--dry-run`,
+  `-o`, `--format json` and the usual verbosity flags.
+
+### Changed
+
+- **The `kct` MCP server is removed; the CLI is the agent interface** (Issue #11886).
+  `src/kicad_tools/mcp/`, `kct mcp serve`, `kct mcp setup`, the `mcp` extra and
+  `docs/mcp/` are gone, and `fastmcp` is no longer a dependency. Agents call the
+  `kct` commands and add `--format json` for output they parse; `kct
+  agent-guide` and `kct skills install` work as before. Seventeen tools had no
+  `kct` command and are dropped with the server: the circuit-pattern tools
+  (`validate_pattern`, `adapt_pattern`, `get_component_requirements`,
+  `list_pattern_components`; the `kicad_tools.patterns` library stays), the
+  placement-session intent tools (`declare_interface`, `declare_power_rail`,
+  `list_intents`, `clear_intent`), the session-memory and checkpoint tools
+  (`record_decision`, `get_decision_history`, `annotate_decision`,
+  `get_session_context`, `get_session_summary`, `create_checkpoint`,
+  `restore_checkpoint`), `measure_clearance` and the server's own
+  `get_recent_calls`. `kct spec decide` and `kct decisions` cover some of the
+  record keeping and `kct placement refine` has undo/rollback; neither is
+  equivalent. `kicad_tools.findings.from_clearance`, the adapter for
+  `measure_clearance` results, is removed with it. The eighteenth tool
+  without a command, `placement_place_unplaced`, became
+  `kct placement place-unplaced` (Issue #11885).
+
+- **Removed `kicad_tools.core.project_file.get_rule_defaults`** (Issue #11907).
+  It read `board.design_settings.rules.defaults`, where the kicad-tools writers
+  put nothing, so it returned `{}` for a project with board minimums and added
+  an empty `rules.defaults` object to the caller's dict. Nothing in kicad-tools
+  called it.
+
 ## [0.37.0] - 2026-12-22
 
 ### Upgrade notes / behaviour changes
@@ -22191,6 +22263,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.38.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.38.0
 [0.37.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.37.0
 [0.36.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.36.0
 [0.35.1]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.35.1
