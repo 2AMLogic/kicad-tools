@@ -1,5 +1,5 @@
 {
-  "file": "validation/checked.kicad_pcb",
+  "file": "checked.kicad_pcb",
   "manufacturer": "jlcpcb",
   "pcb_sha256": "f4f9dd129f4ff7a761e3558c20ad36c9334a9001782b4942e27251d979775bb7",
   "layers": 6,
@@ -41045,10 +41045,10 @@
             }
           },
           "gerber_sha256": {
-            "F.Mask": "1f7f9b001bb583c85ddbca66fedb9b167a4f88b61287b04b7fe23045a0d601f2",
-            "B.Mask": "b3cdcbcc19cbdcf9cca8ae6ba751a4582f56f43fc18da99115b0f398f5520f80",
-            "F.Cu": "ae2b8ca0945ca2f9acf45678736cedd4f95a4c17143c1aeb48d85b009f70e541",
-            "B.Cu": "2f091148aef26d59a6bf853deece1e5252b584ee69dd2c4e405d9fbaf51fafe8"
+            "F.Mask": "442e6f782965503131846654a032ea83828f46f109074be9831041fc8a6ad410",
+            "B.Mask": "3f65f1ae5613f26ec75d931947025c4bfcfa5732d213a92c9717453ea57362c0",
+            "F.Cu": "d31b54a1f38d1ffeeacaf3538760cb60c3bc69ec1287cd3b3ff044d0ae4dd739",
+            "B.Cu": "81caf34942224cb54c3532fe07c44544af1a42a82e9156348f350bd9e373d7d4"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -61922,8 +61922,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "1f7f9b001bb583c85ddbca66fedb9b167a4f88b61287b04b7fe23045a0d601f2",
-              "F.Cu": "ae2b8ca0945ca2f9acf45678736cedd4f95a4c17143c1aeb48d85b009f70e541"
+              "F.Mask": "442e6f782965503131846654a032ea83828f46f109074be9831041fc8a6ad410",
+              "F.Cu": "d31b54a1f38d1ffeeacaf3538760cb60c3bc69ec1287cd3b3ff044d0ae4dd739"
             },
             "openings": [
               {
@@ -67048,8 +67048,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "b3cdcbcc19cbdcf9cca8ae6ba751a4582f56f43fc18da99115b0f398f5520f80",
-              "B.Cu": "2f091148aef26d59a6bf853deece1e5252b584ee69dd2c4e405d9fbaf51fafe8"
+              "B.Mask": "3f65f1ae5613f26ec75d931947025c4bfcfa5732d213a92c9717453ea57362c0",
+              "B.Cu": "81caf34942224cb54c3532fe07c44544af1a42a82e9156348f350bd9e373d7d4"
             },
             "openings": [
               {
@@ -73728,7 +73728,7 @@
     },
     "erc": {
       "status": "PASSED",
-      "detail": "0 error(s), 89 warning(s)"
+      "detail": "0 error(s), 0 warning(s)"
     },
     "lvs": {
       "status": "PASSED",
@@ -73747,7 +73747,7 @@
     "schematic_missing": false,
     "incomplete_categories": [],
     "schematic": {
-      "path": "validation/checked.kicad_sch",
+      "path": "checked.kicad_sch",
       "source": "sibling"
     }
   },

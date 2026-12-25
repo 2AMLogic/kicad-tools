@@ -21,7 +21,7 @@
     "output/placement-drc.json": "7920bb53366d9dd4f189f2289f030c0a83ecb9a7c08ea9ab4a7fb96f51789c8d",
     "output/label-lvs.json": "6f69e242fd4c0e6c87a4bf0900ecf432a578e1932c15420fa35b60ec0ce1d744",
     "output/copper-lvs.json": "9e1980046e2f00f36f16ec60c7b9b4f8b0ed5086bcd280d487d9a1f8b5172232",
-    "output/manufacturer-check.json": "28e67a7351a7790ae505d608f973fde13b0dac81c3f9befbca7380bc675844ac",
+    "output/manufacturer-check.json": "26b468b88031e1fba235e3ae50a5040d47760881f6441bf03ef20052805a77b1",
     "output/net-status.json": "e708315f8ffaa70c013158abbd1ca2506afe8081dab6a4c8188faf7dea2f87c8",
     "output/calculations.json": "82e319f0c0af2f9cde2ed97416f9d3ab84aa7aed5dcc9454d5c1af5f7d4ae310"
   },

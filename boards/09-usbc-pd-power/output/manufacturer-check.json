@@ -35632,10 +35632,10 @@
             }
           },
           "gerber_sha256": {
-            "F.Mask": "60fe13c384dcaa729f076c03cfc4527be7434f6c27dfed23c2295a727c21ca43",
-            "B.Mask": "d7b7553e2f1f266b10355588ddea81d8be3e0e7778c415218c95ddfdeeeb2528",
-            "F.Cu": "6d811d50092dd6753ee9b1bc61c5d2d08020457b86f1c4640d33edfbfed6299f",
-            "B.Cu": "413b990b366f03075c1a4ecb14001ef6d440972327d8ecca97ea8bd5cae32e44"
+            "F.Mask": "3548c2575e5e8dfb96a5176bcc61ba47d98d3560f768e09b0306ff70e3c1c67f",
+            "B.Mask": "26caad8aa3e9d82609b831252aef02b4904f0dfdadc2e7655dbe487126bb8faf",
+            "F.Cu": "59addda79a7d91d7f4b9e0b6c690c24c2a21cd409436c71a4dedb83f02690428",
+            "B.Cu": "6f04774bb3dd8f8c793debe2c4ec5f8390f2fc0f654a9cf6a293bc5fabedc8eb"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -44132,8 +44132,8 @@
             "status": "partial",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "60fe13c384dcaa729f076c03cfc4527be7434f6c27dfed23c2295a727c21ca43",
-              "F.Cu": "6d811d50092dd6753ee9b1bc61c5d2d08020457b86f1c4640d33edfbfed6299f"
+              "F.Mask": "3548c2575e5e8dfb96a5176bcc61ba47d98d3560f768e09b0306ff70e3c1c67f",
+              "F.Cu": "59addda79a7d91d7f4b9e0b6c690c24c2a21cd409436c71a4dedb83f02690428"
             },
             "openings": [
               {
@@ -47955,8 +47955,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "d7b7553e2f1f266b10355588ddea81d8be3e0e7778c415218c95ddfdeeeb2528",
-              "B.Cu": "413b990b366f03075c1a4ecb14001ef6d440972327d8ecca97ea8bd5cae32e44"
+              "B.Mask": "26caad8aa3e9d82609b831252aef02b4904f0dfdadc2e7655dbe487126bb8faf",
+              "B.Cu": "6f04774bb3dd8f8c793debe2c4ec5f8390f2fc0f654a9cf6a293bc5fabedc8eb"
             },
             "openings": [
               {
@@ -57773,7 +57773,7 @@
     },
     "erc": {
       "status": "PASSED",
-      "detail": "0 error(s), 94 warning(s)"
+      "detail": "0 error(s), 0 warning(s)"
     },
     "lvs": {
       "status": "PASSED",
@@ -58325,7 +58325,6 @@
   },
   "verdict": "fail",
   "exit_code": 2,
-  "project_rules": [],
   "bypass_returns": [
     {
       "cap": "C1",
