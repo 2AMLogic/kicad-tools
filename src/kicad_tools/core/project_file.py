@@ -71,24 +71,6 @@ def get_design_settings(data: dict[str, Any]) -> dict[str, Any]:
     return data["board"]["design_settings"]
 
 
-def get_rule_defaults(data: dict[str, Any]) -> dict[str, Any]:
-    """
-    Get rule defaults from project data.
-
-    Args:
-        data: Project data dictionary
-
-    Returns:
-        Rule defaults dictionary (creates if missing)
-    """
-    settings = get_design_settings(data)
-    if "rules" not in settings:
-        settings["rules"] = {}
-    if "defaults" not in settings["rules"]:
-        settings["rules"]["defaults"] = {}
-    return settings["rules"]["defaults"]
-
-
 def _keep_stricter(target: dict[str, Any], key: str, value: float, keep: bool) -> None:
     """Set ``target[key]`` to ``value``, or keep a larger numeric authored value.
 
