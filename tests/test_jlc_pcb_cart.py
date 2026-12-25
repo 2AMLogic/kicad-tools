@@ -37,6 +37,16 @@ class PcbOrderPage(checkout.FakeCheckoutPage):
         self.gerber_digest = ""
         self.snapshots = 0
 
+    def count(self, selector):
+        element = self.state["elements"].get(selector)
+        return 0 if element is None else element.get("count", 1)
+
+    def fill(self, selector, value):
+        if selector == form.S["pcba_quantity"]:
+            self.state["elements"][selector]["value"] = value
+        else:
+            super().fill(selector, value)
+
     def select(self, selector, value):
         self.state["elements"][selector]["value"] = value
 

@@ -33,13 +33,15 @@ Binding constraints (each is enforced in code and covered by a test):
   screenshot) and the caller falls back to :func:`guided_checklist`
   (``--guided``). The driver never retries and never submits after an abort.
 
-Selectors in :data:`SELECTORS` are UNVERIFIED against the live site: they were
-written without a recorded page, and a first live run (issue #8629) found the
-page has no ``[data-kct]`` attributes and no ``<select>``: every option is a
-chip/button, which :class:`_PlaywrightPage` models through the same
-``options``/``select``/``value`` seam (read-back = the chip's selected state). Tests run against synthetic page-state
-fixtures, which prove the abort/gate logic but not the live selectors; a live
-attended run is tracked separately.
+Selectors come in two groups (issue #8629). :data:`RECORDED_SELECTORS` were
+recorded 2026-11-10 from a hand-driven attended run, not yet exercised by the
+driver. :data:`UNVERIFIED_SELECTORS` are placeholders written without a recorded
+page: the live page has no ``[data-kct]`` attributes and no ``<select>`` (every
+option is a chip/button, which :class:`_PlaywrightPage` models through the same
+``options``/``select``/``value`` seam; read-back = the chip's selected state),
+so a live run still stops at the first of them, ``layers``. Tests run against
+synthetic page-state fixtures, which prove the abort/gate logic but not the live
+selectors; a live attended run is tracked separately (issue #8478).
 """
 
 from __future__ import annotations
@@ -65,7 +67,7 @@ from ..export.factory_selection import (
     compare_factory_selection,
 )
 
-DRIVER_VERSION = "jlc-site-driver-1"
+DRIVER_VERSION = "jlc-site-driver-2"
 ALLOWED_HOSTS = ("jlcpcb.com", "www.jlcpcb.com", "cart.jlcpcb.com")
 #: robots.txt-disallowed prefixes: if the page ever lands on one, abort.
 DISALLOWED_PATHS = (
@@ -77,25 +79,42 @@ DISALLOWED_PATHS = (
 #: Where the order form is expected to be (the operator navigates there).
 ORDER_PAGE_PATH_PREFIXES = ("/quote", "/orderOnline", "/pcb-quote", "/cart", "/shoppingCart")
 
-#: UNVERIFIED against the live site (see module docstring).
-SELECTORS: dict[str, str] = {
-    "gerber_input": "input[type=file][data-kct=gerber]",
+#: Recorded 2026-11-10 (issue #8629), not yet exercised by the driver.
+RECORDED_SELECTORS: dict[str, str] = {
+    "gerber_input": "input#uploadFile",
+    # Held for the record only: no option label was recorded, so the driver
+    # chooses nothing and the operator sets it (:func:`guided_checklist`).
+    "depaneling": '[data-testid="smt-exclusive-select-S05"]',
+    # The recorded group class and labels. Whether "Custom Qty" is the input's
+    # placeholder or its aria-label was not recorded, so either one is accepted.
+    "pcba_quantity": (
+        '.main-btn-group:has-text("PCBA Qty") '
+        ':is(input[placeholder="Custom Qty"], input[aria-label="Custom Qty"])'
+    ),
+    # On /smt-order: exactly two file inputs, BOM first then CPL.
+    "assembly_files": "input[type=file]",
+    "bom_input": "input[type=file] >> nth=0",
+    "cpl_input": "input[type=file] >> nth=1",
+    "save_to_cart": '[data-testid="save-to-cart-btn"]',
+}
+
+#: UNVERIFIED placeholders: nothing was recorded for these.
+UNVERIFIED_SELECTORS: dict[str, str] = {
     "layers": "select[data-kct=layers]",
     "thickness": "select[data-kct=thickness]",
     "outer_copper": "select[data-kct=outer-copper]",
     "inner_copper": "select[data-kct=inner-copper]",
-    "quantity": "select[data-kct=quantity]",
+    "quantity": "select[data-kct=quantity]",  # PCB quantity, not "pcba_quantity"
     "pcba_toggle": "[data-kct=pcba-toggle]",
     "pcba_type": "select[data-kct=pcba-type]",
     "assembly_side": "select[data-kct=assembly-side]",
-    "bom_input": "input[type=file][data-kct=bom]",
-    "cpl_input": "input[type=file][data-kct=cpl]",
     "match_ready": "[data-kct=match-ready]",
-    "save_to_cart": "[data-kct=save-to-cart]",
     "quote_total": "[data-kct=quote-total]",
     "lead_time": "[data-kct=lead-time]",
     "cart_url": "[data-kct=cart-link]",
 }
+
+SELECTORS: dict[str, str] = {**RECORDED_SELECTORS, **UNVERIFIED_SELECTORS}
 
 _LAYER_ENUM = {1: "1", 2: "2", 4: "4", 6: "6"}
 _THICKNESS_ENUM = {"0.8": "0.8", "1.0": "1.0", "1.2": "1.2", "1.6": "1.6", "2.0": "2.0"}
@@ -137,7 +156,9 @@ class SitePage(Protocol):
     @property
     def url(self) -> str: ...
     def exists(self, selector: str) -> bool: ...
+    def count(self, selector: str) -> int: ...
     def options(self, selector: str) -> Sequence[str]: ...
+    def fill(self, selector: str, value: str) -> None: ...
     def select(self, selector: str, value: str) -> None: ...
     def value(self, selector: str) -> str: ...
     def text(self, selector: str) -> str: ...
@@ -310,6 +331,23 @@ class _Run:
             raise DriverAbort(key, f"selector missing: {selector}")
         return selector
 
+    def need_count(self, key: str, count: int) -> str:
+        """Like :meth:`need`, but the number of matches must be exactly ``count``."""
+        selector = SELECTORS[key]
+        found = self.page.count(selector)
+        if found != count:
+            raise DriverAbort(key, f"expected {count} match(es), found {found}: {selector}")
+        return selector
+
+    def set_text(self, key: str, wanted: str) -> dict[str, Any]:
+        selector = self.need_count(key, 1)
+        self.page.fill(selector, wanted)
+        self.page.wait_settled()
+        got = self.page.value(selector)
+        if got != wanted:
+            raise DriverAbort(key, f"read-back {got!r} != {wanted!r}")
+        return {"value": wanted}
+
     def set_enum(self, key: str, wanted: str) -> dict[str, Any]:
         selector = self.need(key)
         if wanted not in list(self.page.options(selector)):
@@ -368,12 +406,16 @@ def run_driver(
         "set-assembly-side",
         lambda: run.set_enum("assembly_side", fields["assembly_side"]),
     )
-    run.step(
-        "upload-bom", lambda: run.upload("bom_input", inputs.bom, inputs.sha256["bom"], hashes)
-    )
-    run.step(
-        "upload-cpl", lambda: run.upload("cpl_input", inputs.cpl, inputs.sha256["cpl"], hashes)
-    )
+    # After the type and side chips, so a change of those cannot reset the value.
+    run.step("set-pcba-quantity", lambda: run.set_text("pcba_quantity", fields["quantity"]))
+
+    def upload_assembly_file(role: str, path: Path) -> None:
+        # The inputs are told apart only by position, so any other count aborts.
+        run.need_count("assembly_files", 2)
+        run.upload(f"{role}_input", path, inputs.sha256[role], hashes)
+
+    run.step("upload-bom", partial(upload_assembly_file, "bom", inputs.bom))
+    run.step("upload-cpl", partial(upload_assembly_file, "cpl", inputs.cpl))
 
     def await_match() -> None:
         run.need("match_ready")
@@ -440,14 +482,21 @@ def guided_checklist(spec: SiteOrderSpec, inputs: SiteInputs) -> list[str]:
         + (f", inner copper {spec.inner_copper_oz} oz" if spec.inner_copper_oz else ""),
         f"3. Quantity {spec.quantity}",
         f"4. Enable PCBA: {_PCBA_TYPE[spec.has_tht]}, assembly side {spec.assembly_side}",
-        f"5. Upload {inputs.bom.name} and {inputs.cpl.name}",
-        "6. Download JLC's part-matching export and check it with the factory-match gate",
-        "7. Select every THT line; confirm no part was substituted or left unselected",
-        "8. Review the gerber viewer / DFM result on the page; it is the first look at the "
+        f"5. PCBA Qty: enter {spec.quantity} in Custom Qty",
+        "6. Set the depaneling service in its own dropdown; the 'Select Depaneling Service' "
+        "hint link does not set it",
+        f"7. Upload {inputs.bom.name} (first file input) and {inputs.cpl.name} (second), "
+        "then press 'Process BOM & CPL'",
+        "8. Tick every planned row. JLC leaves rows unticked when several BOM lines match "
+        "one part, or one line has designators with mixed prefixes. NEXT is not blocked "
+        "and the header counter is not reliable, so check row by row",
+        "9. Download JLC's part-matching export and check it with the factory-match gate",
+        "10. Select every THT line; confirm no part was substituted or left unselected",
+        "11. Review the gerber viewer / DFM result on the page; it is the first look at the "
         "fab's rendering of your bytes",
-        "9. Record that review: kct tapeout-sign-off --stage fab-review (cart stays blocked "
+        "12. Record that review: kct tapeout-sign-off --stage fab-review (cart stays blocked "
         "without it)",
-        "10. Save to cart and STOP; place the order yourself",
+        "13. Save to cart and STOP; place the order yourself",
     ]
     return lines
 
@@ -681,6 +730,9 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
             }""",
         )
 
+    def count(self, selector: str) -> int:
+        return int(self._p.locator(selector).count())
+
     # JLC's options are chip/button groups, not <select>s (issue #8629). A
     # ``<select>`` is still handled; otherwise the selector names the chip group
     # container and each child is a chip. The chip structure and the "selected"
@@ -773,8 +825,8 @@ class _PlaywrightPage:  # pragma: no cover - thin adapter, exercised only in a l
         self._p.click(selector)
 
     def fill(self, selector: str, value: str) -> None:
-        # Used only by the opt-in leg of issue #8935, which withholds error
-        # details from this call so a typed value never reaches a log or message.
+        # The opt-in leg of issue #8935 withholds error details from this call
+        # so a typed value never reaches a log or message.
         self._p.fill(selector, value)
 
     def set_file(self, selector: str, path: Path) -> None:
