@@ -10718,6 +10718,18 @@ def _add_export_parser(subparsers) -> None:
         ),
     )
     export_parser.add_argument(
+        "--no-project-models",
+        dest="export_no_project_models",
+        action="store_true",
+        help=(
+            "Ship no 3D bodies in kicad_project.zip (Issue #11919): the "
+            "packaged board keeps every model ref as written and nothing "
+            "under 3dmodels/ is written, whatever model library this host "
+            "resolves. The default copies each resolvable body beside the "
+            "board and rewrites its ref (Issue #7688)."
+        ),
+    )
+    export_parser.add_argument(
         "--auto-lcsc",
         dest="export_auto_lcsc",
         action="store_true",

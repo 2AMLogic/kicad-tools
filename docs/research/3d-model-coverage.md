@@ -1,7 +1,8 @@
 # 3D model coverage: demo boards today, the JLCPCB catalog next
 
 **Date**: 2026-10-21
-**Updated**: 2026-12-07 (#7688: packages ship 3D models under `3dmodels/`;
+**Updated**: 2026-12-26 (#11919: `kct export --no-project-models` pins a package
+to no bodies; 2026-12-07, #7688: packages ship 3D models under `3dmodels/`;
 embedding is a non-goal)
 **Trigger**: the October site publish rendered no body for board 03 J2 (JST PH),
 or for board 09 J1 (USB-C) and RSH1 (shunt), under stock KiCad 10.0.7
@@ -627,6 +628,15 @@ already held stay in force: an EasyEDA/LCSC body is never bundled (it is
 reported as excluded in the manifest's `models` section), and a body reached by
 an absolute path or another variable is bundled but listed as `source: other`,
 which leaves its licence with the publisher.
+
+**Opting out (#11919).** Bundling follows whatever the exporting host resolves,
+so a recipe whose package must not depend on incidental host libraries can pin
+the other contents: `kct export --no-project-models` resolves nothing, archives
+the checked board as written and lists every ref under `models.excluded` in the
+manifest. Board 05's recipe does, because it delivers its checked routed PCB
+verbatim and `scripts/boards/refresh_readiness.py` rebuilds its
+`kicad_project.zip` from files beside the board, with no source for bundled
+bodies (`boards/05-bldc-motor-controller/README.md`).
 
 ### Catalogue measurement: method and status
 
