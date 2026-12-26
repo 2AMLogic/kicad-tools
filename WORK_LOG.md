@@ -3642,19 +3642,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #7980**: chore(deps): Bump the github-actions group across 1 directory with 4 updates
 - **Issue #7690** (closed): Epic: full 3D model coverage, from demo boards to the JLCPCB catalog, reproducible on the pinned toolchain
 
-### 2026-10-26
-
-- **Issue #6441** (closed): Epic: diff-pair routing redesign — gateways, via pairs, uncoupled budget, per-segment rules
-- **PR #7983**: feat(router): deprecate the grid coupled diff-pair pre-pass
-- **PR #7978**: chore(deps-dev): Bump the npm-minor-patch group across 1 directory with 2 updates
-- **PR #7977**: chore(deps): Bump the uv-minor-patch group across 1 directory with 2 updates
-- **PR #7969**: feat(boards): ship board 07 on the lattice pair path
-- **Issue #6448** (closed): [Epic #6441] Phase 6: unify diff-pair engines — grid consumes PairPlan or grid coupled pre-pass retired
-- **PR #7979**: chore(deps): Bump astro from 7.3.5 to 7.3.8 in /site
-- **PR #7975**: chore(loom): resync installed Loom to v0.19.1227
-- **PR #7972**: fix(router): skip pair end-stub balancing for within-tolerance skew
-- **Issue #7970** (closed): slow-tests: test_armc_route_gives_usb_d_equal_vias_with_every_gate errors at setup (ROUTING FAILED: pour pads left unconnected)
-
 ### 2026-07-20 (evening)
 
 - **Release**: v0.19.0 — feature release centered on the **HV-isolation design loop** and **via-in-pad manufacturability**: `kct creepage --voltage-map` per-net voltage model (#4371), `kct zones hv-keepout` plane voids (#4372), HV-aware placement with creepage-keepout feasibility (#4373), the `/kct:hv-isolation-loop` orchestration skill (#4374), `kct analyze electrical-rating` advisory LED/capacitor rating lint (#4381), `kct check --emit-dru`/`--emit-drc-constraints` rule-identity sidecars (#4375), `kct fix-vias` off-pad relocation (#4363/#4376/#4377), and a `kct doctor` version-record drift check (#4349). Plus correctness fixes across creepage, netlist-sync, router, and writer subsystems. No breaking changes. Version bumped 0.18.0 → 0.19.0; tag `v0.19.0` → `publish.yml` to PyPI.

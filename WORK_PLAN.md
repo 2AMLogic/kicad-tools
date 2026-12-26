@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T20:20:20Z (snapshot; compare against live labels)_
+_Generated: 2026-12-26T05:08:25Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,14 +25,12 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#11879**: Slow Tests scheduled run is failing
-- **#11902**: pth_annular_ring skips every plated slot, so non-jlcpcb profiles never judge an oval drill's ring
-- **#11903**: Measure the annular ring of plated pads with an offset drill instead of reporting them incomplete
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#11902**: pth_annular_ring skips every plated slot, so non-jlcpcb profiles never judge an oval drill's ring
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -44,13 +42,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#11903**: Measure the annular ring of plated pads with an offset drill instead of reporting them incomplete
+- **#11917**: board 05: D3 status LED draws 3 mA against the 1 mA drive-current target (resize R13 or declare intent)
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11920**: fix(board05): size R13 at 3 kΩ so status LED D3 draws 1 mA and reissue the package
 
 ## Approved (Awaiting Merge)
 
@@ -67,8 +65,7 @@ Issues carrying `loom:curated`.
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11879**: Slow Tests scheduled run is failing *(curated)*
-- **#11902**: pth_annular_ring skips every plated slot, so non-jlcpcb profiles never judge an oval drill's ring *(curated)*
-- **#11903**: Measure the annular ring of plated pads with an offset drill instead of reporting them incomplete *(curated)*
+- **#11917**: board 05: D3 status LED draws 3 mA against the 1 mA drive-current target (resize R13 or declare intent) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -86,13 +83,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| Important | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 0 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 7 |
+| Curated | 6 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
