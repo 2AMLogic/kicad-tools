@@ -17,6 +17,18 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-26
+
+- **PR #11922**: fix(export): add --no-project-models and pin Board 05's package to no 3D bodies
+- **PR #11920**: fix(board05): size R13 at 3 kΩ so status LED D3 draws 1 mA and reissue the package
+- **PR #11918**: chore(loom): resync installed Loom to v0.20.186
+- **PR #11913**: fix: measure the annular ring of a plated pad with an offset drill
+- **PR #11916**: fix: check plated slot and chamfer rings across fab profiles
+- **Issue #11919** (closed): board 05: design.py fails in complete_editable_project once the pinned 3D model cache is synced
+- **Issue #11917** (closed): board 05: D3 status LED draws 3 mA against the 1 mA drive-current target (resize R13 or declare intent)
+- **Issue #11903** (closed): Measure the annular ring of plated pads with an offset drill instead of reporting them incomplete
+- **Issue #11902** (closed): pth_annular_ring skips every plated slot, so non-jlcpcb profiles never judge an oval drill's ring
+
 ### 2026-12-25
 
 - **PR #11914**: chore(release): v0.38.0
