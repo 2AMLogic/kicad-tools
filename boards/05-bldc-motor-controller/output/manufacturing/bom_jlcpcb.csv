@@ -7,9 +7,10 @@ Comment,Designator,Footprint,LCSC Part #
 10uF,C8,Capacitor_SMD:C_0805_2012Metric,C15850
 12-24V INPUT; RUN SWITCH,"J1,J5",Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical,C7501260
 1A 63V,F1,Fuse:Fuse_1206_3216Metric,C3167176
-1k,"R13,R4",Resistor_SMD:R_0805_2012Metric,C17513
+1k,R4,Resistor_SMD:R_0805_2012Metric,C17513
 1uF,C7,Capacitor_SMD:C_0805_2012Metric,C28323
 220uF 50V,C1,board05_revB:CP_Elec_8x10.5_PolarityMark,C178594
+3k,R13,Resistor_SMD:R_0805_2012Metric,C17661
 470nF,C6,Capacitor_SMD:C_0805_2012Metric,C13967
 56k,R2,Resistor_SMD:R_0805_2012Metric,C17756
 ATmega328P-AU,U1,Package_QFP:TQFP-32_7x7mm_P0.8mm,C14877

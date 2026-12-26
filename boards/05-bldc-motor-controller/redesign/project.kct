@@ -163,8 +163,8 @@ bom_entries:
   part: 0805W8F1002T5E
   lcsc: C17414
 - ref: R13
-  part: 0805W8F1001T5E
-  lcsc: C17513
+  part: 0805W8F3001T5E
+  lcsc: C17661
 decisions:
 - date: '2026-09-09'
   phase: schematic

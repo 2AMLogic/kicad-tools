@@ -13,7 +13,7 @@ caps duty at 25%. Physical motor operation and thermal performance have not
 yet been measured. Read [HARDWARE.md](redesign/HARDWARE.md) before assembly,
 programming or power-up; it contains all connector pinouts and verified BOM identities.
 
-Assembly export checks stock for all 22 LCSC numbers. On a fresh machine,
+Assembly export checks stock for all 23 LCSC numbers. On a fresh machine,
 `uv run kct parts sync-catalog` downloads the parts catalog. If preflight
 reports a missing part, look up its LCSC number. For example,
 `uv run kct parts lookup --no-cache C3167176` refreshes the stock record for fuse F1.

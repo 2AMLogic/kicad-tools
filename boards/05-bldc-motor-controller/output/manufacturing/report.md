@@ -1,8 +1,8 @@
 ---
 title: "bldc_controller_routed"
 subtitle: "Design Report"
-author: "kicad-tools 0.29.0"
-date: "Rev B | 2026-12-02 | jlcpcb"
+author: "kicad-tools 0.38.0"
+date: "Rev B | 2026-12-26 | jlcpcb"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
@@ -138,7 +138,8 @@ Sensored BLDC Controller
 | 0.5R | R_2512_6332Metric | 1 | R1 | WSL2512R5000FEA | C511023 |
 | 10k | Potentiometer_Bourns_3296W_Vertical | 1 | RV1 | 3296W-1-103LF | C34846 |
 | 10k | R_0805_2012Metric | 9 | R3, R5, R6, R7, R8, R9, R10, R11, R12 | 0805W8F1002T5E | C17414 |
-| 1k | R_0805_2012Metric | 2 | R4, R13 | 0805W8F1001T5E | C17513 |
+| 1k | R_0805_2012Metric | 1 | R4 | 0805W8F1001T5E | C17513 |
+| 3k | R_0805_2012Metric | 1 | R13 | 0805W8F3001T5E | C17661 |
 | 56k | R_0805_2012Metric | 1 | R2 | 0805W8F5602T5E | C17756 |
 | ATmega328P-AU | TQFP-32_7x7mm_P0.8mm | 1 | U1 | ATMEGA328P-AU | C14877 |
 | DRV8313PWPR | TI_PWP0028C_EP3.4x9.7_Mask3.1x5.18_ThermalVias | 1 | U2 | DRV8313PWPR | C92482 |

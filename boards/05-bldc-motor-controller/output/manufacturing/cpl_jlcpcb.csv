@@ -28,7 +28,7 @@ R1,0.5R,Resistor_SMD:R_2512_6332Metric,127.5000mm,-110.0000mm,0.0,Top
 R10,10k,Resistor_SMD:R_0805_2012Metric,172.5000mm,-91.0000mm,0.0,Top
 R11,10k,Resistor_SMD:R_0805_2012Metric,172.5000mm,-94.0000mm,0.0,Top
 R12,10k,Resistor_SMD:R_0805_2012Metric,172.5000mm,-107.0000mm,0.0,Top
-R13,1k,Resistor_SMD:R_0805_2012Metric,147.5000mm,-124.0000mm,0.0,Top
+R13,3k,Resistor_SMD:R_0805_2012Metric,147.5000mm,-124.0000mm,0.0,Top
 R2,56k,Resistor_SMD:R_0805_2012Metric,136.5000mm,-114.0000mm,0.0,Top
 R3,10k,Resistor_SMD:R_0805_2012Metric,143.5000mm,-114.0000mm,0.0,Top
 R4,1k,Resistor_SMD:R_0805_2012Metric,131.5000mm,-114.0000mm,0.0,Top

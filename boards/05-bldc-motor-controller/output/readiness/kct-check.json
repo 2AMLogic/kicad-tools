@@ -1,11 +1,11 @@
 {
-  "file": "output/bldc_controller_routed.kicad_pcb",
+  "file": "bldc_controller_routed.kicad_pcb",
   "manufacturer": "jlcpcb",
-  "pcb_sha256": "436e20e94fc51dafd70c42a8aedfaa80f6cdcf3d302417a373dc4b0519653cff",
+  "pcb_sha256": "fa85c186eac2a8eb763d2d51316ddc6f618e86efff7defe3c2e348e818bc9726",
   "layers": 4,
   "summary": {
     "errors": 0,
-    "warnings": 1,
+    "warnings": 0,
     "infos": 432,
     "waived": 0,
     "rules_checked": 94,
@@ -6774,36 +6774,6 @@
       "waived": false,
       "key": "bypass_distance_unassociated|C9|+5V|",
       "evidence_hash": "ev4:c9931ef936442006"
-    },
-    {
-      "rule_id": "led_drive_current",
-      "type": "unknown",
-      "severity": "warning",
-      "message": "LED D3 drive current 3.00 mA exceeds target 1 mA (\u00b150%, 0.5\u20131.5 mA): Vsupply=5 V (IC U1 supply '+5V' via GPIO 'STATUS_LED'), Vf=2.0 V (default: red), R=1 k\u03a9 (R13), P_R=9.00 mW, P_LED=6.00 mW; suggest 3 k\u03a9 (E24) for ~1.00 mA",
-      "location": [
-        147.5,
-        129.0
-      ],
-      "layer": "F.Cu",
-      "actual_value": 3.0,
-      "required_value": 1.0,
-      "items": [
-        "D3",
-        "R13"
-      ],
-      "nets": [
-        "LED_A",
-        "STATUS_LED"
-      ],
-      "witnesses": [],
-      "same_net": null,
-      "fab_band": null,
-      "corner_class": null,
-      "margin_status": null,
-      "status": "warning",
-      "waived": false,
-      "key": "led_drive_current|D3,R13|LED_A,STATUS_LED|F.Cu",
-      "evidence_hash": "ev4:b333acb838d2de8c"
     },
     {
       "rule_id": "silk_hole_overlap",
@@ -14648,10 +14618,10 @@
         "warning_clearance_mm": 0.15
       },
       "binding": {
-        "source_sha256": "436e20e94fc51dafd70c42a8aedfaa80f6cdcf3d302417a373dc4b0519653cff",
+        "source_sha256": "fa85c186eac2a8eb763d2d51316ddc6f618e86efff7defe3c2e348e818bc9726",
         "project_sha256": "322d9c187fe491d1f9187c4dd29b27d4da3ad652ea852e094efbf337e6859b6c",
         "rules_sha256": "fbcb5829fd3c63deb2e902e0daa26d7b1817d62ee7d4672cfe4e8c71aa030387",
-        "export_profile_sha256": "d805e3527a9a2c52967e6e90a0926bb96be2219f31bf2fc82a9ee9eb17712d56"
+        "export_profile_sha256": "c4df29a1d6f76dd5d3bfa09961322402513ca4b70cde0e8d35813e801a650f86"
       },
       "measurements": [
         {
@@ -25326,7 +25296,7 @@
       "intent_audit": [],
       "geometry_provenance": {
         "export": {
-          "source_sha256": "436e20e94fc51dafd70c42a8aedfaa80f6cdcf3d302417a373dc4b0519653cff",
+          "source_sha256": "fa85c186eac2a8eb763d2d51316ddc6f618e86efff7defe3c2e348e818bc9726",
           "project_sha256": "322d9c187fe491d1f9187c4dd29b27d4da3ad652ea852e094efbf337e6859b6c",
           "rules_sha256": "fbcb5829fd3c63deb2e902e0daa26d7b1817d62ee7d4672cfe4e8c71aa030387",
           "native_version": "10.0.6",
@@ -25351,7 +25321,7 @@
             "profile": "macro-free-native-gerber",
             "board_plot_params": false,
             "variables": [],
-            "plot_profile_source_sha256": "436e20e94fc51dafd70c42a8aedfaa80f6cdcf3d302417a373dc4b0519653cff",
+            "plot_profile_source_sha256": "fa85c186eac2a8eb763d2d51316ddc6f618e86efff7defe3c2e348e818bc9726",
             "stdout": "Plotted to '<scratch>/gerbers/bldc_controller_routed-F_Cu.gbr'.\nPlotted to '<scratch>/gerbers/bldc_controller_routed-B_Cu.gbr'.\nPlotted to '<scratch>/gerbers/bldc_controller_routed-F_Mask.gbr'.\nPlotted to '<scratch>/gerbers/bldc_controller_routed-B_Mask.gbr'.\n",
             "stderr": ""
           },
@@ -36155,10 +36125,10 @@
             }
           },
           "gerber_sha256": {
-            "F.Mask": "7b519468afe8cb8f92a14b7450895ac6f399c8673cf0bd62dff59dd30e823914",
-            "B.Mask": "78a49ac447dd7d1c0af498e4bbde6c6a0601e2ed6ebd6ee84728eee77e7baadb",
-            "F.Cu": "100ea61490fe42b5ff1fdda05e3434c2fe9fa9c7eea2c358c61830a59f4d968f",
-            "B.Cu": "0bca66e315e0c2130c98db6921d7cf092b029c8d414c72f61fa1add20a6206a6"
+            "F.Mask": "0b961d9f3aa4958c274a08d32ef351e9a0cd4e7f9889a41a4b9b10ab05ae7831",
+            "B.Mask": "9ba9be58f12aeed4501156bfd53eaf9ed85215143d37c1f078cbf6b4318d7109",
+            "F.Cu": "2cc189f85934d81dbefed2d81ffe1f238591ed487db2779c57d00f92399b090b",
+            "B.Cu": "8c9000047e17aa44c7e9295ba5c8cfaa3a3633298ccc1004a2aa37340b09f942"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -36172,7 +36142,7 @@
             "python3"
           ],
           "native_version": "10.0.6",
-          "objects_sha256": "dedf807366dc88cb3577142efc5d2bca90ed80f9bd931e942ca915de52147f2b",
+          "objects_sha256": "caab8d8869b91ac5a2b153f032cf76d4c0c45a204ec32194217765684fd36fa7",
           "max_error_mm_per_construction": 0.005,
           "attribution": "native full-board object UUID; no neighbor removal"
         },
@@ -46045,8 +46015,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "7b519468afe8cb8f92a14b7450895ac6f399c8673cf0bd62dff59dd30e823914",
-              "F.Cu": "100ea61490fe42b5ff1fdda05e3434c2fe9fa9c7eea2c358c61830a59f4d968f"
+              "F.Mask": "0b961d9f3aa4958c274a08d32ef351e9a0cd4e7f9889a41a4b9b10ab05ae7831",
+              "F.Cu": "2cc189f85934d81dbefed2d81ffe1f238591ed487db2779c57d00f92399b090b"
             },
             "openings": [
               {
@@ -49783,8 +49753,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "78a49ac447dd7d1c0af498e4bbde6c6a0601e2ed6ebd6ee84728eee77e7baadb",
-              "B.Cu": "0bca66e315e0c2130c98db6921d7cf092b029c8d414c72f61fa1add20a6206a6"
+              "B.Mask": "9ba9be58f12aeed4501156bfd53eaf9ed85215143d37c1f078cbf6b4318d7109",
+              "B.Cu": "8c9000047e17aa44c7e9295ba5c8cfaa3a3633298ccc1004a2aa37340b09f942"
             },
             "openings": [
               {
@@ -54058,28 +54028,6 @@
       ],
       "bbox": null,
       "layer": null,
-      "waived": false
-    },
-    {
-      "schema_version": 1,
-      "rule_id": "led_drive_current",
-      "severity": "warning",
-      "message": "LED D3 drive current 3.00 mA exceeds target 1 mA (\u00b150%, 0.5\u20131.5 mA): Vsupply=5 V (IC U1 supply '+5V' via GPIO 'STATUS_LED'), Vf=2.0 V (default: red), R=1 k\u03a9 (R13), P_R=9.00 mW, P_LED=6.00 mW; suggest 3 k\u03a9 (E24) for ~1.00 mA",
-      "refs": [
-        "D3",
-        "R13"
-      ],
-      "pads": [],
-      "nets": [
-        "LED_A",
-        "STATUS_LED"
-      ],
-      "point": [
-        147.5,
-        129.0
-      ],
-      "bbox": null,
-      "layer": "F.Cu",
       "waived": false
     },
     {
@@ -59060,7 +59008,7 @@
   "meta_checks": {
     "drc": {
       "status": "PASSED",
-      "detail": "94 rules checked, 0 error(s), 1 warning(s)"
+      "detail": "94 rules checked, 0 error(s), 0 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -59083,7 +59031,7 @@
     "schematic_missing": false,
     "incomplete_categories": [],
     "schematic": {
-      "path": "output/bldc_controller.kicad_sch",
+      "path": "bldc_controller.kicad_sch",
       "source": "project.kct"
     }
   },
@@ -59763,19 +59711,19 @@
   "led_evaluations": [
     {
       "reference": "D3",
-      "status": "warning",
+      "status": "ok",
       "resistor_ref": "R13",
-      "resistance_ohms": 1000.0,
+      "resistance_ohms": 3000.0,
       "supply_net": "STATUS_LED",
       "supply_voltage_v": 5.0,
       "supply_source": "IC U1 supply '+5V' via GPIO 'STATUS_LED'",
       "vf_v": 2.0,
       "vf_source": "default: red",
-      "current_ma": 3.0,
+      "current_ma": 1.0,
       "target_ma": 1.0,
       "tolerance": 0.5,
-      "power_resistor_mw": 9.0,
-      "power_led_mw": 6.0,
+      "power_resistor_mw": 3.0,
+      "power_led_mw": 2.0,
       "suggested_e24_ohms": 3000.0,
       "reason": null
     }
