@@ -750,6 +750,16 @@ def test_cli_other_manufacturer_skips_the_category(tmp_path, capsys):
     assert report["coverage"]["annular_ring"]["status"] == "skipped:opt_in:--mfr jlcpcb"
 
 
+def test_cli_plated_slot_has_same_ring_under_both_rule_ids(tmp_path, capsys):
+    slot = footprint("J1", pad("1", 0, shape="oval", size=(1.0, 1.6), drill="oval 0.9 1.4"))
+    path = _write_board(tmp_path, STACKUP_1OZ, slot)
+    rc, report = _cli(capsys, path, only="annular_ring,solder_mask")
+    assert rc == 2
+    assert sorted(v["rule_id"] for v in report["violations"]) == [RULE_ID, "pth_annular_ring"]
+    for v in report["violations"]:
+        assert v["actual_value"] == pytest.approx(0.05)
+
+
 def test_cli_below_floor_ring_is_listed_under_both_rule_ids(tmp_path, capsys):
     """The fab-view rule shares its error floor with the two older ids (by design)."""
     path = _write_mixed_board(tmp_path, STACKUP_2OZ)

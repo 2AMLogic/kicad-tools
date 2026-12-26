@@ -17,6 +17,16 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-25
+
+- **PR #11914**: chore(release): v0.38.0
+- **PR #11911**: chore(loom): resync installed Loom to v0.20.184
+- **PR #11908**: fix(core): remove the unused get_rule_defaults reader
+- **PR #11905**: fix: use recorded JLCPCB selectors in the attended website driver (#8629)
+- **Issue #11907** (closed): project_file.get_rule_defaults reads board.design_settings.rules.defaults, not where the minimums or defaults are written
+- **Issue #8629** (closed): submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs
+- **Issue #11883** (closed): Pilot the short Loom role prompts (promptProfile "auto")
+
 ### 2026-12-24
 
 - **PR #11899**: test: vendor past-revision board snapshots so tests never fetch history
@@ -3728,3 +3738,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 ## 2026-12-22 — v0.37.0 release cut
 
 - v0.37.0 release PR opened by the automated daily release workflow (`release-pr.yml`, #5776); PRs merged since the previous tag: #11876, #11875, #11877, #11870, #11874, #11873, #11871, #11867, #11868, #11869, #11865, #11864, #11863, #11861, #11859, #11858, #11856, #11855, #11854, #11853, #11848, #11843, #11851, #11831, #11845, #11850, #11846.
+
+## 2026-12-25 — v0.38.0 release cut
+
+- v0.38.0 release PR opened by the automated daily release workflow (`release-pr.yml`, #5776); PRs merged since the previous tag: #11909, #11908, #11910, #11906, #11905, #11904, #11901, #11900, #11899, #11898, #11895, #11890, #11894, #11892, #11891, #11889, #11888, #11887, #11881, #11880.

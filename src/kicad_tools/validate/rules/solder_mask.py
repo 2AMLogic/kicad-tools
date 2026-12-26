@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from kicad_tools.core.geometry import rotate_pad_offset
 
 from ..violations import DRCResults, DRCViolation
+from .annular_ring import pad_ring, pad_ring_details
 from .base import DRC_TOLERANCE, DRCRule
 
 if TYPE_CHECKING:
@@ -26,7 +27,7 @@ class SolderMaskPadRules(DRCRule):
     Validates:
     - Solder mask expansion meets manufacturer minimum clearance
     - SMD pad dimensions meet minimum pad size
-    - PTH pad annular ring (pad size - drill) / 2
+    - Narrowest PTH pad annular ring around a round drill or slot
     """
 
     rule_id = "solder_mask_pad"
@@ -186,9 +187,11 @@ class SolderMaskPadRules(DRCRule):
     ) -> None:
         """Check PTH pad annular ring.
 
-        For through-hole pads, the annular ring is the copper ring
-        around the drill hole: (min(pad_width, pad_height) - drill) / 2.
-        This must meet the manufacturer's minimum annular ring.
+        Measure both axes of a drill and any chamfered corner, on the true
+        copper when the drill is offset (Issues #11902, #11903).  For
+        unsupported shapes (including custom and trapezoid pads), padstacks
+        and unreadable offsets, keep the bounding estimate for round drills
+        and skip slots.
 
         A manufacturer may specify a separate PTH floor; otherwise use
         the profile's existing shared annular-ring constraint.
@@ -201,16 +204,14 @@ class SolderMaskPadRules(DRCRule):
             for pad in fp.pads:
                 if pad.type != "thru_hole":
                     continue
-                if pad.drill <= 0:
-                    continue
+                annular_ring, _, at_chamfer = pad_ring(pad)
+                if annular_ring is None:
+                    if pad.drill_size is not None or pad.drill <= 0:
+                        continue
+                    annular_ring = (min(pad.size) - pad.drill) / 2
 
-                pad_w, pad_h = pad.size
-                min_pad_dim = min(pad_w, pad_h)
-
-                # Annular ring = (pad dimension - drill) / 2
-                annular_ring = (min_pad_dim - pad.drill) / 2
-
-                if annular_ring + DRC_TOLERANCE < min_annular:
+                # As in annular_ring, a NaN measurement must not pass.
+                if not annular_ring + DRC_TOLERANCE >= min_annular:
                     # Rotate footprint-local pad offset into board frame
                     # before translating (KiCad negated-angle convention;
                     # see core.geometry.rotate_pad_offset, issue #3739;
@@ -229,7 +230,7 @@ class SolderMaskPadRules(DRCRule):
                             message=(
                                 f"PTH annular ring {annular_ring:.3f}mm "
                                 f"< minimum {min_annular:.3f}mm "
-                                f"(pad {min_pad_dim:.3f}mm, drill {pad.drill:.3f}mm)"
+                                f"{pad_ring_details(pad, at_chamfer)}"
                             ),
                             location=(abs_x, abs_y),
                             layer=None,

@@ -114,8 +114,10 @@ Fab-view gated
 --------------
 
 Like ``tht_smd_spacing`` the rule runs only when the effective ``--mfr`` is
-exactly ``jlcpcb``: its reason to exist is the JLCDFM band, and for any other
-manufacturer the two older ids already report everything it would.
+exactly ``jlcpcb``.  Every manufacturer uses ``pth_annular_ring`` for the same
+drill, chamfer and offset measurements (Issues #11902, #11903).  For pads
+outside that geometry, ``pth_annular_ring`` retains a bounding estimate for round
+drills and skips slots. Only the fab-view rule reports unmeasured items.
 
 Limits of the evidence
 ----------------------
@@ -552,11 +554,14 @@ def _grade(ring: float, danger_mm: float, warning_mm: float | None) -> tuple[str
     return None
 
 
-def _drill_text(pad: Any) -> str:
+def pad_ring_details(pad: Any, at_chamfer: bool) -> str:
+    """Pad and drill dimensions and any limiting chamfer for both ring rules."""
     drill_size = getattr(pad, "drill_size", None)
     if drill_size is not None:
-        return f"{drill_size[0]:.3f} x {drill_size[1]:.3f}mm"
-    return f"{pad.drill:.3f}mm"
+        drill = f"{drill_size[0]:.3f} x {drill_size[1]:.3f}mm"
+    else:
+        drill = f"{pad.drill:.3f}mm"
+    return f"(pad {min(pad.size):.3f}mm, drill {drill}{_AT_CHAMFER if at_chamfer else ''})"
 
 
 def check_annular_ring(
@@ -650,8 +655,7 @@ def check_annular_ring(
                     message=(
                         f"PTH pad {label} ({_net_text(net)}): annular ring {ring:.4f}mm "
                         f"is below the {threshold:.4f}mm danger floor "
-                        f"(pad {min(pad.size):.3f}mm, drill {_drill_text(pad)}"
-                        f"{_AT_CHAMFER if at_chamfer else ''})"
+                        f"{pad_ring_details(pad, at_chamfer)}"
                     ),
                     location=_transform_pad_position(pad, fp),
                     actual_value=ring,

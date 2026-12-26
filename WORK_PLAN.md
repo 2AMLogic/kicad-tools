@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-25T17:56:22Z (snapshot; compare against live labels)_
+_Generated: 2026-12-25T20:20:20Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -45,13 +45,12 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#11903**: Measure the annular ring of plated pads with an offset drill instead of reporting them incomplete
-- **#11907**: project_file.get_rule_defaults reads board.design_settings.rules.defaults, not where the minimums or defaults are written
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11908**: fix(core): remove the unused get_rule_defaults reader
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -70,7 +69,6 @@ Issues carrying `loom:curated`.
 - **#11879**: Slow Tests scheduled run is failing *(curated)*
 - **#11902**: pth_annular_ring skips every plated slot, so non-jlcpcb profiles never judge an oval drill's ring *(curated)*
 - **#11903**: Measure the annular ring of plated pads with an offset drill instead of reporting them incomplete *(curated)*
-- **#11907**: project_file.get_rule_defaults reads board.design_settings.rules.defaults, not where the minimums or defaults are written *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -90,11 +88,11 @@ _None._
 | Very important | 0 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 2 |
+| In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 8 |
+| Curated | 7 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
