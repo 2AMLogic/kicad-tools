@@ -3741,3 +3741,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 ## 2026-12-25 — v0.38.0 release cut
 
 - v0.38.0 release PR opened by the automated daily release workflow (`release-pr.yml`, #5776); PRs merged since the previous tag: #11909, #11908, #11910, #11906, #11905, #11904, #11901, #11900, #11899, #11898, #11895, #11890, #11894, #11892, #11891, #11889, #11888, #11887, #11881, #11880.
+
+## 2026-12-26 — v0.39.0 release cut
+
+- v0.39.0 release PR opened by the automated daily release workflow (`release-pr.yml`, #5776); PRs merged since the previous tag: #11926, #11925, #11923, #11922, #11920, #11921, #11918, #11913, #11916, #11915, #11912, #11911.

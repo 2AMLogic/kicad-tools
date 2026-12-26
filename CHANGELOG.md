@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-26
+
+### Upgrade notes / behaviour changes
+
+- **Recheck boards with plated slots or chamfered through-hole pads**
+  (Issue #11902). `pth_annular_ring` can now fail on a thin ring that
+  previously passed. Enlarge the pad or reduce the chamfer to meet the
+  manufacturer's existing minimum.
+
+- **`annular_ring` can newly fail under `kct check --mfr jlcpcb` for an offset drill**
+  (Issue #11903). Plated pads whose `(drill ... (offset X Y))` moves the copper off
+  the hole were reported `annular_ring_incomplete` at info; they are now graded, so a
+  board that passed with that info finding can report a new `annular_ring` error
+  when the offset thins the ring below the stackup's PTH floor (0.18 mm on 1 oz).
+  A drill that reaches past the copper is an error. The finding replaces the info
+  line, so a waiver for `annular_ring_incomplete` no longer covers these pads; centre
+  the drill, widen the pad, or waive the finding.
+  `pth_annular_ring` takes the same measurement for every manufacturer, so it can
+  newly fail on these pads too; `--skip annular_ring` does not opt out of it.
+
+### Fixed
+
+- **`kct check` measures plated slots and chamfered pad corners for every
+  manufacturer** (Issue #11902). The `pth_annular_ring` rule checks both
+  slot axes and reports both drill dimensions when the ring is too thin.
+
+- **`kct check` measures the annular ring of a plated pad whose drill is offset**
+  (Issue #11903). A `(drill ... (offset X Y))` moves the copper off the hole, so an
+  offset always thins the ring on one side, but the `annular_ring` rule reported
+  every such pad `annular_ring_incomplete` at info. It now grades the shortest
+  distance from the drill to the pad's true copper, less the drill's radius, for
+  `rect`, `roundrect`, `circle`, `oval` and `obround` pads with a round or oval
+  drill: rounded corners, chamfered cuts and oval ends count when they are the
+  nearest copper, and the value is the same at any pad or footprint rotation. A
+  1.2 x 2.0 mm `rect` pad with a 1.0 mm drill and `(offset 0.1 0)` reads 0 mm where
+  the bounding formula says 0.1 mm. A drill that reaches past the copper reads a
+  negative ring and is an error. Measured against the pinned `kicad-cli` to the
+  fourth decimal wherever the nearest copper is a straight side and the drill is
+  within it. `pth_annular_ring` uses the same measurement for every manufacturer.
+
+- **Board 05's status LED D3 now draws about 1 mA instead of 3 mA** (Issue #11917).
+  R13 is reissued from 1 kΩ (C17513) to 3 kΩ (C17661, UNI-ROYAL
+  `0805W8F3001T5E`), the `led_drive_current` rule's own E24 suggestion for the
+  +5 V GPIO-driven red indicator, so `kct check` reports no `led_drive_current`
+  warning on `bldc_controller_routed.kicad_pcb` and the board is back to zero
+  manufacturer warnings. Copper, pads and placement are unchanged; the BOM,
+  drawings, manufacturing package and readiness evidence are regenerated on
+  pinned KiCad 10.0.6.
+
+- **`kct export --no-project-models` ships no 3D bodies in `kicad_project.zip`** (Issue #11919).
+  The packaged board keeps every model ref as written and nothing lands under
+  `3dmodels/`, whatever model library the exporting host resolves; `manifest.json`
+  lists those refs under `models.excluded`. The default is unchanged: every
+  resolvable body is still bundled (#7688). Board 05's recipe exports with the
+  flag and its archive gate now refuses a bundled `3dmodels/` member, so
+  `boards/05-bldc-motor-controller/design.py` exits 0 again once the pinned 3D
+  model cache is synced (`kct models sync`) or a stock KiCad 3D library is
+  installed. Before, bundling rewrote 16 refs of the packaged PCB and the recipe
+  failed with `Board 05 project archive differs from the checked source
+  bldc_controller.kicad_pcb`.
+
 ## [0.38.0] - 2026-12-25
 
 ### Upgrade notes / behaviour changes
@@ -22263,6 +22324,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.39.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.39.0
 [0.38.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.38.0
 [0.37.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.37.0
 [0.36.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.36.0
