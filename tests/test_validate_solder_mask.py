@@ -1,5 +1,7 @@
 """Tests for solder mask and pad dimension DRC rules."""
 
+import math
+
 import pytest
 
 from kicad_tools.validate.rules.solder_mask import SolderMaskPadRules
@@ -45,6 +47,9 @@ class MockPad:
     ):
         self.number = number
         self.type = type
+        self.shape = "oval"
+        self.drill_size = None
+        self.drill_offset = (0.0, 0.0)
         self.position = position
         self.size = size
         self.layers = layers or ["F.Cu", "F.Paste", "F.Mask"]
@@ -456,6 +461,69 @@ class TestRotatedViolationLocation:
 
 class TestPTHAnnularRing:
     """Tests for PTH pad annular ring validation."""
+
+    @staticmethod
+    def _oshpark_rings(pad):
+        from kicad_tools.schema.pcb import PCB
+        from kicad_tools.sexp import parse_string
+        from kicad_tools.validate import DRCChecker
+
+        text = f"""
+            (kicad_pcb (version 20240108) (generator pcbnew)
+              (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+              (footprint "T" (layer "F.Cu") (at 10 20 90)
+                (property "Reference" "J1")
+                (pad "1" {pad} (at 2 0) (layers "*.Cu" "*.Mask"))))
+        """
+        checker = DRCChecker(PCB(parse_string(text)), manufacturer="oshpark", layers=2)
+        return [
+            v
+            for v in checker.check_solder_mask_pads().violations
+            if v.rule_id == "pth_annular_ring"
+        ]
+
+    @pytest.mark.parametrize(
+        "size, ring",
+        [("1.0 1.6", 0.05), ("1.3 1.56", 0.08)],  # Short axis, then long axis.
+    )
+    def test_plated_slot_uses_narrowest_ring(self, size, ring):
+        (v,) = self._oshpark_rings(f"thru_hole oval (size {size}) (drill oval 0.9 1.4)")
+        assert v.severity == "error"
+        assert v.actual_value == pytest.approx(ring)
+        assert v.required_value == pytest.approx(0.127)
+        assert v.location == pytest.approx((10, 18))
+        assert "drill 0.900 x 1.400mm" in v.message
+
+    @pytest.mark.parametrize(
+        "pad",
+        [
+            "thru_hole oval (size 1.2 1.7) (drill oval 0.9 1.4)",
+            "np_thru_hole oval (size 1.0 1.6) (drill oval 0.9 1.4)",
+            "thru_hole custom (size 1.0 1.6) (drill oval 0.9 1.4)",
+            "thru_hole oval (size 1.0 1.6) (drill oval 0.9 1.4 (offset 0.1 0))",
+        ],
+    )
+    def test_adequate_nonplated_or_unmeasurable_slot_has_no_error(self, pad):
+        assert not self._oshpark_rings(pad)
+
+    def test_chamfer_can_limit_the_ring(self):
+        pad = "thru_hole roundrect (size 1.6 1.6) (drill 1.0) (roundrect_rratio 0.1)"
+        assert not self._oshpark_rings(pad)
+        (v,) = self._oshpark_rings(pad + " (chamfer_ratio 0.5) (chamfer top_left)")
+        assert v.severity == "error"
+        assert v.actual_value == pytest.approx(0.0657, abs=0.00005)
+        assert "at a chamfered corner" in v.message
+
+    def test_malformed_size_does_not_pass(self):
+        pad = MockPad(type="thru_hole", size=(1.6, math.nan), drill=1.0)
+        pcb = MockPCB(footprints=[MockFootprint(pads=[pad])])
+        (v,) = SolderMaskPadRules().check(pcb, MockDesignRules()).violations
+        assert v.rule_id == "pth_annular_ring"
+        assert math.isnan(v.actual_value)
+
+    def test_custom_pad_keeps_round_drill_bounding_ring(self):
+        (v,) = self._oshpark_rings("thru_hole custom (size 1.1 1.6) (drill 1.0)")
+        assert v.actual_value == pytest.approx(0.05)
 
     @pytest.mark.parametrize("manufacturer", ["jlcpcb", "jlcpcb-tier1"])
     @pytest.mark.parametrize(
