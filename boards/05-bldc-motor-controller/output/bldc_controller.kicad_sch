@@ -6461,7 +6461,7 @@
 				)
 			)
 		)
-		(property "Value" "1k"
+		(property "Value" "3k"
 			(at 25.4 271.78 0)
 			(effects
 				(font
@@ -6497,7 +6497,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C17513"
+		(property "LCSC" "C17661"
 			(at 0 0 0)
 			(effects
 				(font
@@ -6505,7 +6505,7 @@
 				)
 				hide)
 		)
-		(property "MPN" "0805W8F1001T5E"
+		(property "MPN" "0805W8F3001T5E"
 			(at 0 0 0)
 			(effects
 				(font

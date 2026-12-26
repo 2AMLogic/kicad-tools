@@ -53,12 +53,10 @@ def test_manufacturer_check_and_meta_gates_pass():
         if f["severity"] == "warning" and not f.get("waived")
     ]
     assert accepted == []
-    # The one exception is an electrical advisory, not a fab finding: status
-    # LED D3 draws 3 mA against `led_drive_current`'s default 1 mA target.
-    # Whether to resize R13 or declare 3 mA as intended is a design decision,
-    # tracked in #11917; restore the zero-warning gate when it lands.
-    assert found == [("led_drive_current", [147.5, 129.0])]
-    assert check["summary"]["warnings"] == 1
+    # Zero findings, including the electrical advisory: R13 is 3 kΩ so status
+    # LED D3 draws 1.00 mA against `led_drive_current`'s 1 mA target (#11917).
+    assert found == []
+    assert check["summary"]["warnings"] == 0
     for gate in ("drc", "erc", "lvs", "manifest"):
         assert check["meta_checks"][gate]["status"] == "PASSED", gate
 

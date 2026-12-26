@@ -306,7 +306,7 @@ def parts():
         ("R10", "10k", R, "+5V", "HALL_A", (59, 31), "0805W8F1002T5E", "C17414"),
         ("R11", "10k", R, "+5V", "HALL_B", (59, 34), "0805W8F1002T5E", "C17414"),
         ("R12", "10k", R, "+5V", "HALL_C", (59, 47), "0805W8F1002T5E", "C17414"),
-        ("R13", "1k", R, "STATUS_LED", "LED_A", (34, 64), "0805W8F1001T5E", "C17513"),
+        ("R13", "3k", R, "STATUS_LED", "LED_A", (34, 64), "0805W8F3001T5E", "C17661"),
     ]
     for i, (ref, value, fp, a, b, xy, mpn, lcsc) in enumerate(resistors):
         result.append(

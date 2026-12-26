@@ -1,11 +1,11 @@
 {
   "generator": "kct render",
   "outputs": {
-    "3d-back.png": "a678ffa5c0009a5e99bec613c812609343b4e25db8b9260efdecc9db9b8767cd",
-    "3d-front.png": "98842ff332be4c7b6f43c2aec8780d2f616915f562743d5a850287ddac54ed36",
-    "pcb-back.svg": "f663b99e5e5aec3766c9a2456564ca20af7eb67345c20179b292889a6df4c58f",
-    "pcb-front.svg": "c7df911d595a96a01dc2dbaa5a228c89870ce21682bd5e181d0b2c77364fab65"
+    "3d-back.png": "b2a3a10466050ea96956ed86670fb0265857f4adb6cab168fe0c31c6863477a4",
+    "3d-front.png": "77c0166ac4c374063b09ebdf27b54a8f2d974fb49eca4df43e918d69f793c74d",
+    "pcb-back.svg": "e3c416479fc70fa5777351a827e07980390171c789c7e253b1d2ecdb6675db55",
+    "pcb-front.svg": "bd8a8cbf2f58a328ef1697f5d99707a499cd3f6ec597b9d6bdaab9de8b623db4"
   },
   "pcb": "bldc_controller_routed.kicad_pcb",
-  "pcb_sha256": "436e20e94fc51dafd70c42a8aedfaa80f6cdcf3d302417a373dc4b0519653cff"
+  "pcb_sha256": "fa85c186eac2a8eb763d2d51316ddc6f618e86efff7defe3c2e348e818bc9726"
 }

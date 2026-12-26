@@ -28,8 +28,9 @@ stops the motor. Closing it arms the motor only after firmware has first
 seen an open switch; power-up with the switch closed cannot start the motor.
 RV1 controls duty; measure SPEED relative to GND and start at its low-voltage
 end. The supplied firmware caps duty at 63/256 (approximately 25%). D3 lights
-for a latched driver, current, invalid-Hall, sequence or stall fault. Release
-RUN, investigate the cause and restart deliberately.
+for a latched driver, current, invalid-Hall, sequence or stall fault; R13
+(3 kΩ) sets its current at about 1 mA. Release RUN, investigate the cause and
+restart deliberately.
 
 ## Programming and commutation
 
@@ -138,7 +139,8 @@ specified identity/package before accepting any substitution.
 | R1 | 0.5R — WSL2512R5000FEA | Resistor_SMD:R_2512_6332Metric | [C511023](https://www.lcsc.com/product-detail/C511023.html) |
 | R2 | 56k — 0805W8F5602T5E | Resistor_SMD:R_0805_2012Metric | [C17756](https://www.lcsc.com/product-detail/C17756.html) |
 | R3, R5, R6, R7, R8, R9, R10, R11, R12 | 10k — 0805W8F1002T5E | Resistor_SMD:R_0805_2012Metric | [C17414](https://www.lcsc.com/product-detail/C17414.html) |
-| R4, R13 | 1k — 0805W8F1001T5E | Resistor_SMD:R_0805_2012Metric | [C17513](https://www.lcsc.com/product-detail/C17513.html) |
+| R4 | 1k — 0805W8F1001T5E | Resistor_SMD:R_0805_2012Metric | [C17513](https://www.lcsc.com/product-detail/C17513.html) |
+| R13 | 3k — 0805W8F3001T5E | Resistor_SMD:R_0805_2012Metric | [C17661](https://www.lcsc.com/product-detail/C17661.html) |
 
 The 3D preview uses installed KiCad models with matching visible body/lead geometry
 for U2/U3; their hidden exposed-pad dimensions are approximate. The actual

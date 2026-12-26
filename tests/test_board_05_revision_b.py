@@ -131,7 +131,8 @@ def test_generated_board_matches_native_schematic_before_and_after_replay(tmp_pa
     native = ET.parse(xml)
     components = native.findall("./components/comp")
     assert len(components) == 42
-    assert len({c.findtext("./fields/field[@name='LCSC']") for c in components}) == 22
+    # R13 is 3 kΩ (#11917), so it no longer shares R4's 1 kΩ procurement line.
+    assert len({c.findtext("./fields/field[@name='LCSC']") for c in components}) == 23
     unused = {}
     connected = {}
     for net in native.findall("./nets/net"):
