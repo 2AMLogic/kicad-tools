@@ -210,6 +210,14 @@ class ManufacturingConfig(AssemblyConfig):
     plated_hole_inspection: bool = False
     plated_slot_inspection: bool = False
 
+    # Issue #11919: when False (``kct export --no-project-models``), no 3D body
+    # is bundled into ``kicad_project.zip`` and the packaged board keeps every
+    # model ref byte-for-byte, whatever model library the exporting host
+    # resolves. A recipe that delivers its checked board verbatim pins that
+    # package contents instead of the host's. Appended last to preserve
+    # positional constructor order.
+    bundle_project_models: bool = True
+
     @property
     def inspection_requested(self) -> bool:
         """Whether this export owns a first-article inspection sheet."""
@@ -1039,7 +1047,9 @@ def _create_project_zip(
     The board's 3D bodies ship beside it under ``3dmodels/``, and the packaged
     board's model refs point there (Issue #7688). *models* is that plan, in
     case the caller already derived it; otherwise it is derived from the
-    archived board. The checked board is never modified.
+    archived board. A plan that ships nothing (``--no-project-models``,
+    Issue #11919) archives the checked board as it is. The checked board is
+    never modified.
     """
     from kicad_tools.export.project_identity import (
         ProjectIdentityError,
@@ -5675,9 +5685,17 @@ class ManufacturingPackage:
         elsewhere.  Bodies are packaging metadata for renders: a plan that
         cannot be made leaves the ZIP exactly as it was and warns, rather than
         failing an export whose fabrication data is complete.
-        """
-        from kicad_tools.export.project_models import bundle_project_models
 
+        ``--no-project-models`` pins the other contents: nothing is resolved,
+        every ref is left as written and the manifest says so (Issue #11919).
+        """
+        from kicad_tools.export.project_models import (
+            bundle_project_models,
+            unbundled_project_models,
+        )
+
+        if not config.bundle_project_models:
+            return unbundled_project_models(self.pcb_path.read_bytes())
         try:
             return bundle_project_models(
                 self.pcb_path.read_bytes(),

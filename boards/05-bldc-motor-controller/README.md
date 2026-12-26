@@ -31,6 +31,50 @@ component/pad/placement/net geometry. It combines automatic routing with manual
 physical corrections; changing circuit geometry requires a new route and fresh
 gates. No synthetic routing pads are present in the generated board.
 
+## 3D models in the editable project
+
+`kicad_project.zip` ships no 3D bodies (Issue #11919). By default `kct export`
+copies every 3D body that resolves on the exporting host under `3dmodels/` and
+rewrites the packaged board's refs to `${KIPRJMOD}/3dmodels/` (#7688), so the
+package depended on incidental host libraries: with the pinned cache synced
+(`uv run kct models sync`) or a stock KiCad 3D library installed, 16 refs were
+rewritten and the recipe exited 1 in `complete_editable_project` with
+`Board 05 project archive differs from the checked source
+bldc_controller.kicad_pcb`. The recipe now exports with
+`--no-project-models`, so the archived board is the checked routed PCB byte
+for byte -- the bytes the native DRC, LVS and `kct check` reports are bound
+to -- on any host. `complete_editable_project` in `redesign/package.py` holds
+that policy: it refuses a `3dmodels/` member and any PCB byte that differs
+from the checked board. `manifest.json` lists the 16 stock-library refs under
+`models.excluded`; they name KiCad 10's stock 3D library, which the pinned
+toolchain renders from its synced subset. Bundling is also ruled out by
+`scripts/boards/refresh_readiness.py`, which rebuilds the archive from the
+files beside the board and has no source for bundled bodies.
+
+### Reissuing the package
+
+`readiness.json` binds `README.md`, `design.py` and every file under
+`output/` as inputs, so a change to any of them needs a re-pin through the
+gated refresh. On the pinned toolchain (`KCT_KICAD_DOCKER=1`), reissue the
+package from the checked board with the recipe's own packaging step
+(`export_package` in `redesign/package.py`: export, drawings, editable
+project, manifest, `kct check`, `manufacturing.zip`), then run
+
+```sh
+uv run python scripts/boards/refresh_readiness.py boards/05-bldc-motor-controller --checked-at <ISO>
+```
+
+which re-runs the native and manufacturer gates, rebuilds the archives and
+re-pins `readiness.json`. `design.py` with no output argument rebuilds and
+replaces `output/` instead; its fresh bundle has 31 members and carries no
+`renders/` or `design-source.zip`. Those belong to the committed manifest
+inventory, so once they are back under `output/manufacturing/` rewrite the
+outer bundle once with `write_manufacturing_archive(output/manufacturing)`
+(`kicad_tools.cli.readiness_cmd`) before the gated refresh. Without that step
+the refresh refuses with `manufacturing.zip: archive inventory differs from
+the manifest`; with it, the refresh republishes the bundle flat
+(`tests/test_refresh_readiness_script.py`).
+
 The active revision-B recipe calls the generic physical power-stitch transaction
 before its final native and manufacturing gates. It accepts existing complete
 power copper or a safely completed candidate after real refill, preserving all

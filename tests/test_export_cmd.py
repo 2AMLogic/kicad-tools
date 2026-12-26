@@ -1388,6 +1388,8 @@ _EXPORT_PASS_THROUGH_CASES = {
     # Issue #11453: the plated-hole inspection sheet, opt-in.
     "plated_slot_inspection": (["--plated-slot-inspection"], True),
     "plated_hole_inspection": (["--plated-hole-inspection"], True),
+    # Issue #11919: ship no 3D bodies in the editable project.
+    "no_project_models": (["--no-project-models"], True),
 }
 
 # Dests with no non-default value reachable from the CLI.  ``--auto-lcsc`` is a

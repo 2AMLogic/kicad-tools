@@ -285,6 +285,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--no-project-models",
+        dest="no_project_models",
+        action="store_true",
+        help=(
+            "Ship no 3D bodies in kicad_project.zip (Issue #11919): the "
+            "packaged board keeps every model ref as written and nothing "
+            "under 3dmodels/ is written, whatever model library this host "
+            "resolves. The default copies each resolvable body beside the "
+            "board and rewrites its ref (Issue #7688)."
+        ),
+    )
+    parser.add_argument(
         "--keep-versions",
         action="store_true",
         help="Preserve versioned vN/ report directories (default: flat report/ directory)",
@@ -605,6 +617,7 @@ def build_manufacturing_config(
     pad_pairs: tuple[PadPair, ...] = (),
     plated_hole_inspection: bool = False,
     plated_slot_inspection: bool = False,
+    bundle_project_models: bool = True,
 ) -> ManufacturingConfig:
     """Build the ``PreflightConfig`` + ``ManufacturingConfig`` ``kct export`` uses.
 
@@ -676,6 +689,7 @@ def build_manufacturing_config(
         pad_pairs=pad_pairs,
         plated_hole_inspection=plated_hole_inspection,
         plated_slot_inspection=plated_slot_inspection,
+        bundle_project_models=bundle_project_models,
     )
 
 
@@ -844,6 +858,7 @@ def run_export(args: argparse.Namespace) -> int:
         pad_pairs=tuple(getattr(args, "pad_pair", None) or ()),
         plated_hole_inspection=hole_inspection,
         plated_slot_inspection=slot_inspection,
+        bundle_project_models=not getattr(args, "no_project_models", False),
     )
 
     pkg = ManufacturingPackage(

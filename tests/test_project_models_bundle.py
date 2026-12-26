@@ -38,11 +38,13 @@ from kicad_tools.export.project_models import (
     ATTRIBUTION_MEMBER,
     BUNDLED_PREFIX,
     MODELS_DIR,
+    NOT_BUNDLED_REASON,
     bundle_project_models,
     excluded_archive_members,
     model_variables,
     packaged_board_matches,
     restore_bundled_model_refs,
+    unbundled_project_models,
 )
 from kicad_tools.pcb import model_audit
 from kicad_tools.pcb.models3d_pinned import DATA_DIR
@@ -558,6 +560,111 @@ def test_pinned_subset_stands_in_for_a_library_the_host_lacks(library, tmp_path,
     assert variables["KICAD10_3DMODEL_DIR"] == str(pinned)
     assert variables["KICAD9_3DMODEL_DIR"] == str(library)
     assert variables["KIPRJMOD"] == str(pcb.parent.resolve())
+
+
+# ---------------------------------------------------------------------------
+# --no-project-models: a package that pins "no bodies", whatever the host
+# resolves (Issue #11919)
+# ---------------------------------------------------------------------------
+
+UNBUNDLED = board(
+    ("R1", RESISTOR),
+    ("J1", HEADER),
+    ("U1", LCSC),
+    ("G1", GENERATED),
+    ("X1", "kicad-embed://in-board.step"),
+)
+
+
+def test_an_export_without_project_models_ships_the_checked_board_verbatim(
+    library, tmp_path, monkeypatch
+):
+    """Nothing is resolved, so the archive is the same on a host that holds every body."""
+    pcb = project(tmp_path, UNBUNDLED)
+    (pcb.parent / "3dshapes").mkdir()
+    (pcb.parent / "3dshapes" / "gen.step").write_bytes(b"ISO-10303-21 generated body")
+    checked = pcb.read_bytes()
+    out = tmp_path / "bundle"
+    out.mkdir()
+    config = ManufacturingConfig(output_dir=out, bundle_project_models=False)
+    package = ManufacturingPackage(
+        pcb_path=pcb,
+        schematic_path=None,
+        manufacturer="generic",
+        config=config,
+    )
+
+    # The default would have shipped two stock bodies and the project's own.
+    resolved = bundle_project_models(checked, pcb_path=pcb)
+    assert resolved.pcb != checked and len(resolved.members) == 4  # + ATTRIBUTION.md
+
+    def no_library(*args, **kwargs):
+        raise AssertionError("an export without project models resolved a ref")
+
+    monkeypatch.setattr(model_audit, "classify_ref", no_library)
+    monkeypatch.setattr(model_audit, "resolve_pinned_model_dir", no_library)
+    plan = package._model_bundle(ManufacturingResult(output_dir=out), config)
+
+    assert plan.pcb == checked and plan.members == {} and plan.rewrites == {}
+
+    archive = _create_project_zip(pcb, out, models=plan)
+    assert members(archive) == {"board.kicad_pcb": checked, "board.kicad_pro": b"{}\n"}
+
+    report = plan.to_dict()
+    assert report["counts"] == {"bundled": 0, "dangling": 0, "excluded": 4, "embedded": 1}
+    assert [(entry["path"], entry["refs"], entry["reason"]) for entry in report["excluded"]] == [
+        (RESISTOR, ["R1"], NOT_BUNDLED_REASON),
+        (HEADER, ["J1"], NOT_BUNDLED_REASON),
+        (LCSC, ["U1"], NOT_BUNDLED_REASON),
+        (GENERATED, ["G1"], NOT_BUNDLED_REASON),
+    ]
+    assert "bindings" not in report and report["size_bytes"] == 0
+    # No body ships and no ref was rewritten: nothing for a verifier to map back.
+    assert packaged_board_matches(members(archive)["board.kicad_pcb"], checked, None)
+    assert unbundled_project_models(checked).to_dict() == report
+
+    shipped = ManufacturingResult(output_dir=out, project_zip_path=archive)
+    shipped.models = report
+    package._generate_readme(out, shipped)
+    readme = (out / "README.txt").read_text()
+    assert "3D models in the editable project:" in readme
+    assert "4 model ref(s) were not bundled" in readme
+    assert "manifest.json (models.excluded) says why" in readme
+    assert "ship under 3dmodels/" not in readme
+
+
+def test_a_board_without_model_refs_is_untouched_by_the_policy(library, tmp_path):
+    pcb = project(tmp_path, board(("R1", None)))
+    plan = unbundled_project_models(pcb.read_bytes())
+
+    assert plan.to_dict() == {
+        "dir": MODELS_DIR,
+        "counts": {"bundled": 0, "dangling": 0, "excluded": 0, "embedded": 0},
+        "size_bytes": 0,
+    }
+
+
+def test_run_export_passes_no_project_models_into_the_config(tmp_path, monkeypatch):
+    from kicad_tools.cli import export_cmd
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    seen: dict[str, object] = {}
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        raise StopIteration
+
+    monkeypatch.setattr(export_cmd, "build_manufacturing_config", spy)
+    args = export_cmd.build_parser().parse_args([str(pcb), "--no-project-models"])
+    with pytest.raises(StopIteration):
+        export_cmd.run_export(args)
+    assert seen["bundle_project_models"] is False
+
+    args = export_cmd.build_parser().parse_args([str(pcb)])
+    with pytest.raises(StopIteration):
+        export_cmd.run_export(args)
+    assert seen["bundle_project_models"] is True
 
 
 # ---------------------------------------------------------------------------

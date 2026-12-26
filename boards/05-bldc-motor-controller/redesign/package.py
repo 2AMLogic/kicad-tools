@@ -11,7 +11,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from hardware import ROOT, parts
 
@@ -19,6 +19,7 @@ from kicad_tools.cli.readiness_cmd import write_manufacturing_archive
 from kicad_tools.cli.runner import parity_skipped_in_output
 from kicad_tools.drc.report_binding import sha256_file
 from kicad_tools.export.project_identity import archived_member, project_identity
+from kicad_tools.export.project_models import MODELS_DIR
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sidecars import net_class_map_sidecar_names
 from kicad_tools.validate.known_warnings import unaccepted_report_warnings
@@ -49,7 +50,15 @@ def verify_placements(routed, placement_refs):
 
 
 def complete_editable_project(output, routed, net_class_map):
-    """Verify the delivered sources and include the checked motor map beside the PCB."""
+    """Verify the delivered sources and include the checked motor map beside the PCB.
+
+    The editable project ships no 3D bodies (Issue #11919): the export runs
+    with ``--no-project-models``, so the archived board is the checked routed
+    PCB byte for byte -- the bytes every native and manufacturer report is
+    bound to -- on a host that holds the stock library as on one that holds
+    none. Bundling rewrote 16 refs to ``${KIPRJMOD}/3dmodels/`` only where the
+    bodies happened to resolve.
+    """
     schematic = output / "bldc_controller.kicad_sch"
     identity = project_identity(routed, routed.with_suffix(".kicad_pro"), schematic)
     members = dict(identity.renamed)
@@ -64,6 +73,12 @@ def complete_editable_project(output, routed, net_class_map):
     with zipfile.ZipFile(
         output / "manufacturing/kicad_project.zip", "a", zipfile.ZIP_DEFLATED
     ) as archive:
+        bundled = [name for name in archive.namelist() if MODELS_DIR in PurePosixPath(name).parts]
+        if bundled:
+            raise ValueError(
+                "Board 05 project archive bundles 3D bodies, which its model policy "
+                f"forbids: {', '.join(sorted(bundled)[:3])}"
+            )
         accepted_names = net_class_map_sidecar_names(identity.name)
         present = [name for name in archive.namelist() if name in accepted_names]
         if len(present) > 1:
@@ -118,6 +133,9 @@ def export_package(output):
             "--strict-preflight",
             # Plot the silk already checked by native DRC and the manufacturer.
             "--no-silk-fix",
+            # Ship no 3D bodies: complete_editable_project delivers the checked
+            # board verbatim, whatever model library this host resolves (#11919).
+            "--no-project-models",
             "--drc-report",
             str(output / "readiness" / "native-drc.json"),
             "--erc-report",
@@ -197,6 +215,7 @@ def export_package(output):
         "Manufacturer checks:0 errors/0warnings. No DRC waivers.\n"
         "gerbers/gerbers.zip: fabrication; bom_jlcpcb.csv: procurement; cpl_jlcpcb.csv: SMT+THT.\n"
         "kicad_project.zip includes the PCB, schematic, design rules and local libraries.\n"
+        "Footprint 3D models are not bundled; their refs name KiCad 10's stock 3D library.\n"
         f"Keep the enclosed {map_member} beside the PCB when re-exporting its current limits.\n"
         "schematic.pdf and assembly-front/back.pdf are production drawings.\n"
         "HARDWARE.md, firmware/, check reports and manifest.json complete the package.\n"

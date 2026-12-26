@@ -347,6 +347,37 @@ def test_board05_recipe_zip_refreshes_to_the_published_layout(mod, tmp_path):
     assert archive.read_bytes() == final_bytes
 
 
+def test_board05_first_refresh_after_renders_join_the_bundle(mod, tmp_path):
+    """Issue #11919: a fresh recipe bundle lacks the renders and design sources the
+    committed inventory carries; rewriting the outer bundle once lets the refresh in."""
+    from kicad_tools.cli.readiness_cmd import write_manufacturing_archive
+
+    mfg = tmp_path / "manufacturing"
+    (mfg / "gerbers").mkdir(parents=True)
+    (mfg / "gerbers/gerbers.zip").write_bytes(b"plots")
+    (mfg / "manifest.json").write_bytes(b"recipe manifest")
+    archive = write_manufacturing_archive(mfg)
+
+    # The recipe leaves a 31-member bundle; renders and design sources join it afterwards.
+    (mfg / "renders").mkdir()
+    (mfg / "renders/pcb-front.svg").write_bytes(b"<svg/>")
+    (mfg / "design-source.zip").write_bytes(b"sources")
+    inventory = {
+        "gerbers/gerbers.zip",
+        "renders/pcb-front.svg",
+        "design-source.zip",
+        "manifest.json",
+    }
+    with pytest.raises(mod.GateFailure, match="archive inventory differs from the manifest"):
+        mod.rebuild_archive(archive, [mfg], flat_bundle_members=inventory)
+
+    # The documented step: rewrite the outer bundle from the bundle directory.
+    write_manufacturing_archive(mfg)
+    assert set(mod.rebuild_archive(archive, [mfg], flat_bundle_members=inventory)) == inventory
+    with zipfile.ZipFile(archive) as published:
+        assert set(published.namelist()) == inventory
+
+
 @pytest.mark.parametrize(
     "members",
     [

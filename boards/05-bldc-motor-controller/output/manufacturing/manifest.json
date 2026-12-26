@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "kicad_tools_version": "0.38.0",
-  "generated_at": "2026-12-26T03:43:00.601082+00:00",
+  "generated_at": "2026-12-26T08:06:45.693114+00:00",
   "manufacturer": "jlcpcb",
   "files": {
     "HARDWARE.md": {
@@ -9,15 +9,15 @@
       "size": 10706
     },
     "README.txt": {
-      "sha256": "84736a78fd115be0a77cb617d7b54f7052ede852eb69b99ef58b720c840a95d7",
-      "size": 1702
+      "sha256": "ba2806121078390e43b4745562a3857d20594174a4c0eef4eaed2cce12fe4ccc",
+      "size": 1784
     },
     "assembly-back.pdf": {
-      "sha256": "dc49b12b34cbc489bd53c7b8a97ea254fe73e74209b241c34bc80749b73c41e0",
+      "sha256": "07c92e81fe5a9fbf4ab0d558e5e26775ff5d0575b17e9c617d74d075b5aa91af",
       "size": 87168
     },
     "assembly-front.pdf": {
-      "sha256": "d7bf622880491798ea714fdf0c12dd3542a7cbf176a5159ce8c1e9e9242124f4",
+      "sha256": "5a1bac02bbd345153dfe93fc6f0af959e9a1ce71d681d6912c75160873bca512",
       "size": 141097
     },
     "bom_jlcpcb.csv": {
@@ -25,7 +25,7 @@
       "size": 1414
     },
     "check-report.json": {
-      "sha256": "8c7351488b825112a4d9965cc919d8efe269df1d6ded91e63e5d5f8637e0563e",
+      "sha256": "343e37126297392e914d050ec23939df6358e2d023fe163dcc4e241364d49892",
       "size": 1942812
     },
     "cpl_jlcpcb.csv": {
@@ -33,8 +33,8 @@
       "size": 3255
     },
     "design-source.zip": {
-      "sha256": "dbca6c865c4ee32968d28dcd372b4c1ecc2a36ba5dfe16debe528c1d6efc3b09",
-      "size": 128295
+      "sha256": "e854b22b6e8fb53cfdc6ea0b88115e61ffe05ee08f7b39fd77a633206a0df721",
+      "size": 128724
     },
     "firmware/Makefile": {
       "sha256": "f105bf145347705a625a825aad34614c3e4001c7260793991f68cca37587516c",
@@ -53,8 +53,8 @@
       "size": 3516
     },
     "gerbers/gerbers.zip": {
-      "sha256": "4d43c63c4115b13fa6b6024e683ba48e896d96f63cf8fcf34ee6bfdc4fb5af46",
-      "size": 211690
+      "sha256": "1860a3c62e6994a0f858114af015977554cc8456b2ecb8dac269ee9f1ae59fab",
+      "size": 211692
     },
     "images/assembly.png": {
       "sha256": "3cbbc7b9d7e13b4cae333d968bac036b448ad0dec760f17504af39357e8c8408",
@@ -93,11 +93,11 @@
       "size": 443684
     },
     "kct-check.json": {
-      "sha256": "8c7351488b825112a4d9965cc919d8efe269df1d6ded91e63e5d5f8637e0563e",
+      "sha256": "343e37126297392e914d050ec23939df6358e2d023fe163dcc4e241364d49892",
       "size": 1942812
     },
     "kicad_project.zip": {
-      "sha256": "f51f03f82093f9c56564892c0f271d49c292d20b05dfef5f00b851cf83e5258d",
+      "sha256": "7a355094f80a3db6dc18582aed27b72279d3444d5fc7a2ce8e4602208f1d8f8e",
       "size": 283235
     },
     "lvs.json": {
@@ -145,11 +145,11 @@
       "size": 5601
     },
     "report.pdf": {
-      "sha256": "ffa47a29ea9828711304b2a91befc03b3c6a6857bb1485fb258e1962bd966426",
-      "size": 3654043
+      "sha256": "3a41843da7ef47bdb4040d8d4e8eac45caaa023c1da2ac730b3884c52fb9619f",
+      "size": 3654036
     },
     "schematic.pdf": {
-      "sha256": "166191d5b3639afd35334de8a480b99aa592ec193fc5bdbab4911994175f0783",
+      "sha256": "af8947f6997e45388243d3f1eb09111450c25095f28078ebf6d86c3a8632ce67",
       "size": 159566
     }
   },
@@ -3123,10 +3123,10 @@
             ],
             "per_board": 9,
             "min_order": 1,
-            "stock": 56926084,
+            "stock": 41543758,
             "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "source": "live",
+            "age_days": 23
           },
           {
             "lcsc": "C17513",
@@ -3135,10 +3135,10 @@
             ],
             "per_board": 1,
             "min_order": 1,
-            "stock": 31746288,
-            "verified": true,
-            "source": "live",
-            "age_days": 0
+            "stock": 44597805,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C17661",
@@ -3147,7 +3147,7 @@
             ],
             "per_board": 1,
             "min_order": 1,
-            "stock": 1189335,
+            "stock": 1187061,
             "verified": true,
             "source": "live",
             "age_days": 0
@@ -3276,10 +3276,10 @@
             ],
             "per_board": 10,
             "min_order": 1,
-            "stock": 21550379,
+            "stock": 17993451,
             "verified": false,
-            "source": "offline_catalog",
-            "age_days": null
+            "source": "live",
+            "age_days": 23
           },
           {
             "lcsc": "C511023",
@@ -3414,11 +3414,11 @@
     "dir": "3dmodels",
     "counts": {
       "bundled": 0,
-      "dangling": 16,
-      "excluded": 0,
+      "dangling": 0,
+      "excluded": 16,
       "embedded": 0
     },
-    "dangling": [
+    "excluded": [
       {
         "path": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0805_2012Metric.step",
         "refs": [
@@ -3438,14 +3438,14 @@
           "C14",
           "C15"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_2x03_P2.54mm_Vertical.step",
         "refs": [
           "J4"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0805_2012Metric.step",
@@ -3463,28 +3463,28 @@
           "R13",
           "R12"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Package_SO.3dshapes/HTSSOP-28-1EP_4.4x9.7mm_P0.65mm_EP3.4x9.5mm.step",
         "refs": [
           "U2"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x06_P2.54mm_Vertical.step",
         "refs": [
           "J3"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Diode_SMD.3dshapes/D_SMB.step",
         "refs": [
           "D2"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step",
@@ -3492,70 +3492,70 @@
           "J1",
           "J5"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_2512_6332Metric.step",
         "refs": [
           "R1"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Diode_SMD.3dshapes/D_SMA.step",
         "refs": [
           "D1"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Package_SO.3dshapes/MSOP-8-1EP_3x3mm_P0.65mm_EP1.5x1.8mm.step",
         "refs": [
           "U3"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/LED_SMD.3dshapes/LED_0805_2012Metric.step",
         "refs": [
           "D3"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Potentiometer_THT.3dshapes/Potentiometer_Bourns_3296W_Vertical.step",
         "refs": [
           "RV1"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Package_QFP.3dshapes/TQFP-32_7x7mm_P0.8mm.step",
         "refs": [
           "U1"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/CP_Elec_8x10.5.step",
         "refs": [
           "C1"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x03_P2.54mm_Vertical.step",
         "refs": [
           "J2"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       },
       {
         "path": "${KICAD10_3DMODEL_DIR}/Fuse.3dshapes/Fuse_1206_3216Metric.step",
         "refs": [
           "F1"
         ],
-        "reason": "unresolved path variable"
+        "reason": "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
       }
     ],
     "size_bytes": 0

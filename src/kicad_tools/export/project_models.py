@@ -44,6 +44,12 @@ A ref that resolves to no file stays as written and is reported as
 Provenance stays environment-free: :func:`restore_bundled_model_refs` maps a
 packaged board back onto its checked bytes without touching a model library,
 so readiness and ``kct check`` verify a bundle on a host that has none.
+
+An export may pin the other package contents: ``kct export
+--no-project-models`` bundles nothing, whatever the host resolves
+(:func:`unbundled_project_models`, Issue #11919). A recipe that delivers its
+checked board verbatim, and whose archives are rebuilt from files beside the
+board, keeps the same package on every host that way.
 """
 
 from __future__ import annotations
@@ -76,6 +82,7 @@ __all__ = [
     "packaged_board_matches",
     "place_models",
     "restore_bundled_model_refs",
+    "unbundled_project_models",
 ]
 
 logger = logging.getLogger(__name__)
@@ -100,6 +107,9 @@ _LCSC_REASON = (
     "EasyEDA/LCSC bodies are never redistributed: nothing grants a right to "
     "ship them (research note section 3, #7686)"
 )
+#: Why an export that bundles nothing left a ref as written (``kct export
+#: --no-project-models``, Issue #11919).
+NOT_BUNDLED_REASON = "not bundled: this export ships no 3D bodies (kct export --no-project-models)"
 #: Audit classes whose ``path`` is a file that exists.
 _READABLE_CLASSES = ("resolved", "placeholder", "lcsc_content_changed")
 
@@ -395,6 +405,38 @@ def bundle_project_models(
     if "kicad" in bundle.origins.values():
         _add_attribution(bundle)
     _add_project_notices(bundle, copies, members)
+    return bundle
+
+
+def unbundled_project_models(data: bytes) -> ModelBundle:
+    """The plan of an export that bundles nothing (Issue #11919).
+
+    Every ``(model ...)`` ref of the board in *data* is left exactly as written
+    and reported as ``excluded`` with :data:`NOT_BUNDLED_REASON`. Nothing is
+    resolved, so the package is the same on a host that holds every stock body
+    as on one that holds none. ``pcb`` is *data* and there are no members.
+    """
+    bundle = ModelBundle(pcb=data)
+    for ordinal, node in enumerate(_model_nodes(_decode(data))):
+        token = _ref_token(node.text)
+        if token is None:
+            continue
+        raw, a, b = token
+        if raw.startswith("kicad-embed://"):
+            bundle.refs.append(
+                ModelRef(reference=node.reference, raw=raw, node=ordinal, quoted=b - a != len(raw))
+            )
+            continue
+        bundle.refs.append(
+            ModelRef(
+                reference=node.reference,
+                raw=raw,
+                node=ordinal,
+                quoted=b - a != len(raw),
+                report="excluded",
+                reason=NOT_BUNDLED_REASON,
+            )
+        )
     return bundle
 
 
