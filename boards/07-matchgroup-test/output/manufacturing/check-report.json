@@ -41047,10 +41047,10 @@
             }
           },
           "gerber_sha256": {
-            "F.Mask": "ddac7cb75c3a1a9fe02142c16e0fa6d2fe54e4c3fbc39571bdf5ed9e13ac7835",
-            "B.Mask": "8e141c5a5ce06abe25d2874c3c7ac2eda38733f09ab5dab919c000ce334cd3e6",
-            "F.Cu": "d7a42c68d0827bf874a5e1057bd101131a9aa5736feda121296a2c6a41493b89",
-            "B.Cu": "d317f1cf0da187184c97dbd1f2762ba78f920e92d9a59b6b74e6ab06fa90d243"
+            "F.Mask": "8fbaffe3479cc95724840f67bcbc4cda6d4f47989922921729501bfd1a42e2f9",
+            "B.Mask": "cc99e10d8f4c586b0b3622662324ccaf5e64d3b478b1d5f439e9bc39ea4b17b4",
+            "F.Cu": "3302ddbfd48347b68c6ee4fb5e6253a2505de6ea13e6b35eb98bfa77b443c38e",
+            "B.Cu": "9a83eaa1b5b914860ef09ae815e13418ac964351e9db83f1650381ef990d0794"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -61924,8 +61924,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "ddac7cb75c3a1a9fe02142c16e0fa6d2fe54e4c3fbc39571bdf5ed9e13ac7835",
-              "F.Cu": "d7a42c68d0827bf874a5e1057bd101131a9aa5736feda121296a2c6a41493b89"
+              "F.Mask": "8fbaffe3479cc95724840f67bcbc4cda6d4f47989922921729501bfd1a42e2f9",
+              "F.Cu": "3302ddbfd48347b68c6ee4fb5e6253a2505de6ea13e6b35eb98bfa77b443c38e"
             },
             "openings": [
               {
@@ -67050,8 +67050,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "8e141c5a5ce06abe25d2874c3c7ac2eda38733f09ab5dab919c000ce334cd3e6",
-              "B.Cu": "d317f1cf0da187184c97dbd1f2762ba78f920e92d9a59b6b74e6ab06fa90d243"
+              "B.Mask": "cc99e10d8f4c586b0b3622662324ccaf5e64d3b478b1d5f439e9bc39ea4b17b4",
+              "B.Cu": "9a83eaa1b5b914860ef09ae815e13418ac964351e9db83f1650381ef990d0794"
             },
             "openings": [
               {
@@ -74137,7 +74137,7 @@
     }
   },
   "fab_dfm_parity": {
-    "table_version": "67ffad23",
+    "table_version": "2c8c8892",
     "source": "https://github.com/2AMLogic/kicad-tools/issues/8838",
     "retrieved": "2026-11-12",
     "manufacturer": "jlcpcb",
@@ -74205,7 +74205,7 @@
         ],
         "status": "partial",
         "danger_capable": false,
-        "note": "`annular_ring` (#11608) grades every via ring `(diameter - drill) / 2` and every plated component pad ring against the resolved stackup's `annular_ring_via` / `annular_ring_pth` danger floors (error), and vias additionally against the stackup's `annular_ring_via` warning band (0.15 mm on 4-layer 2 oz, basis observed_jlcdfm; warning). Laser microvias carry their own floor and are excluded. Fab-view gated -- runs only when the effective --mfr is exactly `jlcpcb`. Observed 0 danger, 100 warnings on the #8838 board; the fab's count does not split vias from component pads and no PTH warning edge was observed, so plated pads get no warning. Partial for that unrecorded PTH warning edge, and because a custom / trapezoid pad, an offset drill, a padstack pad or via and an unknown drill kind are reported `annular_ring_incomplete` at info instead of measured. The error floor is the one `dimension_annular_ring` / `pth_annular_ring` already enforce for every manufacturer, so a below-floor ring is listed under both ids."
+        "note": "`annular_ring` (#11608) grades every via ring `(diameter - drill) / 2` and every plated component pad ring against the resolved stackup's `annular_ring_via` / `annular_ring_pth` danger floors (error), and vias additionally against the stackup's `annular_ring_via` warning band (0.15 mm on 4-layer 2 oz, basis observed_jlcdfm; warning). Laser microvias carry their own floor and are excluded. Fab-view gated -- runs only when the effective --mfr is exactly `jlcpcb`. Observed 0 danger, 100 warnings on the #8838 board; the fab's count does not split vias from component pads and no PTH warning edge was observed, so plated pads get no warning. Partial for that unrecorded PTH warning edge, and because a custom / trapezoid pad, a padstack pad or via and an unknown drill kind are reported `annular_ring_incomplete` at info instead of measured. An offset drill is measured against the true copper (#11903). The error floor is the one `dimension_annular_ring` / `pth_annular_ring` already enforce for every manufacturer, so a below-floor ring is listed under both ids."
       },
       {
         "category": "negative_soldermask_expansion",

@@ -304,18 +304,34 @@ def test_closed_form_agrees_with_the_copper_outline(
 # ---------------------------------------------------------------------------
 
 
-def test_offset_drill_on_a_cut_pad_stays_unmeasured():
+def test_offset_drill_on_a_cut_pad_is_measured_at_the_cut():
+    """Issue #11903: the drill moves 0.1 mm toward the cut, which is 0.1/sqrt(2) nearer."""
     offset = (
         '(pad "1" thru_hole roundrect (at 0 0) (size 1.6 1.6) (drill 1.0 (offset 0.1 0)) '
         f'(layers "*.Cu" "*.Mask") (net 1 "A") (uuid "o") {CHAMFERED})'
     )
     pcb = board(footprint("J1", offset))
+    measured = pad_ring(pcb.footprints[0].pads[0])
+    assert measured.reason is None and measured.at_chamfer
+    assert measured.ring == pytest.approx(CUT_RING - 0.1 / math.sqrt(2))
+    assert measured.ring == pytest.approx(0.7 / math.sqrt(2) - 0.5)
+    (v,) = graded(pcb)
+    assert v.severity == "error"
+    assert not unmeasured(pcb)
+
+
+def test_unreadable_offset_on_a_cut_pad_stays_unmeasured():
+    offset = (
+        '(pad "1" thru_hole roundrect (at 0 0) (size 1.6 1.6) (drill 1.0 (offset 0.1)) '
+        f'(layers "*.Cu" "*.Mask") (net 1 "A") (uuid "o") {CHAMFERED})'
+    )
+    pcb = board(footprint("J1", offset))
     assert pad_ring(pcb.footprints[0].pads[0]) == PadRing(
-        None, "plated pad(s) with an offset drill", False
+        None, "plated pad(s) with an unreadable drill offset", False
     )
     found = run(pcb)
     assert [v.rule_id for v in found] == [INCOMPLETE_RULE_ID]
-    assert "1 plated pad(s) with an offset drill were not measured" in found[0].message
+    assert "1 plated pad(s) with an unreadable drill offset were not measured" in found[0].message
 
 
 def test_padstack_pad_with_a_cut_stays_unmeasured():

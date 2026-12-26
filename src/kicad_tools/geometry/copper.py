@@ -116,6 +116,18 @@ def pad_chamfer_cut(source: SExp | None) -> float:
     return max(0.0, _chamfer_cut(source, short))
 
 
+def pad_chamfered_corners(source: SExp | None) -> frozenset[str]:
+    """The corners ``source``'s ``(chamfer ...)`` list names, in KiCad's spelling.
+
+    ``source`` is the pad's raw ``(pad ...)`` node; empty when it has no
+    ``(chamfer ...)`` list.
+    """
+    corners = source.find_child("chamfer") if source is not None else None
+    if corners is None:
+        return frozenset()
+    return frozenset(item.value for item in corners.children if isinstance(item.value, str))
+
+
 def pad_chamfered_outline(
     source: SExp | None, default_ratio: float
 ) -> tuple[tuple[float, float], ...]:
@@ -138,7 +150,7 @@ def pad_chamfered_outline(
     (:func:`kicad_tools.router.io._chamfered_outlines`) and
     :func:`pad_copper_outline` (Issue #10669).
     """
-    if source is None or (corners := source.find_child("chamfer")) is None:
+    if source is None or source.find_child("chamfer") is None:
         return ()
     size = source.find_child("size")
     if size is None:
@@ -154,7 +166,7 @@ def pad_chamfered_outline(
     rounded = (default_ratio if rratio is None else max(0.0, min(0.5, rratio))) * short
     at = source.find_child("at")
     rotation = (at.get_float(2) or 0.0) if at is not None else 0.0
-    selected = {item.value for item in corners.children}
+    selected = pad_chamfered_corners(source)
     vertices: list[tuple[float, float]] = []
     for name, sx, sy, angle in (
         ("top_left", -1, -1, 180),

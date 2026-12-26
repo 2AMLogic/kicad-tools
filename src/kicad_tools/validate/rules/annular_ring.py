@@ -34,6 +34,24 @@ What is measured
   against the pinned ``kicad-cli`` image: the 1.6 mm square pad with a 1.0 mm
   drill and ``(chamfer_ratio 0.5) (chamfer top_left)`` grades 0.0657 mm where
   the bounding formula alone says 0.3000 mm.
+* **An offset drill** (Issue #11903).  ``(drill ... (offset X Y))`` moves the
+  copper off the hole, never the hole off the pad, so the ring is the
+  shortest distance from the drill to the true copper boundary, less the
+  drill's radius, signed negative once the drill reaches past the copper: a
+  1.2 x 2.0 mm ``rect`` pad with a 1.0 mm drill and ``(offset 0.1 0)`` reads
+  0 mm where the bounding formula says 0.1 mm.  A round drill is its centre;
+  an oval drill is the segment between its two ends.  The copper is measured
+  exactly -- straight sides, the quarter rounds of a ``roundrect``, a
+  straight cut in place of a chamfered corner's round, the disk of a
+  ``circle``, the stadium of an ``oval`` -- so a rounded corner nearer the
+  drill than any side is what is graded.  Everything is laid out in the pad's
+  own frame, where the copper sits on the offset and the drill on the
+  anchor, so neither pad nor footprint rotation enters and ``(0.1 0)`` and
+  ``(-0.1 0)`` read alike.  A drill whose centre has left the copper reads
+  minus the gap back to it, so the value keeps falling with the offset and
+  never turns clean again.  A centred drill keeps the closed forms above,
+  which are exact there: at offset zero the two agree to 1e-9 mm on every
+  measurable shape as long as the drill's centre is on the copper.
 
 Bands
 -----
@@ -85,20 +103,20 @@ Unmeasured, never silently cleared
 A plated pad the formula above does not describe is reported at *info* as
 ``annular_ring_incomplete`` instead of being dropped or guessed, the way
 ``tht_smd_spacing`` reports a shape it cannot measure (issue #8914): a
-``custom`` or ``trapezoid`` pad, a drill offset from the pad centre, a pad
-carrying a ``padstack`` (per-layer copper the nominal size does not describe),
-and a pad with neither a round nor an oval drill.  A via whose padstack cannot
-be read is reported the same way.  Info severity, because missing coverage is
-not a defect of the board and must not block one whose measured rings are
-clean.
+``custom`` or ``trapezoid`` pad, a pad carrying a ``padstack`` (per-layer
+copper the nominal size does not describe), a pad with neither a round nor an
+oval drill, and a pad whose drill offset is not a finite number.  A via whose
+padstack cannot be read is reported the same way.  Info severity, because
+missing coverage is not a defect of the board and must not block one whose
+measured rings are clean.
 
 Fab-view gated
 --------------
 
 Like ``tht_smd_spacing`` the rule runs only when the effective ``--mfr`` is
 exactly ``jlcpcb``.  Every manufacturer uses ``pth_annular_ring`` for the same
-centred drill and chamfer measurements (Issue #11902).  For pads outside
-that geometry, ``pth_annular_ring`` retains a bounding estimate for round
+drill, chamfer and offset measurements (Issues #11902, #11903).  For pads
+outside that geometry, ``pth_annular_ring`` retains a bounding estimate for round
 drills and skips slots. Only the fab-view rule reports unmeasured items.
 
 Limits of the evidence
@@ -124,6 +142,32 @@ three recorded differences.
 * A ``(chamfer ...)`` list on a ``rect`` or ``oval`` pad makes KiCad read the
   pad as a ``roundrect``.  This rule ignores the list for those shapes, as
   :func:`~kicad_tools.geometry.copper.pad_copper_outline` does.
+
+The offset measurement was compared the same way on 51 probes (Issue #11903),
+with an explicit ``annular_width`` floor in a ``.kicad_dru`` so that every
+probe's own figure is reported:
+
+* Where the nearest copper is a straight side and the drill is within it, the
+  two agree to the fourth decimal: ``rect`` pads (axis and diagonal offsets,
+  pad and footprint rotations), a ``roundrect`` beside a rounded corner, a
+  cut corner's line, and oval drills along a side of ``rect``, ``oval`` and
+  ``roundrect`` pads.
+* Where the nearest copper is round -- a ``circle`` pad, a rounded corner, an
+  ``oval`` end -- KiCad reads 0.0047 to 0.0051 mm inside the true figure,
+  about the chord error of a polygon inscribed in the copper: 0.3952 against
+  0.4000 for a 2 x 2 mm ``circle`` pad with a 1.0 mm drill and 0.1 mm offset,
+  0.0537 against 0.0586 at a rounded corner, 0.0717 against 0.0764 beside an
+  ``oval`` end.  This rule grades the true figure.
+* Where the drill reaches past the copper this rule reports the signed ring;
+  KiCad never reports a negative number.  On a ``rect`` pad's straight side
+  it reports the magnitude (0.1000 for -0.1000), so a 1.2 x 2.0 mm pad whose
+  drill pokes 0.1 mm past it passes a 0.1000 mm floor there and fails here.
+  Where the drill's centre is on or outside the copper it reports 0.0000
+  (for -0.5000 and -0.9000).  Elsewhere its figure is its own: 0.2000 where
+  the two near sides read -0.2000 and -0.4000, 0.0342 for -0.0500 beside a
+  rounded corner, 0.1325 for -0.2172 toward a cut corner, and 0.0233 for a
+  slot poking 0.1 mm past an ``oval`` end.  A drill exactly tangent to a
+  round (0.0000 here) reads 0.0048 to 0.0051.
 """
 
 from __future__ import annotations
@@ -131,18 +175,24 @@ from __future__ import annotations
 import math
 from typing import Any, NamedTuple
 
-from kicad_tools.geometry.copper import pad_chamfer_cut
+from kicad_tools.core.geometry import segment_to_segment_distance
+from kicad_tools.geometry.copper import pad_chamfer_cut, pad_chamfered_corners
 
 from ..copper_refs import board_origin, via_ref
 from ..violations import DRCResults, DRCViolation
 from .base import DRC_TOLERANCE
-from .clearance import _pad_has_no_copper, _transform_pad_position
+from .clearance import (
+    _pad_has_no_copper,
+    _segment_arc_distance,
+    _transform_pad_position,
+)
 
 RULE_ID = "annular_ring"
 INCOMPLETE_RULE_ID = "annular_ring_incomplete"
 
 #: Pad shapes whose narrowest ring around a centred drill is the bounding
-#: formula in the module docstring.  Any other shape is reported unmeasured.
+#: formula in the module docstring, and whose offset drill the exact copper
+#: measures (Issue #11903).  Any other shape is reported unmeasured.
 MEASURABLE_SHAPES = frozenset({"circle", "rect", "oval", "obround", "roundrect"})
 
 #: The one measured shape a ``(chamfer ...)`` list cuts (Issue #11782).  The
@@ -156,11 +206,21 @@ _PLATED_PAD = "thru_hole"
 
 _NO_MEASURABLE_DRILL = "plated pad(s) with no round or oval drill"
 _PADSTACK_PAD = "plated pad(s) carrying a padstack"
-_OFFSET_DRILL = "plated pad(s) with an offset drill"
+_UNREADABLE_OFFSET = "plated pad(s) with an unreadable drill offset"
 _UNREADABLE_VIA_PADSTACK = "via(s) with an unreadable padstack"
 
 #: Finding-message tail naming where the narrowest copper is (Issue #11782).
 _AT_CHAMFER = ", at a chamfered corner"
+
+#: The four corners of a pad: its sign along each of the pad's own axes and
+#: the angle at which its round starts, as :func:`pad_chamfered_outline` lays
+#: them out (``top`` is negative y).
+_CORNERS = (
+    ("top_left", -1.0, -1.0, 180.0),
+    ("top_right", 1.0, -1.0, 270.0),
+    ("bottom_right", 1.0, 1.0, 0.0),
+    ("bottom_left", -1.0, 1.0, 90.0),
+)
 
 
 def _pad_label(fp: Any, pad: Any, index: int) -> str:
@@ -188,12 +248,6 @@ def _net_text(net: str) -> str:
 def _has_padstack(pad: Any) -> bool:
     node = getattr(pad, "_sexp_node", None)
     return node is not None and node.find_child("padstack") is not None
-
-
-def _has_offset_drill(pad: Any) -> bool:
-    """True when the drill is offset from the pad centre, or the offset is unreadable."""
-    # ``NaN != 0`` is True, so an offset the loader could not read counts as one.
-    return any(offset != 0 for offset in pad.drill_offset)
 
 
 def _via_span(via: Any, copper_layers: list[str]) -> list[str]:
@@ -264,6 +318,190 @@ def _chamfer_ring(
     return (width / 2 + height / 2 - cut - reach) / math.sqrt(2.0) - radius
 
 
+class _Straight(NamedTuple):
+    """A straight piece of a copper boundary."""
+
+    start: tuple[float, float]
+    end: tuple[float, float]
+    at_chamfer: bool = False
+
+
+class _Round(NamedTuple):
+    """A circular arc of a copper boundary, in the form the clearance rule's
+    exact distance helpers take (centre, radius, start angle, positive sweep)."""
+
+    cx: float
+    cy: float
+    radius: float
+    start: float
+    sweep: float
+
+
+class _Copper(NamedTuple):
+    """A measurable pad's copper in its own frame (Issue #11903).
+
+    The origin is the copper's centre and the axes run along the pad's.  A
+    drill offset moves the copper and leaves the hole on the pad anchor, so
+    there the drill sits at minus the offset, and neither pad nor footprint
+    rotation enters any measurement.
+    """
+
+    shape: str
+    hx: float
+    hy: float
+    #: A ``roundrect``'s corner rounding, or a ``circle`` / ``oval`` end radius.
+    radius: float
+    chamfered: frozenset[str]
+    cut: float
+
+
+def _copper_of(pad: Any, width: float, height: float) -> _Copper:
+    rounding = 0.0
+    if pad.shape == _CHAMFERED_SHAPE:
+        ratio = getattr(pad, "roundrect_rratio", 0.25)
+        ratio = 0.25 if ratio is None else max(0.0, min(float(ratio), 0.5))
+        rounding = ratio * min(width, height)
+    elif pad.shape != "rect":
+        rounding = min(width, height) / 2
+    node = getattr(pad, "_sexp_node", None)
+    cut = pad_chamfer_cut(node) if pad.shape == _CHAMFERED_SHAPE else 0.0
+    # The cut is the stored one, uncapped, as the centred drill is graded; a
+    # selected corner with no cut keeps its round, as the copper outline draws it.
+    chamfered = pad_chamfered_corners(node) if cut > 0.0 else frozenset()
+    return _Copper(pad.shape, width / 2, height / 2, rounding, chamfered, cut)
+
+
+def _edges(copper: _Copper) -> list[_Straight | _Round]:
+    """The copper's boundary: straight sides, and rounds or cuts at the corners.
+
+    A side stops where the adjacent corner's round or cut leaves it, so no
+    piece reaches past the copper into a corner that was rounded away.
+    """
+    hx, hy, radius = copper.hx, copper.hy, copper.radius
+    if copper.shape == "circle":
+        return [_Round(0.0, 0.0, radius, 0.0, math.tau)]
+    if copper.shape in ("oval", "obround"):
+        if hx == hy:
+            return [_Round(0.0, 0.0, radius, 0.0, math.tau)]
+        if hx > hy:
+            a = hx - radius
+            return [
+                _Round(a, 0.0, radius, -math.pi / 2, math.pi),
+                _Round(-a, 0.0, radius, math.pi / 2, math.pi),
+                _Straight((-a, -radius), (a, -radius)),
+                _Straight((-a, radius), (a, radius)),
+            ]
+        a = hy - radius
+        return [
+            _Round(0.0, a, radius, 0.0, math.pi),
+            _Round(0.0, -a, radius, math.pi, math.pi),
+            _Straight((-radius, -a), (-radius, a)),
+            _Straight((radius, -a), (radius, a)),
+        ]
+    # How far each corner takes from the two sides that meet there.
+    trim: dict[tuple[float, float], float] = {}
+    edges: list[_Straight | _Round] = []
+    for name, sx, sy, start in _CORNERS:
+        if copper.shape == _CHAMFERED_SHAPE and name in copper.chamfered:
+            trim[(sx, sy)] = copper.cut
+            edges.append(
+                _Straight(
+                    (sx * hx, sy * (hy - copper.cut)),
+                    (sx * (hx - copper.cut), sy * hy),
+                    at_chamfer=True,
+                )
+            )
+        elif copper.shape == _CHAMFERED_SHAPE and radius > 0.0:
+            trim[(sx, sy)] = radius
+            edges.append(
+                _Round(
+                    sx * (hx - radius), sy * (hy - radius), radius, math.radians(start), math.pi / 2
+                )
+            )
+        else:
+            trim[(sx, sy)] = 0.0
+    for sx in (-1.0, 1.0):
+        edges.append(
+            _Straight((sx * hx, -(hy - trim[(sx, -1.0)])), (sx * hx, hy - trim[(sx, 1.0)]))
+        )
+    for sy in (-1.0, 1.0):
+        edges.append(
+            _Straight((-(hx - trim[(-1.0, sy)]), sy * hy), (hx - trim[(1.0, sy)], sy * hy))
+        )
+    return edges
+
+
+def _contains(copper: _Copper, u: float, v: float) -> bool:
+    """Whether the copper's frame point ``(u, v)`` lies on the copper."""
+    hx, hy, radius = copper.hx, copper.hy, copper.radius
+    if copper.shape == "circle":
+        return u * u + v * v <= radius * radius
+    if copper.shape in ("oval", "obround"):
+        if hx >= hy:
+            return math.hypot(max(abs(u) - (hx - radius), 0.0), v) <= radius
+        return math.hypot(u, max(abs(v) - (hy - radius), 0.0)) <= radius
+    if abs(u) > hx or abs(v) > hy:
+        return False
+    if copper.shape == "rect":
+        return True
+    for name, sx, sy, _start in _CORNERS:
+        if name in copper.chamfered:
+            if sx * u + sy * v > hx + hy - copper.cut:
+                return False
+        elif radius > 0.0:
+            du = sx * u - (hx - radius)
+            dv = sy * v - (hy - radius)
+            if du > 0.0 and dv > 0.0 and du * du + dv * dv > radius * radius:
+                return False
+    return True
+
+
+def _gap(
+    centre: tuple[float, float], other: tuple[float, float], edge: _Straight | _Round
+) -> float:
+    """The unsigned distance from the segment ``centre``-``other`` to one boundary piece."""
+    if isinstance(edge, _Round):
+        return _segment_arc_distance(*centre, *other, tuple(edge))[0]
+    return segment_to_segment_distance(*centre, *other, *edge.start, *edge.end)
+
+
+def _offset_ring(
+    pad: Any,
+    width: float,
+    height: float,
+    drill_x: float,
+    drill_y: float,
+    ox: float,
+    oy: float,
+) -> tuple[float, bool]:
+    """``(ring, at_chamfer)`` of a pad whose copper is offset ``(ox, oy)`` from its drill.
+
+    The ring is the shortest distance from the drill to the copper's boundary
+    less the drill's radius: a round drill is its centre, an oval one the
+    segment between its two ends, both left on the pad anchor.  It goes
+    negative as soon as the drill reaches past the copper.  A drill whose
+    centre has left the copper entirely reads minus the gap back to it, so the
+    value keeps falling as the offset grows and never turns clean again.
+    """
+    copper = _copper_of(pad, width, height)
+    reach = abs(drill_x - drill_y) / 2
+    if drill_x >= drill_y:
+        centre_segment = ((-ox - reach, -oy), (-ox + reach, -oy))
+    else:
+        centre_segment = ((-ox, -oy - reach), (-ox, -oy + reach))
+    gap, at_chamfer = min(
+        (
+            (_gap(*centre_segment, edge), isinstance(edge, _Straight) and edge.at_chamfer)
+            for edge in _edges(copper)
+        ),
+        key=lambda nearest: nearest[0],
+    )
+    # The copper is convex: the drill's centre is on it exactly when both its ends are.
+    if gap > 0.0 and not all(_contains(copper, *point) for point in centre_segment):
+        gap = -gap
+    return gap - min(drill_x, drill_y) / 2, at_chamfer
+
+
 def pad_ring(pad: Any) -> PadRing:
     """The ring of a measurable plated pad, or the reason the rule cannot measure it."""
     if pad.shape not in MEASURABLE_SHAPES:
@@ -279,9 +517,18 @@ def pad_ring(pad: Any) -> PadRing:
         return PadRing(None, _NO_MEASURABLE_DRILL, False)
     if _has_padstack(pad):
         return PadRing(None, _PADSTACK_PAD, False)
-    if _has_offset_drill(pad):
-        return PadRing(None, _OFFSET_DRILL, False)
     width, height = pad.size
+    ox, oy = pad.drill_offset
+    if not (math.isfinite(ox) and math.isfinite(oy)):
+        return PadRing(None, _UNREADABLE_OFFSET, False)
+    if ox != 0.0 or oy != 0.0:
+        ring, at_chamfer = _offset_ring(
+            pad, float(width), float(height), drill_x, drill_y, float(ox), float(oy)
+        )
+        # A malformed size, the way the centred path reports one.
+        return (
+            PadRing(math.nan, None, False) if math.isnan(ring) else PadRing(ring, None, at_chamfer)
+        )
     edges = ((width - drill_x) / 2, (height - drill_y) / 2)
     chamfer = (
         _chamfer_ring(pad, width, height, drill_x, drill_y)
@@ -430,8 +677,8 @@ def check_annular_ring(
                 message=(
                     f"Annular ring coverage incomplete: {len(identities)} {reason} "
                     f"were not measured (this rule measures "
-                    f"{', '.join(sorted(MEASURABLE_SHAPES))} pads with a centred "
-                    f"round or oval drill, and vias by their own copper); their "
+                    f"{', '.join(sorted(MEASURABLE_SHAPES))} pads with a round or oval "
+                    f"drill, and vias by their own copper); their "
                     f"rings are unjudged, not cleared: {listed}"
                 ),
             )

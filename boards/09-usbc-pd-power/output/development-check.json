@@ -51,9 +51,9 @@
       "summary": {
         "errors": 265,
         "warnings": 71,
-        "infos": 193,
+        "infos": 194,
         "waived": 0,
-        "rules_checked": 90,
+        "rules_checked": 91,
         "rules_checked_by_rule": {
           "connectivity": 1,
           "copper_sliver": 1,
@@ -93,7 +93,7 @@
         "passed": false,
         "stale_waivers": 0,
         "orphan_waivers": 0,
-        "coverage_checked": 51,
+        "coverage_checked": 52,
         "coverage_skipped": 7,
         "coverage_unknown": [
           "model_coverage"

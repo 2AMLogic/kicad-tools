@@ -187,10 +187,11 @@ class SolderMaskPadRules(DRCRule):
     ) -> None:
         """Check PTH pad annular ring.
 
-        Measure both axes of a centred drill and any chamfered corner.
-        For unsupported shapes (including custom and trapezoid pads),
-        padstacks and offset drills, keep the bounding estimate for
-        round drills and skip slots (Issue #11902).
+        Measure both axes of a drill and any chamfered corner, on the true
+        copper when the drill is offset (Issues #11902, #11903).  For
+        unsupported shapes (including custom and trapezoid pads), padstacks
+        and unreadable offsets, keep the bounding estimate for round drills
+        and skip slots.
 
         A manufacturer may specify a separate PTH floor; otherwise use
         the profile's existing shared annular-ring constraint.

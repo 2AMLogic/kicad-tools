@@ -500,11 +500,23 @@ class TestPTHAnnularRing:
             "thru_hole oval (size 1.2 1.7) (drill oval 0.9 1.4)",
             "np_thru_hole oval (size 1.0 1.6) (drill oval 0.9 1.4)",
             "thru_hole custom (size 1.0 1.6) (drill oval 0.9 1.4)",
-            "thru_hole oval (size 1.0 1.6) (drill oval 0.9 1.4 (offset 0.1 0))",
         ],
     )
     def test_adequate_nonplated_or_unmeasurable_slot_has_no_error(self, pad):
         assert not self._oshpark_rings(pad)
+
+    @pytest.mark.parametrize(
+        "pad, ring",
+        [
+            ("thru_hole oval (size 1.0 1.6) (drill oval 0.9 1.4 (offset 0.1 0))", -0.05),
+            # The bounding estimate would pass this one at 0.2 mm.
+            ("thru_hole rect (size 1.4 2.0) (drill 1.0 (offset 0.15 0))", 0.05),
+        ],
+    )
+    def test_offset_drill_is_graded_on_the_true_copper(self, pad, ring):
+        """Issue #11903: every manufacturer sees the ring the offset leaves."""
+        (v,) = self._oshpark_rings(pad)
+        assert v.actual_value == pytest.approx(ring)
 
     def test_chamfer_can_limit_the_ring(self):
         pad = "thru_hole roundrect (size 1.6 1.6) (drill 1.0) (roundrect_rratio 0.1)"

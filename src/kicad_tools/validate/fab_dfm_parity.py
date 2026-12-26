@@ -322,9 +322,10 @@ PARITY_TABLE: tuple[ParityRow, ...] = (
         "100 warnings on the #8838 board; the fab's count does not split vias "
         "from component pads and no PTH warning edge was observed, so plated pads "
         "get no warning. Partial for that unrecorded PTH warning edge, and "
-        "because a custom / trapezoid pad, an offset drill, a padstack pad or via "
-        "and an unknown drill kind are reported `annular_ring_incomplete` at info "
-        "instead of measured. The error floor is the one `dimension_annular_ring` "
+        "because a custom / trapezoid pad, a padstack pad or via and an unknown "
+        "drill kind are reported `annular_ring_incomplete` at info instead of "
+        "measured. An offset drill is measured against the true copper "
+        "(#11903). The error floor is the one `dimension_annular_ring` "
         "/ `pth_annular_ring` already enforce for every manufacturer, so a "
         "below-floor ring is listed under both ids.",
     ),
