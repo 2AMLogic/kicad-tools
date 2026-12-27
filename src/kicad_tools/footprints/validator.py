@@ -101,6 +101,22 @@ def _calculate_pad_gap(pad1: Pad, pad2: Pad) -> float:
     return max(gap_x, gap_y)
 
 
+def _same_contact(pad1: Pad, pad2: Pad) -> bool:
+    """Whether two pads form one electrical contact.
+
+    Pads that share a non-empty number belong to the same contact, such as a
+    module footprint's surface land and plated hole that both carry ``1``.
+
+    Args:
+        pad1: First pad
+        pad2: Second pad
+
+    Returns:
+        True when both pads carry the same non-empty number.
+    """
+    return bool(pad1.number) and pad1.number == pad2.number
+
+
 class FootprintValidator:
     """Validates footprints for common issues.
 
@@ -109,6 +125,10 @@ class FootprintValidator:
     - Pads that touch (0 gap)
     - Pads with spacing less than minimum clearance
     - (Future) Missing courtyard, silkscreen overlap, etc.
+
+    Pads that share a non-empty number are one electrical contact (issue
+    #11936), so no spacing issue is raised for such a pair.  Pads with empty
+    numbers are still compared against every other pad.
 
     Example::
 
@@ -178,6 +198,9 @@ class FootprintValidator:
         # Check all pairs of pads
         for i, pad1 in enumerate(pads):
             for pad2 in pads[i + 1 :]:
+                if _same_contact(pad1, pad2):
+                    continue
+
                 gap = _calculate_pad_gap(pad1, pad2)
 
                 if gap < 0:

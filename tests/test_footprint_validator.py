@@ -17,6 +17,41 @@ from kicad_tools.footprints.validator import (
 from kicad_tools.schema.pcb import Footprint, Pad
 
 
+def _create_joined_pad_footprint(second_number: str, second_at: float = 1.52) -> Footprint:
+    """Create the issue #11936 footprint: a plated hole beside a surface land.
+
+    Both pads are 1.6mm square; ``second_at`` is the land's centre on X, so
+    1.52 overlaps the hole by 0.08mm and 1.65 leaves a 0.05mm gap.
+    """
+    return Footprint(
+        name="Module:SMD_or_Pin",
+        layer="F.Cu",
+        position=(0.0, 0.0),
+        rotation=0.0,
+        reference="U1",
+        value="MOD",
+        pads=[
+            Pad(
+                number="1",
+                type="thru_hole",
+                shape="circle",
+                position=(0.0, 0.0),
+                size=(1.6, 1.6),
+                layers=["*.Cu", "*.Mask"],
+                drill=0.8,
+            ),
+            Pad(
+                number=second_number,
+                type="smd",
+                shape="rect",
+                position=(second_at, 0.0),
+                size=(1.6, 1.6),
+                layers=["F.Cu"],
+            ),
+        ],
+    )
+
+
 class TestPadGapCalculation:
     """Tests for pad gap calculation."""
 
@@ -288,6 +323,50 @@ class TestFootprintValidator:
         assert len(grouped["R_0402"]) == 1
         assert len(grouped["C_0402"]) == 1
 
+    def test_same_number_overlapping_pads_produce_no_issues(self):
+        """Test that pads sharing a non-empty number are not compared (issue #11936)."""
+        fp = _create_joined_pad_footprint("1")
+
+        validator = FootprintValidator(min_pad_gap=0.15)
+        issues = validator.validate_footprint(fp)
+
+        assert issues == []
+
+    def test_same_number_close_pads_produce_no_warnings(self):
+        """Test that touching and spacing warnings are also suppressed for same-numbered pads."""
+        validator = FootprintValidator(min_pad_gap=0.15)
+
+        touching = _create_joined_pad_footprint("1", second_at=1.6)
+        assert validator.validate_footprint(touching) == []
+
+        too_close = _create_joined_pad_footprint("1", second_at=1.65)
+        assert validator.validate_footprint(too_close) == []
+
+    @pytest.mark.parametrize("second_number", ["2", ""])
+    def test_different_number_overlapping_pads_still_error(self, second_number):
+        """Test that overlapping pads with different numbers still raise an error."""
+        fp = _create_joined_pad_footprint(second_number)
+
+        validator = FootprintValidator(min_pad_gap=0.15)
+        issues = validator.validate_footprint(fp)
+
+        assert len(issues) == 1
+        assert issues[0].issue_type == IssueType.PAD_OVERLAP
+        assert issues[0].severity == IssueSeverity.ERROR
+        assert issues[0].details["gap_mm"] == pytest.approx(-0.08, abs=0.001)
+
+    def test_empty_number_overlapping_pads_still_error(self):
+        """Test that two overlapping pads with empty numbers still raise an error."""
+        fp = _create_joined_pad_footprint("")
+        fp.pads[0].number = ""
+
+        validator = FootprintValidator(min_pad_gap=0.15)
+        issues = validator.validate_footprint(fp)
+
+        assert len(issues) == 1
+        assert issues[0].issue_type == IssueType.PAD_OVERLAP
+        assert issues[0].severity == IssueSeverity.ERROR
+
 
 class TestFootprintFixer:
     """Tests for FootprintFixer class."""
@@ -451,6 +530,31 @@ class TestFootprintFixer:
         assert summary["total_pads_adjusted"] == 4  # 2 pads per footprint
         assert "R_0402" in summary["by_footprint_name"]
 
+    def test_fix_leaves_same_number_pads_alone(self):
+        """Test that overlapping pads sharing a number are never moved (issue #11936)."""
+        fp = _create_joined_pad_footprint("1")
+        orig_pos1 = fp.pads[0].position
+        orig_pos2 = fp.pads[1].position
+
+        fixer = FootprintFixer(min_pad_gap=0.2)
+        fix = fixer.fix_footprint_pads(fp, dry_run=False)
+
+        assert fix is None
+        assert fp.pads[0].position == orig_pos1
+        assert fp.pads[1].position == orig_pos2
+
+    def test_fix_still_moves_empty_number_pads(self):
+        """Test that overlapping pads with empty numbers are still repaired."""
+        fp = _create_joined_pad_footprint("")
+        fp.pads[0].number = ""
+
+        fixer = FootprintFixer(min_pad_gap=0.2)
+        fix = fixer.fix_footprint_pads(fp, dry_run=False)
+
+        assert fix is not None
+        assert len(fix.adjustments) == 2
+        assert fp.pads[1].position[0] > 1.52
+
 
 class TestFootprintIssue:
     """Tests for FootprintIssue dataclass."""
@@ -499,3 +603,72 @@ class TestFootprintFix:
         assert "R_0402" in s
         assert "0.600" in s or "0.6" in s
         assert "0.700" in s or "0.7" in s
+
+
+JOINED_PAD_PCB = """(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (36 "B.SilkS" user "B.Silkscreen")
+    (37 "F.SilkS" user "F.Silkscreen")
+    (38 "B.Mask" user)
+    (39 "F.Mask" user)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "VCC")
+  (footprint "Module:SMD_or_Pin"
+    (layer "F.Cu")
+    (at 100 100)
+    (property "Reference" "U1" (at 0 -1.5 0) (layer "F.SilkS"))
+    (attr smd)
+    (fp_text reference "U1" (at 0 -2.5 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))
+      (tstamp 00000000-0000-0000-0000-000000000001)
+    )
+    (pad "{first_number}" thru_hole circle (at -0.76 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask")
+      (net 1 "VCC") (tstamp 00000000-0000-0000-0000-000000000002)
+    )
+    (pad "{second_number}" smd rect (at 0.76 0) (size 1.6 1.6) (layers "F.Cu" "F.Paste" "F.Mask")
+      (net 1 "VCC") (tstamp 00000000-0000-0000-0000-000000000003)
+    )
+  )
+)
+"""
+
+
+class TestSameNumberedPadsCli:
+    """Command-level tests for pads sharing a number (issue #11936)."""
+
+    def _write_board(self, tmp_path, first_number: str, second_number: str):
+        from kicad_tools.cli.footprint_cmd import main_fix, main_validate
+
+        board = tmp_path / "joined.kicad_pcb"
+        board.write_text(
+            JOINED_PAD_PCB.format(first_number=first_number, second_number=second_number)
+        )
+        return board, main_validate, main_fix
+
+    def test_validate_exits_zero_when_only_overlap_shares_a_number(self, tmp_path, capsys):
+        """Test that validate-footprints exits 0 on a board whose only overlap shares a number."""
+        board, main_validate, _ = self._write_board(tmp_path, "1", "1")
+
+        assert main_validate([str(board), "--quiet"]) == 0
+        assert "No footprint issues found." in capsys.readouterr().out
+
+    def test_validate_exits_one_for_different_numbers(self, tmp_path):
+        """Test that validate-footprints still exits 1 for differently numbered overlapping pads."""
+        board, main_validate, _ = self._write_board(tmp_path, "1", "2")
+
+        assert main_validate([str(board), "--quiet"]) == 1
+
+    def test_fix_dry_run_reports_nothing_for_same_number(self, tmp_path, capsys):
+        """Test that fix-footprints leaves same-numbered overlapping pads where they are."""
+        board, _, main_fix = self._write_board(tmp_path, "1", "1")
+
+        assert main_fix([str(board), "--dry-run", "--format", "json", "--quiet"]) == 0
+        assert capsys.readouterr().out.strip() == "[]"
