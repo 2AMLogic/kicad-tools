@@ -10,19 +10,11 @@ CLI arguments override config file values, and project config overrides user con
 
 import json
 import math
-import sys
+import tomllib
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeGuard
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    try:
-        import tomli as tomllib
-    except ImportError:
-        tomllib = None  # type: ignore[assignment]
 
 # Config file names to search for in project directories
 CONFIG_FILENAMES = [".kicad-tools.toml", "kicad-tools.toml"]
@@ -314,13 +306,6 @@ def _load_toml_file(path: Path) -> dict[str, Any] | None:
     Raises:
         ConfigError: If TOML is invalid
     """
-    if tomllib is None:
-        warnings.warn(
-            "tomli package not installed. Config file support requires 'pip install tomli' for Python < 3.11.",
-            stacklevel=2,
-        )
-        return None
-
     try:
         with open(path, "rb") as f:
             return tomllib.load(f)

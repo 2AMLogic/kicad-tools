@@ -294,16 +294,8 @@ def load_filters_from_toml(path: str) -> tuple[list[ViolationFilter], list[Viola
         FilterConfigError: On parse or validation errors.
         FileNotFoundError: If the file does not exist.
     """
-    import sys
+    import tomllib
     from pathlib import Path as _Path
-
-    if sys.version_info >= (3, 11):
-        import tomllib
-    else:
-        try:
-            import tomli as tomllib  # type: ignore[no-redef]
-        except ImportError:
-            raise FilterConfigError("tomli package required for Python < 3.11: pip install tomli")
 
     file_path = _Path(path)
     if not file_path.exists():

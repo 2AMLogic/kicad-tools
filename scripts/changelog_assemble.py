@@ -400,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
         print("nothing to assemble: no fragments and an empty [Unreleased]", file=sys.stderr)
         return 1
 
-    date = args.date or _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+    date = args.date or _dt.datetime.now(_dt.UTC).date().isoformat()
     summary = args.summary_file.read_text(encoding="utf-8") if args.summary_file else None
     try:
         new_text = assemble(

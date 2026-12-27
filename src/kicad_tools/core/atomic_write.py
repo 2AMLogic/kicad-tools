@@ -34,7 +34,7 @@ import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -44,7 +44,7 @@ class SourceChangedError(ValueError):
 
 def _recovery_prefix(name: str) -> str:
     """Staging-directory prefix that marks it as a retained recovery copy."""
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     return f".{name}.recovery-{stamp}-"
 
 

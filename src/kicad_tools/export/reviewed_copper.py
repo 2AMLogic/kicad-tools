@@ -36,7 +36,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -602,7 +602,7 @@ class ReviewedCopperExport:
         """
         root = self.diagnostics_root
         root.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         attempt = Path(tempfile.mkdtemp(prefix=f"{stamp}-", dir=root))
         proposed = attempt / "proposed"
         proposed.mkdir()

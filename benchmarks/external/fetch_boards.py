@@ -28,15 +28,11 @@ import io
 import os
 import sys
 import tarfile
+import tomllib
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - exercised only on Python < 3.11 (tomli is a project dependency there)
-    import tomli as tomllib  # type: ignore[import-not-found]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_MANIFEST_PATH = Path(__file__).resolve().parent / "boards.toml"

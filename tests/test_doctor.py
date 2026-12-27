@@ -765,7 +765,7 @@ def test_python_env_ok():
 
 
 def test_python_env_ok_on_live_interpreter():
-    # The suite itself runs on >= 3.10, so the live floor comparison passes.
+    # The suite itself runs on >= 3.11.5, so the live floor comparison passes.
     result = check_python_env(has_shapely_fn=lambda: True)
     assert result.status is PreflightStatus.OK
 
@@ -774,8 +774,22 @@ def test_python_env_fail_below_floor():
     result = check_python_env(has_shapely_fn=lambda: True, version_info=(3, 9, 5))
     assert result.status is PreflightStatus.FAIL
     assert "3.9.5" in result.detail
-    assert "3.10" in result.detail
+    assert "3.11.5" in result.detail
     assert result.remedy is not None
+
+
+def test_python_env_floor_includes_the_patch_component():
+    # ``requires-python`` is ``>=3.11.5`` (soupsieve 4 needs it), so 3.11.4
+    # is below the floor while 3.11.5 is not (Issue #11929).
+    below = check_python_env(has_shapely_fn=lambda: True, version_info=(3, 11, 4))
+    assert below.status is PreflightStatus.FAIL
+    assert "3.11.4 is below the required 3.11.5 floor" in below.detail
+    assert "Python >= 3.11.5" in (below.remedy or "")
+
+    at_floor = check_python_env(has_shapely_fn=lambda: True, version_info=(3, 11, 5))
+    assert at_floor.status is PreflightStatus.OK
+    assert "3.11.5 (>= 3.11.5)" in at_floor.detail
+    assert at_floor.remedy is None
 
 
 def test_python_env_fail_without_shapely_uses_hint_verbatim():

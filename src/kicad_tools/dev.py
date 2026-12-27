@@ -88,11 +88,7 @@ def get_source_version(source_dir: Path | None = None) -> str | None:
         return None
 
     try:
-        # Try tomllib (Python 3.11+) first, then tomli
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib  # type: ignore
+        import tomllib
 
         with open(pyproject_path, "rb") as f:
             data = tomllib.load(f)
@@ -119,10 +115,7 @@ def find_source_root() -> Path | None:
             pyproject = parent / "pyproject.toml"
             if pyproject.exists():
                 try:
-                    try:
-                        import tomllib
-                    except ImportError:
-                        import tomli as tomllib  # type: ignore
+                    import tomllib
 
                     with open(pyproject, "rb") as f:
                         data = tomllib.load(f)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC
+
 import pytest
 
 from kicad_tools.export.bom_spec_overlay import declared_exemptions
@@ -89,7 +91,7 @@ def _write_spec(tmp_path, *, refs):
 
 
 def _real_checker(tmp_path, items):
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from kicad_tools.parts.models import Part
 
@@ -101,7 +103,7 @@ def _real_checker(tmp_path, items):
             package="0402",
             stock=0,
             stock_source="live",
-            fetched_at=datetime.now(tz=timezone.utc),
+            fetched_at=datetime.now(tz=UTC),
         )
     )
     checker = PreflightChecker(
@@ -218,7 +220,7 @@ def _cache_with(tmp_path, *parts):
 
 
 def _part(lcsc, value, package, desc):
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from kicad_tools.parts.models import Part
 
@@ -230,7 +232,7 @@ def _part(lcsc, value, package, desc):
         value=value,
         stock=10000,
         stock_source="live",
-        fetched_at=datetime.now(tz=timezone.utc),
+        fetched_at=datetime.now(tz=UTC),
     )
 
 

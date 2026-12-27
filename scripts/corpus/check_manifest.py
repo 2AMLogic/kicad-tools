@@ -44,7 +44,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from corpus_manifest import (
@@ -280,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
 
     mode = "offline" if args.offline else ("refetch" if args.refetch else "cache-or-fetch")
     report = score_entries(manifest, results, mode=mode)
-    report["generated_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    report["generated_utc"] = datetime.now(UTC).isoformat(timespec="seconds")
     report["manifest_path"] = str(args.manifest)
     summary = render_scorecard(report)
     print(summary)
@@ -288,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_report:
         out_dir: Path = args.out.expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         json_path = out_dir / f"manifest-score-{stamp}.json"
         text_path = out_dir / f"manifest-score-{stamp}.txt"
         json_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

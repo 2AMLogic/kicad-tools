@@ -35,18 +35,13 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
+import tomllib
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib  # type: ignore[import-not-found]
 
 import fetch_boards  # sibling module (benchmarks/external/fetch_boards.py)
 

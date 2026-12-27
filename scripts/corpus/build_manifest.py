@@ -38,7 +38,7 @@ import random
 import shutil
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -325,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest = CorpusManifest(
         schema_version=MANIFEST_SCHEMA_VERSION,
         manifest_id=args.manifest_id,
-        generated_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        generated_utc=datetime.now(UTC).isoformat(timespec="seconds"),
         generator="scripts/corpus/build_manifest.py",
         dataset=DatasetRef(
             id=args.dataset,

@@ -15,7 +15,7 @@ import tempfile
 import time
 import zipfile
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -231,7 +231,7 @@ def _source_date_epoch() -> datetime | None:
     if not epoch.isdigit():
         return None
     try:
-        return datetime.fromtimestamp(int(epoch), tz=timezone.utc)
+        return datetime.fromtimestamp(int(epoch), tz=UTC)
     except (OverflowError, OSError, ValueError):
         return None
 

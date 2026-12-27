@@ -213,7 +213,7 @@ def parse_time(text: str) -> _dt.datetime:
         lambda match: "." + match.group("digits")[:6].ljust(6, "0"), value, count=1
     )
     parsed = _dt.datetime.fromisoformat(value)
-    return parsed.replace(tzinfo=_dt.timezone.utc) if parsed.tzinfo is None else parsed
+    return parsed.replace(tzinfo=_dt.UTC) if parsed.tzinfo is None else parsed
 
 
 def reports(tracker: dict[str, Any], comments: Iterable[dict[str, Any]]) -> list[Report]:
@@ -524,7 +524,7 @@ def process(
     now: _dt.datetime | None = None,
 ) -> Decision:
     """Inspect ``run_id`` and file / comment on / recover the tracker."""
-    now = now or _dt.datetime.now(_dt.timezone.utc)
+    now = now or _dt.datetime.now(_dt.UTC)
     run = forge.run(run_id)
     if not run.is_main_verification():
         return Decision(

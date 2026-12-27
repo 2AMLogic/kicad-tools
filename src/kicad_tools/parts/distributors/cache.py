@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .base import DistributorOffer
@@ -38,7 +38,7 @@ class DistributorCache:
 
     @staticmethod
     def _today() -> str:
-        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return datetime.now(UTC).strftime("%Y-%m-%d")
 
     def get(
         self, distributor: str, mpn: str, region: str
@@ -56,7 +56,7 @@ class DistributorCache:
         for d in json.loads(payload):
             d["price_breaks"] = [tuple(b) for b in d["price_breaks"]]
             offers.append(DistributorOffer(**d))
-        age = (datetime.now(timezone.utc) - datetime.fromisoformat(fetched_at)).total_seconds()
+        age = (datetime.now(UTC) - datetime.fromisoformat(fetched_at)).total_seconds()
         return offers, max(age, 0.0)
 
     def put(self, distributor: str, mpn: str, region: str, offers: list[DistributorOffer]) -> None:
@@ -71,7 +71,7 @@ class DistributorCache:
                 for o in offers
             ]
         )
-        stamp = offers[0].fetched_at if offers else datetime.now(timezone.utc).isoformat()
+        stamp = offers[0].fetched_at if offers else datetime.now(UTC).isoformat()
         with closing(self._conn()) as c:
             c.execute(
                 "INSERT OR REPLACE INTO offers VALUES (?,?,?,?,?)",

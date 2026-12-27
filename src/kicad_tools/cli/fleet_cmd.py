@@ -444,11 +444,11 @@ class ShipReadyStatus:
 def _iso_or_none(mtime: float | None) -> str | None:
     if mtime is None:
         return None
-    return _dt.datetime.fromtimestamp(mtime, tz=_dt.timezone.utc).isoformat(timespec="seconds")
+    return _dt.datetime.fromtimestamp(mtime, tz=_dt.UTC).isoformat(timespec="seconds")
 
 
 def _now_iso() -> str:
-    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+    return _dt.datetime.now(_dt.UTC).isoformat(timespec="seconds")
 
 
 def _spec_declared_pcb(board_dir: Path) -> Path | None:

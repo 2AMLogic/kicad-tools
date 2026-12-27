@@ -17,19 +17,11 @@ renderer) where those files genuinely exist.
 
 from __future__ import annotations
 
-import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
 from .models import EcosystemProject, Positioning, RegistryError
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - exercised only on Python < 3.11
-    try:
-        import tomli as tomllib  # type: ignore[import-not-found]
-    except ImportError:
-        tomllib = None
 
 __all__ = [
     "DATA_DIR",
@@ -148,12 +140,6 @@ def load_registry(path: Path | None = None) -> EcosystemRegistry:
             fails validation.
     """
     registry_path = REGISTRY_PATH if path is None else path
-
-    if tomllib is None:  # pragma: no cover - only on 3.10 without tomli
-        raise RegistryError(
-            "reading the ecosystem registry needs a TOML parser: install "
-            "'tomli' (declared for python_version < 3.11) or use Python 3.11+"
-        )
 
     if not registry_path.is_file():
         raise RegistryError(f"ecosystem registry not found at {registry_path}")

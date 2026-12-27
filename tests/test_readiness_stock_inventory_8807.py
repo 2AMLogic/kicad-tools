@@ -7,7 +7,7 @@ import importlib.util
 import json
 import sqlite3
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -37,7 +37,7 @@ def _part(lcsc, stock, source="live"):
         value="137kΩ",
         stock=stock,
         stock_source=source,
-        fetched_at=datetime.now(tz=timezone.utc) - timedelta(hours=0),
+        fetched_at=datetime.now(tz=UTC) - timedelta(hours=0),
     )
 
 

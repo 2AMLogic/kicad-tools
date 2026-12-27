@@ -60,7 +60,7 @@ import atexit
 import json
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -313,7 +313,7 @@ class CrossingTailCensusCollector:
         summary = self.summary(saturated_threshold_pct=saturated_threshold_pct)
         return {
             "schema_version": SCHEMA_VERSION,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": datetime.now(UTC).isoformat(),
             "report": "crosstail-census",
             "census_enabled": bool(census_enabled),
             "summary": summary.to_dict(),

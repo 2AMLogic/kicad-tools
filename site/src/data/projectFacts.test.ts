@@ -14,7 +14,7 @@ import {
 
 describe("project facts read from the repository", () => {
   it("states the package's Python floor and the extras the quick start names", () => {
-    expect(pythonMinimum).toMatch(/^3\.\d+$/);
+    expect(pythonMinimum).toMatch(/^3\.\d+(\.\d+)?$/);
     for (const extra of QUICK_START_EXTRAS) expect(extras).toContain(extra);
   });
 
@@ -38,6 +38,13 @@ describe("project fact parsers", () => {
   it("reads requires-python from [project] only", () => {
     expect(parsePythonMinimum('[tool.x]\nrequires-python=">=2.7"\n[project]\nrequires-python = ">=3.11"\n')).toBe("3.11");
     expect(() => parsePythonMinimum('[project]\nname="x"\n')).toThrow();
+  });
+
+  it("reads a three-part floor such as 3.11.5 without truncating the patch", () => {
+    expect(parsePythonMinimum('[project]\nrequires-python = ">=3.11.5"\n')).toBe("3.11.5");
+    expect(parsePythonMinimum("[project]\nrequires-python = '>= 3.11.5'\n")).toBe("3.11.5");
+    expect(() => parsePythonMinimum('[project]\nrequires-python = ">3.11.5"\n')).toThrow();
+    expect(() => parsePythonMinimum('[project]\nrequires-python = ">=3.11.5.1"\n')).toThrow();
   });
 
   it("reads optional-dependency keys and fails when there are none", () => {

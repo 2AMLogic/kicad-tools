@@ -1,7 +1,7 @@
 # kicad-tools
 
 [![PyPI version](https://badge.fury.io/py/kicad-tools.svg)](https://pypi.org/project/kicad-tools/)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11.5+](https://img.shields.io/badge/python-3.11.5+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 **Agent-native instruments for KiCad schematic, layout, routing, verification, and manufacturing sign-off.**
@@ -733,7 +733,7 @@ Changes merged since the last release are collected as fragments under
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11.5+
 - numpy (for router module)
 - KiCad 8+ (optional) - for running ERC/DRC via `kicad-cli`
 

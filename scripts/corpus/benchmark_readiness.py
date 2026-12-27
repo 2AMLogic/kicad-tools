@@ -43,7 +43,7 @@ import re
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -454,7 +454,7 @@ def census(
 
     return {
         "schema_version": 1,
-        "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "thresholds": {
             "min_multi_pad_nets": MIN_MULTI_PAD_NETS,
             "complete_reference_fraction": COMPLETE_REFERENCE_FRACTION,
@@ -703,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
         print(text)
 
     args.out.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     json_path = args.out / f"benchmark-readiness-{stamp}.json"
     text_path = args.out / f"benchmark-readiness-{stamp}.txt"
     json_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

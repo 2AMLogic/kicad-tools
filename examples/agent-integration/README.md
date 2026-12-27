@@ -268,7 +268,7 @@ python -m common.error_handlers
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11.5+
 - kicad-tools (`pip install kicad-tools`)
 - For Claude: `anthropic` package
 - For OpenAI: `openai` package

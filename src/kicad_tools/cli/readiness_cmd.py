@@ -56,7 +56,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -246,7 +246,7 @@ _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
 
 
 def _iso_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _polygon_area(points: Sequence[tuple[float, float]]) -> float:
@@ -460,10 +460,10 @@ def _readiness_gerber_epoch() -> datetime:
     raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
     if raw.isdigit():
         try:
-            return datetime.fromtimestamp(int(raw), tz=timezone.utc)
+            return datetime.fromtimestamp(int(raw), tz=UTC)
         except (OverflowError, OSError, ValueError):
             pass
-    return datetime.fromtimestamp(READINESS_GERBER_EPOCH, tz=timezone.utc)
+    return datetime.fromtimestamp(READINESS_GERBER_EPOCH, tz=UTC)
 
 
 def _run_export(
@@ -1490,7 +1490,7 @@ def _resolve_known_issues(
         except ValueError:
             raise KnownIssueError(f"--checked-at is not an ISO timestamp: {checked_at}") from None
     else:
-        recorded = datetime.now(timezone.utc).date()
+        recorded = datetime.now(UTC).date()
     added = [
         parse_known_issue(spec, recorded.isoformat())
         for spec in (getattr(args, "known_issue", None) or [])

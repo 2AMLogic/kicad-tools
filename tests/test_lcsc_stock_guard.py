@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -26,7 +26,7 @@ def _part(lcsc: str, stock: int, source: str = "unknown", age_h: float = 0.0) ->
         value="137kΩ",
         stock=stock,
         stock_source=source,
-        fetched_at=datetime.now(tz=timezone.utc) - timedelta(hours=age_h),
+        fetched_at=datetime.now(tz=UTC) - timedelta(hours=age_h),
     )
 
 

@@ -8,18 +8,10 @@ routing performance based on the local machine's capabilities.
 from __future__ import annotations
 
 import os
-import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    try:
-        import tomli as tomllib
-    except ImportError:
-        tomllib = None  # type: ignore[assignment]
 
 # User config directory for performance calibration
 PERFORMANCE_CONFIG_DIR = Path.home() / ".config" / "kicad-tools"
@@ -202,9 +194,6 @@ class PerformanceConfig:
             PerformanceConfig from calibration file, or auto-detected if not available.
         """
         if not PERFORMANCE_CONFIG_FILE.exists():
-            return cls.detect()
-
-        if tomllib is None:
             return cls.detect()
 
         try:

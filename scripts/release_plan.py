@@ -783,7 +783,7 @@ def make_plan(
     all_commits = git.commits(f"{tag}..{sha}", first_parent=False)
     plan.decision = decide_level(current, fragments, all_commits, level_override)
     plan.version = bump_version(current, plan.decision.level)
-    date = date or _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+    date = date or _dt.datetime.now(_dt.UTC).date().isoformat()
     plan.section = changelog_assemble.render_release_section(
         plan.version,
         date,
@@ -1159,7 +1159,7 @@ def phase_gate(
         state.outcome = "noop"
         state.out.append("AUTO_RELEASE=off: nothing to do")
         return
-    state.date = state.date or _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+    state.date = state.date or _dt.datetime.now(_dt.UTC).date().isoformat()
     plan = make_plan(git, ref, state.level, state.date)
     state.sha, state.version = plan.sha, plan.version or ""
     state.out.append(render_plan(plan))

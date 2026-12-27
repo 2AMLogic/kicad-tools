@@ -31,7 +31,7 @@ indicator that costs what the route costs is not one).
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -364,7 +364,7 @@ def test_a_summary_that_disagrees_with_its_records_warns_and_re_aggregates():
 
 
 def test_report_age_is_reported_and_clock_skew_is_clamped():
-    now = datetime(2026, 8, 14, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 14, 12, 0, tzinfo=UTC)
     past = LoadedCensusReport.from_payload(
         {
             "report": "crosstail-census",

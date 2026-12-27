@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import builtins
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -30,12 +31,6 @@ import pytest
 
 from kicad_tools import _shapely as shapely_guard
 from kicad_tools.sexp import parse_string
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - Python < 3.11
-    import tomli as tomllib  # type: ignore[import-not-found]
-
 
 # Minimal board with a VCC fill overlapping a foreign-net (GND) pad -- the
 # exact shape that requires carving.  Reused from the fill-clearance suite.

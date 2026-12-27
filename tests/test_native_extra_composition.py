@@ -23,14 +23,10 @@ backend, and the tests at the end of this file pin both halves of that.
 from __future__ import annotations
 
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - Python 3.10 fallback
-    import tomli as tomllib
 
 import pytest
 
@@ -108,16 +104,26 @@ def test_install_nanobind_failure_names_native_extra() -> None:
 
 
 def test_pillow_bound_in_all_extra() -> None:
-    """The aggregate ``all`` extra must express the ``pillow>=12`` bound (#9281).
+    """The aggregate ``all`` extra must express the ``pillow>=13`` bound (#9281).
 
     ``screenshot`` and the ``dev`` group carry it (#9274); ``all`` must too so
-    ``kicad-tools[all]`` does not rely on transitive pillow pins.
+    ``kicad-tools[all]`` does not rely on transitive pillow pins. The floor is
+    Pillow 13, the first release that needs Python 3.11 (Issue #11929), and
+    all three declarations must agree so no install set lags behind.
     """
     data = _load_pyproject()
-    all_extra = data["project"]["optional-dependencies"]["all"]
-    assert "pillow>=12" in [req.replace(" ", "") for req in all_extra], (
-        "the `all` extra must list `pillow>=12` (issues #9274, #9281)"
-    )
+    extras = data["project"]["optional-dependencies"]
+    declared = {
+        "all": extras["all"],
+        "screenshot": extras["screenshot"],
+        "dev": data["dependency-groups"]["dev"],
+    }
+    for name, requirements in declared.items():
+        bounds = [req.replace(" ", "") for req in requirements if req.lower().startswith("pillow")]
+        assert bounds == ["pillow>=13"], (
+            f"`{name}` must list `pillow>=13` and nothing weaker "
+            f"(issues #9274, #9281, #11929); found {bounds}"
+        )
 
 
 def test_scikit_build_core_not_declared() -> None:

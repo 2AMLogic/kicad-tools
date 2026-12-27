@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Literal, NamedTuple
@@ -234,7 +234,7 @@ class BoardTransaction:
     @staticmethod
     def _sidecar_path(path: Path) -> Path:
         """Pick a non-clobbering ``<file>.failed-<UTC-timestamp><suffix>`` name."""
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         candidate = path.with_name(f"{path.name}.failed-{stamp}{path.suffix}")
         counter = 1
         while candidate.exists():

@@ -29,7 +29,7 @@ import os
 import tempfile
 import uuid as uuid_module
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -225,7 +225,7 @@ class SilkscreenGenerator:
                 {
                     "uuid": new_uuid,
                     "tag": tag,
-                    "added_at": datetime.now(timezone.utc).isoformat(),
+                    "added_at": datetime.now(UTC).isoformat(),
                 }
             )
             result.markings_added += 1

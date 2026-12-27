@@ -4,7 +4,7 @@ import csv
 import hashlib
 import io
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -415,9 +415,7 @@ class FakeSource:
         self.calls.append(list(codes))
         if self._error is not None:
             raise self._error
-        return ComponentInventory(
-            tuple(self._components), datetime(2026, 1, 1, tzinfo=timezone.utc)
-        )
+        return ComponentInventory(tuple(self._components), datetime(2026, 1, 1, tzinfo=UTC))
 
 
 class FailIfInvokedSource:
@@ -866,7 +864,7 @@ def test_original_observation_provenance_and_safe_partial_coverage(
 ):
     plan = sp.prepare_submission(**inputs)
     codes = _demand_codes(plan)
-    original_time = datetime.now(timezone.utc) - timedelta(hours=age)
+    original_time = datetime.now(UTC) - timedelta(hours=age)
     result = ComponentInventory(
         (
             {"componentCode": codes[0], "stockCount": 0},

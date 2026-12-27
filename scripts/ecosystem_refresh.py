@@ -59,7 +59,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -249,7 +249,7 @@ def _to_date(timestamp: str | None) -> str | None:
         parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return parsed.astimezone(timezone.utc).date().isoformat()
+    return parsed.astimezone(UTC).date().isoformat()
 
 
 def compare(
@@ -426,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: unknown project id {args.only!r}", file=sys.stderr)
             return 2
 
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(UTC).date()
     findings: list[Finding] = []
     for project in projects:
         findings.extend(compare(project, probe(project), today, args.max_age))

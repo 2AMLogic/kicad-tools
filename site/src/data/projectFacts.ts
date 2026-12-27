@@ -18,10 +18,10 @@ function projectTable(toml: string): string {
   return table;
 }
 
-/** `requires-python = ">=3.10"` -> `"3.10"`. */
+/** `requires-python = ">=3.11.5"` -> `"3.11.5"`; a two-part floor comes back as written. */
 export function parsePythonMinimum(toml: string): string {
-  const spec = projectTable(toml).match(/^requires-python\s*=\s*["']>=\s*(\d+\.\d+)["']\s*$/m)?.[1];
-  if (!spec) throw new Error("pyproject.toml must declare requires-python as \">=X.Y\"");
+  const spec = projectTable(toml).match(/^requires-python\s*=\s*["']>=\s*(\d+\.\d+(?:\.\d+)?)["']\s*$/m)?.[1];
+  if (!spec) throw new Error('pyproject.toml must declare requires-python as ">=X.Y" or ">=X.Y.Z"');
   return spec;
 }
 
