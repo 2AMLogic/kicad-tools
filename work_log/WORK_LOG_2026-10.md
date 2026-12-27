@@ -2,6 +2,42 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-27
+
+- **PR #8025**: fix: extend board 03 USB via-in-pad exception expiry to 2027-10-19
+- **PR #8022**: feat: add Finding locators to net-status JSON and measure_clearance
+- **Issue #8015** (closed): Stable, versioned finding format shared by finding-emitting commands (openkonnect G1)
+- **PR #8018**: feat: add kct export-formats for PDF/SVG/STEP/IPC-2581/ODB++
+- **Issue #8017** (closed): Wrap plot, 3D and alternative fabrication exports: PDF/SVG, STEP, IPC-2581, ODB++ (openkonnect G4)
+- **PR #8020**: feat: scope kct check findings with --bbox/--refs/--nets
+- **PR #8019**: feat: add shared versioned Finding locators to check/drc/detect-mistakes JSON
+- **PR #8013**: fix(router): name the binding term of the lattice negotiation deadline
+- **Issue #8016** (closed): kct check: limit a check to a region or a set of references (openkonnect G2)
+- **Issue #8012** (closed): route (lattice): banner calls --timeout the 'hard cap' but per-net-timeout x links binds first — raising --timeout is a silent no-op
+- **PR #8011**: fix(board04): move crystal block off C2/C3 row, drop wire-through waivers
+- **Issue #8005** (closed): board 04: LDO output wire runs through C2/C3 bodies in the schematic (sch_wire_through_symbol)
+- **PR #8009**: docs(ecosystem): record the no-fallback-router ruling
+- **PR #8007**: fix(dsn): name back-image pad copper on the mirror layer (#7518)
+- **Issue #7518** (closed): DSN export: verify a Specctra router doesn't double-flip back-side padstack layers (deferred from #7481 / #7496)
+- **PR #8003**: feat: add parts_search and parts_lookup MCP tools
+- **PR #8001**: feat: add sch_wire_through_symbol advisory lint to kct check
+- **PR #7999**: feat: add kct parts alternatives for offline Basic-part substitution
+- **PR #7994**: chore: acknowledge archived upstreams in ecosystem registry
+- **Issue #7996** (closed): feat: schematic cosmetic lint and declutter suggestions
+- **Issue #7993** (closed): feat: expose parts search and lookup as kct MCP tools
+- **Issue #7992** (closed): feat: suggest Basic-library JLCPCB alternatives for Extended parts
+- **Issue #7991** (closed): feat: run Freerouting from kct as a selectable fallback router
+- **Issue #7989** (closed): Ecosystem registry: acknowledge Konnect's archive, name its successor, and make KiCAD-MCP-Server our agent-interface reference
+- **Issue #7990** (closed): Evaluate KiCAD-MCP-Server (MIT) against kct mcp serve, as the replacement for Konnect
+- **PR #7997**: docs: evaluate KiCAD-MCP-Server against kct mcp serve
+- **Issue #7995** (closed): feat: symbol library write and registration helpers (create/delete/rename symbol, register library)
+- **PR #8002**: feat: register generated symbol libraries in sym-lib-table
+- **Issue #8004** (closed): Ecosystem registry: add openkonnect and point Konnect's entry at it (missed scope from #7989)
+- **PR #7986**: docs(ecosystem): mark konnect as archived upstream
+- **Issue #7981** (closed): Ecosystem registry drift: upstream license/rename/archive change
+- **PR #7980**: chore(deps): Bump the github-actions group across 1 directory with 4 updates
+- **Issue #7690** (closed): Epic: full 3D model coverage, from demo boards to the JLCPCB catalog, reproducible on the pinned toolchain
+
 ### 2026-10-26
 
 - **Issue #6441** (closed): Epic: diff-pair routing redesign — gateways, via pairs, uncoupled budget, per-segment rules
