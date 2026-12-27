@@ -118,12 +118,35 @@ EDGE_CASES = [
     "(a\f b\u00a0c)",
     "(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer F.Cu) (net 1))",
     '(kicad_pcb (arc  (width 0.2)\n ; c\n (layer "F.Cu")) (arc (width 1)))',
+    "(a)" + " # trailing comment\n" * 40,
+    "(a)\r\n" + "; trailing comment\r\n" * 40,
 ]
 
 
 @pytest.mark.parametrize("text", EDGE_CASES)
 def test_edge_cases_match_recursive_parser(text: str) -> None:
     assert _outcome(text, recursive=False) == _outcome(text, recursive=True)
+
+
+@pytest.mark.parametrize("comment_char", ["#", ";"])
+@pytest.mark.parametrize("count", [40, 2000])
+def test_comment_run_after_root_fails_fast(comment_char: str, count: int) -> None:
+    """Issue #11928: a comment run that is not trailing content must not backtrack.
+
+    ``_TRAILING_RE`` used to divide such a run between ``[^\\n]*`` and the next
+    ``[#;]`` in exponentially many ways: 0.003 s at 16 characters, 0.21 s at
+    22 and still running after 15 s at 40.
+    """
+    import time
+
+    text = "(a)\n" + comment_char * count + "\nx"
+    started = time.monotonic()
+    outcome = _outcome(text, recursive=False)
+    elapsed = time.monotonic() - started
+
+    assert outcome[0] == "error"
+    assert outcome == _outcome(text, recursive=True)
+    assert elapsed < 1.0
 
 
 def test_seeded_fuzz_matches_recursive_parser() -> None:

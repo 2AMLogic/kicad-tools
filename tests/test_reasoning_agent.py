@@ -1,6 +1,11 @@
 """Tests for the reasoning/agent module."""
 
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from kicad_tools.reasoning.agent import (
     AgentProgress,
@@ -1156,3 +1161,110 @@ class TestUpdateViolationsFromChecker:
         assert v.x == 0
         assert v.y == 0
         assert v.layer == ""
+
+
+# =============================================================================
+# Tests for run_drc_check (Issue #11928)
+# =============================================================================
+
+_DRC_TEXT_REPORT = """** Drc report for board.kicad_pcb **
+** Created on 2026-12-27T00:00:00+0000 **
+
+** Found 1 DRC violations **
+[clearance]: Clearance violation (netclass 'Default' clearance 0.2000 mm; actual 0.1000 mm)
+    Rule: netclass 'Default'; error
+    @(10.0000 mm, 20.0000 mm): Pad 1 [VCC] of U1 on F.Cu
+
+** Found 0 Footprint errors **
+** End of Report **
+"""
+
+
+class TestPCBReasoningAgentRunDrcCheck:
+    """``run_drc_check`` keeps its scratch files in one directory that goes away on every exit.
+
+    Issue #11928: the files came from ``tempfile.mktemp`` and were unlinked
+    by hand, which leaked the PCB copy whenever ``save`` raised partway.
+    """
+
+    @staticmethod
+    def _agent(tmp_path, monkeypatch):
+        import tempfile
+
+        # The scratch directory lands under tmp_path, so the test can see it go.
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        agent = PCBReasoningAgent(pcb_path="/test/board.kicad_pcb", state=create_mock_pcb_state())
+        agent.interpreter.save.side_effect = lambda path: Path(path).write_text("(kicad_pcb)")
+        return agent
+
+    @staticmethod
+    def _kicad_cli_writing(report: str, returncode: int, seen: list):
+        def run(cmd, **_kwargs):
+            seen.append(Path(cmd[-1]).read_text())
+            Path(cmd[cmd.index("-o") + 1]).write_text(report)
+            return SimpleNamespace(returncode=returncode)
+
+        return run
+
+    @patch("kicad_tools.reasoning.agent.CommandInterpreter")
+    @patch("kicad_tools.reasoning.agent.DiagnosisEngine")
+    def test_report_is_loaded_and_scratch_files_removed(
+        self, mock_diag_cls, mock_interp_cls, tmp_path, monkeypatch
+    ):
+        """A written report is returned and applied; nothing is left behind."""
+        agent = self._agent(tmp_path, monkeypatch)
+        seen: list = []
+        with patch("subprocess.run", self._kicad_cli_writing(_DRC_TEXT_REPORT, 5, seen)):
+            report = agent.run_drc_check("kicad-cli")
+
+        assert report is not None
+        assert len(report.violations) == 1
+        assert [v.message for v in agent.state.violations] == [report.violations[0].message]
+        assert seen == ["(kicad_pcb)"], "kicad-cli is handed the saved PCB copy"
+        assert list(tmp_path.iterdir()) == []
+
+    @patch("kicad_tools.reasoning.agent.CommandInterpreter")
+    @patch("kicad_tools.reasoning.agent.DiagnosisEngine")
+    @pytest.mark.parametrize(
+        "failure", [subprocess.TimeoutExpired("kicad-cli", 60), FileNotFoundError("kicad-cli")]
+    )
+    def test_failed_run_returns_none_and_removes_scratch_files(
+        self, mock_diag_cls, mock_interp_cls, tmp_path, monkeypatch, failure
+    ):
+        """A timeout or missing kicad-cli yields None and leaves nothing behind."""
+        agent = self._agent(tmp_path, monkeypatch)
+        with patch("subprocess.run", side_effect=failure):
+            assert agent.run_drc_check("kicad-cli") is None
+
+        assert list(tmp_path.iterdir()) == []
+
+    @patch("kicad_tools.reasoning.agent.CommandInterpreter")
+    @patch("kicad_tools.reasoning.agent.DiagnosisEngine")
+    def test_signal_killed_run_returns_none_and_removes_scratch_files(
+        self, mock_diag_cls, mock_interp_cls, tmp_path, monkeypatch
+    ):
+        """Issue #6724 still holds: a partial report from a killed kicad-cli is not a result."""
+        agent = self._agent(tmp_path, monkeypatch)
+        with patch("subprocess.run", self._kicad_cli_writing(_DRC_TEXT_REPORT, -9, [])):
+            assert agent.run_drc_check("kicad-cli") is None
+
+        assert agent.state.violations == []
+        assert list(tmp_path.iterdir()) == []
+
+    @patch("kicad_tools.reasoning.agent.CommandInterpreter")
+    @patch("kicad_tools.reasoning.agent.DiagnosisEngine")
+    def test_failed_save_removes_scratch_files(
+        self, mock_diag_cls, mock_interp_cls, tmp_path, monkeypatch
+    ):
+        """A ``save`` that fails midway propagates, and the partial PCB copy goes with it."""
+
+        def failing_save(path):
+            Path(path).write_text("(kicad_pcb")
+            raise OSError("disk full")
+
+        agent = self._agent(tmp_path, monkeypatch)
+        with patch.object(agent, "save", side_effect=failing_save):
+            with pytest.raises(OSError):
+                agent.run_drc_check("kicad-cli")
+
+        assert list(tmp_path.iterdir()) == []

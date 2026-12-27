@@ -428,43 +428,38 @@ class PCBReasoningAgent:
         import subprocess
         import tempfile
 
-        # Save current state first
-        temp_output = Path(tempfile.mktemp(suffix=".kicad_pcb"))
-        self.save(str(temp_output))
+        # Issue #11928: a private directory over ``mktemp``, removed on every
+        # exit including a failed save or a killed kicad-cli.
+        with tempfile.TemporaryDirectory(prefix="kct-drc-") as tmpdir:
+            temp_output = Path(tmpdir) / "board.kicad_pcb"
+            self.save(str(temp_output))
 
-        # Run DRC
-        drc_output = Path(tempfile.mktemp(suffix=".rpt"))
-        try:
-            proc = subprocess.run(
-                [
-                    kicad_cli,
-                    "pcb",
-                    "drc",
-                    "--exit-code-violations",
-                    "-o",
-                    str(drc_output),
-                    str(temp_output),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            drc_output = Path(tmpdir) / "drc.rpt"
+            try:
+                proc = subprocess.run(
+                    [
+                        kicad_cli,
+                        "pcb",
+                        "drc",
+                        "--exit-code-violations",
+                        "-o",
+                        str(drc_output),
+                        str(temp_output),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
 
-            # Issue #6724: a kicad-cli killed by a signal may leave a partial
-            # report; treat it as "DRC check failed", never as a result.
-            if proc.returncode >= 0 and drc_output.exists() and drc_output.stat().st_size > 0:
-                report = DRCReport.load(drc_output)
-                self.update_violations(report)
-                return report
+                # Issue #6724: a kicad-cli killed by a signal may leave a partial
+                # report; treat it as "DRC check failed", never as a result.
+                if proc.returncode >= 0 and drc_output.exists() and drc_output.stat().st_size > 0:
+                    report = DRCReport.load(drc_output)
+                    self.update_violations(report)
+                    return report
 
-        except (subprocess.TimeoutExpired, FileNotFoundError):
-            pass
-        finally:
-            # Cleanup
-            if temp_output.exists():
-                temp_output.unlink()
-            if drc_output.exists():
-                drc_output.unlink()
+            except (subprocess.TimeoutExpired, FileNotFoundError):
+                pass
 
         return None
 
