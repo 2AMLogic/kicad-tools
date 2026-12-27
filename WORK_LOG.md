@@ -19,6 +19,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-27
 
+- **PR #11935**: feat(sch): add 2-pin signal and ground headers to chosen nets
+- **PR #11938**: fix(footprints): skip pad spacing check for pads sharing a number
+- **PR #11937**: chore(loom): resync installed Loom to v0.20.192
+- **Issue #11933** (closed): Add 2-pin signal and ground headers to chosen nets
+- **Issue #11936** (closed): validate-footprints reports overlap between pads that share a number
 - **PR #11932**: feat: require Python 3.11.5 and Pillow 13, dropping 3.10
 - **PR #11931**: fix: stop exponential backtracking in the stackup rewrite and S-expression trailing check
 - **Issue #11929** (closed): Drop Python 3.10 and move to Pillow 13
