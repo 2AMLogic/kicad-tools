@@ -22,7 +22,7 @@ def run_sch_command(args) -> int:
         )
         print(
             "          set-label-direction, add-no-connect, add-component,"
-            " add-bypass-cap, add-pull-resistor,"
+            " add-bypass-cap, add-pull-resistor, add-headers,"
         )
         print(
             "          add-wire, add-junction,"
@@ -477,6 +477,23 @@ def run_sch_command(args) -> int:
         if getattr(args, "format", "text") != "text":
             sub_argv.extend(["--format", args.format])
         return add_pull_main(sub_argv) or 0
+
+    elif args.sch_command == "add-headers":
+        from ..sch_add_headers import main as add_headers_main
+
+        sub_argv = [str(schematic_path), *args.nets]
+        sub_argv.extend(["--ground-net", args.ground_net])
+        sub_argv.extend(["--footprint", args.footprint])
+        sub_argv.extend(["--value", args.value])
+        if args.force:
+            sub_argv.append("--force")
+        if args.dry_run:
+            sub_argv.append("--dry-run")
+        if args.backup:
+            sub_argv.append("--backup")
+        if getattr(args, "format", "text") != "text":
+            sub_argv.extend(["--format", args.format])
+        return add_headers_main(sub_argv) or 0
 
     elif args.sch_command == "add-wire":
         from ..sch_add_wire import main as add_wire_main
