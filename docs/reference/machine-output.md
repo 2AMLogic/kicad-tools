@@ -276,6 +276,12 @@ itself. `tests/test_format_json_sweep_sch.py` guards these 16 surfaces
 (outer flag, both shim shapes, emission, determinism, error documents, and
 that `--dry-run` still writes nothing).
 
+`sch add-headers` (issue #11933) joined the family later with the same
+envelope. Its own keys are `ground_net`, `headers` (one entry per planned
+or placed header: `reference`, `net`, `ground`, `sheet`, `position`),
+`skipped` (nets left alone because a header already joins them to ground),
+and, once written, `placed` and `files`.
+
 **Done (third #4674 batch, 10 surfaces):** the prose-only holdouts inside
 four families whose other leaves already spoke JSON --
 `datasheet cache/convert/download`, `lib create-symbol-lib/`

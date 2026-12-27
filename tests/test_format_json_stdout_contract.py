@@ -165,6 +165,7 @@ CONTRACT_ARGV: dict[str, list[str]] = {
         "10k",
         "--dry-run",
     ],
+    "sch add-headers": ["{sch}", "VIN", "--dry-run"],
     "sch add-wire": ["{sch}", "--from", "100", "100", "--to", "120", "100", "--dry-run"],
     "sch add-junction": ["{sch}", "--at", "100", "100", "--dry-run"],
     "sch add-label": [

@@ -1872,6 +1872,36 @@ def _add_sch_parser(subparsers) -> None:
     )
     add_format_flag(sch_add_pull)
 
+    sch_add_headers = sch_subparsers.add_parser(
+        "add-headers",
+        help="Add a 2-pin signal and ground header to each chosen net",
+    )
+    sch_add_headers.add_argument("schematic", help="Path to the root .kicad_sch file")
+    sch_add_headers.add_argument(
+        "nets", nargs="+", metavar="NET", help="Net to bring out to a header (repeatable)"
+    )
+    sch_add_headers.add_argument(
+        "--ground-net", default="GND", help="Ground net name (default: GND)"
+    )
+    sch_add_headers.add_argument(
+        "--footprint",
+        default="Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+        help="Header footprint (default: Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical)",
+    )
+    sch_add_headers.add_argument(
+        "--value", default="Conn_01x02", help="Header value (default: Conn_01x02)"
+    )
+    sch_add_headers.add_argument(
+        "--force", action="store_true", help="Add a header even if the net already has one"
+    )
+    sch_add_headers.add_argument(
+        "--dry-run", "-n", action="store_true", help="List the planned headers without writing"
+    )
+    sch_add_headers.add_argument(
+        "--backup", action="store_true", help="Create timestamped backups before writing"
+    )
+    add_format_flag(sch_add_headers)
+
     # sch add-wire
     sch_add_wire = sch_subparsers.add_parser("add-wire", help="Add wire segments to the schematic")
     sch_add_wire.add_argument("schematic", help="Path to .kicad_sch file")
