@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-27T03:14:02Z (snapshot; compare against live labels)_
+_Generated: 2026-12-27T13:30:52Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -42,7 +42,7 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#11928**: Routing and parsing can hang on some boards (slow regular expressions)
+- **#11933**: Add 2-pin signal and ground headers to chosen nets
 
 ## PRs Awaiting Review
 
@@ -65,8 +65,7 @@ Issues carrying `loom:curated`.
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11879**: Slow Tests scheduled run is failing *(curated)*
-- **#11928**: Routing and parsing can hang on some boards (slow regular expressions) *(curated)*
-- **#11929**: Drop Python 3.10 and move to Pillow 13 *(curated)*
+- **#11933**: Add 2-pin signal and ground headers to chosen nets *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -90,7 +89,7 @@ _None._
 | Held, no other bucket | 8 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 7 |
+| Curated | 6 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->

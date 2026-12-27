@@ -17,6 +17,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-27
+
+- **PR #11932**: feat: require Python 3.11.5 and Pillow 13, dropping 3.10
+- **PR #11931**: fix: stop exponential backtracking in the stackup rewrite and S-expression trailing check
+- **Issue #11929** (closed): Drop Python 3.10 and move to Pillow 13
+- **Issue #11928** (closed): Routing and parsing can hang on some boards (slow regular expressions)
+
 ### 2026-12-26
 
 - **PR #11927**: chore(release): v0.39.0
