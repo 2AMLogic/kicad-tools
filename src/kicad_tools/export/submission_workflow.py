@@ -49,7 +49,7 @@ import json
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -687,7 +687,7 @@ def sign_off_bundle(
     gerber_sha = _gerber_sha(files)
     record = {
         "reviewer": reviewer.strip(),
-        "signed_at": signed_at or datetime.now(timezone.utc).isoformat(),
+        "signed_at": signed_at or datetime.now(UTC).isoformat(),
         "gerber_sha256": gerber_sha,
     }
     if stage == "fab-dfm":
@@ -999,7 +999,7 @@ def run_submission(
     plan = verify_submission(plan.directory, plan.sha256)
     plan = SubmissionPlan(plan.directory, plan.plan_bytes, bundle_root, source_root)
 
-    now = observed_at or datetime.now(timezone.utc).isoformat()
+    now = observed_at or datetime.now(UTC).isoformat()
     report = stock_gate(
         plan,
         source=inventory_source,

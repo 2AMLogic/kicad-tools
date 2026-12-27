@@ -4,7 +4,7 @@ This guide will help you install kicad-tools and get started with your first KiC
 
 ## Prerequisites
 
-- **Python 3.10 or higher** - kicad-tools uses modern Python features
+- **Python 3.11.5 or higher** - kicad-tools uses modern Python features
 - **KiCad 8+** (optional) - Only needed for ERC/DRC commands that invoke `kicad-cli`
 
 ## Installation
@@ -34,6 +34,9 @@ is already current. `--upgrade-workflow` adds `.github/workflows/kct-upgrade.yml
 which opens a PR for each new PyPI release; the PR raises the floor, refreshes
 `uv.lock` and the vendored files, and lists the release's upgrade notes.
 `kct doctor` checks that the vendored files match the installed version.
+The consumer repo's own `requires-python` must admit 3.11.5 or later: one
+that still declares `>=3.10` fails to lock with "No solution found when
+resolving dependencies" until it is raised to `>=3.11.5` (Issue #11929).
 
 Git and SHA pins (`--tag vX.Y.Z`, `--rev <sha>`) and local checkouts
 (`--path ../kicad-tools`) are escape hatches for short-lived use. If you need

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,7 +34,7 @@ def _make_envelope(data: dict[str, Any] | None, pcb_path: Path) -> dict[str, Any
     """Wrap data in a standard envelope with schema version and timestamp."""
     return {
         "schema_version": SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "pcb_path": str(pcb_path),
         "data": data,
     }

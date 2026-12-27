@@ -252,12 +252,8 @@ class TestPackaging:
         test asserts the config that guarantees it, without paying for a
         build on every run.
         """
-        import sys as _sys
 
-        if _sys.version_info >= (3, 11):
-            import tomllib
-        else:  # pragma: no cover
-            import tomli as tomllib  # type: ignore[import-not-found]
+        import tomllib
 
         with (REPO_ROOT / "pyproject.toml").open("rb") as handle:
             config = tomllib.load(handle)

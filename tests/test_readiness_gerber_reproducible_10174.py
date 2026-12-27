@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -29,7 +29,7 @@ def _fake_plot(stamp_clock: list[int]):
 
     def _stamp() -> datetime:
         stamp_clock[0] += 7  # each plot lands at a different "wall-clock" time
-        return datetime.fromtimestamp(1_760_000_000 + stamp_clock[0], tz=timezone.utc)
+        return datetime.fromtimestamp(1_760_000_000 + stamp_clock[0], tz=UTC)
 
     def export_gerbers(self, config, output_dir: Path) -> None:
         t = _stamp()
@@ -97,7 +97,7 @@ def test_unset_epoch_two_generations_are_byte_identical(generate):
         assert any(n.endswith(".gtl") for n in names)
         assert any(n.endswith(".drl") for n in names)
         assert any(n.endswith(".gbrjob") for n in names)
-        stamp = datetime.fromtimestamp(readiness_cmd.READINESS_GERBER_EPOCH, tz=timezone.utc)
+        stamp = datetime.fromtimestamp(readiness_cmd.READINESS_GERBER_EPOCH, tz=UTC)
         assert stamp.strftime("%Y-%m-%dT%H:%M:%S+00:00") in zf.read("board-F_Cu.gtl").decode()
 
 
@@ -142,5 +142,5 @@ def test_run_export_passes_gerber_epoch(tmp_path, monkeypatch):
     run = readiness_cmd._run_export(tmp_path / "b.kicad_pcb", "jlcpcb", tmp_path / "o", True)
     assert not run.ok
     assert seen["config"].gerber_source_date_epoch == datetime.fromtimestamp(
-        readiness_cmd.READINESS_GERBER_EPOCH, tz=timezone.utc
+        readiness_cmd.READINESS_GERBER_EPOCH, tz=UTC
     )

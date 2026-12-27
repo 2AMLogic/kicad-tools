@@ -72,15 +72,17 @@ The bootstrapped `pyproject.toml` (pilot-branch-only, additive, reversible):
 name = "chorus"
 version = "0.1.0"
 description = "Chorus PCB-design workspace (kicad-tools consumer)"
-requires-python = ">=3.10"
+requires-python = ">=3.11.5"
 dependencies = []
 
 [tool.uv]
 package = false
 ```
 
-`requires-python = ">=3.10"` matches kicad-tools' own floor (a stricter consumer
-floor could conflict with dep resolution). `package = false` tells uv this is a
+`requires-python = ">=3.11.5"` matches kicad-tools' own floor (a stricter consumer
+floor could conflict with dep resolution). A consumer that still declares
+`>=3.10` must raise it to `>=3.11.5` before it can resolve a current
+kicad-tools (Issue #11929). `package = false` tells uv this is a
 non-packaged workspace root — chorus is a board-design repo with no importable
 `chorus/` Python package to build. Coexists with the existing `package.json`
 (Loom/JS + uv/Python at the same root, exactly like kicad-tools' own layout).

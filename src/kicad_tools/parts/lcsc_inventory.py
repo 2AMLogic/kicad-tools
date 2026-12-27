@@ -8,7 +8,7 @@ rows are not stock evidence and are left out, so those lines stay unknown.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .jlcpcb_api import ComponentInventory, JLCAPIError
 from .lcsc import LCSCClient
@@ -37,4 +37,4 @@ class LCSCInventorySource:
             for code, part in found.items()
             if sources.get(code) == "anonymous" and type(part.stock) is int
         )
-        return ComponentInventory(rows, datetime.now(timezone.utc), LCSC_ANONYMOUS_SOURCE)
+        return ComponentInventory(rows, datetime.now(UTC), LCSC_ANONYMOUS_SOURCE)

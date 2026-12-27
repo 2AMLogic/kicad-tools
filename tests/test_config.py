@@ -1,6 +1,5 @@
 """Tests for configuration file support."""
 
-import sys
 import warnings
 
 import pytest
@@ -344,10 +343,7 @@ class TestGenerateTemplate:
         template = generate_template()
 
         # Should be valid TOML (all commented out, but parseable)
-        if sys.version_info >= (3, 11):
-            import tomllib
-        else:
-            import tomli as tomllib
+        import tomllib
 
         # Template has all lines commented, so parse will return empty dict
         # but should not raise

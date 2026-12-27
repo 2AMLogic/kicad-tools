@@ -6,7 +6,7 @@ This guide covers setting up a development environment, running tests, and contr
 
 ## Prerequisites
 
-- Python 3.10 or higher
+- Python 3.11.5 or higher
 - Git
 - (Optional) KiCad 8.0+ for integration tests
 

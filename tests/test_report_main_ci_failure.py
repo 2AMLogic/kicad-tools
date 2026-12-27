@@ -51,7 +51,7 @@ SHA = "3218542799cc76981c424a9112619e2bf897b48d"
 RUN_URL = f"https://github.com/o/r/actions/runs/{RUN_ID}"
 FAILING = ("Routed PCB DRC Check", "Test (bulk 1/2)")
 PASSING = ("Lint & Format", "Type Check")
-NOW = dt.datetime(2026, 12, 1, 12, 0, tzinfo=dt.timezone.utc)
+NOW = dt.datetime(2026, 12, 1, 12, 0, tzinfo=dt.UTC)
 HOUR = dt.timedelta(hours=1)
 
 
@@ -542,7 +542,7 @@ def test_reports_without_any_marker_are_empty() -> None:
 
 
 def test_process_defaults_now_to_the_wall_clock() -> None:
-    real_now = dt.datetime.now(dt.timezone.utc)
+    real_now = dt.datetime.now(dt.UTC)
     fresh = FakeGitHub()
     fresh.add_tracker(failing=FAILING, at=real_now - 2 * HOUR)
     assert _process(fresh, now=None).action == "noop"
@@ -554,8 +554,8 @@ def test_process_defaults_now_to_the_wall_clock() -> None:
 def test_timestamps_with_offset_or_fraction_parse_to_utc() -> None:
     parsed = rm.parse_time("2026-12-01T17:08:33.375914203+00:00")
     assert parsed == NOW.replace(hour=17, minute=8, second=33, microsecond=375914)
-    assert parsed.tzinfo == dt.timezone.utc
-    assert rm.parse_time("2026-12-01T17:08:33").tzinfo == dt.timezone.utc
+    assert parsed.tzinfo == dt.UTC
+    assert rm.parse_time("2026-12-01T17:08:33").tzinfo == dt.UTC
 
 
 # --- tokens, errors, CLI -----------------------------------------------------------

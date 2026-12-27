@@ -33,7 +33,7 @@ Preflight status semantics (deterministic, fixed check order):
 - ``kicad-cli`` -- ``fail`` when not found anywhere; ``warn`` when found but
   the version is unqueryable/unparseable or the major version is below the
   KiCad 8 compatibility floor; ``ok`` otherwise.
-- ``python-env`` -- ``fail`` when the interpreter is below the 3.10 floor or
+- ``python-env`` -- ``fail`` when the interpreter is below the 3.11.5 floor or
   shapely (a core dependency) is not importable; ``ok`` otherwise.
 - ``kct-path`` -- ``warn`` when a ``kct`` on PATH resolves to a different
   version than the active environment (a stale shadowing install makes new
@@ -77,18 +77,11 @@ from __future__ import annotations
 import json
 import re
 import sys
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - exercised only on Python < 3.11
-    try:
-        import tomli as tomllib  # type: ignore[import-not-found]
-    except ImportError:
-        tomllib = None
 
 __all__ = [
     "RecordStatus",
@@ -295,8 +288,6 @@ def _versions_match(recorded: str, installed: str) -> bool:
 
 def _load_pyproject(path: Path) -> dict | None:
     """Parse a pyproject.toml, returning ``None`` on any read/parse failure."""
-    if tomllib is None:  # pragma: no cover - only on Python < 3.11 w/o tomli
-        return None
     try:
         with path.open("rb") as fh:
             data = tomllib.load(fh)
@@ -796,9 +787,11 @@ KICAD_CLI = "kicad-cli"
 PYTHON_ENV = "python-env"
 KCT_PATH = "kct-path"
 
-# Compatibility floors.
-PYTHON_FLOOR = (3, 10)
+# Compatibility floors. ``PYTHON_FLOOR`` mirrors ``requires-python`` in
+# pyproject.toml, patch component included (Issue #11929).
+PYTHON_FLOOR = (3, 11, 5)
 KICAD_MAJOR_FLOOR = 8
+_PYTHON_FLOOR_TEXT = ".".join(str(part) for part in PYTHON_FLOOR)
 
 # Remedies (actionable commands). The KiCad wording mirrors the install hint
 # in ``kicad_tools.cli.runner`` ("Install KiCad 8 from ...").
@@ -806,8 +799,8 @@ _REMEDY_BUILD_NATIVE = "kct build-native"
 _REMEDY_PROBE_FAILED = "kct build-native --check"
 _REMEDY_INSTALL_KICAD = "Install KiCad 8 from https://www.kicad.org/download/"
 _REMEDY_PYTHON_FLOOR = (
-    "reinstall kicad-tools under Python >= "
-    f"{PYTHON_FLOOR[0]}.{PYTHON_FLOOR[1]} (the package cannot have installed correctly)"
+    f"reinstall kicad-tools under Python >= {_PYTHON_FLOOR_TEXT} "
+    "(the package cannot have installed correctly)"
 )
 _REMEDY_USE_UV_RUN = (
     "invoke via 'uv run kct' (or re-run the installer) so the "
@@ -1037,10 +1030,9 @@ def check_python_env(
 
     problems: list[str] = []
     remedies: list[str] = []
-    if (vi[0], vi[1]) < PYTHON_FLOOR:
+    if vi < PYTHON_FLOOR:
         problems.append(
-            f"Python {vi[0]}.{vi[1]}.{vi[2]} is below the required "
-            f"{PYTHON_FLOOR[0]}.{PYTHON_FLOOR[1]} floor"
+            f"Python {vi[0]}.{vi[1]}.{vi[2]} is below the required {_PYTHON_FLOOR_TEXT} floor"
         )
         remedies.append(_REMEDY_PYTHON_FLOOR)
     if not has_shapely_fn():
@@ -1059,10 +1051,7 @@ def check_python_env(
     return PreflightResult(
         PYTHON_ENV,
         PreflightStatus.OK,
-        (
-            f"Python {vi[0]}.{vi[1]}.{vi[2]} "
-            f"(>= {PYTHON_FLOOR[0]}.{PYTHON_FLOOR[1]}) with shapely importable"
-        ),
+        (f"Python {vi[0]}.{vi[1]}.{vi[2]} (>= {_PYTHON_FLOOR_TEXT}) with shapely importable"),
         None,
     )
 

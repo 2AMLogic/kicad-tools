@@ -103,7 +103,7 @@ import csv
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -742,7 +742,7 @@ def extract_board_metrics(board_dir: Path) -> dict:
     metrics: dict = {
         "$schema": SCHEMA_URL,
         "schema_version": SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "slug": slug,
     }
 

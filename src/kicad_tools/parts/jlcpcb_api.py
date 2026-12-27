@@ -77,7 +77,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from .lcsc import _categorize_part, _guess_package_type
@@ -484,7 +484,7 @@ class JLCOpenAPIClient:
         if not cleaned:
             return ComponentInventory((), None)
         result = self._post_signed(COMPONENT_DETAIL_PATH, {"componentCodes": cleaned})
-        observed = datetime.now(timezone.utc)
+        observed = datetime.now(UTC)
         data = result.get("data")
         if not isinstance(data, list):
             raise JLCIncompleteResponseError("Non-list component-detail payload")

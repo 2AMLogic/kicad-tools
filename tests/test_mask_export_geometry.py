@@ -3,7 +3,7 @@
 import hashlib
 import math
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -333,7 +333,7 @@ def _export_with_native_stderr(
 def test_receipt_hashes_bind_the_retained_films_across_plot_times(tmp_path, monkeypatch):
     from kicad_tools.validate.mask_export_geometry import LAYERS
 
-    epoch = datetime(1980, 1, 1, tzinfo=timezone.utc)
+    epoch = datetime(1980, 1, 1, tzinfo=UTC)
 
     def plot(second, *, receipt_epoch=epoch, front_diameter=1):
         stamp = f"2026-12-01T12:34:{second:02d}+00:00"

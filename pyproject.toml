@@ -8,7 +8,7 @@ version = "0.39.0"
 description = "Standalone Python tools for parsing and manipulating KiCad schematic and PCB files"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.11.5"
 authors = [
     { name = "RJ Walters" }
 ]
@@ -31,7 +31,6 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -40,7 +39,6 @@ classifiers = [
 ]
 dependencies = [
     "rich>=13.0",
-    "tomli>=2.0; python_version < '3.11'",
     "pyyaml>=6.0",
     "numpy>=1.24",
     "pydantic>=2.0",
@@ -172,7 +170,7 @@ screenshot = [
     "cairosvg>=2.6",
     # `kct` screenshot-baseline comparison (pixel_drift) imports PIL directly;
     # declared here rather than relying on transitive pins (issue #9274).
-    "pillow>=12",
+    "pillow>=13",
 ]
 # Report generation (Jinja2 Markdown templates) and rendering (Markdown to HTML/PDF).
 # cairosvg is included because manufacturing reports embed PCB/schematic
@@ -218,7 +216,7 @@ all = [
     "weasyprint>=60.0",
     # `kct` screenshot-baseline comparison (pixel_drift) imports PIL directly;
     # mirrors the `screenshot` extra so `[all]` expresses the bound (issues #9274, #9281).
-    "pillow>=12",
+    "pillow>=13",
     # nanobind is the build-time dependency for the C++ router extension
     # (`kct build-native`). Included here so `pip install kicad-tools[all]`
     # keeps it resolved; see the `native` extra and issue #4412.
@@ -291,7 +289,7 @@ exclude = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 # .claude/, .loom/ and .agents/ hold Loom-vendored markdown (README.md,
 # role/pattern docs, generated agent skills) refreshed by
 # `./.loom/scripts/resync-installed.sh` on every Loom update. Their embedded
@@ -333,6 +331,10 @@ ignore = [
     "B007",   # unused loop variable - use _ prefix instead
     "B023",   # function doesn't bind loop variable - requires refactoring
     "UP035",  # deprecated typing imports - requires Python 3.9+ for generics
+    # ``class Foo(str, Enum)`` -> ``StrEnum`` is not a mechanical rewrite:
+    # ``str(Foo.BAR)`` changes from ``"Foo.BAR"`` to ``"bar"``, which is
+    # user-visible in report text and JSON (Issue #11929).
+    "UP042",
     # ---------------------------------------------------------------------
     # The residual backlog baselined when the CI Lint & Format gate was
     # turned on (#3464) has been fully burned down by #3663: F841, SIM105,
@@ -341,6 +343,15 @@ ignore = [
     # keys in erc/violation.py (F601) and a shadowed duplicate test class in
     # test_pcb_sync_netlist.py (F811).
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Board recipes are hash-bound inputs of the committed
+# ``boards/*/output/readiness.json`` receipts, which
+# ``tests/test_board_readiness_committed_hashes.py`` checks against the tree.
+# A cosmetic rewrite there needs a receipt regeneration on the pinned KiCad
+# toolchain, so its ``timezone.utc`` stays as written (Issue #11929). Extend
+# this entry if another hash-bound recipe trips the rule.
+"boards/09-usbc-pd-power/check_design.py" = ["UP017"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -383,7 +394,7 @@ show_missing = true
 precision = 2
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 mypy_path = "src"
 warn_return_any = true
 warn_unused_configs = true
@@ -427,7 +438,7 @@ dev = [
     "cairosvg>=2.6",
     # tests/test_screenshot_baseline.py imports PIL at module scope
     # (issue #9274); mirrors the `screenshot` extra.
-    "pillow>=12",
+    "pillow>=13",
     # C++ router build tooling (mirrors the `native` extra). This group is
     # installed by a default `uv sync`, so keeping the build deps here means
     # nanobind stays resolved in the lockfile and a later `uv sync` won't

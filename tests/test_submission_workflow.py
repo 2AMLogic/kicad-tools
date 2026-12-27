@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -32,7 +32,7 @@ class Source:
         rows = tuple(
             {"componentCode": c, "stockCount": self.stock[c]} for c in codes if c in self.stock
         )
-        return ComponentInventory(rows, datetime.now(timezone.utc))
+        return ComponentInventory(rows, datetime.now(UTC))
 
 
 class Boom:

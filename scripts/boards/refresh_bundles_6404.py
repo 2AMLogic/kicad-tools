@@ -102,7 +102,7 @@ import tempfile
 import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -889,7 +889,7 @@ def _normalize_pdf_timestamps(pdf: Path) -> None:
     epoch = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
     if not epoch.isdigit():
         return
-    stamp = datetime.fromtimestamp(int(epoch), tz=timezone.utc).strftime("%Y:%m:%d:%H:%M:%S")
+    stamp = datetime.fromtimestamp(int(epoch), tz=UTC).strftime("%Y:%m:%d:%H:%M:%S")
     data = pdf.read_bytes()
     anchored = re.sub(
         rb"/(CreationDate|ModDate) \(D:\d{4}:\d{2}:\d{2}:\d{2}:\d{2}:\d{2}[^)]*\)",

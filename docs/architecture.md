@@ -283,7 +283,7 @@ The reasoning module separates **strategic decisions** (what to do) from **geome
 
 | Dependency | Purpose |
 |------------|---------|
-| Python 3.10+ | Type hints, pattern matching |
+| Python 3.11.5+ | Type hints, pattern matching |
 | pydantic | Data validation |
 | rich | Terminal formatting |
 | PyMuPDF | Datasheet PDF parsing |

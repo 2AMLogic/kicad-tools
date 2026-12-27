@@ -104,7 +104,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -491,7 +491,7 @@ class CapacityForecast:
         ratio = self.worst_ratio
         return {
             "schema_version": SCHEMA_VERSION,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": datetime.now(UTC).isoformat(),
             "report": REPORT_KIND,
             "source": self.source,
             "rules": {

@@ -7,7 +7,7 @@
 # Requirements:
 #   - C++20 compiler (clang 14+, gcc 11+, MSVC 2022+)
 #   - CMake 3.15+
-#   - Python 3.10+ with nanobind installed
+#   - Python 3.11.5+ with nanobind installed
 #
 # Usage:
 #   ./scripts/build-cpp.sh         # Build and install

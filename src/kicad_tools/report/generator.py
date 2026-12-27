@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
@@ -231,7 +231,7 @@ class ReportGenerator:
         template_sha256 = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
 
         metadata = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "kicad_tools_version": data.tool_version or __version__,
             "git_hash": data.git_hash,
             "template_sha256": template_sha256,

@@ -258,10 +258,7 @@ def test_manifest_covers_fleet_with_explicit_markers(manifest):
 
 
 def test_manifest_pins_match_ecosystem_registry(manifest):
-    if sys.version_info >= (3, 11):
-        import tomllib
-    else:
-        import tomli as tomllib
+    import tomllib
 
     reg = tomllib.loads((REPO_ROOT / "src/kicad_tools/ecosystem/data/projects.toml").read_text())[
         "projects"

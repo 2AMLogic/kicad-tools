@@ -49,7 +49,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -240,10 +240,10 @@ class LoadedCensusReport:
         except ValueError:
             return None
         if stamped.tzinfo is None:
-            stamped = stamped.replace(tzinfo=timezone.utc)
-        current = now or datetime.now(timezone.utc)
+            stamped = stamped.replace(tzinfo=UTC)
+        current = now or datetime.now(UTC)
         if current.tzinfo is None:
-            current = current.replace(tzinfo=timezone.utc)
+            current = current.replace(tzinfo=UTC)
         return max(0.0, (current - stamped).total_seconds())
 
 

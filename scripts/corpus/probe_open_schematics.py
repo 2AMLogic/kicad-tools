@@ -68,7 +68,7 @@ import sys
 import tempfile
 from collections import Counter
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -365,7 +365,7 @@ def build_report(
         by_class[NET_ERROR] = len(fetch_errors)
     return {
         "schema_version": 1,
-        "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "dataset": {
             "id": args.dataset,
             "config": args.config,
@@ -606,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
     report = build_report(args, seed, revision, row_count, sampled, records)
     summary = render_summary(report)
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     json_path = out_dir / f"probe-{stamp}.json"
     text_path = out_dir / f"probe-{stamp}.txt"
     json_path.write_text(json.dumps(report, indent=2, sort_keys=False) + "\n", encoding="utf-8")

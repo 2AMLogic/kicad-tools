@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -772,7 +773,7 @@ class TestBusWarningBeforeDispatch:
         assert err.count("warning:") == 1
 
     def test_cache_hit_still_warns(self, tmp_path, capsys):
-        from datetime import datetime, timezone
+        from datetime import datetime
         from unittest import mock
 
         from kicad_tools.cli import route_cmd
@@ -790,8 +791,8 @@ class TestBusWarningBeforeDispatch:
             total_segments=0,
             total_vias=0,
             compute_time_ms=1,
-            created_at=datetime.now(timezone.utc),
-            last_accessed=datetime.now(timezone.utc),
+            created_at=datetime.now(UTC),
+            last_accessed=datetime.now(UTC),
         )
         with (
             mock.patch.object(RoutingCache, "__init__", lambda self, *a, **k: None),
