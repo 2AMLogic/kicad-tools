@@ -9213,6 +9213,42 @@ def _is_better_result(
     return candidate.layer_count < best.layer_count
 
 
+# Issue #11928: a quoted string is matched as one unit.  The earlier patterns
+# stopped at the first ``)``, so a layer alias such as ``"Notes (top)"`` made
+# the block match fail -- after backtracking through every split of
+# ``\w+[^)]*`` on every earlier entry (minutes on a full stackup) -- and would
+# have truncated the alias had it matched.  Below, every alternative starts on
+# a different character (and ``\b`` ends the type word), so each pattern has
+# a single way to consume any text.
+_STRING_BODY = r'(?:[^"\\]|\\.)*'
+# Text with no unquoted parenthesis ...
+_FLAT = rf'(?:[^()"]|"{_STRING_BODY}")*'
+# ... and the same allowing flat ``(...)`` groups, i.e. the block's entries.
+_STACKUP_BODY = rf'(?:[^()"]|"{_STRING_BODY}"|\({_FLAT}\))*'
+_STACKUP_BLOCK_RE = re.compile(rf"\(layers\b(?P<body>{_STACKUP_BODY})\)")
+_LAYER_ENTRY_RE = re.compile(rf'\(\d+\s+"(?P<name>{_STRING_BODY})"\s+\w+\b{_FLAT}\)')
+
+
+def _find_stackup_block(pcb_content: str) -> "tuple[re.Match[str], list[re.Match[str]]] | None":
+    """The board's ``(layers ...)`` stackup block and its entries, or ``None``.
+
+    The block is located outside strings and comments by
+    :func:`iter_parentheses`, and qualifies only when nothing but
+    ``(id "name" type ...)`` entries and whitespace sit inside it, so a
+    zone's ``(layers "F.Cu" "B.Cu")`` is never taken for the stackup.
+    """
+    for offset, paren in iter_parentheses(pcb_content):
+        if paren != "(" or not pcb_content.startswith("(layers", offset):
+            continue
+        block = _STACKUP_BLOCK_RE.match(pcb_content, offset)
+        if block is None:
+            continue
+        body = block.group("body")
+        if not _LAYER_ENTRY_RE.sub("", body).strip():
+            return block, list(_LAYER_ENTRY_RE.finditer(body))
+    return None
+
+
 def update_pcb_layer_stackup(pcb_content: str, target_layers: int) -> str:
     """Update PCB content to have the specified number of copper layers.
 
@@ -9256,33 +9292,23 @@ def update_pcb_layer_stackup(pcb_content: str, target_layers: int) -> str:
     if current_layers >= target_layers:
         return pcb_content
 
-    # Match the entire (layers ...) block including all inner entries.
-    # Each inner entry is e.g. (0 "F.Cu" signal) or (44 "Edge.Cuts" user "Edge.Cuts").
-    # The pattern matches from "(layers" through each "(...)" entry to the
-    # block-closing ")".
-    layers_pattern = re.compile(
-        r'\(layers\s*\n(\s+\(\d+\s+"[^"]+"\s+\w+[^)]*\)\s*\n)+\s*\)',
-        re.MULTILINE,
-    )
+    stackup = _find_stackup_block(pcb_content)
+    if stackup is None:
+        return pcb_content
+    block, entries = stackup
 
-    # Non-copper layer entry pattern (e.g. B.SilkS, Edge.Cuts, F.Fab)
-    non_copper_re = re.compile(
-        r'(\s*\(\d+\s+"(?!.*\.Cu")[^"]+"\s+\w+[^)]*\))',
-    )
-
-    def replace_layers(match):
-        matched_text = match.group(0)
-        # Extract non-copper layer entries from the original block
-        non_copper_entries = non_copper_re.findall(matched_text)
-        # Build new layers content with copper layers
-        new_layers = "\n    ".join(layer_defs[target_layers])
-        # Append non-copper layers after copper layers
-        if non_copper_entries:
-            non_copper_lines = "\n".join(entry.strip() for entry in non_copper_entries)
-            return f"(layers\n    {new_layers}\n    {non_copper_lines}\n  )"
-        return f"(layers\n    {new_layers}\n  )"
-
-    new_content = layers_pattern.sub(replace_layers, pcb_content)
+    # Keep every entry whose layer is not copper (e.g. B.SilkS, Edge.Cuts,
+    # F.Fab), verbatim, and replace the copper ones.
+    non_copper_entries = [
+        entry.group(0) for entry in entries if not entry.group("name").endswith(".Cu")
+    ]
+    new_layers = "\n    ".join(layer_defs[target_layers])
+    if non_copper_entries:
+        non_copper_lines = "\n".join(non_copper_entries)
+        replacement = f"(layers\n    {new_layers}\n    {non_copper_lines}\n  )"
+    else:
+        replacement = f"(layers\n    {new_layers}\n  )"
+    new_content = pcb_content[: block.start()] + replacement + pcb_content[block.end() :]
 
     # Validate output has balanced parentheses to catch regressions early
     if not _validate_sexp_parentheses(new_content):

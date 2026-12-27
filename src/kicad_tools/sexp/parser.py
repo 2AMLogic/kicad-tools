@@ -1097,7 +1097,13 @@ _TOKEN_RE = re.compile(
     r'(?:(\()|(\))|"([^"\\]*)"|([^ \t\n\r()"#;][^ \t\n\r()]*)|(\Z)|(.))',
     re.DOTALL,
 )
-_TRAILING_RE = re.compile(r"[ \t\n\r]*(?:[#;][^\n]*[ \t\n\r]*)*\Z")
+# Issue #11928: a comment runs to its newline, which is then consumed (or the
+# text ends), so a comment run has one way to match.  Letting the whitespace
+# after a comment be optional, as ``_TOKEN_RE`` does, was harmless there (its
+# token alternation always matches) but let ``[^\n]*`` and the next ``[#;]``
+# divide a run like ``#`` * 40 in exponentially many ways here, where the
+# text after the run is what decides the match.
+_TRAILING_RE = re.compile(r"[ \t\n\r]*(?:[#;][^\n]*(?:\n[ \t\n\r]*|\Z))*\Z")
 
 
 def _bare_atom(token: str) -> SExp:

@@ -456,6 +456,88 @@ class TestLayerStackupParenBalance:
         assert "B.Courtyard" in result
 
 
+class TestLayerStackupAliasWithParenthesis:
+    """Tests for Issue #11928: a layer alias containing ``)`` must not block the update.
+
+    The stackup patterns stopped at the first ``)``.  A user-layer alias such
+    as ``"Notes (top)"`` therefore failed the block match after backtracking
+    through every earlier entry -- 1.2 s at ten of them, far longer on a full
+    stackup -- and the board was silently left at its old copper count.
+    """
+
+    NON_COPPER = [
+        "B.Adhes",
+        "F.Adhes",
+        "B.Paste",
+        "F.Paste",
+        "B.SilkS",
+        "F.SilkS",
+        "B.Mask",
+        "F.Mask",
+        "Dwgs.User",
+        "Cmts.User",
+        "Edge.Cuts",
+        "Margin",
+    ]
+    ALIASED = '(50 "User.1" user "Notes (top)")'
+
+    @classmethod
+    def _board(cls) -> str:
+        entries = "\n".join(
+            f'    ({32 + i} "{name}" user "{name} layer")' for i, name in enumerate(cls.NON_COPPER)
+        )
+        return (
+            "(kicad_pcb\n"
+            "  (version 20240101)\n"
+            "  (layers\n"
+            '    (0 "F.Cu" signal)\n'
+            '    (31 "B.Cu" signal)\n'
+            f"{entries}\n"
+            f"    {cls.ALIASED}\n"
+            "  )\n"
+            '  (net 0 "")\n'
+            ")\n"
+        )
+
+    def test_update_with_aliased_layer_is_quick(self):
+        """2 -> 4 on a 13-entry stackup with an aliased layer takes milliseconds."""
+        import time
+
+        from kicad_tools.cli.route_cmd import update_pcb_layer_stackup
+
+        started = time.monotonic()
+        result = update_pcb_layer_stackup(self._board(), 4)
+        assert time.monotonic() - started < 1.0
+
+        assert '"In1.Cu"' in result
+        assert '"In2.Cu"' in result
+
+    def test_aliased_and_other_entries_preserved(self):
+        """The aliased entry and every other non-copper entry survive intact."""
+        from kicad_tools.cli.route_cmd import _validate_sexp_parentheses, update_pcb_layer_stackup
+        from kicad_tools.sexp import parse_string
+
+        result = update_pcb_layer_stackup(self._board(), 4)
+
+        assert _validate_sexp_parentheses(result)
+        assert self.ALIASED in result
+        for i, name in enumerate(self.NON_COPPER):
+            assert f'({32 + i} "{name}" user "{name} layer")' in result
+
+        layers = next(child for child in parse_string(result).children if child.name == "layers")
+        names = [entry.children[0].value for entry in layers.children]
+        assert names == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu", *self.NON_COPPER, "User.1"]
+        assert layers.children[-1].children[2].value == "Notes (top)"
+
+    def test_zone_layers_list_is_not_taken_for_the_stackup(self):
+        """A zone's ``(layers "F.Cu" "B.Cu")`` stays as it was."""
+        from kicad_tools.cli.route_cmd import update_pcb_layer_stackup
+
+        zone = '(zone (layers "F.Cu" "B.Cu") (polygon (pts (xy 1 1) (xy 2 2))))'
+        board = self._board().replace('  (net 0 "")\n', f"  {zone}\n")
+        assert zone in update_pcb_layer_stackup(board, 4)
+
+
 class TestLayerEscalationResult:
     """Tests for LayerEscalationResult dataclass."""
 
