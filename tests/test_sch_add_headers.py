@@ -873,7 +873,7 @@ class TestSyncNetlistAfterwards:
         fixture = (
             Path(__file__).parent
             / "fixtures"
-            / "Test_Library.pretty"
+            / "sch_add_headers.pretty"
             / "PinHeader_1x02_P2.54mm_Vertical.kicad_mod"
         )
 
