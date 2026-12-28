@@ -24,7 +24,7 @@ gate, and the summary line reports whether the screen ran.
 Deliberately conservative in both directions, and documented as such:
 
 * openings the pure snapshot cannot model (custom/chamfered/padstack pads,
-  mask graphics, merged native regions, project ``.kicad_dru`` rules) make
+  mask graphics, merged native regions, ``.kicad_dru`` mask rules) make
   the snapshot *incomplete*; the screen then refuses to count at all
   (``not_evaluated``) rather than under-report.
 * conductors are tracks and vias only.  Pads and zone fills never move in
@@ -135,8 +135,8 @@ class MaskExposureScreen:
         Issue #10883: a per-edit referee needs a *relative* count -- the same
         openings before and after one edit -- not the whole-board verdict
         :meth:`count` stands for, and most real boards never get that verdict:
-        a project ``.kicad_dru`` alone makes the snapshot incomplete, as does a
-        pad without a UUID.  So an incomplete snapshot is not refused here.
+        one mask rule in a project ``.kicad_dru`` makes the snapshot incomplete,
+        as does a pad without a UUID.  So an incomplete snapshot is not refused here.
         The standard pad/via openings it still produced are screened with
         exactly :meth:`count`'s pair rules, and the snapshot's unsupported
         features come back as ``gaps`` so the caller can report what was not

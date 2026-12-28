@@ -291,6 +291,78 @@ def test_custom_rules_hash_prevents_claiming_complete(board):
     assert inspect_mask_geometry(path).rules_sha256 != first.rules_sha256
 
 
+HARMLESS_RULES = """(version 1)
+# comment with an unbalanced " ( and solder_mask_expansion
+(rule "Clearance - (solder_mask_expansion)"
+  (severity error)
+  (layer outer)
+  (condition "A.hasNetclass('HV') && A.Type == 'track'")
+  (constraint clearance (min 0.127mm))
+  (constraint track_width (min 0.127mm)))
+(rule 'single " quoted' (constraint disallow track via))
+(rule bridge (constraint bridged_mask))
+"""
+
+
+@pytest.mark.parametrize("rules", ["", "# nothing yet\n", "(version 1)\n", HARMLESS_RULES])
+def test_rules_that_cannot_change_an_opening_stay_complete(board, rules):
+    path = board()
+    path.with_suffix(".kicad_dru").write_text(rules)
+    result = inspect_mask_geometry(path)
+    assert result.complete, result.unsupported
+    assert result.rules_sha256 == hashlib.sha256(rules.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "name", ["solder_mask_expansion", "solder_mask_sliver", "solder_mask_margin", "made_up"]
+)
+def test_mask_or_unknown_constraint_is_incomplete(board, name):
+    path = board()
+    path.with_suffix(".kicad_dru").write_text(
+        HARMLESS_RULES + f'(rule "x" (constraint {name} (opt 0.1mm)))\n'
+    )
+    assert inspect_mask_geometry(path).unsupported == [
+        {
+            "source_uuid": "",
+            "feature": "custom-rules",
+            "reason": f"Custom rule constraint {name} may change a mask opening",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        b'(version 1)\n(rule "x" (constraint clearance (min 1mm))',
+        b'(version 1)\n(rule "x" (constraint clearance (min 1mm))))',
+        b'(version 1)\n(rule "x (constraint clearance (min 1mm)))',
+        b'(version 1)\n(rule "x" (constraint clearance (min 1mm))) # trailing',
+        b'(version 1)\n(rule "x" (constraint))',
+        b'(version 1)\n(rule "x" (condition "A.Type == \'via\'"))',
+        b'(version 1)\n(rule "x" (constrain solder_mask_expansion (opt 1mm)))',
+        b'(version 1)\n(rule "x" (constraint clearance (min ${gap})))',
+        b'(version 2)\n(rule "x" (constraint clearance (min 1mm)))',
+        b'(rule "x" (constraint clearance (min 1mm)))',
+        b"(version 1)\n\xff",
+    ],
+)
+def test_rules_that_do_not_parse_are_incomplete(board, rules):
+    path = board()
+    path.with_suffix(".kicad_dru").write_bytes(rules)
+    result = inspect_mask_geometry(path)
+    assert [item["feature"] for item in result.unsupported] == ["custom-rules"]
+    assert "does not parse" in result.unsupported[0]["reason"]
+
+
+def test_quote_in_a_rule_name_cannot_hide_a_mask_constraint(board):
+    path = board()
+    path.with_suffix(".kicad_dru").write_text(
+        "(version 1)\n(rule 'a\" b' (constraint solder_mask_expansion (opt 1mm)))\n"
+        "(rule 'c\" d' (constraint clearance (min 1mm)))\n"
+    )
+    assert not inspect_mask_geometry(path).complete
+
+
 def test_missing_identity_and_nonfinite_margin(board):
     path = board()
     path.write_text(re.sub(r'\(uuid "[^"]+"\)', "", path.read_text()))

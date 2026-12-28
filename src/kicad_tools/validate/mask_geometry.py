@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,58 @@ from kicad_tools.sexp.parser import SExp
 
 # Maximum chord error per circular construction, mm. Not a process tolerance.
 CURVE_ERROR_MM = 0.000001
+
+#: ``.kicad_dru`` constraints that cannot change a pad/via mask opening. These
+#: are the "Constraint type" table of the KiCad 10.0 PCB Editor manual, "Custom
+#: design rules" > "Constraint Clauses"
+#: (https://docs.kicad.org/10.0/en/pcbnew/pcbnew.html#constraint_clauses),
+#: minus ``solder_mask_expansion``, which that table says sets the mask
+#: expansion. The rest only report violations (``bridged_mask`` included) or set
+#: paste, zone-fill, routing or tuning values. The 8.0 and 9.0 tables add no
+#: other names. Any name not listed here leaves the snapshot incomplete.
+MASK_NEUTRAL_RULE_CONSTRAINTS = frozenset(
+    {
+        "annular_width",
+        "assertion",
+        "bridged_mask",
+        "clearance",
+        "connection_width",
+        "courtyard_clearance",
+        "creepage",
+        "diff_pair_gap",
+        "diff_pair_uncoupled",
+        "disallow",
+        "edge_clearance",
+        "hole_clearance",
+        "hole_size",
+        "hole_to_hole",
+        "length",
+        "min_resolved_spokes",
+        "physical_clearance",
+        "physical_hole_clearance",
+        "silk_clearance",
+        "skew",
+        "solder_paste_abs_margin",
+        "solder_paste_rel_margin",
+        "text_height",
+        "text_thickness",
+        "thermal_relief_gap",
+        "thermal_spoke_width",
+        "track_angle",
+        "track_segment_length",
+        "track_width",
+        "via_count",
+        "via_dangling",
+        "via_diameter",
+        "zone_connection",
+    }
+)
+
+#: ``.kicad_dru`` tokens: parentheses, a quoted string (either quote, one line)
+#: or a bare atom. The last group catches an unterminated string.
+_RULE_TOKEN = re.compile(
+    r"""\s+|(\()|(\))|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s()"']+)|(.)"""
+)
 
 
 @dataclass
@@ -272,11 +325,81 @@ def _raw_geometry_errors(tree: Any) -> list[str]:
     return errors
 
 
+def _rule_constraint_names(text: str) -> set[str]:
+    """Constraint names of a ``.kicad_dru``; ``ValueError`` if it does not parse.
+
+    Stricter than the recovering S-expression parser, which would let a quote
+    or parenthesis error hide a later constraint.
+    """
+    # The manual defines a comment as a line that begins with "#".
+    body = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
+    if "${" in body:
+        raise ValueError("unresolved text variable")
+    stack: list[list[Any]] = [[]]
+    for match in _RULE_TOKEN.finditer(body):
+        opening, closing, atom, bad = match.groups()
+        if bad:
+            raise ValueError("unterminated string")
+        if opening:
+            node: list[Any] = []
+            stack[-1].append(node)
+            stack.append(node)
+        elif closing:
+            if len(stack) == 1:
+                raise ValueError("unbalanced parentheses")
+            stack.pop()
+        elif atom:
+            stack[-1].append(atom)
+    if len(stack) != 1:
+        raise ValueError("unbalanced parentheses")
+    forms = stack[0]
+    if forms and forms[0] != ["version", "1"]:
+        raise ValueError("missing or unknown version header")
+    names: set[str] = set()
+    for rule in forms[1:]:
+        if not (
+            isinstance(rule, list)
+            and len(rule) > 2
+            and rule[0] == "rule"
+            and isinstance(rule[1], str)
+        ):
+            raise ValueError("expected a named rule")
+        constraints: set[str] = set()
+        for clause in rule[2:]:
+            if not (
+                isinstance(clause, list)
+                and len(clause) > 1
+                and clause[0] in ("severity", "layer", "condition", "constraint")
+                and isinstance(clause[1], str)
+            ):
+                raise ValueError("malformed rule clause")
+            if clause[0] == "constraint":
+                constraints.add(clause[1])
+        if not constraints:
+            raise ValueError("rule without a constraint")
+        names |= constraints
+    return names
+
+
+def _mask_rule_gaps(raw: bytes) -> list[str]:
+    """Why these ``.kicad_dru`` bytes may change a mask opening; empty if they cannot."""
+    try:
+        names = _rule_constraint_names(raw.decode())
+    except ValueError as exc:
+        return [f"Custom rules file does not parse: {exc}"]
+    return [
+        f"Custom rule constraint {name} may change a mask opening"
+        for name in sorted(names - MASK_NEUTRAL_RULE_CONSTRAINTS)
+    ]
+
+
 def inspect_mask_geometry(pcb_path: str | Path) -> MaskGeometrySnapshot:
     """Inspect immutable source files; partial results always carry coverage gaps.
 
     Front/back mask openings only. Custom primitives, graphics/text, mask zones,
     minimum-web merging and advanced padstacks are deliberately not approximated.
+    Custom rules are not evaluated: a ``.kicad_dru`` is a gap when it does not
+    parse or names a constraint outside :data:`MASK_NEUTRAL_RULE_CONSTRAINTS`.
     No global/manufacturer mask expansion or copper-clearance floor is invented.
     """
     require_shapely("soldermask geometry")
@@ -313,8 +436,9 @@ def inspect_mask_geometry(pcb_path: str | Path) -> MaskGeometrySnapshot:
     def unsupported(uuid: str, feature: str, reason: str) -> None:
         snapshot.unsupported.append({"source_uuid": uuid, "feature": feature, "reason": reason})
 
-    if rules_raw is not None:
-        unsupported("", "custom-rules", "Native custom rule evaluation is not implemented")
+    # Rule values are not evaluated, so any rule that could set an opening is a gap.
+    for reason in _mask_rule_gaps(rules_raw) if rules_raw is not None else ():
+        unsupported("", "custom-rules", reason)
 
     if project_raw is not None:
         try:

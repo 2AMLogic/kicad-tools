@@ -197,7 +197,7 @@ class TestCountModeled:
     def test_gaps_name_each_unsupported_feature_once(self, tmp_path: Path):
         board = _control(tmp_path, project=MINIMAL_PROJECT)
         board.with_suffix(".kicad_dru").write_text(
-            '(version 1)\n(rule "x" (condition "A") (constraint clearance (min 0.3mm)))\n'
+            '(version 1)\n(rule "x" (constraint solder_mask_expansion (opt 0.3mm)))\n'
         )
         assert MaskExposureScreen(JLCPCB_CLEARANCE).count_modeled(board, _pcb(board)) == (
             0,
