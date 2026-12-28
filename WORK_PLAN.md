@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-27T21:36:57Z (snapshot; compare against live labels)_
+_Generated: 2026-12-28T15:13:09Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -48,13 +48,15 @@ _None._
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11940**: build(deps): bump the uv-minor-patch group across 1 directory with 10 updates
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
-- **#11771**: Bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the github-actions group across 1 directory
+- **#11771**: build(deps): bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the github-actions group across 1 directory
+- **#11941**: build(deps): bump pymupdf from 1.28.2 to 2.2
+- **#11942**: build(deps): bump pyarrow from 25.0.1 to 26.0.1
 
 ## Proposed
 
@@ -86,8 +88,8 @@ _None._
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 0 |
-| Approved PRs awaiting merge | 1 |
+| PRs awaiting review | 1 |
+| Approved PRs awaiting merge | 3 |
 | Curated | 5 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
