@@ -2,6 +2,38 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-28
+
+- **PR #8067**: fix(route): keep listed nets' preserved copper as obstacle and output under --complete
+- **Issue #8066** (closed): route --complete: preserved copper on listed (incomplete) nets is not an obstacle to other listed nets, and is dropped from output once the net completes
+- **PR #8063**: fix: orient footprint text boxes in silk checker to match placer
+- **PR #8060**: feat(route): attach zones exempt router-class clearance floors in the emitted DRU, kct check and the backstop
+- **PR #8059**: test(lattice): cover the furthest-progress hybrid decline latches (#7931)
+- **PR #8058**: fix: report a split saved fill at kct zones fill and drop circular export advice
+- **PR #8057**: fix: withdraw auto-pour zones that reach none of their net's pads
+- **PR #8050**: fix(router): place fine-pitch dual-row escape vias past the pad tip
+- **Issue #8065** (closed): Fine-pitch dual-row escape vias land inside long TSSOP/SSOP pads (via-in-pad at tiers without it)
+- **Issue #8061** (closed): router: fine-pitch dual-row escape vias land inside long pads (TSSOP via_in_pad)
+- **Issue #8054** (closed): kct place-silk-refs and kct check disagree on silkscreen reference placement
+- **Issue #8051** (closed): kct route auto-skips a net with no zone as a "pour net" (+5V left unrouted)
+- **Issue #8048** (closed): route + check: attach zones exempt router-class clearance floors in both engines (emitted DRU and kct check)
+- **Issue #7931** (closed): lattice coupled: tolerate near-anchor jog-and-return tails in trim_end_reversals (board 03 USB_D J1.A6→U2.3 trunk-offset-degenerate)
+- **PR #8056**: fix: gate optimize-traces --drc-aware on zone-fill shorts with fail-safe revert
+- **Issue #8052** (closed): kct optimize-traces --drc-aware introduces shorts its rollback does not catch
+- **PR #8055**: refactor(lattice): report the furthest-progress hybrid decline reason
+- **PR #8047**: fix(route): demote only the offending connection in the authored-floor backstop
+- **Issue #8029** (closed): route (lattice): post-route class-clearance backstop demotes 11 whole nets the negotiation just committed (209/212 -> 68/82)
+- **PR #8044**: feat: honour _pair_bounds device-bounded pair ΔV in voltage maps
+- **Issue #8043** (closed): voltage-map: device-bounded pair ΔV (_pair_bounds) — worst-case intervals make a TO-220 drain unroutable (300 V judged, ≤100 V physical)
+- **PR #8040**: fix: refuse .kicad_dru content KiCad silently drops and flag netclass-only cross-gates
+- **Issue #8039** (closed): kicad_dru sidecar silently ignored by KiCad 10 when hand-written content has ';' comments or regex conditions — cross-gate runs netclass-only
+- **PR #8037**: chore: point ecosystem registry at BackplaneWorks org for Backplane and KiStack
+- **Issue #8008** (closed): chore: ecosystem registry: Backplane and KiStack moved to BackplaneWorks org
+- **PR #8032**: fix(route): make oracle pour completion honour pairwise HV clearance
+- **Issue #8027** (closed): route: KiCad-oracle pour completion is pairwise-blind — GND/+3.3V vias land 0.4 mm from 150 V copper under --voltage-map
+- **PR #8031**: feat(creepage): add --waive-attach-zone census waiver matching router attach zones
+- **Issue #8028** (closed): creepage: census has no #4506 attach-zone waiver — router-legal attach copper fails the gate as board-level
+
 ### 2026-10-27
 
 - **PR #8025**: fix: extend board 03 USB via-in-pad exception expiry to 2027-10-19
