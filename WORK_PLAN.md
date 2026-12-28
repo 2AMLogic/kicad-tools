@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-28T15:13:09Z (snapshot; compare against live labels)_
+_Generated: 2026-12-28T22:16:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,12 +25,14 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#11879**: Slow Tests scheduled run is failing
+- **#11947**: Run the solder-mask opening checks on boards that have custom design rules
+- **#11948**: Qualify KiCad 10.0.9 for the native mask-to-copper check
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#11947**: Run the solder-mask opening checks on boards that have custom design rules
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -48,15 +50,13 @@ _None._
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11940**: build(deps): bump the uv-minor-patch group across 1 directory with 10 updates
+_None._
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
-- **#11771**: build(deps): bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the github-actions group across 1 directory
-- **#11941**: build(deps): bump pymupdf from 1.28.2 to 2.2
-- **#11942**: build(deps): bump pyarrow from 25.0.1 to 26.0.1
+_None._
 
 ## Proposed
 
@@ -67,6 +67,8 @@ Issues carrying `loom:curated`.
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11879**: Slow Tests scheduled run is failing *(curated)*
+- **#11947**: Run the solder-mask opening checks on boards that have custom design rules *(curated)*
+- **#11948**: Qualify KiCad 10.0.9 for the native mask-to-copper check *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -84,13 +86,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| Important | 3 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
 | In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 1 |
-| Approved PRs awaiting merge | 3 |
-| Curated | 5 |
+| PRs awaiting review | 0 |
+| Approved PRs awaiting merge | 0 |
+| Curated | 7 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
