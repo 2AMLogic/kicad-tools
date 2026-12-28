@@ -634,8 +634,8 @@ def _run_drc_error_count_by_category(
         pro = Path(project_path).with_suffix(".kicad_pro")
         if pro.is_file():
             shutil.copy2(pro, Path(tmp_path).with_suffix(".kicad_pro"))
-        # Issue #9748: a custom-rules file makes the mask snapshot honestly
-        # incomplete (native-only rule evaluation), so stage it too.
+        # Issue #9748: a custom rule that can set a mask opening makes the mask
+        # snapshot honestly incomplete (Issue #11947), so stage the file too.
         dru = Path(project_path).with_suffix(".kicad_dru")
         if dru.is_file():
             shutil.copy2(dru, Path(tmp_path).with_suffix(".kicad_dru"))

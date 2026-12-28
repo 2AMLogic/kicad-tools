@@ -54,7 +54,9 @@ def test_incomplete_snapshot_reports_unknown(tmp_path):
     from kicad_tools.validate.coverage import UNKNOWN, precheck
 
     path = write_board(tmp_path / "b.kicad_pcb", [("rect", "1 2", "")])
-    path.with_suffix(".kicad_dru").write_text("(version 1)")
+    path.with_suffix(".kicad_dru").write_text(
+        '(version 1)\n(rule "m" (constraint solder_mask_expansion (opt 0.1mm)))'
+    )
     checker = DRCChecker(PCB.load(str(path)), manufacturer="jlcpcb", layers=2)
     cov = precheck("mask_multi_segment", checker, pcb_path=path)
     assert cov is not None and cov.state == UNKNOWN
