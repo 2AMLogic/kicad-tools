@@ -19,6 +19,11 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-28
 
+- **PR #11946**: chore(loom): resync installed Loom to v0.20.196
+- **PR #11771**: build(deps): bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the github-actions group across 1 directory
+- **PR #11941**: build(deps): bump pymupdf from 1.28.2 to 2.2
+- **PR #11942**: build(deps): bump pyarrow from 25.0.1 to 26.0.1
+- **PR #11940**: build(deps): bump the uv-minor-patch group across 1 directory with 10 updates
 - **PR #11944**: build(deps): bump astro from 7.4.14 to 7.5.1 in /site
 - **PR #11943**: build(deps-dev): bump @types/node from 26.6.11 to 26.6.12 in /site in the npm-minor-patch group across 1 directory
 
