@@ -258,7 +258,7 @@ def test_the_same_via_ring_grades_differently_per_stackup():
         (2, 2.0): ("error", 0.15),
         (4, 1.0): None,
         (4, 2.0): ("warning", 0.15),
-        (6, 1.0): ("error", 0.15),
+        (6, 1.0): None,  # 0.05 mm via floor (#11982)
     }
     for stackup, verdict in expected.items():
         rules = get_profile("jlcpcb").get_design_rules(*stackup)

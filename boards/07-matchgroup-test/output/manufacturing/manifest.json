@@ -29,7 +29,7 @@
       "size": 3356
     },
     "design-source.zip": {
-      "sha256": "ffedba94adbdf444392db44841fb74ee3d5b8814eff5afbaf102c6bcd701097b",
+      "sha256": "a8201f338af0738f86aab99ae19607f68ed1b0ed2730332733e5d2f6b62798c7",
       "size": 1081502
     },
     "engineering/README.md": {
@@ -221,8 +221,8 @@
       "size": 394913
     },
     "kicad_project.zip": {
-      "sha256": "ad7995f80b064d4000d23b28a3c2e5c5e05ceb304d61de3247134125a809f9d2",
-      "size": 243475
+      "sha256": "2ad0c50d3539a92b9c79053dc8fd7849b20b49da911cc7a46c0c5411b45ae1f5",
+      "size": 243477
     },
     "lvs.json": {
       "sha256": "590e87395d997669151b91020f3a030c33cd470fb216132160e7144ff711fc4d",

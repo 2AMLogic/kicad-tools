@@ -1324,13 +1324,13 @@ class ReinforcementIncompleteRule(DRCRule):
             )
         # Exposed annulus: copper left around the largest finished hole.
         ring = a.radius - hi / 2.0
-        if ring < rules.min_annular_ring_mm - 1e-9:
+        if ring < rules.wire_anchor_annular_ring_mm - 1e-9:
             emit(
                 f"{lead}: the {2 * a.radius:.3f} mm copper land leaves a {ring:.3f} mm annulus "
                 f"at the {hi:.3f} mm maximum finished hole, below the "
-                f"{rules.min_annular_ring_mm:.3f} mm minimum annular ring" + values,
+                f"{rules.wire_anchor_annular_ring_mm:.3f} mm minimum annular ring" + values,
                 ring,
-                rules.min_annular_ring_mm,
+                rules.wire_anchor_annular_ring_mm,
             )
         # Every other drilled feature on the board. One sharing this hole's
         # centre makes the drilled function ambiguous; otherwise the web to

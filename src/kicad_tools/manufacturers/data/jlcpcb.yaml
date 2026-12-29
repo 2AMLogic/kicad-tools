@@ -209,7 +209,11 @@ design_rules:
     min_clearance_mm: 0.0889        # 3.5 mil
     min_via_drill_mm: 0.2
     min_via_diameter_mm: 0.45
-    min_annular_ring_mm: 0.15       # 6 mil (per JLCPCB specs)
+    min_annular_ring_mm: 0.05       # through-via radial ring (Issue #11982): JLC 'Via diameter
+    # should be 0.1mm (0.15mm preferred) larger than Via hole size', a diameter
+    # difference, so half per side. Not the component PTH ring below.
+    # https://jlcpcb.com/capabilities/pcb-capabilities (retrieved 2026-12-29)
+    min_wire_anchor_annular_ring_mm: 0.15  # soldered kct wire anchors keep a wider ring
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
     min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
@@ -246,7 +250,11 @@ design_rules:
     min_clearance_mm: 0.0889        # 3.5 mil
     min_via_drill_mm: 0.2
     min_via_diameter_mm: 0.45
-    min_annular_ring_mm: 0.15       # 6 mil (per JLCPCB specs)
+    min_annular_ring_mm: 0.05       # through-via radial ring (Issue #11982): JLC 'Via diameter
+    # should be 0.1mm (0.15mm preferred) larger than Via hole size', a diameter
+    # difference, so half per side. Not the component PTH ring below.
+    # https://jlcpcb.com/capabilities/pcb-capabilities (retrieved 2026-12-29)
+    min_wire_anchor_annular_ring_mm: 0.15  # soldered kct wire anchors keep a wider ring
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
     min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
@@ -385,7 +393,7 @@ outline_tolerances:
 #     pair (0.15 / 0.25 mm), not a ring, so the profile's 0.10 mm floor stands
 #     unsourced in this table and the receipt says so.
 dfm_thresholds:
-  version: 5
+  version: 6
   entries:
     2layer_1oz:
       layers: 2
@@ -456,7 +464,7 @@ dfm_thresholds:
       thresholds:
         trace_spacing: {danger_mm: 0.0889, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-01-16'}
         pad_spacing: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-09-10'}
-        annular_ring_via: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-01-16'}
+        annular_ring_via: {danger_mm: 0.05, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-12-29'}
         annular_ring_pth: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-09-09'}
         mask_bridge: {danger_mm: 0.1, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-01-16'}
         tht_smd_spacing: {danger_mm: 2.032, warning_mm: 3.05, basis: observed_jlcdfm, source_url: https://github.com/2AMLogic/kicad-tools/issues/9421, retrieved: '2026-11-18'}
@@ -467,7 +475,7 @@ dfm_thresholds:
       thresholds:
         trace_spacing: {danger_mm: 0.0889, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-01-16'}
         pad_spacing: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-09-10'}
-        annular_ring_via: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-01-16'}
+        annular_ring_via: {danger_mm: 0.05, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-12-29'}
         annular_ring_pth: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-09-09'}
         mask_bridge: {danger_mm: 0.1, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-01-16'}
         tht_smd_spacing: {danger_mm: 2.032, warning_mm: 3.05, basis: observed_jlcdfm, source_url: https://github.com/2AMLogic/kicad-tools/issues/9421, retrieved: '2026-11-18'}

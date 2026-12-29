@@ -790,9 +790,11 @@ Both edges are inclusive: a ring exactly at an edge is clean. The via warning
 band exists only where a stackup entry records one -- 0.15 mm on 4-layer 2 oz
 (`observed_jlcdfm`). The same 0.55 / 0.3 mm via (0.125 mm ring) is therefore a
 warning on 4-layer 2 oz (0.10 mm floor, 0.15 mm band), clean on 4-layer 1 oz
-(0.10 mm floor, no band), and an error on the 2-layer and 6-layer entries, whose
-via floor is 0.15 mm. Plated pads have no recorded warning edge and get no
-warning. Their floor is copper-weight aware: the same 0.200 mm pad ring is an
+(0.10 mm floor, no band), an error on the 2-layer entries (0.15 mm via floor),
+and clean on the 6-layer entries, whose via floor is 0.05 mm (issue #11982: the
+fab states it as a via diameter 0.1 mm larger than the hole, a diameter
+difference, so half per side; 0.15 mm on that page is the component PTH ring).
+Plated pads have no recorded warning edge and get no warning. Their floor is copper-weight aware: the same 0.200 mm pad ring is an
 error on a 2 oz entry (`annular_ring_pth` 0.254 mm) and clean on 2-layer 1 oz
 (0.18 mm).
 
