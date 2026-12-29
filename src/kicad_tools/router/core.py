@@ -4931,9 +4931,13 @@ class Autorouter:
     def _ensure_lattice_pathfinder(self) -> Any:
         """Lazily construct the per-board :class:`LatticePathfinder` (built once).
 
-        Outer boundary resolution is identical to
-        :meth:`_ensure_mesh_pathfinder`: the Edge.Cuts bbox when the board has
-        an outline, else the grid origin/dimensions fallback.
+        The lattice is framed by the Edge.Cuts bbox (else the grid
+        origin/dimensions); the real Edge.Cuts segments, when present, say
+        which part of it is board (issue #11971).
+
+        Raises:
+            ValueError: the ``Edge.Cuts`` segments do not close into usable
+                contours.
         """
         import inspect
 
@@ -4994,9 +4998,15 @@ class Autorouter:
                 len(self.layer_stack.layers) if self.layer_stack is not None else 2
             )
         if hasattr(self._lattice_pathfinder, "set_escape_boundary"):
-            self._lattice_pathfinder.set_escape_boundary(
-                self._edge_segments, self._edge_clearance or 0.0
-            )
+            try:
+                self._lattice_pathfinder.set_escape_boundary(
+                    self._edge_segments, self._edge_clearance or 0.0
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    f"Lattice route engine cannot route this board. {exc}. "
+                    "Fix Edge.Cuts or use the grid route engine."
+                ) from exc
         return self._lattice_pathfinder
 
     def _pad_class_clearances(self, pads: list[Pad], base: float) -> list[float] | None:
