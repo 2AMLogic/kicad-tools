@@ -17,9 +17,10 @@ pad whose schematic pin is marked no-connect (or left floating) is written
 with the single-pad net ``unconnected-(<REF>-<PINNAME>-Pad<PAD>)``, which
 is normalized to ``None`` *only when it names that very pad*.  A
 multi-unit symbol spells the reference with its unit letter
-(``unconnected-(U1B-TEST-Pad7)``); that spelling is honoured only for a
-unit the schematic really places on that pin (issue #11987; see
-:func:`_schematic_unit_suffixes`).
+(``unconnected-(U1B-TEST-Pad7)``), or with the unit's custom display name
+if it has one (``unconnected-(U1PortX-TEST-Pad7)``); that spelling is
+honoured only for a unit the schematic really places on that pin (issues
+#11987, #12008; see :func:`_schematic_unit_suffixes`).
 
 Inputs:
 
@@ -164,8 +165,9 @@ def _is_nc_sentinel(name: str, ref: str, pad: str, unit_suffixes: Collection[str
     ``U10``.
 
     A multi-unit symbol spells the reference with the owning unit's letter
-    (``unconnected-(U1B-TEST-Pad7)``; verified with ``kicad-cli`` 10.0.9,
-    issue #11987).  That form is accepted only for a suffix in
+    (``unconnected-(U1B-TEST-Pad7)``) or custom unit name
+    (``unconnected-(U1PortX-TEST-Pad7)``; verified with ``kicad-cli``
+    10.0.9, issues #11987 and #12008).  That form is accepted only for a suffix in
     ``unit_suffixes`` — the units the schematic places on *this* pin (see
     :func:`_schematic_unit_suffixes`).  An empty collection, which is what
     a single-unit part or a caller without unit evidence supplies, accepts
@@ -506,9 +508,9 @@ def _unit_suffix(unit: int) -> str:
 
     This is the spelling ``kicad-cli sch export netlist`` puts in a
     multi-unit symbol's reference (``U1A``, ``U1B``; verified with KiCad
-    10.0.9, which emits ``AA`` for unit 27).  The project's subpart-ID
-    settings do not change the netlist spelling, so this one scheme is
-    all the PCB side can carry.
+    10.0.9, which emits ``AA`` for unit 27) for a unit with no custom name
+    (:meth:`SymbolDef.unit_names`).  The project's subpart-ID settings do
+    not change the netlist spelling.
     """
     letters = ""
     while unit > 0:
@@ -518,7 +520,10 @@ def _unit_suffix(unit: int) -> str:
 
 
 def _schematic_unit_suffixes(sch_path: str | Path) -> dict[tuple[str, str], frozenset[str]]:
-    """Map ``(ref, pad)`` to the unit letters KiCad may put in its NC sentinel.
+    """Map ``(ref, pad)`` to the unit suffixes KiCad may put in its NC sentinel.
+
+    A unit's suffix is its custom display name (``(unit_name "PortX")``,
+    issue #12008) if it has one, and its letter otherwise.
 
     KiCad names the unconnected pad of a **multi-unit** symbol
     ``unconnected-(<REF><UNIT>-<PINNAME>-Pad<PAD>)`` -- ``U1B`` for a pin
@@ -527,17 +532,17 @@ def _schematic_unit_suffixes(sch_path: str | Path) -> dict[tuple[str, str], froz
     neither does an unnamed pin (``~``).  So the PCB-side normalization
     needs to know which units own each pin, and that evidence lives only
     on the schematic side: :func:`compare_pin_bindings` accepts a suffixed
-    sentinel only for a letter recorded here.
+    sentinel only for a suffix recorded here.
 
     For each placed reference:
 
     * a single-unit part contributes nothing, so its pads accept the
       unsuffixed sentinel only -- a stray ``U1B`` on a one-unit ``U1``
       still mismatches;
-    * a pin owned by unit N (``Pin.unit == N``) admits ``{letter(N)}``
+    * a pin owned by unit N (``Pin.unit == N``) admits ``{suffix(N)}``
       when that unit is placed, and nothing when it is not (a pin of an
       unplaced unit never reaches the PCB);
-    * a unit-0 common pin admits the letters of every placed unit, since
+    * a unit-0 common pin admits the suffixes of every placed unit, since
       each placed unit's copy is a netlist node for this very pad;
     * an unnamed pin (``~``) admits nothing: KiCad spells its sentinel
       ``unconnected-(<REF>-Pad<PAD>)`` whatever unit draws it.
@@ -566,6 +571,7 @@ def _schematic_unit_suffixes(sch_path: str | Path) -> dict[tuple[str, str], froz
             continue
         if symbol_def.unit_count() < 2 and len(units) < 2:
             continue
+        names = symbol_def.unit_names()
         for pin in symbol_def.pins:
             if not pin.number or pin.name in ("", "~"):
                 continue
@@ -577,7 +583,8 @@ def _schematic_unit_suffixes(sch_path: str | Path) -> dict[tuple[str, str], froz
             else:
                 continue
             key = (ref, pin.number)
-            out[key] = out.get(key, frozenset()) | frozenset(map(_unit_suffix, owners))
+            suffixes = frozenset(names.get(unit) or _unit_suffix(unit) for unit in owners)
+            out[key] = out.get(key, frozenset()) | suffixes
     return out
 
 
@@ -835,10 +842,11 @@ def compare_netlists(sch_path: str | Path, pcb_path: str | Path) -> LVSResult:
     names that very pad: another pad's or another reference's sentinel,
     and any sentinel under a schematic pin that expects a real net, still
     mismatches.  A multi-unit symbol spells the reference with its unit
-    letter (``unconnected-(U1B-TEST-Pad7)``), so the schematic is walked
-    for the units placed on each pin (:func:`_schematic_unit_suffixes`)
-    and a letter that does not own the pin -- another unit, a unit the
-    part does not have, or any letter on a single-unit part -- still
+    letter or custom unit name (``unconnected-(U1B-TEST-Pad7)``), so the
+    schematic is walked for the units placed on each pin
+    (:func:`_schematic_unit_suffixes`)
+    and a suffix that does not own the pin -- another unit, a unit the
+    part does not have, or any suffix on a single-unit part -- still
     mismatches.
 
     **PCB-only footprints** (issue #11989): when every footprint carrying a
@@ -896,7 +904,7 @@ def compare_pin_bindings(
     """Compare extracted per-pin net identities using the board LVS alias and partition rules.
 
     ``sch_unit_suffixes`` maps a schematic ``(ref, pad)`` to the unit
-    letters KiCad may spell into that pin's no-connect sentinel
+    suffixes KiCad may spell into that pin's no-connect sentinel
     (:func:`_schematic_unit_suffixes`).  Omit it -- as callers holding
     only pin maps do -- and only the unsuffixed ``unconnected-(<REF>-...)``
     sentinel is collapsed.
@@ -954,8 +962,8 @@ def compare_pin_bindings(
     # still mismatches (sch side is non-None).
     #
     # A multi-unit symbol spells the reference with the owning unit's
-    # letter (``unconnected-(U1B-TEST-Pad7)``, issue #11987).  The letter
-    # is honoured only when the schematic places that unit on this pin:
+    # letter or custom name (``unconnected-(U1B-TEST-Pad7)``, issues
+    # #11987 and #12008).  That suffix is honoured only when the schematic places that unit on this pin:
     # ``sch_unit_suffixes`` comes from the symbol definitions and placed
     # units, so ``U1C`` on a two-unit part, ``U1A`` on unit B's pin, or
     # any letter on a single-unit part is a foreign sentinel and keeps

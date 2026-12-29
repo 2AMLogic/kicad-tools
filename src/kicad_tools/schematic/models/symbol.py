@@ -40,6 +40,10 @@ except ImportError:
     _get_symbol_registry = None
 
 
+# Unit sub-symbols are named "<SymbolName>_<unit>_<style>".
+_UNIT_SYMBOL_RE = re.compile(r".+_(\d+)_\d+$")
+
+
 @dataclass
 class SymbolDef:
     """Symbol definition extracted from library."""
@@ -70,6 +74,30 @@ class SymbolDef:
                     if value is not None:
                         return value
         return "~"
+
+    def unit_names(self) -> dict[int, str]:
+        """Map unit number to its custom display name (``(unit_name "...")``).
+
+        Only units with a non-empty name appear.  KiCad stores the name on a
+        unit sub-symbol (``<Name>_<unit>_<style>``); when several body styles
+        of one unit carry the node, the last one in file order wins, even if
+        it is empty (verified with ``kicad-cli`` 10.0.9, issue #12008).
+        """
+        definitions: tuple[SExp | None, ...]
+        if self._sexp_node is None:
+            definitions = tuple(self.to_sexp_nodes())
+        else:
+            definitions = (self._parent_node, self._sexp_node)
+        names: dict[int, str] = {}
+        for definition in definitions:
+            if definition is None:
+                continue
+            for child in definition.find_children("symbol"):
+                match = _UNIT_SYMBOL_RE.match(child.get_string(0) or "")
+                node = child.get("unit_name")
+                if match and node is not None:
+                    names[int(match.group(1))] = node.get_string(0) or ""
+        return {unit: name for unit, name in names.items() if name}
 
     @classmethod
     def from_library(cls, lib_id: str, lib_paths: list[Path] = None) -> "SymbolDef":
@@ -244,8 +272,6 @@ class SymbolDef:
         """
         pins = []
 
-        unit_pattern = re.compile(r".+_(\d+)_\d+$")
-
         def find_pins(node: SExp, current_unit: int):
             """Recursively find all pin nodes, tracking the wrapping unit."""
             for child in node.children:
@@ -264,7 +290,7 @@ class SymbolDef:
                     if child.name == "symbol" and child.children:
                         first = child.children[0]
                         if first.is_atom:
-                            m = unit_pattern.match(str(first.value))
+                            m = _UNIT_SYMBOL_RE.match(str(first.value))
                             if m:
                                 next_unit = int(m.group(1))
                     find_pins(child, next_unit)
