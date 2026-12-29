@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.validate.netlist import NetlistValidator, SyncResult, _names_same_net_strict
+from tests.test_board_lvs_multi_unit_nc import _write_kicad_board, _write_schematic
 
 BOARD00 = Path(__file__).resolve().parents[1] / "boards" / "00-simple-led" / "output"
 SCH = BOARD00 / "simple_led.kicad_sch"
@@ -469,3 +470,32 @@ def test_collision_board_swap_is_reported(tmp_path: Path, a: str, b: str) -> Non
     swaps = [i for i in result.errors if i.message.startswith("Net names swapped")]
     assert len(swaps) == 1, [i.message for i in result.issues]
     assert {swaps[0].net_schematic, swaps[0].net_pcb} == {a, b}
+
+
+# --------------------------------------------------------------------------
+# Unit-lettered no-connect sentinels on multi-unit parts (issue #11998)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("overrides", "bound"),
+    [
+        # KiCad's own names: unit A, unit B, the unnamed and the common pin.
+        ({}, set()),
+        ({"U1_9": "unconnected-(U1B-VCC-Pad9)"}, set()),
+        ({"U1_7": "unconnected-(U1A-TEST-Pad7)"}, {("U1", "7")}),  # not the owner
+        ({"U1_7": "unconnected-(U1C-TEST-Pad7)"}, {("U1", "7")}),  # no such unit
+        ({"U1_7": "unconnected-(U10B-TEST-Pad7)"}, {("U1", "7")}),  # wrong ref
+        ({"U1_7": "unconnected-(U2B-TEST-Pad7)"}, {("U1", "7")}),
+        ({"U1_7": "unconnected-(U1B-TEST-Pad2)"}, {("U1", "7")}),  # wrong pad
+        ({"U2_1": "unconnected-(U2A-EN-Pad1)"}, {("U2", "1")}),  # single-unit part
+    ],
+)
+def test_unit_lettered_no_connect_sentinels(
+    tmp_path: Path, overrides: dict[str, str], bound: set[tuple[str, str]]
+) -> None:
+    """A unit letter collapses only for a unit the schematic puts on that pin."""
+    sch = _write_schematic(tmp_path / "dual.kicad_sch")
+    pcb = _write_kicad_board(tmp_path / "dual.kicad_pcb", **overrides)
+    nets = NetlistValidator(sch, pcb)._pcb_pad_nets()
+    assert {key for key, net in nets.items() if net and net != "/DOUT"} == bound

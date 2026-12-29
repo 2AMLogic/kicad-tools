@@ -18,6 +18,13 @@ from tests.conftest import (
     with_fiducial,
     with_fiducial_symbol,
 )
+from tests.test_board_lvs_multi_unit_nc import (
+    _KICAD_NCS,
+    _write_board,
+    _write_kicad_board,
+    _write_repeated,
+    _write_schematic,
+)
 
 
 class TestConsistencyIssue:
@@ -743,3 +750,44 @@ class TestCheckNets:
         assert len(net_issues) == 2
         refs = {i.reference for i in net_issues}
         assert refs == {"R1.1", "R1.2"}
+
+
+class TestMultiUnitNoConnectSentinels:
+    """KiCad spells a multi-unit part's no-connect nets with the unit letter (#11998)."""
+
+    @staticmethod
+    def _flagged_pads(sch: Path, pcb: Path) -> set[str]:
+        """References of net issues, ignoring the connected ``/DOUT`` pins."""
+        issues = SchematicPCBChecker(sch, pcb)._check_nets()
+        return {i.reference for i in issues if i.pcb_value != "/DOUT"}
+
+    @pytest.mark.parametrize(
+        ("overrides", "flagged"),
+        [
+            ({}, set()),
+            ({"U1_9": "unconnected-(U1B-VCC-Pad9)"}, set()),
+            ({"U1_7": "unconnected-(U1A-TEST-Pad7)"}, {"U1.7"}),  # not the owner
+            ({"U1_7": "unconnected-(U1C-TEST-Pad7)"}, {"U1.7"}),  # no such unit
+            ({"U1_7": "unconnected-(U10B-TEST-Pad7)"}, {"U1.7"}),  # wrong ref
+            ({"U1_7": "unconnected-(U2B-TEST-Pad7)"}, {"U1.7"}),
+            ({"U1_7": "unconnected-(U1B-TEST-Pad2)"}, {"U1.7"}),  # wrong pad
+            ({"U2_1": "unconnected-(U2A-EN-Pad1)"}, {"U2.1"}),  # single-unit part
+        ],
+    )
+    def test_unit_letter_must_own_the_pin(
+        self, tmp_path: Path, overrides: dict[str, str], flagged: set[str]
+    ):
+        sch = _write_schematic(tmp_path / "dual.kicad_sch")
+        pcb = _write_kicad_board(tmp_path / "dual.kicad_pcb", **overrides)
+        assert self._flagged_pads(sch, pcb) == flagged
+
+    def test_repeated_sheet_placements_use_their_own_reference(self, tmp_path: Path):
+        """The second placement's pins and units are both keyed ``U11``."""
+        root = _write_repeated(tmp_path)
+        u11 = {pad: net.replace("U1", "U11") for pad, net in _KICAD_NCS.items()}
+        pcb = _write_board(tmp_path / "dual.kicad_pcb", {"U1": _KICAD_NCS, "U11": u11})
+        assert self._flagged_pads(root, pcb) == set()
+
+        u11["7"] = "unconnected-(U1B-TEST-Pad7)"  # the other placement's sentinel
+        pcb = _write_board(tmp_path / "swap.kicad_pcb", {"U1": _KICAD_NCS, "U11": u11})
+        assert self._flagged_pads(root, pcb) == {"U11.7"}

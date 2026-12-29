@@ -821,6 +821,13 @@ class SchematicPCBChecker:
         # For each component, we track which pins connect to which nets
         sch_pin_nets = self._extract_schematic_pin_nets()
 
+        # Which units own each pin of a multi-unit part, so that KiCad's
+        # unit-lettered no-connect sentinel is recognised (issue #11998)
+        from kicad_tools.lvs.board_lvs import _schematic_unit_suffixes
+
+        sch_path = self._schematic_file_path()
+        unit_suffixes = _schematic_unit_suffixes(sch_path) if sch_path else {}
+
         # Build net-to-pads mapping from PCB
         pcb_pad_nets: dict[tuple[str, str], str] = {}
         for fp in self.pcb.footprints:
@@ -849,7 +856,7 @@ class SchematicPCBChecker:
                     and sch_net
                     and sch_net.startswith("Net-(")
                     and sch_net_pin_counts.get(sch_net, 0) == 1
-                    and is_unconnected_pad_net(pcb_net, ref, pin)
+                    and is_unconnected_pad_net(pcb_net, ref, pin, unit_suffixes.get((ref, pin), ()))
                 ):
                     # Unconnected pin: schematic's single-pin default net is
                     # equivalent to KiCad's PCB no-connect sentinel (#8669).
@@ -894,11 +901,7 @@ class SchematicPCBChecker:
         """
         from kicad_tools.schematic.models import Schematic as ModelsSchematic
 
-        sch_path = self._schematic_path or (
-            str(self.schematic.path)
-            if hasattr(self.schematic, "path") and self.schematic.path
-            else None
-        )
+        sch_path = self._schematic_file_path()
         if not sch_path:
             return {}
 
@@ -912,6 +915,14 @@ class SchematicPCBChecker:
                 ref_dict[pin_ref.pin] = net_name
 
         return pin_nets
+
+    def _schematic_file_path(self) -> str | None:
+        """Path of the schematic file, or ``None`` for an unsaved in-memory one."""
+        return self._schematic_path or (
+            str(self.schematic.path)
+            if hasattr(self.schematic, "path") and self.schematic.path
+            else None
+        )
 
     def _check_properties(self) -> list[ConsistencyIssue]:
         """Check component property consistency (value, footprint).
