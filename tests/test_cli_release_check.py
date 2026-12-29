@@ -2,7 +2,10 @@
 
 import io
 import json
+import os
 import socket
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from urllib import request
 
@@ -270,3 +273,62 @@ def test_lookup_stops_at_repository_boundary(consumer, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_dispatch_command", lambda args: 0)
     assert cli.main(["check", str(consumer / "design/board.kicad_pcb")]) == 0
     assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize("form", ["directory", "diff", "rev-diff"])
+def test_age_uses_the_boards_project(consumer, monkeypatch, capsys, form):
+    outer = consumer.parent
+    (outer / ".kct").mkdir()
+    metadata(outer, days=123)
+    metadata(consumer, days=45)
+    (consumer / ".git").mkdir()
+    board = consumer / "board.kicad_pcb"
+    board.write_text("")
+    monkeypatch.chdir(consumer if form != "diff" else outer)
+    args = {
+        "directory": ["check", "."],
+        "diff": ["check", "--diff", str(board), str(board)],
+        "rev-diff": ["check", "--diff", "HEAD:board.kicad_pcb", "board.kicad_pcb"],
+    }[form]
+    monkeypatch.setattr(cli, "_dispatch_command", lambda args: 0)
+    assert cli.main(args) == 0
+    err = capsys.readouterr().err
+    assert "45 days" in err and "123 days" not in err
+
+
+def test_ambiguous_diff_makes_no_age_claim(consumer, monkeypatch, capsys):
+    other = consumer.parent / "other"
+    (other / ".kct").mkdir(parents=True)
+    metadata(other, days=123)
+    metadata(consumer, days=45)
+    monkeypatch.setattr(cli, "_dispatch_command", lambda args: 0)
+    args = ["check", "--diff", str(consumer / "a.kicad_pcb"), str(other / "b.kicad_pcb")]
+    assert cli.main(args) == 0
+    assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize("recorded", ["v0.29.0", "V0.29.0", " 0.29.0 "])
+def test_age_accepts_doctor_version_spellings(consumer, capsys, recorded):
+    metadata(consumer, days=90, version=recorded)
+    assert cli.main(["doctor", "--root", str(consumer)]) == 0
+    assert "90 days" in capsys.readouterr().err
+
+
+def test_concurrent_refreshes_both_save(consumer, monkeypatch):
+    from kicad_tools.cli import release_check
+
+    replace = os.replace
+    barrier = threading.Barrier(2, timeout=10)
+
+    def both_staged(src, dst):
+        barrier.wait()
+        replace(src, dst)
+
+    monkeypatch.setattr(release_check, "_fetch", lambda: "0.39.0")
+    monkeypatch.setattr(os, "replace", both_staged)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(release_check._release, [True, True]))
+    assert [note for *_, note in results] == ["", ""]
+    cache = release_check._cache_path()
+    assert json.loads(cache.read_text())["version"] == "0.39.0"
+    assert list(cache.parent.iterdir()) == [cache]

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -54,21 +55,71 @@ def _read(path: Path) -> dict:
     return {}
 
 
-def _install_age(args: argparse.Namespace, installed: str) -> int | None:
-    target = getattr(args, _PROJECT_ARGS[args.command], None)
-    root = Path(target or ".").resolve()
-    if args.command != "doctor" and target:
+def _diff_side(spec: str) -> Path:
+    """The working-tree location of a ``check --diff`` side (path or ``REV:path``)."""
+    if Path(spec).exists():
+        return Path(spec)
+    _rev, sep, rel = spec.partition(":")
+    if not sep:
+        return Path(spec)
+    if rel.startswith(("./", "../")):
+        return Path(rel)
+    # git reads any other REV:path relative to the repository root.
+    cwd = Path.cwd()
+    root = next((d for d in (cwd, *cwd.parents) if (d / ".git").exists()), cwd)
+    return root / rel
+
+
+def _find_record(target: Path, *, walk: bool) -> Path | None:
+    """The install record governing ``target``, within its repository."""
+    root = target.resolve()
+    if not root.is_dir():
         root = root.parent
     for directory in (root, *root.parents):
         path = directory / ".kct" / "install-metadata.json"
         if path.is_file():
-            data = _read(path)
-            if data.get("kct_version") != installed:
-                return None
-            return (date.today() - date.fromisoformat(data["install_date"])).days
-        if args.command == "doctor" or (directory / ".git").exists():
+            return path
+        if not walk or (directory / ".git").exists():
             break
     return None
+
+
+def _install_age(args: argparse.Namespace, installed: str) -> int | None:
+    diff = getattr(args, "diff", None) if args.command == "check" else None
+    if diff:
+        targets = [_diff_side(spec) for spec in diff]
+    else:
+        targets = [Path(getattr(args, _PROJECT_ARGS[args.command], None) or ".")]
+    records = {_find_record(t, walk=args.command != "doctor") for t in targets}
+    # Sides governed by different records leave the project ambiguous.
+    path = records.pop() if len(records) == 1 else None
+    if path is None:
+        return None
+    data = _read(path)
+    recorded = data.get("kct_version")
+    if not isinstance(recorded, str):
+        return None
+    from kicad_tools.doctor import normalize_version
+
+    if normalize_version(recorded) != normalize_version(installed):
+        return None
+    return (date.today() - date.fromisoformat(data["install_date"])).days
+
+
+def _write_cache(path: Path, content: str) -> None:
+    """Publish atomically through a staging file private to this writer.
+
+    The cache is user-wide, so concurrent refreshes must not share a
+    temporary name. Losing the cache to a crash is harmless: no fsync.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def _fetch() -> str:
@@ -91,14 +142,11 @@ def _release(refresh: bool) -> tuple[str | None, date | None, str]:
             # Network, transport, and decoding failures are all advisory.
             note = "PyPI release check unavailable. "
         else:
-            from kicad_tools.core.atomic_write import atomic_write_text
-
             today = date.today()
             try:
-                path = _cache_path()
-                path.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write_text(
-                    path, json.dumps({"version": version, "checked": today.isoformat()})
+                _write_cache(
+                    _cache_path(),
+                    json.dumps({"version": version, "checked": today.isoformat()}),
                 )
             except (OSError, RuntimeError):
                 note = "Could not save the release cache. "
