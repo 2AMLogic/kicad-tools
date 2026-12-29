@@ -3369,11 +3369,15 @@ def _run_python_drc(
     try:
         from kicad_tools.cli.check_cmd import build_check_rule_set, run_check_rule_set
         from kicad_tools.drc.compat import drc_results_to_report
+        from kicad_tools.manufacturers.base import conservative_hole_spacing
         from kicad_tools.schema.pcb import PCB
 
         project = Path(project_pcb_path) if project_pcb_path is not None else Path(pcb_path)
         pcb = PCB.load(pcb_path)
         rule_set = build_check_rule_set(project, manufacturer=manufacturer, layers=layers, pcb=pcb)
+        # Issue #11983: repairs keep the hole-to-hole design margin, both when
+        # finding pairs to separate and when guarding a moved via.
+        rule_set.checker.design_rules = conservative_hole_spacing(rule_set.checker.design_rules)
         stock_mask_request = None
         if mask_copper:
             request = default_request_for_manufacturer(rule_set.manufacturer)

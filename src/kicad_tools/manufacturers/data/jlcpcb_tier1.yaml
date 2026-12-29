@@ -52,7 +52,9 @@ design_rules:
     min_copper_to_edge_mm: 0.3
     min_copper_to_vscore_mm: 0.4  # JLC pcb-capabilities 'V-Cut', verified 2026-10-07
     min_hole_to_edge_mm: 0.5
-    min_hole_to_hole_mm: 0.5      # drill-to-drill edge-to-edge
+    min_hole_to_hole_mm: 0.5      # design margin for pairs without a figure below (e.g. via-to-pad)
+    min_via_hole_to_hole_mm: 0.2  # JLC pcb-capabilities 'Via Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
+    min_pad_hole_to_hole_mm: 0.45 # JLC pcb-capabilities 'Pad Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
     silk_to_hole_danger_mm: 0.0    # Component drill overlap is an error; via drill overlap is informational (#9033).
     min_silkscreen_width_mm: 0.15
     min_silkscreen_height_mm: 1.0   # 40 mil (per JLCPCB specs)
@@ -92,7 +94,9 @@ design_rules:
     min_copper_to_edge_mm: 0.3
     min_copper_to_vscore_mm: 0.4  # JLC pcb-capabilities 'V-Cut', verified 2026-10-07
     min_hole_to_edge_mm: 0.5
-    min_hole_to_hole_mm: 0.5      # drill-to-drill edge-to-edge
+    min_hole_to_hole_mm: 0.5      # design margin for pairs without a figure below (e.g. via-to-pad)
+    min_via_hole_to_hole_mm: 0.2  # JLC pcb-capabilities 'Via Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
+    min_pad_hole_to_hole_mm: 0.45 # JLC pcb-capabilities 'Pad Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
     silk_to_hole_danger_mm: 0.0    # Component drill overlap is an error; via drill overlap is informational (#9033).
     min_silkscreen_width_mm: 0.15
     min_silkscreen_height_mm: 1.0   # 40 mil (per JLCPCB specs)
@@ -132,7 +136,9 @@ design_rules:
     min_copper_to_edge_mm: 0.3
     min_copper_to_vscore_mm: 0.4  # JLC pcb-capabilities 'V-Cut', verified 2026-10-07
     min_hole_to_edge_mm: 0.4
-    min_hole_to_hole_mm: 0.5      # drill-to-drill edge-to-edge
+    min_hole_to_hole_mm: 0.5      # design margin for pairs without a figure below (e.g. via-to-pad)
+    min_via_hole_to_hole_mm: 0.2  # JLC pcb-capabilities 'Via Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
+    min_pad_hole_to_hole_mm: 0.45 # JLC pcb-capabilities 'Pad Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
     silk_to_hole_danger_mm: 0.0    # Component drill overlap is an error; via drill overlap is informational (#9033).
     min_silkscreen_width_mm: 0.15
     min_silkscreen_height_mm: 1.0   # 40 mil (per JLCPCB specs)
@@ -171,7 +177,9 @@ design_rules:
     min_copper_to_edge_mm: 0.3
     min_copper_to_vscore_mm: 0.4  # JLC pcb-capabilities 'V-Cut', verified 2026-10-07
     min_hole_to_edge_mm: 0.4
-    min_hole_to_hole_mm: 0.5      # drill-to-drill edge-to-edge
+    min_hole_to_hole_mm: 0.5      # design margin for pairs without a figure below (e.g. via-to-pad)
+    min_via_hole_to_hole_mm: 0.2  # JLC pcb-capabilities 'Via Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
+    min_pad_hole_to_hole_mm: 0.45 # JLC pcb-capabilities 'Pad Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
     silk_to_hole_danger_mm: 0.0    # Component drill overlap is an error; via drill overlap is informational (#9033).
     min_silkscreen_width_mm: 0.15
     min_silkscreen_height_mm: 1.0   # 40 mil (per JLCPCB specs)
@@ -210,7 +218,9 @@ design_rules:
     min_copper_to_edge_mm: 0.3
     min_copper_to_vscore_mm: 0.4  # JLC pcb-capabilities 'V-Cut', verified 2026-10-07
     min_hole_to_edge_mm: 0.4
-    min_hole_to_hole_mm: 0.5      # drill-to-drill edge-to-edge
+    min_hole_to_hole_mm: 0.5      # design margin for pairs without a figure below (e.g. via-to-pad)
+    min_via_hole_to_hole_mm: 0.2  # JLC pcb-capabilities 'Via Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
+    min_pad_hole_to_hole_mm: 0.45 # JLC pcb-capabilities 'Pad Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
     silk_to_hole_danger_mm: 0.0    # Component drill overlap is an error; via drill overlap is informational (#9033).
     min_silkscreen_width_mm: 0.15
     min_silkscreen_height_mm: 1.0   # 40 mil (per JLCPCB specs)
@@ -249,7 +259,9 @@ design_rules:
     min_copper_to_edge_mm: 0.3
     min_copper_to_vscore_mm: 0.4  # JLC pcb-capabilities 'V-Cut', verified 2026-10-07
     min_hole_to_edge_mm: 0.4
-    min_hole_to_hole_mm: 0.5      # drill-to-drill edge-to-edge
+    min_hole_to_hole_mm: 0.5      # design margin for pairs without a figure below (e.g. via-to-pad)
+    min_via_hole_to_hole_mm: 0.2  # JLC pcb-capabilities 'Via Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
+    min_pad_hole_to_hole_mm: 0.45 # JLC pcb-capabilities 'Pad Hole-to-Hole Spacing', verified 2026-12-29 (#11983)
     silk_to_hole_danger_mm: 0.0    # Component drill overlap is an error; via drill overlap is informational (#9033).
     min_silkscreen_width_mm: 0.15
     min_silkscreen_height_mm: 1.0   # 40 mil (per JLCPCB specs)

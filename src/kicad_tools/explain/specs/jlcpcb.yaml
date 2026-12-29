@@ -123,12 +123,16 @@ rules:
     title: Minimum Hole to Hole Spacing
     spec_section: "PCB Specifications > Hole Spacing"
     values:
+      via_to_via: 0.2mm
+      pad_to_pad: 0.45mm
       standard: 0.5mm
     severity: error
     explanation: |
       Adjacent holes must maintain minimum spacing to prevent mechanical
       weakness in the board material and to allow proper drilling without
-      tool deflection.
+      tool deflection. JLCPCB publishes 0.2mm between via holes and 0.45mm
+      between pad holes. Other pairs (such as via-to-pad) have no published
+      figure and use the 0.5mm design margin.
     fix_templates:
       - "Increase hole spacing to at least {required}mm"
       - "Consider using a single larger hole if possible"

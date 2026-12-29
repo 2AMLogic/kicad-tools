@@ -328,12 +328,17 @@ def _check_violation(
     # Hole-to-hole web (kicad-cli ``hole_to_hole``, kct
     # ``hole_to_hole_clearance``).  Issue #7170.
     if violation.type == ViolationType.HOLE_TO_HOLE_CLEARANCE:
+        # Issue #11983: the native project carries one conservative scalar, so
+        # judge a recognised pair against the same figure ``kct check`` uses.
+        from kicad_tools.manufacturers.base import hole_to_hole_requirement
+
+        limit, _source = hole_to_hole_requirement(rules, _native_hole_pair(violation.items))
         return _min_floor_check(
             violation,
             manufacturer_id,
             label="Hole-to-hole",
             manufacturer_name=manufacturer_name,
-            limit=rules.min_hole_to_hole_mm,
+            limit=limit,
             rule_name="min_hole_to_hole",
         )
 
@@ -424,6 +429,25 @@ def _check_violation(
 
     # Default: unknown how to check against manufacturer rules
     return None
+
+
+def _native_hole_pair(items: list[str]) -> str:
+    """Pair class of a kicad-cli ``hole_to_hole`` finding from its item texts.
+
+    kicad-cli 10 describes a through via as ``Via [net] on F.Cu - B.Cu``
+    (other types are prefixed ``Micro via`` / ``Blind via`` / ``Buried via``)
+    and a plated pad as ``PTH pad N [net] of REF``; it does not report slotted
+    drills under this rule.  Anything else, including renamed outer layers, is
+    an unspecified pair.
+    """
+    from kicad_tools.manufacturers.base import HOLE_PAIR_OTHER, HOLE_PAIR_PAD, HOLE_PAIR_VIA
+
+    if len(items) == 2:
+        if all(t.startswith("Via [") and t.endswith(" on F.Cu - B.Cu") for t in items):
+            return HOLE_PAIR_VIA
+        if all(t.startswith("PTH pad ") for t in items):
+            return HOLE_PAIR_PAD
+    return HOLE_PAIR_OTHER
 
 
 def _min_floor_check(

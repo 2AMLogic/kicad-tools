@@ -966,6 +966,24 @@ class UnsupportedCopperWeightError(ValueError):
     """The profile has no floor table entry for the requested copper weight."""
 
 
+#: Pair classes of the drill-to-drill (hole-to-hole) rule (Issue #11983).
+#: ``HOLE_PAIR_OTHER`` is every pair without its own figure: via-to-pad, and
+#: any pair involving a micro / blind / buried via, a slotted drill, or a
+#: hole whose class cannot be established.
+HOLE_PAIR_VIA = "via-to-via"
+HOLE_PAIR_PAD = "pad-to-pad"
+HOLE_PAIR_OTHER = "unspecified pair"
+
+#: ``source`` values of :func:`hole_to_hole_requirement`.
+HOLE_SPACING_CAPABILITY = "manufacturer capability"
+HOLE_SPACING_BOARD_RULE = "board override"
+HOLE_SPACING_FALLBACK = "conservative fallback"
+
+#: The profile-wide hole-to-hole design margin.  A scalar that differs from it
+#: was chosen deliberately (a board override), so it is honoured as such.
+DEFAULT_HOLE_TO_HOLE_MM = 0.5
+
+
 @dataclass
 class DesignRules:
     """PCB design constraints for a specific layer count and copper weight."""
@@ -1158,6 +1176,19 @@ class DesignRules:
     # edge JLCDFM was observed to grade Warning). ``None`` means no band is
     # recorded: only the danger floor applies, so no via warning is emitted.
     annular_ring_via_warning_mm: float | None = None
+    # Appended last to preserve positional constructor order (Issue #11983).
+    # Published fab spacing for one specific hole pair class, edge to edge:
+    # two ordinary through vias, and two round plated through-hole pad drills.
+    # ``None`` (every fab without a cited figure) means the pair is held to
+    # ``min_hole_to_hole_mm``.  Read them through
+    # :func:`hole_to_hole_requirement`, never directly: the scalar still
+    # governs unspecified pairs and can raise these.
+    min_via_hole_to_hole_mm: float | None = None
+    min_pad_hole_to_hole_mm: float | None = None
+    # Set by ``apply_fabrication_overrides`` when a board override assigned
+    # ``min_hole_to_hole_mm``, so an explicit 0.5 mm is told apart from the
+    # untouched profile default.
+    hole_to_hole_overridden: bool = False
 
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
@@ -1246,6 +1277,9 @@ class DesignRules:
             "min_copper_to_edge_mm": self.min_copper_to_edge_mm,
             "min_hole_to_edge_mm": self.min_hole_to_edge_mm,
             "min_hole_to_hole_mm": self.min_hole_to_hole_mm,
+            "min_via_hole_to_hole_mm": self.min_via_hole_to_hole_mm,
+            "min_pad_hole_to_hole_mm": self.min_pad_hole_to_hole_mm,
+            "hole_to_hole_overridden": self.hole_to_hole_overridden,
             "silk_to_hole_danger_mm": self.silk_to_hole_danger_mm,
             "min_silkscreen_width_mm": self.min_silkscreen_width_mm,
             "min_silkscreen_height_mm": self.min_silkscreen_height_mm,
@@ -1285,6 +1319,66 @@ class DesignRules:
             ),
             "annular_ring_via_warning_mm": self.annular_ring_via_warning_mm,
         }
+
+
+def hole_to_hole_requirement(rules: DesignRules, pair: str) -> tuple[float, str]:
+    """Return the drill edge-to-edge floor (mm) for one hole pair, and its source.
+
+    A pair with no published figure is held to ``min_hole_to_hole_mm``
+    (:data:`HOLE_SPACING_FALLBACK`, or :data:`HOLE_SPACING_BOARD_RULE` when a
+    board changed the scalar).  For a pair with one, the published figure
+    applies unless the scalar is a *stricter board rule*:
+
+    - a scalar above :data:`DEFAULT_HOLE_TO_HOLE_MM`, or an explicit override
+      at that value, raises every pair class;
+    - a scalar below it (e.g. JLCPCB's 0.45 mm pad-hole override) governs
+      unspecified pairs and can still raise the pad-to-pad figure, but never
+      tightens via-to-via: it relaxes the margin, it does not add one.
+
+    The result for a specified pair is never below the published figure.
+
+    Args:
+        rules: Resolved design rules.  Objects without the pair-specific
+            attributes are treated as publishing no pair figure.
+        pair: :data:`HOLE_PAIR_VIA`, :data:`HOLE_PAIR_PAD` or
+            :data:`HOLE_PAIR_OTHER`.
+
+    Returns:
+        ``(required_mm, source)``.
+    """
+    scalar = rules.min_hole_to_hole_mm
+    published: float | None = None
+    if pair == HOLE_PAIR_VIA:
+        published = getattr(rules, "min_via_hole_to_hole_mm", None)
+    elif pair == HOLE_PAIR_PAD:
+        published = getattr(rules, "min_pad_hole_to_hole_mm", None)
+    overridden = getattr(rules, "hole_to_hole_overridden", False)
+    if published is None:
+        if overridden or scalar != DEFAULT_HOLE_TO_HOLE_MM:
+            return scalar, HOLE_SPACING_BOARD_RULE
+        return scalar, HOLE_SPACING_FALLBACK
+
+    if pair == HOLE_PAIR_VIA:
+        stricter = scalar > DEFAULT_HOLE_TO_HOLE_MM or (
+            overridden and scalar == DEFAULT_HOLE_TO_HOLE_MM
+        )
+    else:
+        stricter = overridden or scalar != DEFAULT_HOLE_TO_HOLE_MM
+    if stricter and scalar > published:
+        return scalar, HOLE_SPACING_BOARD_RULE
+    return published, HOLE_SPACING_CAPABILITY
+
+
+def conservative_hole_spacing(rules: DesignRules) -> DesignRules:
+    """``rules`` with every hole pair held to ``min_hole_to_hole_mm`` (Issue #11983).
+
+    For gates that accept or reject copper a tool has just written (trace
+    optimizer, ``fix-drc``, recipe reroutes).  The published pair figures say
+    what the fab can drill, so a verdict on an existing board may use them; a
+    writer keeps the design margin, which is also the one scalar the generated
+    KiCad project enforces.
+    """
+    return replace(rules, min_via_hole_to_hole_mm=None, min_pad_hole_to_hole_mm=None)
 
 
 @dataclass
