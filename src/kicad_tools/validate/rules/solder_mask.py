@@ -8,6 +8,7 @@ This module implements validation rules for:
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from kicad_tools.core.geometry import rotate_pad_offset
@@ -19,6 +20,15 @@ from .base import DRC_TOLERANCE, DRCRule
 if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
     from kicad_tools.schema.pcb import PCB
+
+# Layers a pad can name that are known to carry no copper (Issue #11984).  An
+# allowlist rather than ``not name.endswith(".Cu")`` (as in
+# ``clearance._pad_has_no_copper``), so an unrecognised name keeps the pad
+# subject to the copper size floor.
+_NON_COPPER_PAD_LAYER = re.compile(
+    r"(?:F|B|\*|F&B)\.(?:Paste|Mask|SilkS|Adhes|Fab|CrtYd)"
+    r"|(?:Dwgs|Cmts|Eco1|Eco2)\.User|User\.\d+|Edge\.Cuts|Margin"
+)
 
 
 class SolderMaskPadRules(DRCRule):
@@ -139,6 +149,10 @@ class SolderMaskPadRules(DRCRule):
         Both width and height of the pad must meet the minimum pad size.
         This applies to SMD pads primarily, as PTH pads are typically
         larger.
+
+        Apertures declared only on known non-copper layers (stencil windows,
+        mask openings) are not copper lands and are skipped.  A pad with a
+        missing or unrecognised layer is still measured.
         """
         min_size = design_rules.min_pad_size_mm
 
@@ -146,6 +160,9 @@ class SolderMaskPadRules(DRCRule):
             for pad in fp.pads:
                 # Skip non-plated through-holes (mounting holes)
                 if pad.type == "np_thru_hole":
+                    continue
+
+                if pad.layers and all(map(_NON_COPPER_PAD_LAYER.fullmatch, pad.layers)):
                     continue
 
                 pad_w, pad_h = pad.size
