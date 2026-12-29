@@ -650,7 +650,8 @@ def _run_drc_error_count_by_category(
             copper_oz=copper_oz,
         )
         # Issue #11983: rewritten copper keeps the hole-to-hole design margin.
-        checker.design_rules = conservative_hole_spacing(checker.design_rules)
+        if rules := getattr(checker, "design_rules", None):
+            checker.design_rules = conservative_hole_spacing(rules)
         if min_clearance_mm is not None and min_clearance_mm > 0:
             # The board's authored rule governs both floors: lowering the outer
             # floor to it must carry the fab preset's inner floor down with it
