@@ -19,6 +19,18 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-29
 
+- **PR #11972**: fix(router): keep mesh via bodies clear of pour outlines
+- **PR #11969**: test: route the netclass board without wall-clock limits (#11879)
+- **PR #11967**: fix(route): finish a deadline-cut lattice run inside --timeout and report progress
+- **PR #11965**: test(conformance): gate the C++ route commit check against KiCad
+- **PR #11963**: feat(mask): qualify KiCad 10.0.9 for the native mask-to-copper check
+- **PR #11964**: chore(boards): refresh board 03 and 04 readiness evidence for the mask opening checks
+- **Issue #11970** (closed): Mesh router: keep via bodies clear of foreign pour outlines
+- **Issue #11879** (closed): Slow Tests scheduled run is failing
+- **Issue #11962** (closed): Lattice routing of a ~240-net board leaves 59 nets open at an 800 s budget
+- **Issue #11949** (closed): Gate the C++ route commit check against KiCad in the conformance suite
+- **Issue #11948** (closed): Qualify KiCad 10.0.9 for the native mask-to-copper check
+- **Issue #11960** (closed): Refresh the board 03 and 04 readiness evidence that Slow Tests reports as changed
 - **PR #11961**: chore(loom): resync installed Loom to v0.20.200
 - **PR #11957**: fix(router): mesh engine follows the true Edge.Cuts outline, not its bounding box
 - **PR #11959**: chore(release): v0.40.0
