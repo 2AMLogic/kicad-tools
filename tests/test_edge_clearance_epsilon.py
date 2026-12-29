@@ -232,11 +232,11 @@ class TestCheckViasEpsilon:
         )
 
     @pytest.mark.parametrize("geometry_error", [0.0, 0.02])
-    def test_via_at_exact_clearance(self, geometry_error):
+    def test_via_drill_at_exact_clearance(self, geometry_error):
         min_clearance = 0.5
-        half_size = 0.3
-        x = min_clearance + half_size
-        via = self._via(position=(x, 15.0), size=half_size * 2)
+        drill_radius = 0.15
+        x = min_clearance + drill_radius
+        via = self._via(position=(x, 15.0), drill=2 * drill_radius)
 
         rule = EdgeClearanceRule()
         from kicad_tools.validate.violations import DRCResults
@@ -254,9 +254,9 @@ class TestCheckViasEpsilon:
 
     def test_via_below_clearance_by_2x_epsilon_fails(self):
         min_clearance = 0.5
-        half_size = 0.3
-        x = min_clearance + half_size - 2 * _CLEARANCE_EPSILON_MM
-        via = self._via(position=(x, 15.0), size=half_size * 2)
+        drill_radius = 0.15
+        x = min_clearance + drill_radius - 2 * _CLEARANCE_EPSILON_MM
+        via = self._via(position=(x, 15.0), drill=2 * drill_radius)
 
         rule = EdgeClearanceRule()
         from kicad_tools.validate.violations import DRCResults
@@ -671,7 +671,7 @@ class TestApplicableMinimumVerdicts:
         )
 
     def _check_via(self, results, shortfall):
-        x = 0.5 + 0.3 - shortfall  # hole minimum 0.5, via size 0.6
+        x = 0.5 + 0.15 - shortfall  # hole minimum 0.5, drill radius 0.15
         via = SimpleNamespace(
             position=(x, 15.0),
             size=0.6,
