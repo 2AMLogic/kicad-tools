@@ -55,11 +55,9 @@
     "passed": true,
     "stale_waivers": 0,
     "orphan_waivers": 0,
-    "coverage_checked": 46,
+    "coverage_checked": 48,
     "coverage_skipped": 10,
     "coverage_unknown": [
-      "mask_multi_segment",
-      "mask_negative_expansion",
       "model_coverage",
       "spec_conformance"
     ],
@@ -61735,15 +61733,15 @@
       "blocking": false
     },
     "mask_multi_segment": {
-      "status": "unknown:incomplete:mask_geometry (custom-rules)",
-      "state": "unknown",
-      "reason": "incomplete:mask_geometry (custom-rules)",
+      "status": "checked",
+      "state": "checked",
+      "reason": null,
       "blocking": false
     },
     "mask_negative_expansion": {
-      "status": "unknown:incomplete:mask_geometry (custom-rules)",
-      "state": "unknown",
-      "reason": "incomplete:mask_geometry (custom-rules)",
+      "status": "checked",
+      "state": "checked",
+      "reason": null,
       "blocking": false
     },
     "mask_to_copper": {
