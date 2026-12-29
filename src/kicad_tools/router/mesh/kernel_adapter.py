@@ -39,23 +39,24 @@ Two obstacle kinds, two leg widths
 provenances and the distinction is load-bearing:
 
 * **Pre-inflated** ones -- ``keepouts`` (rectangles a caller already grew) and
-  ``pours`` (pour outlines and the committed-trace capsules
+  ``capsules`` (the committed-trace polygons
   ``MeshPathfinder._route_obstacles`` inflates by a full
   ``trace_width + clearance``).  Their inflation has *already* absorbed the
   candidate's half width, so they are queried with the **zero-width** leg and a
   zero requirement: "does the centreline touch this region?", which is exactly
   what ``segment_intersects_rect`` / ``segment_intersects_polygon`` answered
   before.
-* **Measured** ones -- ``pads`` and the board outline, which arrive
-  un-inflated.  They are queried with the **copper** leg (the real trace width)
-  against the real requirement, which is what makes the answer exact.
+* **Measured** ones -- ``pads``, ``pours`` (raw foreign pour outlines, issue
+  #11954) and the board outline, which arrive un-inflated.  They are queried
+  with the **copper** leg (the real trace width) against the real requirement,
+  which is what makes the answer exact.
 
 Passing the copper leg to a pre-inflated obstacle would count the half width
 twice; passing the zero-width leg to a measured one would drop it.  Keeping
 both forms in one module is what makes that pairing checkable in one place.
 
-Why the pour branch keeps a touch test
---------------------------------------
+Why the pre-inflated branches keep a touch test
+-----------------------------------------------
 ``leg_touches`` is a kernel measurement compared against zero, not a relaxed
 one: ``copper_gap(region, zero-width leg) <= 0`` is true exactly when the leg
 meets or enters the region, which is the predicate
@@ -118,7 +119,7 @@ MeshPad = KPad
 """A foreign pad's real copper -- the kernel's exact Minkowski pad."""
 
 MeshRegion = KZonePoly
-"""A pre-inflated keep-out rectangle or a pour outline, as a kernel region."""
+"""A keep-out rectangle, committed capsule or pour outline, as a kernel region."""
 
 Box = tuple[float, float, float, float]
 """A broad-phase bounding box: ``(xmin, ymin, xmax, ymax)``."""
@@ -336,9 +337,9 @@ def leg_touches(candidate: KSegment, region: MeshRegion) -> bool:
     return copper_gap(region, candidate) <= 0.0
 
 
-def leg_clears(copper: KSegment, pad: MeshPad, required_mm: float) -> bool:
-    """True when the leg's copper keeps ``required_mm`` from the pad's copper."""
-    return copper_gap(copper, pad) >= required_mm - MESH_CLEARANCE_EPSILON_MM
+def leg_clears(copper: KSegment, obstacle: MeshPad | MeshRegion, required_mm: float) -> bool:
+    """True when the leg's copper keeps ``required_mm`` from a pad or pour."""
+    return copper_gap(copper, obstacle) >= required_mm - MESH_CLEARANCE_EPSILON_MM
 
 
 # ---------------------------------------------------------------------------
