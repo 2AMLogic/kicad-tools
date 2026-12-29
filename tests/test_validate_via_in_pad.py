@@ -709,3 +709,117 @@ class TestMessageFrameMatchesOrigin:
         results = _EDGE.check(_edge_board(10.65), _EdgeRules())
         (v,) = _by_rule(results, "via_at_pad_edge")
         assert "Via at (10.650, 10.000)" in v.message
+
+
+# ---------------------------------------------------------------------------
+# Issue #11997: one finding per (via, logical pad), however many copper pieces
+# ---------------------------------------------------------------------------
+
+_TIER1_POFV = "jlcpcb-tier1-pofv-4l"
+
+
+@dataclass
+class _CompoundBoard(_StubPCBWithSetup):
+    copper_layers: list = field(
+        default_factory=lambda: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"],
+    )
+
+
+def _piece(number: str = "1", x: float = 0.0, side: float = 1.0):
+    from kicad_tools.schema.pcb import Pad
+
+    return Pad(number, "smd", "rect", (x, 0), (side, side), ["F.Cu"], net_number=1, net_name="DATA")
+
+
+def _part(reference: str, *pads):
+    from kicad_tools.schema.pcb import Footprint
+
+    return Footprint("test", "F.Cu", (10, 10), 0, reference, "test", pads=list(pads))
+
+
+def _via_at(x: float = 10.0, drill: float = 0.3):
+    return _StubVia(position=(x, 10.0), drill=drill, size=drill + 0.3)
+
+
+def _compound_board(*vias, footprints=None):
+    """A 2 x 2 pad ``1`` with a second 1 x 1 piece of the same pad on top."""
+    if footprints is None:
+        footprints = [_part("U1", _piece(side=2.0), _piece())]
+    return _CompoundBoard(footprints=footprints, vias=list(vias))
+
+
+#: rule_id -> (design rules, via drill that triggers it).  The ineligible case
+#: uses a drill below the process minimum, so it needs no nearby component hole.
+_IN_PAD_CASES = {
+    "via_in_pad": (_EdgeRules(), 0.3),
+    "via_in_pad_process_missing": (_EdgeRules(via_in_pad_supported=True), 0.3),
+    "via_in_pad_process_ineligible": (
+        _EdgeRules(via_in_pad_supported=True, via_in_pad_process_id=_TIER1_POFV),
+        0.15,
+    ),
+}
+
+
+class TestCompoundPadReportsOnce:
+    @pytest.mark.parametrize("rule_id", _IN_PAD_CASES)
+    def test_one_finding_for_overlapping_pieces(self, rule_id):
+        rules, drill = _IN_PAD_CASES[rule_id]
+        compound = _EDGE.check(_compound_board(_via_at(drill=drill)), rules)
+        single = _EDGE.check(
+            _compound_board(_via_at(drill=drill), footprints=[_part("U1", _piece())]), rules
+        )
+        (v,) = compound.violations
+        (expected,) = single.violations
+        assert v.rule_id == rule_id
+        # The surviving finding keeps the identity existing waivers match on.
+        assert (v.items, v.nets, v.key) == (expected.items, expected.nets, expected.key)
+
+    @pytest.mark.parametrize("rule_id", _IN_PAD_CASES)
+    def test_two_vias_on_one_compound_pad_are_two_findings(self, rule_id):
+        rules, drill = _IN_PAD_CASES[rule_id]
+        board = _compound_board(_via_at(9.8, drill), _via_at(10.2, drill))
+        results = _EDGE.check(board, rules)
+        assert [v.rule_id for v in results.violations] == [rule_id, rule_id]
+        assert len({v.key for v in results.violations}) == 2
+
+    def test_stacked_identical_vias_are_not_merged(self):
+        results = _EDGE.check(_compound_board(_via_at(), _via_at()), _EdgeRules())
+        assert len(results.violations) == 2
+
+    def test_eligible_via_in_compound_pad_is_silent(self):
+        rules, _ = _IN_PAD_CASES["via_in_pad_process_ineligible"]
+        assert _EDGE.check(_compound_board(_via_at()), rules).violations == []
+
+    def test_different_pad_numbers_stay_separate(self):
+        board = _compound_board(_via_at(), footprints=[_part("U1", _piece("1"), _piece("2"))])
+        results = _EDGE.check(board, _EdgeRules())
+        assert [v.items[1] for v in results.violations] == ["U1-1", "U1-2"]
+
+    @pytest.mark.parametrize("second_reference", ["U2", "U1"])
+    def test_same_pad_number_on_two_footprints_stays_separate(self, second_reference):
+        board = _compound_board(
+            _via_at(), footprints=[_part("U1", _piece()), _part(second_reference, _piece())]
+        )
+        assert len(_EDGE.check(board, _EdgeRules()).violations) == 2
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_in_pad_on_one_piece_suppresses_edge_on_another(self, reverse):
+        # The drill (x 9.8..10.1) is inside the wide piece and 0.05 mm short of
+        # the narrow one (x 10.15..11.15).
+        pieces = [_piece(side=2.0), _piece(x=0.65)]
+        if reverse:
+            pieces.reverse()
+        board = _compound_board(_via_at(9.95), footprints=[_part("U1", *pieces)])
+        results = _EDGE.check(board, _EdgeRules())
+        assert [v.rule_id for v in results.violations] == ["via_in_pad"]
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_near_several_pieces_is_one_warning_with_smallest_gap(self, reverse):
+        # Pieces end at x=10.5 and x=10.53; the drill edge is at x=10.58.
+        pieces = [_piece(), _piece(x=0.03)]
+        if reverse:
+            pieces.reverse()
+        board = _compound_board(_via_at(10.73), footprints=[_part("U1", *pieces)])
+        (v,) = _EDGE.check(board, _EdgeRules()).violations
+        assert v.rule_id == "via_at_pad_edge"
+        assert v.actual_value == pytest.approx(0.05, abs=1e-6)
