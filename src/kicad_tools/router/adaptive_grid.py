@@ -338,8 +338,9 @@ class AdaptiveGridRouter:
         Runs the same escape search :meth:`route_adaptive` would, but does not
         apply any escape to the grid.  Returns the :class:`FinePitchEscapeFailure`
         Phase 1 would raise (some fine-pitch component escapes 0 pads), else
-        ``None``.  The search result is cached and reused by the next
-        :meth:`route_adaptive` call, which must receive the same ``pads``.
+        ``None``.  The next :meth:`route_adaptive` call consumes the cached
+        search.  It must receive the same ``pads`` if it runs Phase 1.
+        Skipping Phase 1 discards the preview.
 
         ``kct route`` uses this to fall back to the dense-package escape
         pre-phase (``Autorouter.route_with_escape``) instead of aborting.
@@ -391,6 +392,8 @@ class AdaptiveGridRouter:
                 self._phase1_pad_escape(pads)
             )
             result.phase1_time_ms = (time.time() - phase1_start) * 1000
+        else:
+            self._phase1_preview = None
 
         # Phase 2: Channel routing
         phase2_start = time.time()

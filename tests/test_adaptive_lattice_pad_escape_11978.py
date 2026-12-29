@@ -125,3 +125,13 @@ def test_route_adaptive_without_pad_escape_leaves_the_grid_alone(preview):
     assert result.escape_result is None
     assert result.escape_routes == []
     assert "Phase 1 (pad escape): skipped" in result.format_summary()
+
+    # A skipped call must consume the preview even when the next pad selection changes.
+    key = ("U1", "1")
+    followup = adaptive.route_adaptive({}, {key: pads[key]}, route_fn=list)
+    fresh_grid, fresh_rules, fresh_pads = _ssop_board()
+    fresh = AdaptiveGridRouter(fresh_grid, fresh_rules).route_adaptive(
+        {}, {key: fresh_pads[key]}, route_fn=list
+    )
+    assert followup.escape_routes == fresh.escape_routes
+    assert _cell_state(grid) == _cell_state(fresh_grid)
