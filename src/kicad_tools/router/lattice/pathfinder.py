@@ -237,6 +237,17 @@ _FALLBACK_SEARCH_GRACE_S = 5.0
 # search shorter than this never reads the clock.
 _SEARCH_DEADLINE_CHECK_POPS = 256
 
+# Issue #11966: one A* search gets at most its fair share of the time left
+# over the connections of the round, so a single exhaustive search cannot
+# spend the budget the rest of the netset needs (on the 280-link dense
+# fixture four searches took 323 s of a 496 s deadline and 155 links were
+# never reached).  The share doubles each round: a search cut in round r is
+# retried with more time, and one that never fits is declined ``search-budget``
+# and reported by name.  Never below the floor -- a share smaller than one
+# clock check would cut every search before it started.
+_SEARCH_CAP_GROWTH = 2.0
+_SEARCH_CAP_MIN_S = 1.0
+
 
 class _FallbackDeadlineExpired(Exception):
     """Unwind the optional leg searches and their trial copper."""
@@ -1149,6 +1160,11 @@ class LatticePathfinder:
         # by the A* loop itself.  A between-connections check cannot stop one
         # search, and a single search on a dense board ran for over a minute.
         self._search_deadline: float | None = None
+        # Issue #11966: the current round's per-search cap in seconds
+        # (``None`` = every search may run to the negotiation deadline).
+        # Installed per round by :meth:`_route_netset_once`; see
+        # :data:`_SEARCH_CAP_GROWTH`.
+        self._search_cap_s: float | None = None
         # Log line when :meth:`route_netset` re-negotiated without gateways.
         self.pair_gateway_rollback: str | None = None
         # Issue #6446: per-end gateway verdict of the latest gateway retry,
@@ -3932,12 +3948,24 @@ class LatticePathfinder:
             return out
 
         search_deadline = self._search_deadline
+        # Issue #11966: the round's per-search cap bounds this search too,
+        # below the negotiation deadline; ``deadline-exceeded`` stays the
+        # netset's own cut so the two are reported apart.
+        search_cap_s = self._search_cap_s
+        if search_cap_s is not None:
+            capped = time.monotonic() + search_cap_s
+            search_deadline = capped if search_deadline is None else min(search_deadline, capped)
         pops = 0
         while heap:
             if search_deadline is not None:
                 pops += 1
                 if not pops % _SEARCH_DEADLINE_CHECK_POPS and time.monotonic() >= search_deadline:
-                    return None, "deadline-exceeded"
+                    if (
+                        self._search_deadline is not None
+                        and time.monotonic() >= self._search_deadline
+                    ):
+                        return None, "deadline-exceeded"
+                    return None, "search-budget"
             f, _c, state = heapq.heappop(heap)
             if state == _GOAL:
                 if came[_GOAL][1] in ("arrive-edge", "arrive-vpair"):
@@ -9244,6 +9272,7 @@ class LatticePathfinder:
             )
         finally:
             self._search_deadline = None
+            self._search_cap_s = None
         # The selected copper may predate a rejected retry that hit the deadline.
         stats = replace(
             stats,
@@ -9981,6 +10010,14 @@ class LatticePathfinder:
                     link_history.record_cut(items, best_reasons, best_pair_outcomes)
                 break
             iterations_run = it + 1
+            # Issue #11966: cap every A* search of this round (the links, the
+            # repair, the escape plan and the demand probes alike) at the fair
+            # share of the time left, doubling each round.  A search cut here
+            # is declined ``search-budget`` and comes back next round with
+            # more time; the negotiation deadline above is unchanged.
+            if deadline is not None:
+                share = (deadline - time.monotonic()) / max(1, len(items))
+                self._search_cap_s = max(_SEARCH_CAP_MIN_S, share) * _SEARCH_CAP_GROWTH**it
             self._trace_negotiation_pass(iterations_run)
             committed = self._fresh_committed()
             pass_commits: list[_Commit] = []
@@ -10181,10 +10218,14 @@ class LatticePathfinder:
                 # cut (an open net is worse than an uncoupled one), so the
                 # A* loop gives them a short grace instead of declining all.
                 search_deadline = self._search_deadline
+                search_cap_s = self._search_cap_s
                 if search_deadline is not None:
-                    self._search_deadline = max(
-                        search_deadline, time.monotonic() + _FALLBACK_SEARCH_GRACE_S
-                    )
+                    grace = max(search_deadline, time.monotonic() + _FALLBACK_SEARCH_GRACE_S)
+                    if grace > search_deadline:
+                        # Issue #11966: the post-deadline grace has no other
+                        # link left to starve, so the per-search cap lifts.
+                        self._search_cap_s = None
+                    self._search_deadline = grace
                 try:
                     flushed = self._route_fallback_pairs_into(
                         list(deferred_fallback),
@@ -10198,6 +10239,7 @@ class LatticePathfinder:
                     )
                 finally:
                     self._search_deadline = search_deadline
+                    self._search_cap_s = search_cap_s
                 for legs in flushed:
                     legs_ok = 0
                     for pol in ("P", "N"):
@@ -10370,7 +10412,13 @@ class LatticePathfinder:
             flush_fallbacks()
 
             self._trace_negotiation_pass(iterations_run, (routes, reasons))
-            report("  Lattice round", ", cut by the deadline" if deadline_hit else "")
+            # Issue #11966: name the links the per-search cap cut this round,
+            # so the line reads apart from a deadline cut.
+            capped = sum(1 for r in reasons.values() if r == "search-budget")
+            detail = ", cut by the deadline" if deadline_hit else ""
+            if capped and self._search_cap_s is not None:
+                detail += f", {capped} cut by the per-search cap ({self._search_cap_s:.1f}s)"
+            report("  Lattice round", detail)
 
             # Issue #9581: fold this pass's real decline reasons into the
             # cross-pass record -- a later truncated pass that becomes the
@@ -10441,11 +10489,16 @@ class LatticePathfinder:
             # around it.  Tried only on a pass as complete as the best so far,
             # so an early pass never spends the budget a later, better one
             # needs.
+            #
+            # Issue #11966: a link cut by the per-search cap is not a near
+            # miss -- its search never reached a verdict, so there is no
+            # corridor to hand it; it is retried with a larger cap next round.
             if (
                 0 < len(failed) <= _REPAIR_MAX_FAILED
                 and score == best_score
                 and repairs < _REPAIR_MAX_ATTEMPTS
                 and all(kind == 0 and item[0] in single_items for kind, item in failed)
+                and not any(reasons.get(item[0]) == "search-budget" for _kind, item in failed)
             ):
                 repairs += 1
                 repair = self._repair_near_miss(
@@ -10533,6 +10586,12 @@ class LatticePathfinder:
             # the occupying nets are pressured to detour next pass.
             increment = history_increment_factor * self.rules.cost_congestion * present
             for kind, item in failed:
+                # Issue #11966: a link the per-search cap cut has no verdict,
+                # and its empty-board probe is cut at the same cap (on the
+                # dense fixture 120 such probes used the 160 s the next round
+                # needed); it is retried with a larger cap instead.
+                if reasons.get(item.key if kind == 1 else item[0]) == "search-budget":
+                    continue
                 if kind == 1:
                     desired_pair = fallback_probes.get(item.key)
                     if desired_pair is None:
@@ -10585,6 +10644,9 @@ class LatticePathfinder:
                     history[resource] = history.get(resource, 0.0) + increment
             present *= present_cost_growth
 
+        # Issue #11966: the cap is a property of the rounds; the class-pad
+        # repair below and the parity passes after this call are uncapped.
+        self._search_cap_s = None
         self.failure_reasons = best_reasons
         self.pair_outcomes = best_pair_outcomes
         self.pair_gateways = best_pair_gateways

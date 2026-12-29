@@ -85,6 +85,7 @@ class UnroutableLink:
     start: str | None = None
     end: str | None = None
     deadline_hit: bool = False
+    budget_cut: bool = False
     blocking_copper: tuple[str, ...] = ()
     nearest_blocker_mm: float | None = None
     stuck_classification: str | None = None
@@ -99,6 +100,7 @@ class UnroutableLink:
             start=link.get("start") if isinstance(link, dict) else None,
             end=link.get("end") if isinstance(link, dict) else None,
             deadline_hit=bool(entry.get("deadline_hit", False)),
+            budget_cut=bool(entry.get("budget_cut", False)),
             blocking_copper=tuple(entry.get("blocking_copper") or ()),
             nearest_blocker_mm=entry.get("nearest_blocker_mm"),
             stuck_classification=entry.get("stuck_classification"),

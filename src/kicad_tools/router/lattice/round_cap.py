@@ -89,6 +89,10 @@ def lattice_open_summary(
     inside it either carries its own decline reason or, still stamped
     ``deadline-exceeded``, got no verdict: its search was cut by the
     deadline, or the kept round never came back to it.
+
+    Issue #11966: ``search-budget`` is apart from both -- the key was
+    searched, in every round it was reached, and each search was cut by the
+    per-search cap before it reached a verdict.
     """
     never = sum(1 for key in failure_reasons if key not in attempted)
     cut = sum(
@@ -96,11 +100,18 @@ def lattice_open_summary(
         for key, reason in failure_reasons.items()
         if key in attempted and reason == "deadline-exceeded"
     )
-    declined = len(failure_reasons) - never - cut
+    capped = sum(
+        1
+        for key, reason in failure_reasons.items()
+        if key in attempted and reason == "search-budget"
+    )
+    declined = len(failure_reasons) - never - cut - capped
     text = (
         f"open: {len(failure_reasons)} connection(s) -- {never} never attempted before "
         f"the deadline, {declined} searched and declined"
     )
     if cut:
         text += f", {cut} cut by the deadline without a verdict"
+    if capped:
+        text += f", {capped} cut by the per-search cap without a verdict"
     return text
