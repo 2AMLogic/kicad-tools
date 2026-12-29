@@ -661,6 +661,13 @@ def _hermetic_env(scratch: Path) -> dict[str, str]:
     env = dict(os.environ)
     # A developer's synced 3D model cache must not leak in (#7683).
     env.pop("KCT_KICAD_3DMODEL_CACHE", None)
+    # Issue #11977: nor the job's KiCad library tables.  CI exports
+    # ``KICAD_CONFIG_HOME`` (scripts/ci/init_kicad_libraries.py), which beats
+    # the scratch ``XDG_CONFIG_HOME`` below and makes every ``kicad-cli pcb
+    # drc`` load all the stock footprint libraries: ~9 CPU-seconds a launch
+    # against ~0.5 without, and ``zones fill`` launches four.  No leaf here
+    # asserts anything about library contents.
+    env.pop("KICAD_CONFIG_HOME", None)
     home = scratch / "_home"
     home.mkdir(exist_ok=True)
     env.update(
@@ -920,6 +927,14 @@ def _write_slot_records(log_dir: Path, pid: int, events: list[dict]) -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps({"time_ns": i * 1_000_000, "pid": pid, **e}) for i, e in enumerate(events)]
     (log_dir / f"slots-{pid}.jsonl").write_text("\n".join(lines) + "\n")
+
+
+def test_hermetic_env_drops_the_hosts_kicad_config_home(tmp_path, monkeypatch):
+    """Issue #11977: the child reads an empty, scratch KiCad config."""
+    monkeypatch.setenv("KICAD_CONFIG_HOME", str(tmp_path / "host-config"))
+    env = _hermetic_env(tmp_path)
+    assert "KICAD_CONFIG_HOME" not in env
+    assert env["XDG_CONFIG_HOME"].startswith(str(tmp_path))
 
 
 def test_child_slot_queue_s_sums_acquires_and_in_flight_heartbeat(tmp_path):
