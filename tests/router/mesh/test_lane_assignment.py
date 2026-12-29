@@ -264,7 +264,8 @@ def _greedy_straight_only(outline: list, pads: list, conns: list) -> int:
         obst = ObstacleModel(
             outline,
             [],
-            pf.pours + committed,
+            pf.pours,
+            capsules=committed,
             half=rules.trace_width / 2.0,
             clearance=rules.trace_clearance,
             pads=pf._foreign_pads(s.net),

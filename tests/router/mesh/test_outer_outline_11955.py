@@ -183,6 +183,7 @@ def test_via_injection_on_a_concave_board_keeps_its_vias_on_board():
 @pytest.mark.parametrize(
     ("edges", "pour"),
     [
+        pytest.param(_lines(_L), [(5, 10), (20, 25), (5, 25)], id="edge-across-notch"),
         pytest.param(_lines(_L), [(8, 8), (25, 8), (25, 15), (8, 15)], id="into-notch"),
         pytest.param(_rounded_rect(30, 20, 6), [(0, 0), (8, 0), (8, 8), (0, 8)], id="past-corner"),
     ],
@@ -192,6 +193,7 @@ def test_pour_leaving_the_outline_does_not_break_the_mesh(edges, pour):
     board = Polygon(ring)
     pf = MeshPathfinder.from_board(_pcb(edges, [(5.0, 18.0), (9.0, 14.0)]), pours=[pour])
 
+    assert pf._pour_holes() == []
     mesh = pf.build()
 
     assert mesh.triangles
