@@ -28,6 +28,9 @@ from .base import DRCRule, drc_clear
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from rtree.index import Index
+
+    from kicad_tools.core.board_outline import Point
     from kicad_tools.manufacturers import DesignRules
     from kicad_tools.schema.pcb import PCB, FilledOutlineRegion, Footprint, Pad
 
@@ -38,24 +41,48 @@ if TYPE_CHECKING:
 # IEEE-754 rounding.  A 0.1-micron epsilon is well below manufacturing
 # precision and prevents false-positive DRC violations at exact boundaries.
 #
-# Issue #9724: the *copper-to-edge* comparisons (traces, SMD pads, zones)
+# Issue #9724: the *copper-to-edge* comparisons (traces, vias, SMD pads, zones)
 # no longer use this epsilon -- they moved onto the probed KiCad acceptance
 # band via :func:`~kicad_tools.validate.rules.base.drc_clear` (black-box
 # probe on pinned kicad-cli 10.0.6, straight rectangular edge, 0.5 mm
 # ``min_copper_edge_clearance``: a 500 nm shortfall is accepted and 501 nm
 # is flagged -- the same cut-off as the copper-clearance band of #9619;
-# pinned in ``tests/test_clearance_slack_kicad_band_9619.py``).  The via
-# and through-hole-pad branches measure the copper envelope against
-# ``min_hole_to_edge_mm``, a minimum the copper-edge probe cannot speak
-# to, so they keep this plain float epsilon.
+# pinned in ``tests/test_clearance_slack_kicad_band_9619.py``).  Comparisons
+# against ``min_hole_to_edge_mm`` keep this plain float epsilon.
 _CLEARANCE_EPSILON_MM = 1e-4
+
+# On short straight outlines a scalar scan costs less than an R-tree query.
+_ZONE_INDEX_MIN_EDGES = 64
 
 
 def _outline_geometry_error(
     outline_segments: Sequence[tuple[tuple[float, float], tuple[float, float]]],
 ) -> float:
-    """Certified chord-chain error to subtract from measured copper clearances."""
+    """Certified chord-chain error to subtract from measured edge clearances."""
     return float(getattr(outline_segments, "max_error_mm", 0.0) or 0.0)
+
+
+def _zone_edge_index(segments: Sequence[tuple[Point, Point]], reach: float) -> Index:
+    """Index the area around each segment where a vertex could fail clearance.
+
+    Any vertex within ``reach`` of a segment lies in its expanded bounding
+    box. The scalar distance and acceptance band decide the verdict.
+    """
+    from rtree.index import Index
+
+    return Index(
+        (
+            i,
+            (
+                min(x1, x2) - reach,
+                min(y1, y2) - reach,
+                max(x1, x2) + reach,
+                max(y1, y2) + reach,
+            ),
+            None,
+        )
+        for i, ((x1, y1), (x2, y2)) in enumerate(segments)
+    )
 
 
 def _pad_kernel_shape(pad: Pad, footprint: Footprint):
@@ -274,53 +301,56 @@ class EdgeClearanceRule(DRCRule):
         origin: tuple[float, float] = (0.0, 0.0),
         filled_regions: Sequence[FilledOutlineRegion] = (),
     ) -> None:
-        """Check via clearances to board edge.
-
-        Vias use min_hole_to_edge_mm which is typically stricter than copper clearance.
-
-        Epic #5509 Phase 4d: the gap is the shared clearance kernel's
-        ``copper_gap`` for a via's circular copper against the outline --
-        identical arithmetic to the retired ``distance - via.size / 2``
-        reading (a via is already exactly a disc, so there was no
-        approximation here to fix), kept on the kernel for the dedup.
-
-        Issue #9690: a via centred inside a filled Edge.Cuts cut-out is at
-        gap 0, tested on the via centre.
-
-        ``via.position`` is board-relative after :meth:`PCB.load`; the
-        ``origin`` parameter is retained for API stability.
-        """
-        min_clearance = design_rules.min_hole_to_edge_mm
-        del origin  # board-relative invariant: no per-call translation needed
+        """Check the via copper rim and drill wall against their respective edge limits."""
+        copper_min = design_rules.min_copper_to_edge_mm
+        hole_min = design_rules.min_hole_to_edge_mm
+        del origin  # via.position and the outline are both board-relative
 
         geometry_error = _outline_geometry_error(outline_segments)
         edges = outline_shapes(outline_segments)
 
         for via in pcb.vias:
-            gap = min_gap_to_outline(_kernel_via_shape(via), edges) - geometry_error
-            hit = _first_point_inside_region(filled_regions, (via.position,))
+            has_drill = via.drill > 0
+            region = _kernel_inside_region(filled_regions, *via.position)
+            if region is not None:
+                copper_gap = hole_gap = 0.0
+            else:
+                copper_gap = min_gap_to_outline(_kernel_via_shape(via), edges) - geometry_error
+                # Concentric circles share the nearest edge. Adjust the signed
+                # gap by the radius difference, retaining the tessellation bound.
+                # Without a drill diameter, use the outer rim as a conservative bound.
+                hole_gap = copper_gap
+                if has_drill:
+                    hole_gap += (via.size - via.drill) / 2
 
-            if hit is not None:
-                gap = 0.0
-
-            # Hole minimum: unprobed by #9724's copper-edge probe, so the
-            # plain float epsilon decides (a 400 nm shortfall flags).
-            if gap < min_clearance - _CLEARANCE_EPSILON_MM:
+            for feature, gap, minimum, clears in (
+                ("copper rim", copper_gap, copper_min, drc_clear(copper_gap, copper_min)),
+                ("drill wall", hole_gap, hole_min, hole_gap >= hole_min - _CLEARANCE_EPSILON_MM),
+            ):
+                if clears:
+                    continue
                 items: tuple[str, ...] = (f"Net {via.net_number}",)
-                if hit is not None:
-                    items = (
-                        f"Net {via.net_number}",
-                        f"Inside filled {hit[0].shape_type} cut-out",
-                    )
+                if region is not None:
+                    items += (f"Inside filled {region.shape_type} cut-out",)
+                detail = ""
+                # Keep the historical finding key for the hole limit and give
+                # the new copper constraint its own key for independent waivers.
+                if feature == "copper rim":
+                    items += (feature,)
+                elif not has_drill:
+                    detail = " (drill diameter unavailable, using copper rim)"
                 results.add(
                     DRCViolation(
                         rule_id="edge_clearance_via",
                         severity="error",
-                        message=(f"Via to board edge {gap:.3f}mm < minimum {min_clearance:.2f}mm"),
+                        message=(
+                            f"Via {feature} to board edge{detail} "
+                            f"{gap:.6f}mm < minimum {minimum:.6f}mm"
+                        ),
                         location=via.position,
                         layer=via.layers[0] if via.layers else None,
                         actual_value=gap,
-                        required_value=min_clearance,
+                        required_value=minimum,
                         items=items,
                     )
                 )
@@ -461,6 +491,11 @@ class EdgeClearanceRule(DRCRule):
 
         geometry_error = _outline_geometry_error(outline_segments)
 
+        # Add the certified chord error before pruning: it is deducted from
+        # the measured gap below. The index is shared by all checked polygons.
+        reach = max(0.0, min_clearance + geometry_error)
+        index = None
+
         for zone in pcb.zones:
             # Rule areas prohibit copper; their boundary is not copper, even
             # when it extends to (or beyond) the board edge.
@@ -470,26 +505,26 @@ class EdgeClearanceRule(DRCRule):
             polygons_to_check = zone.filled_polygons if zone.filled_polygons else [zone.polygon]
 
             for polygon in polygons_to_check:
+                if index is None and polygon and len(outline_segments) >= _ZONE_INDEX_MIN_EDGES:
+                    index = _zone_edge_index(outline_segments, reach)
                 for point in polygon:
-                    # Zone polygon vertices are already in board-relative space.
-                    board_point = point
-                    distance = (
-                        self._min_distance_to_outline(board_point, outline_segments)
-                        - geometry_error
-                    )
-                    hit = _first_point_inside_region(filled_regions, (board_point,))
-
-                    if hit is not None:
+                    region = _kernel_inside_region(filled_regions, *point)
+                    if region is not None:
                         distance = 0.0
+                    else:
+                        candidates = outline_segments
+                        if index is not None:
+                            candidates = [outline_segments[i] for i in index.intersection(point)]
+                        distance = self._min_distance_to_outline(point, candidates) - geometry_error
 
                     # Issue #9724: zone copper rides the probed copper-to-edge
                     # band, like traces and SMD pads.
                     if not drc_clear(distance, min_clearance):
                         items: tuple[str, ...] = (zone.net_name or f"Net {zone.net_number}",)
-                        if hit is not None:
+                        if region is not None:
                             items = (
                                 zone.net_name or f"Net {zone.net_number}",
-                                f"Inside filled {hit[0].shape_type} cut-out",
+                                f"Inside filled {region.shape_type} cut-out",
                             )
                         results.add(
                             DRCViolation(

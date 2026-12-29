@@ -279,6 +279,16 @@ def test_two_unit_part_passes_label_lvs_with_kicads_nc_names(design: tuple[Path,
     assert result.vacuous is False
 
 
+def test_board_only_footprint_and_multi_unit_sentinels(design: tuple[Path, Path]) -> None:
+    sch_path, pcb_path = design
+    board = pcb_path.read_text().rstrip().removesuffix(")")
+    pcb_path.write_text(
+        board + '(footprint "Test:TP" (layer "F.Cu") (attr board_only) '
+        '(property "Reference" "TP1") ' + _pad("1", "/DOUT") + "))"
+    )
+    assert compare_netlists(sch_path, pcb_path).clean
+
+
 @pytest.mark.parametrize("letter", ["A", "B"])
 def test_common_pin_accepts_either_placed_units_letter(tmp_path: Path, letter: str) -> None:
     """KiCad's netlist lists one NC net per placed unit's copy of a common pin.

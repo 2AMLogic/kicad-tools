@@ -37,7 +37,12 @@ from ..core.board_outline import (
     outline_rect_points,
 )
 from ..core.layers import COPPER_LAYER_ORDER, is_declared_copper_layer, pad_copper_layers
-from ..core.outline_tessellation import DegenerateArcError, tessellate_arc, tessellate_cubic
+from ..core.outline_tessellation import (
+    DEFAULT_MAX_ERROR_MM,
+    DegenerateArcError,
+    tessellate_arc,
+    tessellate_cubic,
+)
 from ..core.schematic_uuids import UuidMinter
 from ..core.sexp_file import load_footprint, load_pcb, save_pcb
 from ..core.version import KICAD_BOARD_FORMAT_VERSION, KICAD_GENERATOR_VERSION
@@ -5850,6 +5855,35 @@ class PCB:
         Returns:
             List of (x, y) coordinate tuples in mm. Empty list if no outline found.
         """
+        return self._assemble_board_outline(arc_max_error_mm=None)[0]
+
+    def get_board_outline_tessellated(self) -> tuple[list[tuple[float, float]], float]:
+        """:meth:`get_board_outline` following the true curve of each arc.
+
+        For containment tests (Issue #11995): the three-point arcs of
+        :meth:`get_board_outline` can misplace the edge by about ``0.29 * r``
+        on a semicircle. Contours are stitched exactly as there, then each
+        ``gr_arc``/``fp_arc`` chord is replaced by its certified tessellation,
+        so chords shorter than the stitching tolerance cannot break assembly.
+        Degenerate (collinear) arcs keep their two authored chords.
+
+        Returns:
+            ``(polygon, max_error_mm)``. The polygon is as for
+            :meth:`get_board_outline`; ``max_error_mm`` bounds its distance
+            from the true outline (``0.0`` if nothing on it was curved), so a
+            point within that distance of the polygon may be on the edge.
+
+        Raises:
+            ValueError: An arc cannot be tessellated within the error bound.
+        """
+        return self._assemble_board_outline(
+            arc_max_error_mm=_EDGE_OUTLINE_TESSELLATION_MAX_ERROR_MM
+        )
+
+    def _assemble_board_outline(
+        self, *, arc_max_error_mm: float | None
+    ) -> tuple[list[tuple[float, float]], float]:
+        """Shared assembly for the two board-outline polygon methods."""
         # Collect all Edge.Cuts segments
         edge_lines = [line for line in self._graphic_lines if line.layer == "Edge.Cuts"]
         edge_arcs = [arc for arc in self._graphic_arcs if arc.layer == "Edge.Cuts"]
@@ -5874,18 +5908,42 @@ class PCB:
             and not curve_chains
             and not footprint_nodes
         ):
-            return []
+            return [], 0.0
 
         # Build a list of all line segments (including arc endpoints)
         segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        # Segment index -> tessellated path replacing that chord once chained.
+        arc_paths: dict[int, list[tuple[float, float]]] = {}
+        max_error_mm = 0.0
+        # Polygon arcs and cubics arrive already tessellated at the default bound.
+        if arc_max_error_mm is not None and (curved_rings or curve_chains):
+            max_error_mm = DEFAULT_MAX_ERROR_MM
+
+        def _add_arc(
+            start: tuple[float, float],
+            mid: tuple[float, float],
+            end: tuple[float, float],
+        ) -> None:
+            nonlocal max_error_mm
+            # Stitch on start->mid and mid->end, whatever the output geometry.
+            first = len(segments)
+            segments.extend(((start, mid), (mid, end)))
+            if arc_max_error_mm is None:
+                return
+            try:
+                chain = tessellate_arc(start, mid, end, max_error=arc_max_error_mm)
+            except DegenerateArcError:
+                return
+            split = chain.index(mid)
+            arc_paths[first] = chain[: split + 1]
+            arc_paths[first + 1] = chain[split:]
+            max_error_mm = max(max_error_mm, arc_max_error_mm)
 
         for line in edge_lines:
             segments.append((line.start, line.end))
 
         for arc in edge_arcs:
-            # For arcs, include start->mid and mid->end as approximation
-            segments.append((arc.start, arc.mid))
-            segments.append((arc.mid, arc.end))
+            _add_arc(arc.start, arc.mid, arc.end)
 
         for rect in edge_rects:
             segments.extend(self._rect_to_segments(rect.start, rect.end))
@@ -5896,8 +5954,7 @@ class PCB:
             if tag == "gr_line":
                 segments.append((points[0], points[1]))
             elif tag == "gr_arc":
-                segments.append((points[0], points[1]))
-                segments.append((points[1], points[2]))
+                _add_arc(points[0], points[1], points[2])
             # gr_poly: already contributed by ``poly_chains`` above
             # (``_edge_cuts_poly_chains_sexp`` walks footprint polys too);
             # emitting them here as well would double every edge and break
@@ -5925,7 +5982,7 @@ class PCB:
             segments.extend(zip(chain[:-1], chain[1:], strict=True))
 
         if not segments and not curved_rings:
-            return []
+            return [], 0.0
 
         # Real-world Edge.Cuts exports frequently have sub-micron-to-several-
         # micron gaps between the endpoints of segments that are visually and
@@ -5955,7 +6012,8 @@ class PCB:
         polygon: list[tuple[float, float]] = []
         best_area = -1.0
         stitched = (
-            self._chain_segment_indices(segments, indices, tolerance) for indices in components
+            self._chain_segment_indices(segments, indices, tolerance, arc_paths)
+            for indices in components
         )
         # An authored polygon is already joined. Applying the tolerance for
         # independent graphics to its small arc chords would erase real rings.
@@ -5978,7 +6036,7 @@ class PCB:
         if ox != 0.0 or oy != 0.0:
             polygon = [(x - ox, y - oy) for x, y in polygon]
 
-        return polygon
+        return polygon, max_error_mm
 
     @staticmethod
     def _group_segments_by_connectivity(
@@ -6029,6 +6087,7 @@ class PCB:
         segments: list[tuple[tuple[float, float], tuple[float, float]]],
         indices: list[int],
         tolerance: float,
+        paths: dict[int, list[tuple[float, float]]] | None = None,
     ) -> list[tuple[float, float]]:
         """Chain a subset of segments (by index) into an ordered point list.
 
@@ -6036,8 +6095,11 @@ class PCB:
         remaining segment (in any order) connects to the current chain's
         endpoint within ``tolerance``. Segments do not need to be pre-sorted
         into path order -- this handles ``gr_line``/``gr_arc`` mixes stored
-        in arbitrary order in the source file.
+        in arbitrary order in the source file. ``paths`` optionally maps a
+        segment index to a polyline with the same endpoints, emitted in place
+        of the straight segment; connectivity is still judged on ``segments``.
         """
+        paths = paths or {}
         if len(indices) < 3:
             return []
 
@@ -6059,10 +6121,7 @@ class PCB:
                     return []
 
         start_idx = indices[0]
-        polygon: list[tuple[float, float]] = [
-            segments[start_idx][0],
-            segments[start_idx][1],
-        ]
+        polygon: list[tuple[float, float]] = list(paths.get(start_idx, segments[start_idx]))
         remaining = set(indices) - {start_idx}
 
         while remaining:
@@ -6072,12 +6131,12 @@ class PCB:
             for i in remaining:
                 start, end = segments[i]
                 if PCB._points_close(current_end, start, tolerance):
-                    polygon.append(end)
+                    polygon.extend(paths.get(i, segments[i])[1:])
                     remaining.discard(i)
                     found = True
                     break
                 elif PCB._points_close(current_end, end, tolerance):
-                    polygon.append(start)
+                    polygon.extend(paths.get(i, segments[i])[-2::-1])
                     remaining.discard(i)
                     found = True
                     break

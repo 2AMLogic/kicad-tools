@@ -140,6 +140,22 @@ STOP_DEADLINE = "deadline"  # the next kicad-cli call would overrun --timeout (#
 #: run, and an overrun is fatal: the route supervisor kills the whole run).
 ORACLE_DEADLINE_SAFETY = 1.25
 
+#: Issue #11974: ``kicad-cli pcb drc`` lists at most this many unconnected
+#: items (no option lifts the limit).  Past it, closing one link makes room for
+#: another net's link that was open all along.
+KICAD_UNCONNECTED_REPORT_LIMIT = 499
+
+#: Issue #11974: the loop closes links in batches when ``links x this`` exceeds
+#: what is left of the hard ``--timeout``.  Welding all 420 pads of the dense
+#: lattice fixture took 918 s (2.2 s per link, load average 22-35) against an
+#: oracle budget near 100 s, so a single attempt was always cut and kept none.
+ORACLE_BATCH_SECONDS_PER_LINK = 2.0
+#: Issue #11974: links in the first batch, and the smallest later batch.  Each
+#: batch pays its own stitch setup, zone refill and DRC (16 links took 60 s on
+#: the fixture, too long to be the first thing a cut can keep).
+ORACLE_BATCH_FIRST = 8
+ORACLE_BATCH_MIN = 8
+
 # ---------------------------------------------------------------------------
 # Parsing kicad-cli ``unconnected_items`` into links
 # ---------------------------------------------------------------------------
@@ -831,8 +847,10 @@ def run_oracle_completion(
     closing hundreds of links costs many times that.  So the whole loop is
     also interrupted after ``hard_limit_s`` seconds (``None`` = unbounded).
     The board is then put back to the last state the gates judged and the
-    result says ``deadline``.  The other arguments and the result are those of
-    :func:`_run_oracle_rounds`.
+    result says ``deadline``.  A bounded loop whose links cannot all be closed
+    in one attempt inside that time closes them in batches, so the cut keeps
+    the batches already judged (Issue #11974).  The other arguments and the
+    result are those of :func:`_run_oracle_rounds`.
     """
     checkpoint = _Checkpoint()
     # A spent budget still gets a bound: with no cost estimate the loop's own
@@ -853,6 +871,7 @@ def run_oracle_completion(
                 cut_attributor=cut_attributor,
                 declared_via=declared_via,
                 checkpoint=checkpoint,
+                hard_deadline=None if limit is None else time.monotonic() + limit,
             )
     except HardTimeLimit:
         detail = "interrupted a running call at the --timeout budget (issue #11962)"
@@ -889,6 +908,7 @@ def _run_oracle_rounds(
     cut_attributor: CutAttributor | None,
     declared_via: tuple[float, float] | None,
     checkpoint: _Checkpoint,
+    hard_deadline: float | None = None,
 ) -> OracleCompletionResult:
     """Close the KiCad-reported unconnected links on ``nets``, round by round.
 
@@ -907,6 +927,15 @@ def _run_oracle_rounds(
     * a round raises the error-severity DRC count and no closer can be
       blamed for it (``drc_regressed``), or
     * kicad-cli fails mid-loop (``oracle_failed``).
+
+    Issue #11974: when the loop is cut at ``hard_deadline`` and the links are
+    too many to close in one attempt before it
+    (:data:`ORACLE_BATCH_SECONDS_PER_LINK`), the first rounds each close a
+    batch of them (:meth:`PourLinkCloser.batch_links`).  A batch is judged by
+    the same gates as any round and is checkpointed when kept.  Batch rounds
+    do not count against ``max_rounds``, and a batch that is not kept skips
+    its links instead of ending the loop; each link is batched at most once,
+    after which ordinary rounds take what is left.
 
     Every round that is not kept restores the board byte-for-byte, so the
     loop never leaves the board with more links or more DRC errors than it
@@ -957,6 +986,9 @@ def _run_oracle_rounds(
             loop, accepts or rejects (the final route-time DRC still reports
             it).  Every other error type, and a via of any other size, is
             gated as before.  ``None`` exempts nothing.
+        hard_deadline: ``time.monotonic()`` value at which the caller
+            interrupts the loop (:func:`run_oracle_completion`); ``None`` =
+            never, which also turns batching off.
     """
     scope = set(nets)
     say = log or (lambda _msg: None)
@@ -970,6 +1002,8 @@ def _run_oracle_rounds(
     attempt_costs: list[float] = []
     #: Issue #8078: the inputs of the most recent refused ``affordable()`` call.
     last_refusal: list[str | None] = [None]
+    #: Issue #11974: whether the rounds are still closing batches of links.
+    batching = False
 
     def affordable(*, attempt: bool) -> bool:
         if time_left is None:
@@ -979,8 +1013,11 @@ def _run_oracle_rounds(
             return True
         drc = max([call_cost_estimate, *drc_costs])
         # An unmeasured attempt is a refill plus a DRC: about two DRC calls.
+        # A batch is safe to cut (the hard limit restores the checkpoint) and
+        # batches differ in size, so any that could still finish is started.
+        measured = min if batching else max
         estimate = (
-            max(attempt_costs) if (attempt and attempt_costs) else drc * (2 if attempt else 1)
+            measured(attempt_costs) if (attempt and attempt_costs) else drc * (2 if attempt else 1)
         )
         ok = left >= estimate * ORACLE_DEADLINE_SAFETY
         if not ok:
@@ -1048,11 +1085,37 @@ def _run_oracle_rounds(
     repaired = False
     rnd = -1
     checkpoint.save(pcb_path, result, links)
-    while rnd + 1 < max_rounds:
+    #: Issue #11974: batched closure.  ``tried`` holds the links already in a
+    #: batch; ``round_limit`` grows by one per batch round.
+    batch_links = getattr(closer, "batch_links", None)
+    close_batch = getattr(closer, "close_batch", None)
+    batching = (
+        batch_links is not None
+        and close_batch is not None
+        and hard_deadline is not None
+        and len(links) > ORACLE_BATCH_FIRST
+        and len(links) * ORACLE_BATCH_SECONDS_PER_LINK > hard_deadline - time.monotonic()
+    )
+    batch_size = ORACLE_BATCH_FIRST
+    tried: set[tuple] = set()
+    batch_notes: list[str] = []
+    round_limit = max_rounds
+    while rnd + 1 < round_limit:
         rnd += 1
         count, errors = len(links), geo.error_count
+        batch: list[OracleLink] = []
+        if batching:
+            assert batch_links is not None  # part of the batching condition
+            batch = [lk for lk in batch_links(pcb_path, links) if _batch_key(lk) not in tried]
+            batch = batch[:batch_size]
+            batching = bool(batch)
+        if batch:
+            tried.update(_batch_key(lk) for lk in batch)
+            round_limit += 1
+        batch_started = time.monotonic()
         say(
             f"  Oracle round {rnd + 1}: {count} unconnected link(s) on {', '.join(sorted({lk.net for lk in links}))}"
+            + (f"; closing a batch of {len(batch)}" if batch else "")
         )
         banned: set[str] = settled | withdrawn_sites
         backup = pcb_path.read_bytes()
@@ -1184,7 +1247,11 @@ def _run_oracle_rounds(
             if reuse is None:
                 started = time.monotonic()
                 wait_before = native_concurrency.total_waited_seconds()
-                attempt = closer(pcb_path, links, frozenset(banned))
+                if batch:
+                    assert close_batch is not None  # part of the batching condition
+                    attempt = close_batch(pcb_path, batch, frozenset(banned))
+                else:
+                    attempt = closer(pcb_path, links, frozenset(banned))
                 round_notes.extend(attempt.notes)
                 round_keys |= set(attempt.footprints)
                 if attempt.applied == 0:
@@ -1237,6 +1304,15 @@ def _run_oracle_rounds(
             # Issue #6428: per-net gate.  A round may not open a link on any
             # net (in scope or not), however many it closes elsewhere.
             risen = risen_link_counts(geo, geo_after)
+            if risen and any(
+                len(g.unconnected_items) >= KICAD_UNCONNECTED_REPORT_LIMIT for g in (geo, geo_after)
+            ):
+                # Issue #11974: a capped report gains rows for nets that were
+                # open all along.  The closer only adds copper, which can cut a
+                # zone fill but never tracks and vias, so only a net with a
+                # zone can really have gained a link.
+                zoned = _zone_nets(pcb_path)
+                risen = {net: n for net, n in risen.items() if net in zoned}
             if risen:
                 after_bytes = pcb_path.read_bytes()
                 pcb_path.write_bytes(backup)
@@ -1289,7 +1365,12 @@ def _run_oracle_rounds(
         if attempts:
             # A round that stopped before its first attempt (deadline) learned
             # nothing; keep the previous round's reasons instead of wiping them.
-            result.closer_notes = list(dict.fromkeys(round_notes))
+            # Batches cover different links, so their reasons accumulate.
+            if batch:
+                batch_notes.extend(round_notes)
+                result.closer_notes = list(dict.fromkeys(batch_notes))
+            else:
+                result.closer_notes = list(dict.fromkeys(round_notes))
         after_links = in_scope(geo_after) if kept else links
         result.rounds.append(
             OracleRound(
@@ -1333,6 +1414,15 @@ def _run_oracle_rounds(
             # It paid off: a later dead end may be repaired again (each
             # repair must lower the count, and its suspects stay banned).
             repaired = False
+        if batch and stop not in (STOP_DEADLINE, STOP_ORACLE_FAILED):
+            # Issue #11974: size the next batch to about half of what is left,
+            # so a cut loses less than has already been spent; at most double.
+            assert hard_deadline is not None  # part of the batching condition
+            spent = max(time.monotonic() - batch_started, 1e-3)
+            fits = int(len(batch) * 0.5 * max(hard_deadline - time.monotonic(), 0.0) / spent)
+            batch_size = max(ORACLE_BATCH_MIN, min(2 * batch_size, fits))
+            if not kept:
+                continue  # these links are skipped; the others still get a batch
         if not kept:
             suspects = set()
             if (
@@ -1412,6 +1502,24 @@ def _same_comp(a: dict, b: dict) -> bool:
 ROUTE_VARIANT_PLANE = "plane"
 ROUTE_VARIANT_ISLAND = "island"
 ROUTE_VARIANTS: tuple[str | None, ...] = (None, ROUTE_VARIANT_PLANE, ROUTE_VARIANT_ISLAND)
+
+
+def _zone_nets(pcb_path: Path) -> set[str]:
+    """Nets that own a copper zone on the board (Issue #11974)."""
+    from kicad_tools.schema.pcb import PCB
+
+    pcb = PCB.load(str(pcb_path))
+    names = set()
+    for zone in pcb.zones:
+        net = pcb.nets.get(zone.net_number)
+        names.add(zone.net_name or (net.name if net is not None else ""))
+    return names - {""}
+
+
+def _batch_key(link: OracleLink) -> tuple:
+    """Identity of a link across batch rounds (Issue #11974): its net and pads."""
+    pads = tuple(sorted(k for k in (link.a.pad_key, link.b.pad_key) if k))
+    return (link.net, pads) if pads else (link.net, link.key)
 
 
 def _route_key(link: OracleLink, variant: str | None = None) -> str:
@@ -1839,6 +1947,51 @@ class PourLinkCloser:
     ) -> ClosureAttempt:
         attempt = ClosureAttempt()
         links = self.canonical_stranded_links(pcb_path, links, attempt)
+        return self._close(pcb_path, links, banned, attempt)
+
+    # -- batches (Issue #11974) -------------------------------------------------
+
+    def batch_links(self, pcb_path: Path, links: Sequence[OracleLink]) -> list[OracleLink]:
+        """The stranded links in the order batches should take them.
+
+        Links whose pad is wide enough for the class-width stub come first: a
+        narrower land (a fine-pitch IC pin) usually fails every class-width
+        via search before its neck retry, so it costs many times more.  A
+        batch that the ``--timeout`` cuts is lost, so the cheap links go first.
+        Canonical order within each group.
+        """
+        from kicad_tools.schema.pcb import PCB
+
+        stranded = self.canonical_stranded_links(pcb_path, links)
+        pcb = PCB.load(str(pcb_path))
+
+        def narrow(link: OracleLink) -> bool:
+            sizes = [
+                _pad_size(pcb, end.ref, end.pad) for end in (link.a, link.b) if end.ref and end.pad
+            ]
+            width = self.pour_width(link.net)
+            return not any(size is not None and min(size) >= width for size in sizes)
+
+        return sorted(stranded, key=narrow)
+
+    def close_batch(
+        self, pcb_path: Path, batch: Sequence[OracleLink], banned: frozenset[str]
+    ) -> ClosureAttempt:
+        """Close part of :meth:`batch_links`' list, exactly the links given.
+
+        Unlike a call of the closer, the batch is not re-derived from the
+        board's clusters (a part of the list never matches KiCad's count).
+        """
+        return self._close(pcb_path, batch, banned, ClosureAttempt())
+
+    def _close(
+        self,
+        pcb_path: Path,
+        links: Sequence[OracleLink],
+        banned: frozenset[str],
+        attempt: ClosureAttempt,
+    ) -> ClosureAttempt:
+        """Weld, route and refill for ``links``, already in closing order."""
         # Issue #6671: footprints the loop withdrew wholesale.
         dropped = banned_footprints(banned)
 

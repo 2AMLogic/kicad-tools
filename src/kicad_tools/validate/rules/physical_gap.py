@@ -688,6 +688,28 @@ def _facing_edge_pairs(tree, edges, normals, distance_mm):
     return list(zip(left[order].tolist(), right[order].tolist(), strict=True))
 
 
+def _owner_join(local, vertex_counts, joins, left, right):
+    """The copper sources ``left`` and ``right`` share, or ``None`` when apart.
+
+    ``joins`` memoises the answer for one scan by unordered index pair: a
+    pour with many antipads owns thousands of slit witnesses and the pair
+    predicate is the same for each of them (Issue #11993). The more complex
+    geometry is the prepared left operand, so GEOS scans the small side.
+    Indices, never nets or public identities: both alias across sources.
+    """
+    key = (left, right) if left < right else (right, left)
+    if key not in joins:
+        first, second = key
+        if vertex_counts[first] < vertex_counts[second]:
+            first, second = second, first
+        joins[key] = (
+            local[first].geometry.intersection(local[second].geometry)
+            if local[first].geometry.intersects(local[second].geometry)
+            else None
+        )
+    return joins[key]
+
+
 def _layer_slit_candidates(local, minimum_mm):
     """Yield each measured slit gap on one layer's copper union.
 
@@ -724,6 +746,8 @@ def _layer_slit_candidates(local, minimum_mm):
     prepared = np.asarray([s.geometry for s in local], dtype=object)
     shapely.prepare(prepared)
     boundaries = [s.geometry.boundary for s in local]
+    vertex_counts = shapely.get_num_coordinates(prepared)
+    joins: dict[tuple[int, int], Any] = {}
     # One vectorised bulk query + numpy normal screen replaces ~one STRtree
     # query and a Python dot product per edge (Issue #8843: this pass is
     # now default-on under jlcpcb, and was ~24 s on board 07). Same pair
@@ -793,9 +817,8 @@ def _layer_slit_candidates(local, minimum_mm):
             # never a whole connected component or an entire source pair.
             if any(
                 left != right
-                and local[left].geometry.intersects(local[right].geometry)
-                and connector.distance(local[left].geometry.intersection(local[right].geometry))
-                < minimum_mm
+                and (join := _owner_join(local, vertex_counts, joins, left, right)) is not None
+                and connector.distance(join) < minimum_mm
                 for left in owner_indices[0]
                 for right in owner_indices[1]
             ):
