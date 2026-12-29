@@ -323,6 +323,8 @@ class DeclaredClearanceRules:
             ``design_settings.defaults.clearance_min``) -- KiCad's hard board
             minimum, which clamps every netclass upward.  This is the layer
             the ``#5398`` board declares ``0.20`` mm in.
+        project_min_hole_to_hole_mm: The project's drill edge spacing floor.
+            This applies to hole pairs independently of copper clearance.
         net_class_clearance_mm: The applied ``.kicad_pro``
             ``net_settings.classes[].clearance`` -- ``Default`` when the
             project declares one, else the strictest named class (see
@@ -369,6 +371,7 @@ class DeclaredClearanceRules:
     board_net_class_name: str | None = None
     dru_via_mm: float | None = None
     dru_conditional_mm: float | None = None
+    project_min_hole_to_hole_mm: float | None = None
 
     def via_requirement(self) -> tuple[float, RuleSource, str | None] | None:
         """The strictest declared rule that applies to a **via** pair (#6280).
@@ -792,42 +795,34 @@ def strictest_net_class_clearance(
 
 def _read_project_clearances(
     project_path: Path,
-) -> tuple[float | None, tuple[str, float] | None]:
-    """Both ``.kicad_pro`` clearance layers, from one read of the file.
-
-    Returns ``(board_minimum_mm, (net_class_name, net_class_mm))``, either
-    half ``None`` when the project does not declare it:
-
-    * the board minimum is ``board.design_settings.rules.min_clearance``,
-      falling back to the ``board.design_settings.defaults.clearance_min``
-      KiCad writes beside it;
-    * the netclass is ``net_settings.classes[]``, resolved by
-      :func:`strictest_net_class_clearance` (``Default`` wins when present).
-      This is what KiCad's own ``clearance`` DRC test measures against, and
-      is a rule input since #5654 -- see :class:`DeclaredClearanceRules`.
-
-    Rule derivation is an enhancement, never a new failure mode: an
-    unreadable or malformed project yields ``(None, None)`` and the caller
-    falls back to the router's own target.
-    """
+) -> tuple[float | None, tuple[str, float] | None, float | None]:
+    """Read the copper, netclass and drill minima from one project file."""
     try:
         data = json.loads(project_path.read_text(encoding="utf-8", errors="replace"))
     except (OSError, ValueError):
-        return (None, None)
+        return None, None, None
     if not isinstance(data, dict):
-        return (None, None)
+        return None, None, None
 
-    return project_min_clearance_mm(data), _project_net_class(data)
+    return (
+        project_min_clearance_mm(data),
+        _project_net_class(data),
+        _project_minimum(data, ("rules", "min_hole_to_hole")),
+    )
 
 
 def project_min_clearance_mm(data: dict) -> float | None:
     """Read the board clearance floor from an already loaded KiCad project."""
+    return _project_minimum(data, ("rules", "min_clearance"), ("defaults", "clearance_min"))
+
+
+def _project_minimum(data: dict, *keys: tuple[str, str]) -> float | None:
     minimum: float | None = None
     board = data.get("board")
     if isinstance(board, dict):
         settings = board.get("design_settings")
         if isinstance(settings, dict):
-            for block, key in (("rules", "min_clearance"), ("defaults", "clearance_min")):
+            for block, key in keys:
                 section = settings.get(block)
                 if not isinstance(section, dict):
                     continue
@@ -1182,7 +1177,9 @@ def read_declared_clearance_rules(
     """
     path = Path(pcb_path)
 
-    project_minimum, project_net_class = _read_project_clearances(path.with_suffix(".kicad_pro"))
+    project_minimum, project_net_class, hole_minimum = _read_project_clearances(
+        path.with_suffix(".kicad_pro")
+    )
     dru_mm, dru_via_mm, dru_conditional_mm = _read_dru_clearances(path.with_suffix(".kicad_dru"))
 
     board_net_class = (
@@ -1192,6 +1189,7 @@ def read_declared_clearance_rules(
     return DeclaredClearanceRules(
         dru_mm=dru_mm,
         project_min_clearance_mm=project_minimum,
+        project_min_hole_to_hole_mm=hole_minimum,
         net_class_clearance_mm=project_net_class[1] if project_net_class else None,
         net_class_name=project_net_class[0] if project_net_class else None,
         board_net_class_mm=board_net_class[1] if board_net_class else None,

@@ -6,7 +6,7 @@ for traces, vias, and annular rings against manufacturer design rules.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from kicad_tools.core.geometry import rotate_pad_offset, segment_to_segment_distance
@@ -51,6 +51,11 @@ class _DrillHole:
     net: str
     pair_class: str
     slot_axis: _SlotAxis | None = None
+    shape: _KVia = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Reuse the drill-only kernel shape across all round-hole comparisons.
+        object.__setattr__(self, "shape", _KVia(*self.position, diameter=0.0, drill=self.drill))
 
 
 def _via_pair_class(via: Via) -> str:
@@ -74,12 +79,7 @@ def _edge_distance(a: _DrillHole, b: _DrillHole) -> float:
         b_start, b_end = b.slot_axis or (b.position, b.position)
         distance = segment_to_segment_distance(*a_start, *a_end, *b_start, *b_end)
         return distance - a.drill / 2 - b.drill / 2
-    # Epic #5509 Phase 4d: the shared clearance kernel's ``hole_gap`` between
-    # two drill-only ``KVia`` shapes (``diameter=0`` -- holes, not barrels).
-    return _kernel_hole_gap(
-        _KVia(x=a.position[0], y=a.position[1], diameter=0.0, drill=a.drill),
-        _KVia(x=b.position[0], y=b.position[1], diameter=0.0, drill=b.drill),
-    )
+    return _kernel_hole_gap(a.shape, b.shape)
 
 
 def _pad_drill_hole(
@@ -123,6 +123,9 @@ class DimensionRules(DRCRule):
     rule_id = "dimensions"
     name = "Dimension Rules"
     description = "Check trace width, via drill, and annular ring dimensions"
+
+    def __init__(self, project_min_hole_to_hole_mm: float | None = None) -> None:
+        self.project_min_hole_to_hole_mm = project_min_hole_to_hole_mm
 
     def check(
         self,
@@ -353,6 +356,11 @@ class DimensionRules(DRCRule):
             pair: hole_to_hole_requirement(design_rules, pair)
             for pair in (HOLE_PAIR_VIA, HOLE_PAIR_PAD, HOLE_PAIR_OTHER)
         }
+        # The project's explicit minimum can raise each pair independently.
+        if self.project_min_hole_to_hole_mm is not None:
+            for pair, (required, _) in requirements.items():
+                if self.project_min_hole_to_hole_mm > required:
+                    requirements[pair] = (self.project_min_hole_to_hole_mm, "project minimum")
         # Profiles without pair figures keep the plain, unannotated message.
         pair_specific = any(
             getattr(design_rules, name, None) is not None
@@ -380,6 +388,9 @@ class DimensionRules(DRCRule):
         for fp in pcb.footprints:
             for pad in fp.pads:
                 if pad.type != "thru_hole":
+                    continue
+                # Scalar-only profiles historically checked only round pad drills.
+                if not pair_specific and pad.drill <= 0:
                     continue
                 position = _transform_pad_position(pad, fp)
                 hole = _pad_drill_hole(pad, position)

@@ -7,6 +7,7 @@ below are drill edge to edge.
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -304,3 +305,71 @@ def test_fix_drc_python_checker_still_reports_close_via_pair(tmp_path):
     report = _run_python_drc(tmp_path / "holes.kicad_pcb", manufacturer="jlcpcb", layers=6)
     holes = [v for v in report.violations if v.type == ViolationType.HOLE_TO_HOLE_CLEARANCE]
     assert [v.required_value_mm for v in holes] == [0.5]
+
+
+def _check_dimensions(board: Path, mfr: str, layers: int) -> int:
+    from kicad_tools.cli import main
+
+    return main(
+        [
+            "check",
+            str(board),
+            "--mfr",
+            mfr,
+            "--layers",
+            str(layers),
+            "--only",
+            "dimensions",
+            "--drc-only",
+        ]
+    )
+
+
+@pytest.mark.parametrize(("floor", "expected"), [(None, 0), (0.1, 0), (0.5, 2), (0.6, 2)])
+def test_check_project_drill_floor(tmp_path, capsys, floor, expected):
+    _via_pair(tmp_path, 0.4)
+    board = tmp_path / "holes.kicad_pcb"
+    if floor is not None:
+        project = {"board": {"design_settings": {"rules": {"min_hole_to_hole": floor}}}}
+        board.with_suffix(".kicad_pro").write_text(json.dumps(project))
+    assert _check_dimensions(board, "jlcpcb", 6) == expected
+    if expected:
+        assert f"minimum {floor:.3f}mm (via-to-via, project minimum)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("mfr", "expected"), [("pcbway", 0), ("jlcpcb", 2), ("jlcpcb-tier1", 2)])
+def test_check_slot_spacing_by_profile(tmp_path, mfr, expected):
+    _board(tmp_path, _pad("J1", 10, drill=SLOT), _via(10.87))
+    assert _check_dimensions(tmp_path / "holes.kicad_pcb", mfr, 4) == expected
+
+
+def test_routing_aware_placement_keeps_drill_margin(tmp_path, capsys):
+    from kicad_tools.cli.placement_cmd import main
+
+    _board(
+        tmp_path,
+        _via(10, 2),
+        _via(10.6, 2),
+        _pad("J1", 15).replace("(at 0 0)", "(at 0 3)"),
+        _pad("J2", 20).replace("(at 0 0)", "(at 0 3)"),
+        '(segment (start 15 10) (end 20 10) (width 0.2) (layer "F.Cu") (net 1))',
+        '(gr_rect (start 0 0) (end 30 30) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))',
+    )
+    status = main(
+        [
+            "optimize",
+            str(tmp_path / "holes.kicad_pcb"),
+            "--routing-aware",
+            "--iterations",
+            "1",
+            "--dry-run",
+            "--format",
+            "json",
+            "--quiet",
+        ]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["routes_completed"] == 1
+    assert result["message"] == "DRC violations: 1 errors"
+    assert result["converged"] is False
+    assert status == 1

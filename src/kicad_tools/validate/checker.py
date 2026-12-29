@@ -187,6 +187,7 @@ class DRCChecker:
         current_path_measurements: Sequence[MeasurementSpec] | None = None,
         barrel_plating: BarrelPlatingSpec | None = None,
         led_config: LedDriveCurrentConfig | None = None,
+        authored_min_hole_to_hole_mm: float | None = None,
     ) -> None:
         """Initialize the DRC checker.
 
@@ -287,6 +288,7 @@ class DRCChecker:
                 ``None``.  Floors the within-pair gap that
                 ``diffpair_clearance_intra`` enforces, matching
                 ``DesignRules.pair_gap()`` in the router (Issue #6575).
+            authored_min_hole_to_hole_mm: Project drill spacing floor for all pairs.
             require_routing_policy: When True, ``routing_policy`` reports
                 every sensitive net class (``length_critical``,
                 ``noise_sensitive``, ``length_match_group`` or
@@ -343,6 +345,7 @@ class DRCChecker:
             ValueError: If manufacturer ID is not recognized
         """
         self.authored_min_clearance_mm = authored_min_clearance_mm
+        self.authored_min_hole_to_hole_mm = authored_min_hole_to_hole_mm
         self.mask_copper_request = mask_copper_request
         # Opt-in heuristic width-consistency audit: ``None`` keeps it out of
         # check_all(); set to a (possibly empty) dict of
@@ -1691,7 +1694,7 @@ class DRCChecker:
         """
         from .rules.dimensions import DimensionRules
 
-        rule = DimensionRules()
+        rule = DimensionRules(self.authored_min_hole_to_hole_mm)
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def check_edge_clearances(self) -> DRCResults:
