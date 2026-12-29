@@ -77,6 +77,7 @@ def test_packaged_pair_passes_both_the_admission_and_the_pairing_check(monkeypat
         "10.0.8~ubuntu24.04.1",  # the package version, not the build string
         "10.0.6-10.0.6~ubuntu24.04.1",  # an admitted release never compared as packaged
         "10.0.5-10.0.5~ubuntu24.04.1",
+        "10.0.9-10.0.9~ubuntu24.04.1",  # only the bare 10.0.9 was compared (#11948)
         f"{PACKAGED_BUILD}x",  # a prefix match is not a match
     ],
 )

@@ -75,13 +75,21 @@ Save this request as `mask-request.json`:
 ```
 
 Choose the Python interpreter that can import KiCad's `pcbnew` module. Use the
-same qualified build for both `kicad-cli` and `pcbnew`. KiCad 10.0.5, 10.0.6
-and 10.0.8 have each passed the native plot comparison on a build whose
+same qualified build for both `kicad-cli` and `pcbnew`. KiCad 10.0.5, 10.0.6,
+10.0.8 and 10.0.9 have each passed the native plot comparison on a build whose
 `pcbnew` reports the bare release number. The Ubuntu 24.04 package of 10.0.8,
 whose `pcbnew` reports `10.0.8-10.0.8~ubuntu24.04.1` while its `kicad-cli`
 prints `10.0.8`, has passed it as its own entry. Qualification is per build:
 another packaging of one of those releases leaves the check incomplete until it
-has passed the comparison itself. With Docker available,
+has passed the comparison itself. The Ubuntu package of 10.0.9 has not been
+compared and is refused.
+
+KiCad 10.0.9 plots some openings differently from earlier releases. On a pad
+with a custom padstack, it applies the board's `pad_to_mask_clearance`,
+positive or negative, to the mask opening; 10.0.8 and earlier leave that opening
+at copper size unless a minimum mask web width is set. The check reads the
+geometry of the KiCad build that runs it, so the same board can report different
+exposure under 10.0.9 than under an earlier release. With Docker available,
 `KCT_KICAD_DOCKER=1` runs both passes in the pinned KiCad image when using the
 default commands. `native_command` and
 `native_python_command` are argument lists, so container launchers can be used

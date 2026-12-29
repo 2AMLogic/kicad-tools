@@ -163,6 +163,10 @@ def test_probe_accepts_the_packaged_ubuntu_pair(tmp_path, monkeypatch):
         ("10.0.8-10.0.8~ubuntu24.04.1", "10.0.6"),
         ("10.0.8-10.0.8~ubuntu24.04.1", ""),
         ("10.0.8", "10.0.8-10.0.8~ubuntu24.04.1"),
+        # Issue #11948 admits only the bare 10.0.9 build, paired with itself.
+        ("10.0.9-10.0.9~ubuntu24.04.1", "10.0.9"),
+        ("10.0.9", "10.0.8"),
+        ("10.0.8", "10.0.9"),
     ],
 )
 def test_probe_rejects_unqualified_or_mismatched_versions(
