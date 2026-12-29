@@ -16,9 +16,9 @@ this row either.
 
 **Pads and routed copper are both in scope.**  Production builds the model in
 ``mesh/pathfinder.py``'s ``_route_with_portals``: ``pads`` is every
-**other-net pad** verbatim (``_foreign_pads``), and ``pours`` is the pour
-outlines *plus* the inflated capsule of every **committed cross-net trace**
-(``_route_obstacles``).  So the predicate answers ``pad-seg`` and ``seg-seg``,
+**other-net pad** verbatim (``_foreign_pads``), ``pours`` is the raw pour
+outlines, and ``capsules`` holds the inflated capsule of every **committed
+cross-net trace** (``_route_obstacles``).  So the predicate answers ``pad-seg`` and ``seg-seg``,
 which is what this row measures.
 
 **Two kinds stay out of scope, and both are properties of the consumer.**  A
@@ -77,11 +77,9 @@ arithmetic.
 ``FixedFillObstacles`` directly, on both its Python and native halves, and
 feeding it here would re-measure that row under this one's name.
 
-The **pours** branch (``seg-zone``) is still a touch test against the pour
-outline with no clearance term -- production passes ``pour_outlines``
-verbatim -- and is still measured as such.  ``test_corpus`` scores zone pairs
-only on its refilled run, which is report-only for every group, so the gate
-does not reach that branch.
+The **pours** branch (``seg-zone``) measures the leg's copper against the raw
+pour outline at the clearance requirement (issue #11954); production passes
+``self.pours`` verbatim.
 """
 
 from __future__ import annotations
@@ -166,12 +164,13 @@ class MeshAdapter:
             candidate = context.candidate
             assert isinstance(candidate, SegmentSpec)  # LEG_PAIR_KINDS is seg-candidate only
 
-            pads, pours = _obstacles_for(context.existing, nets, capsule_half)
+            pads, pours, capsules = _obstacles_for(context.existing, nets, capsule_half)
             seg = router_segment(candidate, nets)
             model = ObstacleModel(
                 outline,
                 [],
                 pours,
+                capsules=capsules,
                 fixed_fills=None,
                 layer=layer_index(candidate.layer),
                 half=seg.width / 2.0,
@@ -223,7 +222,7 @@ def _board_outline(case: CopperCase) -> list[tuple[float, float]]:
 
 
 def _obstacles_for(existing, nets: dict[str, int], capsule_half: float):
-    """``(pads, pours)`` for the pair's counterpart, as production builds them.
+    """``(pads, pours, capsules)`` for the counterpart, as production builds them.
 
     A pad is passed **verbatim** (``_foreign_pads``, ``mesh/pathfinder.py``):
     since Epic #5509 Phase 3e the model measures the pad's real copper through
@@ -235,9 +234,8 @@ def _obstacles_for(existing, nets: dict[str, int], capsule_half: float):
     is not restated here.
 
     A **pour** becomes its declared boundary, verbatim and *un*-inflated --
-    that is exactly what ``_route_obstacles`` passes (``pour_outlines``), and
-    inflating it here would be this adapter inventing a clearance term the
-    consumer does not have.  The **board edge** contributes no obstacle at
+    that is exactly what ``_route_with_portals`` passes (``self.pours``); the
+    consumer measures the clearance from it itself (issue #11954).  The **board edge** contributes no obstacle at
     all: ``is_clear`` answers it through the ``outline`` and ``edge_clearance``
     arguments, which every call already carries.
     """
@@ -245,13 +243,14 @@ def _obstacles_for(existing, nets: dict[str, int], capsule_half: float):
 
     pads: list[object] = []
     pours: list[list[tuple[float, float]]] = []
+    capsules: list[list[tuple[float, float]]] = []
 
     if isinstance(existing, BoardEdgeRef):
-        return pads, pours
+        return pads, pours, capsules
 
     if isinstance(existing, ZoneSpec):
         pours.append([(x, y) for x, y in existing.boundary])
-        return pads, pours
+        return pads, pours, capsules
 
     if isinstance(existing, PadSpec):
         pads.append(router_pad(existing, nets))
@@ -260,6 +259,6 @@ def _obstacles_for(existing, nets: dict[str, int], capsule_half: float):
         seg = router_segment(existing, nets)
         poly = _segment_capsule((seg.x1, seg.y1), (seg.x2, seg.y2), capsule_half)
         if poly is not None:
-            pours.append(poly)
+            capsules.append(poly)
 
-    return pads, pours
+    return pads, pours, capsules

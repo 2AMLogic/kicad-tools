@@ -231,12 +231,16 @@ class MeshPathfinder:
     def _pour_holes(self) -> list[list[Pt]]:
         """Inflated pour polygons that lie inside the outline (poly2tri holes).
 
-        Pours are inflated by the agent radius (half-trace + clearance): the
-        mesh hole is grown so the navmesh corridor is pushed a full clearance
-        off the *true* pour boundary and the funnel geodesic never hugs the
-        copper edge.  The obstacle model then re-checks each emitted leg against
-        the true (un-inflated) pour outline, so a leg the corridor steered close
-        to one is still declined if it actually enters it.
+        Each pour edge is offset by the agent radius (half-trace + clearance),
+        so a funnel geodesic hugging the hole keeps a full clearance from the
+        true pour boundary.  The obstacle model then measures each emitted leg
+        against the un-inflated outline (issue #11954).
+
+        poly2tri needs holes that stay inside the board and off the Steiner
+        points, so a mitred offset that would leave the inset outline or swallow
+        a pad centre falls back to the tighter radial growth, and a pour neither
+        shape can keep inside the outline gets no hole.  Holes that overlap are
+        unioned.
 
         These holes are the only inflation left in the mesh engine's *pad*
         handling too: Epic #5509 Phase 3e retired the inflated pad keep-out
@@ -244,21 +248,46 @@ class MeshPathfinder:
         :meth:`_foreign_pads`).  Corridor planning is a heuristic and inflation
         is the right tool for it; the emitted-copper verdict is not.
         """
+        if not self.pours:
+            return []
+        from shapely.geometry import MultiPoint, Polygon
+        from shapely.ops import unary_union  # type: ignore[import-untyped]
+
         bx0, by0, bx1, by1 = self._bbox
         margin = 1e-3
         agent_radius = self.rules.trace_width / 2.0 + self.rules.trace_clearance
+        pad_points = MultiPoint([(p.x, p.y) for p in self.pads])
+
+        def inside(ring: list[Pt]) -> bool:
+            # poly2tri holes must not touch or cross the outer boundary.
+            return all(
+                bx0 + margin <= x <= bx1 - margin and by0 + margin <= y <= by1 - margin
+                for (x, y) in ring
+            )
+
         holes: list[list[Pt]] = []
         for poly in self.pours:
             if len(poly) < 3:
                 continue
-            inflated = _inflate_polygon([(pt[0], pt[1]) for pt in poly], agent_radius)
-            # Only keep pours fully inside the (slightly inset) outline: poly2tri
-            # holes must not touch or cross the outer boundary.
-            if all(
-                bx0 + margin <= x <= bx1 - margin and by0 + margin <= y <= by1 - margin
-                for (x, y) in inflated
-            ):
-                holes.append(inflated)
+            raw = [(pt[0], pt[1]) for pt in poly]
+            grown = Polygon(raw).buffer(agent_radius, join_style=2, mitre_limit=2.0)
+            if grown.geom_type == "Polygon":
+                filled = Polygon(grown.exterior).simplify(1e-6)
+                ring = [(float(x), float(y)) for x, y in filled.exterior.coords[:-1]]
+                if inside(ring) and not filled.intersects(pad_points):
+                    holes.append(ring)
+                    continue
+            ring = _inflate_polygon(raw, agent_radius)
+            if inside(ring):
+                holes.append(ring)
+
+        shapes = [Polygon(h) for h in holes]
+        if any(a.intersects(b) for i, a in enumerate(shapes) for b in shapes[i + 1 :]):
+            merged = unary_union(shapes)
+            holes = [
+                [(float(x), float(y)) for x, y in part.exterior.coords[:-1]]
+                for part in getattr(merged, "geoms", [merged])
+            ]
         return holes
 
     @property
@@ -294,7 +323,7 @@ class MeshPathfinder:
         one triangulates byte-identically.
         """
         from shapely.geometry import MultiPoint, Point, Polygon, box
-        from shapely.ops import unary_union  # type: ignore[import-untyped]
+        from shapely.ops import unary_union
 
         bx0, by0, bx1, by1 = self._bbox
         margin = 1e-3
@@ -410,11 +439,11 @@ class MeshPathfinder:
         # rebuild (pad + polygon lists, no triangulation).  This is the model
         # the octilinear fit validates each leg against -- a route that cannot
         # clear it is declined (None).
-        pour_obstacles = self.pours + (committed or [])
         obstacles = ObstacleModel(
             self.outline,
             [],
-            pour_obstacles,
+            self.pours,
+            capsules=committed,
             fixed_fills=self.fixed_fills,
             layer=self._layer_index(start.layer) or 0,
             half=trace_w / 2,
@@ -945,11 +974,11 @@ class MeshPathfinder:
         # Per-layer obstacle model for the authoritative octilinear fit.
         obstacles_by_layer: dict[int, ObstacleModel] = {}
         for lidx in range(num_layers):
-            pour_obstacles = self.pours + committed_by_layer.get(lidx, [])
             obstacles_by_layer[lidx] = ObstacleModel(
                 self.outline,
                 [],
-                pour_obstacles,
+                self.pours,
+                capsules=committed_by_layer.get(lidx, []),
                 fixed_fills=self.fixed_fills,
                 layer=lidx,
                 half=trace_w / 2,
@@ -1290,11 +1319,10 @@ def _point_polygon_distance(p: Pt, poly: list[Pt]) -> float:
 def _inflate_polygon(poly: list[Pt], margin: float) -> list[Pt]:
     """Grow a polygon outward by ``margin`` by pushing each vertex off the centroid.
 
-    A cheap, conservative disc-inflation good enough for the rectangular /
-    convex pour outlines in scope: each vertex moves radially outward from the
-    polygon centroid by ``margin`` (corners -- the clearance-critical points a
-    corridor rounds -- get the full margin).  Degenerate (centroid-coincident)
-    vertices are left in place.
+    The tighter fallback of :meth:`MeshPathfinder._pour_holes`: each vertex
+    moves radially from the polygon centroid by ``margin``, so an edge moves by
+    *less* than ``margin``.  Degenerate (centroid-coincident) vertices are left
+    in place.
     """
     if margin <= 0.0 or len(poly) < 3:
         return [(p[0], p[1]) for p in poly]

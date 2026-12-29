@@ -25,10 +25,12 @@ strictly larger than the copper for every circle, oval, roundrect or rotated
 pad, so it refused legs ``kicad-cli pcb drc`` finds clean -- the #5410 failure
 mode the epic exists to remove.
 
-``keepouts`` (rectangles a caller already grew) and ``pours`` (pour outlines
-and committed-trace capsules) keep their touch semantics exactly: those
+``keepouts`` (rectangles a caller already grew) and ``capsules``
+(committed-trace polygons) keep their touch semantics exactly: those
 obstacles really are handed over pre-inflated, so a clearance term on top of
-them would be a second model rather than a port.
+them would be a second model rather than a port.  ``pours`` are **raw** foreign
+pour outlines (issue #11954), so they are measured like pads: the leg's copper
+must keep the clearance from them.
 """
 
 from __future__ import annotations
@@ -74,13 +76,13 @@ def rects_overlap(a: Rect, b: Rect) -> bool:
 
 
 class ObstacleModel:
-    """Board outline, foreign pad copper, keep-out rectangles and pour polygons.
+    """Board outline, foreign pads, pour outlines, keep-outs and capsules.
 
     Issue #4269 (mesh-router P2) adds ``pours`` -- filled-copper zone outlines
-    a signal leg must clear, the polygon analogue of the rectangular pad
-    keep-outs.  A leg entering a pour is a short to the pour net, so the 45-fit
-    declines it exactly as it does a leg entering a pad keep-out.  Pours default
-    to empty, so every P1 call site (`ObstacleModel(outline, keepouts)`) is
+    a signal leg must clear.  A leg entering a pour is a short to the pour net,
+    and one passing closer than ``half + clearance`` to its outline violates
+    clearance (issue #11954), so the 45-fit declines both.  Pours default to
+    empty, so every P1 call site (`ObstacleModel(outline, keepouts)`) is
     byte-identical.
 
     Epic #5509 Phase 3e adds ``pads`` and ``edge_clearance``, the two obstacles
@@ -102,6 +104,7 @@ class ObstacleModel:
         pads: Sequence[Pad] = (),
         edge_clearance: float = 0.0,
         pad_floors: Mapping[int, float] | None = None,
+        capsules: list[list[Pt]] | None = None,
         cutouts: Sequence[Sequence[Pt]] = (),
         cutout_clearance: float = 0.0,
     ) -> None:
@@ -111,12 +114,15 @@ class ObstacleModel:
             outline: Board outline, closed but written WITHOUT a repeated final
                 vertex.  Empty means "no containment restriction".
             keepouts: Pre-inflated keep-out rectangles, touch-tested.
-            pours: Pour outlines and committed-trace capsules, touch-tested.
+            pours: Raw (un-inflated) foreign pour outlines.  The leg's copper
+                must keep ``clearance`` from each, and its centreline may not
+                touch one.
             fixed_fills: ``FixedFillObstacles`` for preserved copper, or
                 ``None``.  Already kernel-backed by delegation (Phase 3f).
             layer: Routing-graph layer index; consulted by ``fixed_fills``.
             half: The candidate trace's copper half-width in mm.
-            clearance: The copper-to-copper requirement applied to ``pads``.
+            clearance: The copper-to-copper requirement applied to ``pads``
+                and ``pours``.
             pads: Foreign pads, measured exactly against the leg's copper.
             edge_clearance: Copper-to-board-edge requirement in mm.  ``0.0``
                 (the default) means the caller resolved no board-edge rule and
@@ -126,6 +132,8 @@ class ObstacleModel:
                 (``DesignRules.net_clearance_floors``).  A pad whose net (or
                 the pad itself) carries one is cleared at
                 ``max(clearance, floor)``.  ``None``/empty is byte-identical.
+            capsules: Committed-trace (and via) polygons the producer already
+                inflated by both half-widths and the clearance, touch-tested.
             cutouts: Issue #6822 -- interior ``Edge.Cuts`` loops (board
                 windows, cutouts, round holes), each a ring WITHOUT a repeated
                 final vertex.  A leg may not start or end inside one, and its
@@ -137,6 +145,7 @@ class ObstacleModel:
         self.outline = outline
         self.keepouts = keepouts
         self.pours = pours or []
+        self.capsules = capsules or []
         self.fixed_fills = fixed_fills
         self.layer = layer
         self.half = half
@@ -176,8 +185,13 @@ class ObstacleModel:
                     for region in (region_of_rect(r[0], r[1], r[2], r[3]) for r in self.keepouts)
                 ),
                 pours=tuple(
-                    (region, region_box(region))
+                    (region, _grown_box(region.rings[0], reach))
                     for region in (region_of_poly(poly) for poly in self.pours)
+                    if region is not None
+                ),
+                capsules=tuple(
+                    (region, region_box(region))
+                    for region in (region_of_poly(poly) for poly in self.capsules)
                     if region is not None
                 ),
                 pads=tuple(
@@ -208,8 +222,8 @@ class ObstacleModel:
         because the model carries two kinds of obstacle: a **zero-width** one
         for the pre-inflated rectangles and capsules (whose inflation has
         already absorbed the trace's half width) and a **copper** one carrying
-        the real width for the pads and the board edge, which are measured
-        un-inflated.  Passing the copper leg to a pre-inflated obstacle would
+        the real width for the pads, pour outlines and the board edge, which
+        are measured un-inflated.  Passing the copper leg to a pre-inflated obstacle would
         count the half width twice.
 
         Args:
@@ -262,14 +276,25 @@ class ObstacleModel:
                 if not leg_clears(copper, pad, required):
                     return False
 
-        if shapes.keepouts or shapes.pours:
+        if shapes.pours:
+            # Issue #11954: a raw outline, so the leg's copper is measured.  The
+            # centreline test keeps a zero-width, zero-clearance crossing refused.
+            candidate = leg(a, b)
+            copper = copper_leg(a, b, self.half)
+            for region, (rx0, ry0, rx1, ry1) in shapes.pours:
+                if hi_x < rx0 or lo_x > rx1 or hi_y < ry0 or lo_y > ry1:
+                    continue
+                if leg_touches(candidate, region) or not leg_clears(copper, region, self.clearance):
+                    return False
+
+        if shapes.keepouts or shapes.capsules:
             candidate = leg(a, b)
             for region, (rx0, ry0, rx1, ry1) in shapes.keepouts:
                 if hi_x < rx0 or lo_x > rx1 or hi_y < ry0 or lo_y > ry1:
                     continue
                 if leg_touches(candidate, region):
                     return False
-            for region, (rx0, ry0, rx1, ry1) in shapes.pours:
+            for region, (rx0, ry0, rx1, ry1) in shapes.capsules:
                 if hi_x < rx0 or lo_x > rx1 or hi_y < ry0 or lo_y > ry1:
                     continue
                 if leg_touches(candidate, region):
@@ -287,19 +312,21 @@ class _KernelShapes:
     restriction, not "nothing is inside the board".
     """
 
-    __slots__ = ("cutouts", "keepouts", "outline", "pads", "pours")
+    __slots__ = ("capsules", "cutouts", "keepouts", "outline", "pads", "pours")
 
     def __init__(
         self,
         outline: MeshOutline | None,
         keepouts: tuple[tuple[MeshRegion, Box], ...],
         pours: tuple[tuple[MeshRegion, Box], ...],
+        capsules: tuple[tuple[MeshRegion, Box], ...] = (),
         pads: tuple[tuple[MeshPad, Box, float], ...] = (),
         cutouts: tuple[tuple[MeshOutline, Box], ...] = (),
     ) -> None:
         self.outline = outline
         self.keepouts = keepouts
         self.pours = pours
+        self.capsules = capsules
         self.pads = pads
         self.cutouts = cutouts
 
@@ -308,7 +335,7 @@ def _grown_box(ring: Sequence[Pt], reach: float) -> Box:
     """``ring``'s bounding box grown by ``reach`` (broad phase, issue #6822).
 
     A leg whose centreline box misses it can neither start inside the loop
-    nor bring copper within the requirement of it.
+    (cutout or pour outline) nor bring copper within the requirement of it.
     """
     xs = [p[0] for p in ring]
     ys = [p[1] for p in ring]
