@@ -28009,7 +28009,13 @@ def _run_main_impl(args, parser, argv) -> int:
     if multi_res_plan is not None and multi_res_plan.is_multi_resolution:
         router.fine_zones = list(multi_res_plan.fine_zones)
         if not quiet:
-            flush_print(f"  Fine zones: {len(router.fine_zones)} (sub-grid escape routing enabled)")
+            # Issue #11978: the lattice runs no sub-grid escape.
+            note = (
+                ""
+                if _resolve_route_engine(args) == "lattice"
+                else " (sub-grid escape routing enabled)"
+            )
+            flush_print(f"  Fine zones: {len(router.fine_zones)}{note}")
 
     # Issue #1841: Tell the autorouter which pour nets lack zones
     router._pour_nets_without_zones = set(_no_zone)
@@ -28825,10 +28831,22 @@ def _run_main_impl(args, parser, argv) -> int:
                             per_net_timeout=getattr(args, "per_net_timeout", None) or None,
                         )
 
+                # Issue #11978: the lattice cannot see grid escape stubs
+                # (#4271), so it skips Phase 1 ONLY.  Stay on this branch:
+                # its Phase 2 call differs from the fall-through dispatch
+                # below (diff pairs delegate to ``route_all``, not a bare
+                # ``route_net`` loop), and taking the fall-through changed
+                # board 07's copper (#11966).
+                pad_escape = _resolve_route_engine(args) != "lattice"
+                if not pad_escape and not quiet:
+                    flush_print(
+                        "  Adaptive grid Phase 1 (pad escape) skipped for --route-engine lattice"
+                    )
                 adaptive_result = adaptive_router.route_adaptive(
                     nets=adaptive_nets,
                     pads=adaptive_pads,
                     route_fn=phase2_route_fn,
+                    pad_escape=pad_escape,
                 )
 
                 if not quiet:
