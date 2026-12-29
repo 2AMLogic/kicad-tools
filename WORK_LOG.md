@@ -17,8 +17,20 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-29
+
+- **PR #11961**: chore(loom): resync installed Loom to v0.20.200
+- **PR #11957**: fix(router): mesh engine follows the true Edge.Cuts outline, not its bounding box
+- **PR #11959**: chore(release): v0.40.0
+- **PR #11958**: fix(router): keep clearance from foreign pour outlines in the mesh engine
+- **Issue #11955** (closed): Mesh router replaces non-rectangular/curved Edge.Cuts outer outlines with a bounding box (core.py and MeshPathfinder.from_board)
+- **Issue #11954** (closed): Measure un-inflated foreign zone pours with trace half-width and clearance in MeshPathfinder ObstacleModel
+
 ### 2026-12-28
 
+- **PR #11956**: chore(loom): resync installed Loom to v0.20.199
+- **PR #11953**: fix(drc): run mask opening checks on boards with custom design rules
+- **Issue #11947** (closed): Run the solder-mask opening checks on boards that have custom design rules
 - **PR #11946**: chore(loom): resync installed Loom to v0.20.196
 - **PR #11771**: build(deps): bump astral-sh/setup-uv from 10.4.0 to 10.4.2 in the github-actions group across 1 directory
 - **PR #11941**: build(deps): bump pymupdf from 1.28.2 to 2.2
@@ -3574,43 +3586,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #8122**: feat(export): add bom_lcsc_stock preflight check and --boards flag
 - **Issue #8121** (closed): BOM gate accepts an LCSC part whose stock is below qty x boards (0-stock C4223175 counted resolved)
 - **Issue #8113** (closed): BOM resolution gate accepts an LCSC number whose package/category contradicts the footprint (BGA MCU on a D_SMA diode)
-
-### 2026-10-29
-
-- **PR #8116**: fix(install): isolate kct-upgrade token from installer code; match multi-line pins
-- **PR #8114**: fix(parts): send X-XSRF-TOKEN so JLC lookups don't 403 after the first request
-- **PR #8081**: feat(install): PyPI source mode as install-kct.sh default (+ kct doctor, opt-in upgrade workflow)
-- **Issue #8118** (closed): Anonymous JLC parts lookups 403 after the first request of a session (missing X-XSRF-TOKEN)
-- **Issue #8115** (closed): Follow-on from PR #8110: kct-upgrade token exposure to later steps; multi-line TOML string pin match
-- **PR #8112**: fix: count the since-tag release section as documented in the changelog gap report
-- **Issue #8111** (closed): changelog: release gate reports a gap when the citing fragment was consumed by a release cut that raced the PR merge
-- **PR #8110**: fix(install): harden the PyPI pin helper (CRLF, 3.9 dry-run, token scope, escapes)
-- **Issue #8097** (closed): install-kct PyPI mode: hardening follow-ups from #8081 review (CRLF, dry-run on py3.9, persist-credentials, escaped requirements)
-- **PR #8109**: fix(changelog): per-PR check fails on uncited Part of / Closes commit trailers
-- **PR #8108**: ci: install pinned actionlint in Test job so upgrade-workflow lint test runs
-- **Issue #8098** (closed): CI: install actionlint so the vendored kct-upgrade.yml lint test runs instead of skipping
-- **PR #8106**: chore(release): v0.25.1
-- **Issue #8099** (closed): install-kct.sh: PyPI source mode as the default (+ kct doctor, opt-in upgrade workflow) — consumers track releases, lockfile pins
-- **PR #8100**: chore(ci): release gap report accepts a commit when any resolved issue is cited
-- **Issue #8077** (closed): changelog: per-PR fragment check passes 'Part of #<epic>' commits that the release gate later rejects
-- **PR #8103**: docs(site): add generated quick start and refresh homepage cards
-- **Issue #8101** (closed): site: refresh kicad-tools.org homepage for v0.25.0 (on-site quick start, generated facts, klayout-tools cross-link)
-- **PR #8094**: fix: treat a single Kelvin sense tap as non-force copper in current-path fanout check
-- **Issue #8092** (closed): current-paths-audit: Kelvin sense tap at a 2-terminal shunt endpoint (pad -> via -> sense IC) marks the path ambiguous; same-net Kelvin taps unverifiable
-- **PR #8091**: fix(validate): exempt same-footprint silk T-joints from silk_overlap
-- **Issue #8090** (closed): check: silk_overlap false positives at T-joints within one library footprint (follow-up to #4989; blocks tapeout Gate 4b)
-- **PR #8088**: fix: make pcb reinforce honor class clearance floors, voltage map and same-net holes
-- **Issue #8085** (closed): pcb reinforce: anchors ignore the DRU class floor and the pairwise HV voltage map, and land on PTH pad drills (co-located holes)
-- **PR #8084**: fix(bench): label pour completion cut by --timeout in route rows
-- **PR #8083**: chore(release): v0.25.0
-- **PR #8080**: fix(route): report pour completion cut by --timeout as its own outcome
-- **PR #8079**: chore(changelog): cite parent epics #5798 and #7690 (unblocks release gate)
-- **PR #8075**: chore(deps): Bump authlib from 1.6.12 to 1.9.1
-- **PR #8074**: ci: gate board 05 nightly on 0 warnings in both engines
-- **PR #8071**: fix(router): hold hybrid legs to the partner trunk at the intra-pair gap near the virtual site
-- **Issue #8073** (closed): board 05 nightly: gate on 0 warnings in both engines (finish #7848 AC 2)
-- **PR #8070**: fix(zones): roll back the foreign-pad carve where KiCad's fill is already clean
-- **Issue #8053** (closed): kct export rejects a zone fill written by kct zones fill ("Saved zone fill is split where a refill is not")
 
 ### 2026-07-20 (evening)
 

@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-28T22:16:30Z (snapshot; compare against live labels)_
+_Generated: 2026-12-29T04:48:26Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,14 +25,14 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#11879**: Slow Tests scheduled run is failing
-- **#11947**: Run the solder-mask opening checks on boards that have custom design rules
 - **#11948**: Qualify KiCad 10.0.9 for the native mask-to-copper check
+- **#11960**: Refresh the board 03 and 04 readiness evidence that Slow Tests reports as changed
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#11947**: Run the solder-mask opening checks on boards that have custom design rules
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -44,13 +44,19 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#11948**: Qualify KiCad 10.0.9 for the native mask-to-copper check
+- **#11949**: Gate the C++ route commit check against KiCad in the conformance suite
+- **#11960**: Refresh the board 03 and 04 readiness evidence that Slow Tests reports as changed
+- **#11962**: Lattice routing of a ~240-net board leaves 59 nets open at an 800 s budget
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#11963**: feat(mask): qualify KiCad 10.0.9 for the native mask-to-copper check
+- **#11964**: chore(boards): refresh board 03 and 04 readiness evidence for the mask opening checks
+- **#11965**: test(conformance): gate the C++ route commit check against KiCad
+- **#11967**: fix(route): finish a deadline-cut lattice run inside --timeout and report progress
 
 ## Approved (Awaiting Merge)
 
@@ -67,8 +73,10 @@ Issues carrying `loom:curated`.
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
 - **#11879**: Slow Tests scheduled run is failing *(curated)*
-- **#11947**: Run the solder-mask opening checks on boards that have custom design rules *(curated)*
 - **#11948**: Qualify KiCad 10.0.9 for the native mask-to-copper check *(curated)*
+- **#11949**: Gate the C++ route commit check against KiCad in the conformance suite *(curated)*
+- **#11960**: Refresh the board 03 and 04 readiness evidence that Slow Tests reports as changed *(curated)*
+- **#11962**: Lattice routing of a ~240-net board leaves 59 nets open at an 800 s budget *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -87,12 +95,12 @@ _None._
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
 | Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 0 |
+| PRs awaiting review | 4 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 7 |
+| Curated | 9 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
