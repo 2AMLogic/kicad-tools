@@ -188,7 +188,7 @@ def test_observed_warning_basis_recorded():
 # Bump ``version`` in jlcpcb.yaml AND this digest together when any number,
 # ``source_url``, ``retrieved`` date or ``construction`` binding changes (the
 # digest covers provenance, not just the millimetre values).
-_PINNED = (5, "435336164909de55")
+_PINNED = (6, "d3519b3c9158549f")
 
 
 def _digest(table) -> str:
@@ -607,7 +607,7 @@ def test_check_receipt_names_the_construction_and_resolved_entry():
         is False
     )
     dfm = cw["dfm_table"]
-    assert dfm["version"] == 5
+    assert dfm["version"] == 6
     assert dfm["construction"] == "JLC041622-3313"
     assert dfm["resolved_by"] == "construction"
     assert dfm["entry"] == "4layer_2oz_inner2oz"

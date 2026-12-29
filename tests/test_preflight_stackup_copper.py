@@ -218,7 +218,7 @@ def test_export_receipt_records_the_construction_and_dfm_entry(
     assert info["construction"] == identifier
     dfm = info["dfm_table"]
     assert (dfm["version"], dfm["construction"], dfm["entry"], dfm["resolved_by"]) == (
-        5,
+        6,
         identifier,
         entry,
         "construction",

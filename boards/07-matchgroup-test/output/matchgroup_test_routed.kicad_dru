@@ -29,7 +29,7 @@
   (constraint via_diameter (min 0.5mm)))
 (rule "Annular Ring - jlcpcb"
   (condition "A.Via_Type != 'Micro'")
-  (constraint annular_width (min 0.15mm)))
+  (constraint annular_width (min 0.05mm)))
 (rule "PTH Annular Ring - jlcpcb"
   (condition "A.Type == 'pad'")
   (constraint annular_width (min 0.15mm)))

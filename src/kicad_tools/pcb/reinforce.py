@@ -754,7 +754,7 @@ def clear_anchors(
     net_number = net_obj.number if net_obj is not None else None
 
     drill = anchor_drill_for_awg(wire_gauge_awg)
-    pad = anchor_pad_for_drill(drill, rules.min_annular_ring_mm)
+    pad = anchor_pad_for_drill(drill, rules.wire_anchor_annular_ring_mm)
     result = ClearResult(
         net_name=net_name,
         wire_gauge_awg=wire_gauge_awg,
@@ -1683,7 +1683,7 @@ def reinforce_net(
         spacing_mm: Arc-length spacing between mid-run anchors (mm);
             ``spaced`` mode only.
         design_rules: Manufacturer :class:`DesignRules` supplying
-            ``min_annular_ring_mm`` (anchor pad sizing), ``min_clearance_mm``
+            ``wire_anchor_annular_ring_mm`` (anchor pad sizing), ``min_clearance_mm``
             (other-net clearance), and ``min_hole_to_hole_mm``. Falls back to
             JLCPCB-tier-typical values when ``None``.
         layer: Restrict to this copper layer. When ``None``, the layer with
@@ -1832,7 +1832,7 @@ def reinforce_net(
     )
 
     anchor_drill = anchor_drill_for_awg(wire_gauge_awg)
-    anchor_pad = anchor_pad_for_drill(anchor_drill, rules.min_annular_ring_mm)
+    anchor_pad = anchor_pad_for_drill(anchor_drill, rules.wire_anchor_annular_ring_mm)
 
     result = ReinforceResult(
         net_name=net_name,

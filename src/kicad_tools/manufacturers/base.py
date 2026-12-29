@@ -1164,6 +1164,11 @@ class DesignRules:
     trace_width_tolerance: TraceWidthTolerance | None = None
     # Overall plated slot length divided by tool diameter. None leaves slots ungraded.
     min_plated_slot_length_width_ratio: float | None = None
+    # Wire anchors are vias that get soldered; a profile whose via floor is too
+    # thin for that sets this (Issue #11982). ``None`` keeps the via floor.
+    # Keyword-only, so it takes no positional constructor slot.
+    min_wire_anchor_annular_ring_mm: float | None = field(default=None, kw_only=True)
+
     # Appended last to preserve positional constructor order (Issue #11476).
     # Plated-hole wall copper and finished-bore tolerance with provenance, read
     # from the profile YAML's top-level ``barrel_plating`` block. ``None``
@@ -1241,6 +1246,13 @@ class DesignRules:
         """Clearance in mils."""
         return self.min_clearance_mm / 0.0254
 
+    @property
+    def wire_anchor_annular_ring_mm(self) -> float:
+        """Ring floor for a hand-soldered wire-anchor via (``kct reinforce``)."""
+        if self.min_wire_anchor_annular_ring_mm is not None:
+            return self.min_wire_anchor_annular_ring_mm
+        return self.min_annular_ring_mm
+
     def with_trace_width_advisory(self, entry: DfmEntry | None) -> DesignRules:
         """Bind the optional outer-track warning to this exact DFM stackup."""
         threshold = entry.thresholds.get("trace_width") if entry is not None else None
@@ -1272,6 +1284,7 @@ class DesignRules:
             "min_via_diameter_mm": self.min_via_diameter_mm,
             "min_annular_ring_mm": self.min_annular_ring_mm,
             "min_pth_annular_ring_mm": self.min_pth_annular_ring_mm,
+            "min_wire_anchor_annular_ring_mm": self.min_wire_anchor_annular_ring_mm,
             "min_hole_diameter_mm": self.min_hole_diameter_mm,
             "max_hole_diameter_mm": self.max_hole_diameter_mm,
             "min_copper_to_edge_mm": self.min_copper_to_edge_mm,

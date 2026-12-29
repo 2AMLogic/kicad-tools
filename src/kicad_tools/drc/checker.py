@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -55,6 +56,11 @@ class ManufacturerCheck:
                 f"(limit: {self.manufacturer_limit:.4f}mm, actual: {self.actual_value:.4f}mm)"
             )
         return f"{self.result.value.upper()}: {self.message}"
+
+
+#: A kicad-cli item description naming a pad ("PTH pad 1 [GND] of D1"), as
+#: opposed to "Via [GND] on F.Cu - B.Cu".
+_PAD_ITEM = re.compile(r"^(?:(?:PTH|NPTH|SMD) )?pad\b", re.IGNORECASE)
 
 
 #: ViolationTypes that :func:`_check_violation` judges against a fab limit
@@ -262,30 +268,32 @@ def _check_violation(
             manufacturer_limit=rules.min_copper_to_edge_mm,
         )
 
-    # Via annular ring
+    # Annular ring.  kicad-cli reports pads under the same type as vias, and a
+    # pad is held to the component floor, not the via one (Issue #11982).
     if violation.type == ViolationType.VIA_ANNULAR_WIDTH:
+        min_ring = rules.min_annular_ring_mm
+        if rules.min_pth_annular_ring_mm is not None and any(
+            _PAD_ITEM.match(item) for item in violation.items
+        ):
+            min_ring = rules.min_pth_annular_ring_mm
         if violation.actual_value_mm is not None:
-            result = (
-                CheckResult.PASS
-                if violation.actual_value_mm >= rules.min_annular_ring_mm
-                else CheckResult.FAIL
-            )
+            result = CheckResult.PASS if violation.actual_value_mm >= min_ring else CheckResult.FAIL
             return ManufacturerCheck(
                 violation=violation,
                 result=result,
-                message=f"Annular ring {violation.actual_value_mm:.4f}mm vs {manufacturer_name} min {rules.min_annular_ring_mm:.3f}mm",
+                message=f"Annular ring {violation.actual_value_mm:.4f}mm vs {manufacturer_name} min {min_ring:.3f}mm",
                 manufacturer_id=manufacturer_id,
                 rule_name="min_annular_ring",
-                manufacturer_limit=rules.min_annular_ring_mm,
+                manufacturer_limit=min_ring,
                 actual_value=violation.actual_value_mm,
             )
         return ManufacturerCheck(
             violation=violation,
             result=CheckResult.WARNING,
-            message=f"Annular ring violation - {manufacturer_name} requires {rules.min_annular_ring_mm:.3f}mm minimum",
+            message=f"Annular ring violation - {manufacturer_name} requires {min_ring:.3f}mm minimum",
             manufacturer_id=manufacturer_id,
             rule_name="min_annular_ring",
-            manufacturer_limit=rules.min_annular_ring_mm,
+            manufacturer_limit=min_ring,
         )
 
     # Hole size out of range (kicad-cli ``drill_out_of_range``).  KiCad

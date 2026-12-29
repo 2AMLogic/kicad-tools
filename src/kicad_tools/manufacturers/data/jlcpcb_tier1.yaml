@@ -251,7 +251,11 @@ design_rules:
     min_clearance_mm: 0.0889        # 3.5 mil
     min_via_drill_mm: 0.2
     min_via_diameter_mm: 0.45
-    min_annular_ring_mm: 0.15       # 6 mil (per JLCPCB specs)
+    min_annular_ring_mm: 0.05       # through-via radial ring (Issue #11982): JLC 'Via diameter
+    # should be 0.1mm (0.15mm preferred) larger than Via hole size', a diameter
+    # difference, so half per side. Not the component PTH ring below.
+    # https://jlcpcb.com/capabilities/pcb-capabilities (retrieved 2026-12-29)
+    min_wire_anchor_annular_ring_mm: 0.15  # soldered kct wire anchors keep a wider ring
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
     min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
