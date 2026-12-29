@@ -28666,7 +28666,31 @@ def _run_main_impl(args, parser, argv) -> int:
             # adaptive branch byte-for-byte: on board 07 the escape pre-phase
             # routes far worse than adaptive (#3438), so pre-empting on
             # every dense package regressed it.
-            use_adaptive_grid = multi_res_plan is not None and multi_res_plan.is_multi_resolution
+            #
+            # Issue #11966: the lattice engine never takes the adaptive
+            # branch.  Its Phase 1 lays grid escape stubs the lattice cannot
+            # see (#4271) -- ``do_routing``'s return value is discarded, so
+            # they are never written, and on the 300-footprint dense fixture
+            # the escape search alone cost 35 s of an 800 s budget for 80 of
+            # 640 pads.  The lattice reaches pads by exact geometry, so the
+            # coarse resolution the plan picked is kept and only Phase 1 is
+            # skipped.
+            use_adaptive_grid = (
+                multi_res_plan is not None
+                and multi_res_plan.is_multi_resolution
+                and _resolve_route_engine(args) != "lattice"
+            )
+            if (
+                not use_adaptive_grid
+                and multi_res_plan is not None
+                and multi_res_plan.is_multi_resolution
+                and not quiet
+            ):
+                flush_print(
+                    "  Adaptive grid Phase 1 (pad escape) skipped for --route-engine "
+                    "lattice: pads are reached by exact geometry, and the lattice cannot "
+                    "see grid escape stubs (#11966)"
+                )
             use_escape_routing, escape_message = _escape_routing_decision(
                 router, escape_routing_flag
             )
