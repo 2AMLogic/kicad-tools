@@ -14,6 +14,7 @@ from kicad_tools.schema.schematic import Schematic
 from kicad_tools.sexp import SExp, parse_string
 from kicad_tools.spec.parser import collect_unknown_keys, load_spec, validate_spec_detailed
 from kicad_tools.spec.schema import FirmwareDeclarations, FirmwarePin
+from tests.test_board_lvs_multi_unit_nc import _write_kicad_board, _write_schematic
 
 requires_kicad = pytest.mark.skipif(
     shutil.which("kicad-cli") is None, reason="needs kicad-cli for a native export"
@@ -690,3 +691,92 @@ def test_spec_artifacts_resolve_both_designs(controls, capsys):
 def test_missing_pad_control_really_lacks_the_pad(controls):
     pads = {pad.number for pad in PCB.load(controls["missing_pad"]["pcb"]).get_footprint("U2").pads}
     assert "10" not in pads and {"1", "11"} <= pads
+
+
+# ---------------------------------------------------------------------------
+# Unit-lettered no-connect nets on a two-unit part (Issue #11998)
+# ---------------------------------------------------------------------------
+
+# Pin -> the no-connect nets ``kicad-cli`` lists it on; common pin 9 gets one per unit.
+DUAL_NETS = {
+    "1": ["unconnected-(U1A-A1-Pad1)"],
+    "2": ["unconnected-(U1A-B-Pad2)"],
+    "7": ["unconnected-(U1B-TEST-Pad7)"],
+    "9": ["unconnected-(U1A-VCC-Pad9)", "unconnected-(U1B-VCC-Pad9)"],
+}
+
+
+def dual_export(nets: dict[str, list[str]], units: dict[str, list[str]]) -> str:
+    """A native netlist of ``U1`` with the given per-pin nets and ``(units ...)`` block."""
+    listed = "".join(
+        f'(unit (name "{name}") (pins {"".join(f"(pin (num {n!r}))" for n in pins)}))'
+        for name, pins in units.items()
+    ).replace("'", '"')
+    body = "".join(
+        f'(net (code "{code}") (name "{name}") (node (ref "U1") (pin "{pin}") '
+        '(pintype "input+no_connect")))'
+        for code, (pin, name) in enumerate(
+            ((pin, name) for pin, names in nets.items() for name in names), 1
+        )
+    )
+    return (
+        f'(export (version "E") (components (comp (ref "U1") (value "x") (units {listed})))'
+        f" (nets {body}))"
+    )
+
+
+TWO_UNITS = {"A": ["1", "2", "9"], "B": ["6", "7", "8", "9"]}
+
+
+def check_dual(tmp_path, capsys, netlist: str, pads: dict[str, str], pin: int):
+    (tmp_path / "dual.net").write_text(netlist)
+    (tmp_path / "dual.kicad_pcb").write_text(board([("U1", pads)]))
+    spec = write_spec(tmp_path / "p.kct", {"t": [{"ref": "U1", "pin": pin, "no_connect": True}]})
+    argv = ["validate", "--firmware-target", "t", str(spec)]
+    argv += [str(tmp_path / "dual.net"), str(tmp_path / "dual.kicad_pcb"), "--format", "json"]
+    status = main(argv)
+    findings = json.loads(capsys.readouterr().out)["findings"]
+    assert status == int(bool(findings))
+    return [finding["reason"] for finding in findings]
+
+
+@pytest.mark.parametrize(
+    ("pin", "net"),
+    [(pin, name) for pin, names in DUAL_NETS.items() for name in names],
+)
+def test_unit_lettered_no_connect_passes(tmp_path, capsys, pin, net):
+    netlist = dual_export(DUAL_NETS, TWO_UNITS)
+    assert check_dual(tmp_path, capsys, netlist, {pin: net}, int(pin)) == []
+
+
+@pytest.mark.parametrize(
+    ("net", "units"),
+    [
+        pytest.param("unconnected-(U1A-TEST-Pad7)", TWO_UNITS, id="not-the-owning-unit"),
+        pytest.param("unconnected-(U1C-TEST-Pad7)", TWO_UNITS, id="no-such-unit"),
+        pytest.param("unconnected-(U10B-TEST-Pad7)", TWO_UNITS, id="wrong-reference"),
+        pytest.param("unconnected-(U2B-TEST-Pad7)", TWO_UNITS, id="another-reference"),
+        pytest.param("unconnected-(U1B-TEST-Pad2)", TWO_UNITS, id="another-pad"),
+        pytest.param("unconnected-(U1A-TEST-Pad7)", {"A": ["7"]}, id="single-unit-part"),
+    ],
+)
+def test_foreign_unit_lettered_net_is_reported(tmp_path, capsys, net, units):
+    """Board and netlist agree on the name, so only the sentinel rule can reject it."""
+    netlist = dual_export({"7": [net]}, units)
+    assert check_dual(tmp_path, capsys, netlist, {"7": net}, 7) == ["net_mismatch"]
+
+
+@requires_kicad
+def test_native_two_unit_export_passes_from_schematic_and_netlist(tmp_path, capsys):
+    sch = _write_schematic(tmp_path / "dual.kicad_sch")
+    pcb = _write_kicad_board(tmp_path / "dual.kicad_pcb")
+    netlist = tmp_path / "dual.net"
+    subprocess.run(
+        ["kicad-cli", "sch", "export", "netlist", "-o", str(netlist), str(sch)],
+        check=True,
+        capture_output=True,
+    )
+    declared = [{"ref": "U1", "pin": pin, "no_connect": True} for pin in (1, 2, 7, 8, 9)]
+    spec = write_spec(tmp_path / "p.kct", {"t": declared})
+    assert check(spec, "t", capsys, 0, sch, pcb) == []
+    assert check(spec, "t", capsys, 0, netlist, pcb) == []

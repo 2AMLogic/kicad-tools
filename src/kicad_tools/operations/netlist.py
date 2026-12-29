@@ -68,6 +68,8 @@ class NetlistComponent:
     pins: list[ComponentPin] = field(default_factory=list)
     symbol_path: str = ""
     unit_uuids: tuple[str, ...] = ()
+    # Unit name -> pin numbers, from a native export's ``(units ...)`` block.
+    units: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @classmethod
     def from_sexp(cls, sexp: SExp) -> NetlistComponent:
@@ -113,6 +115,20 @@ class NetlistComponent:
                 if prefix.startswith("/"):
                     symbol_path = f"{prefix.rstrip('/')}/{unit_uuids[0]}"
 
+        units: dict[str, tuple[str, ...]] = {}
+        if units_node := sexp.find_child("units"):
+            for unit in units_node.find_children("unit"):
+                name_node = unit.find_child("name")
+                name = name_node.get_string(0) if name_node is not None else None
+                pins_node = unit.find_child("pins")
+                if not name or pins_node is None:
+                    continue
+                units[name] = tuple(
+                    number
+                    for pin in pins_node.find_children("pin")
+                    if (num := pin.find_child("num")) is not None and (number := num.get_string(0))
+                )
+
         return cls(
             reference=ref,
             value=value,
@@ -122,6 +138,7 @@ class NetlistComponent:
             properties=component_properties(sexp),
             symbol_path=symbol_path,
             unit_uuids=unit_uuids,
+            units=units,
         )
 
 

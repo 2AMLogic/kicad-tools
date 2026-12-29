@@ -52,6 +52,11 @@ class _SchematicPin:
     pin_function: str
     no_connect: bool
     floating: bool
+    # A common pin of a multi-unit part is listed once per placed unit, each
+    # copy on its own single-pin net; every such name belongs to this pin.
+    net_names: frozenset[str]
+    # Units owning the pin, as they appear in a no-connect net's reference.
+    units: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -63,13 +68,29 @@ class _BoardPad:
 
 def _index_netlist(netlist: Netlist) -> dict[str, dict[str, _SchematicPin]]:
     pins: dict[str, dict[str, _SchematicPin]] = {part.reference: {} for part in netlist.components}
+    units: dict[tuple[str, str], set[str]] = {}
+    for part in netlist.components:
+        # KiCad puts no unit in a single-unit part's net names.
+        if len(part.units) < 2:
+            continue
+        for unit, numbers in part.units.items():
+            for number in numbers:
+                units.setdefault((part.reference, number), set()).add(unit)
     for net in netlist.nets:
+        floating = len(net.nodes) == 1
         for node in net.nodes:
-            pins.setdefault(node.reference, {})[node.pin] = _SchematicPin(
+            by_number = pins.setdefault(node.reference, {})
+            names = frozenset({net.name})
+            earlier = by_number.get(node.pin)
+            if earlier is not None and earlier.floating and floating:
+                names |= earlier.net_names
+            by_number[node.pin] = _SchematicPin(
                 net=net.name,
                 pin_function=node.pin_function,
                 no_connect="no_connect" in node.pin_type.split("+"),
-                floating=len(net.nodes) == 1,
+                floating=floating,
+                net_names=names,
+                units=frozenset(units.get((node.reference, node.pin), ())),
             )
     return pins
 
@@ -141,7 +162,8 @@ def _diagnose(
         return None
     # KiCad may retain the native single-pin net on a pad with no external copper.
     board_unused = board_net is None or (
-        pad.isolated_net == pin.net and is_unconnected_pad_net(pin.net, decl.ref, decl.pin)
+        pad.isolated_net in pin.net_names
+        and is_unconnected_pad_net(pad.isolated_net, decl.ref, decl.pin, pin.units)
     )
     if pin.no_connect:
         # A marked pin that still reaches other pins, or that the board wires, is not unused.

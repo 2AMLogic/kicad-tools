@@ -29,6 +29,7 @@ Example:
 from __future__ import annotations
 
 import warnings
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -306,13 +307,20 @@ def _name_match_rank(sch_net: str, pcb_net: str) -> int:
     return 2
 
 
-def is_unconnected_pad_net(net_name: str, ref: str, pad: str) -> bool:
+def is_unconnected_pad_net(
+    net_name: str, ref: str, pad: str, unit_suffixes: Collection[str] = ()
+) -> bool:
     """Return True for KiCad's no-connect sentinel net naming this exact pad.
 
     KiCad names an explicitly no-connect pad's net
-    ``unconnected-(<REF>-<PIN>-Pad<PAD>)``.
+    ``unconnected-(<REF>-<PIN>-Pad<PAD>)``, with the owning unit after
+    ``<REF>`` on a multi-unit part.  ``unit_suffixes`` lists the units that
+    own *this* pin; without it only the unsuffixed form matches.  The rule is
+    label LVS's (:func:`kicad_tools.lvs.board_lvs._is_nc_sentinel`).
     """
-    return net_name.startswith(f"unconnected-({ref}-") and net_name.endswith(f"-Pad{pad})")
+    from kicad_tools.lvs.board_lvs import _is_nc_sentinel
+
+    return _is_nc_sentinel(net_name, ref, pad, unit_suffixes)
 
 
 def _format_pads(pads: list[tuple[str, str]], limit: int = 5) -> str:
@@ -738,10 +746,16 @@ class NetlistValidator:
 
         The empty net-0 name and KiCad's explicit no-connect sentinel
         ``unconnected-(<REF>-<PIN>-Pad<PAD>)`` naming *this* pad both mean
-        "not connected" and normalize to ``None``.  Non-plated holes are
-        skipped: they carry no copper and can never be on a net.
+        "not connected" and normalize to ``None``.  A multi-unit part's
+        unit letter is accepted only where the schematic places that unit on
+        the pin (issue #11998).  Non-plated holes are skipped: they carry no
+        copper and can never be on a net.
         """
+        from kicad_tools.lvs.board_lvs import _schematic_unit_suffixes
         from kicad_tools.schema.pcb import iter_copper_pads
+
+        sch_path = self._schematic_file()
+        unit_suffixes = _schematic_unit_suffixes(sch_path) if sch_path else {}
 
         pcb_pad_nets: dict[tuple[str, str], str | None] = {}
         for fp, pad in iter_copper_pads(self.pcb):
@@ -749,9 +763,11 @@ class NetlistValidator:
             if not ref or ref.startswith("#") or not pad.number:
                 continue
             name: str | None = pad.net_name or None
-            if name is not None and is_unconnected_pad_net(name, ref, pad.number):
-                name = None
             key = (ref, pad.number)
+            if name is not None and is_unconnected_pad_net(
+                name, ref, pad.number, unit_suffixes.get(key, ())
+            ):
+                name = None
             # A footprint may repeat a pad number (e.g. a thermal pad
             # split into several copper shapes).  Keep any real binding
             # rather than letting an unbound duplicate erase it.
@@ -771,17 +787,24 @@ class NetlistValidator:
         """
         from kicad_tools.lvs.board_lvs import _schematic_pin_to_net
 
+        sch_path = self._schematic_file()
+        if sch_path is None:
+            return None
+        return {
+            key: net
+            for key, net in _schematic_pin_to_net(sch_path).items()
+            if key[0] and not key[0].startswith("#")
+        }
+
+    def _schematic_file(self) -> Path | None:
+        """The schematic file on disk, or ``None`` for an unsaved in-memory one."""
         sch_path = self._schematic_path
         if sch_path is None:
             path = getattr(self.schematic, "path", None)
             sch_path = str(path) if path else None
         if sch_path is None or not Path(sch_path).exists():
             return None
-        return {
-            key: net
-            for key, net in _schematic_pin_to_net(Path(sch_path)).items()
-            if key[0] and not key[0].startswith("#")
-        }
+        return Path(sch_path)
 
     def _check_global_net_names(self, result: SyncResult) -> None:
         """Check that global label names match PCB net names.
