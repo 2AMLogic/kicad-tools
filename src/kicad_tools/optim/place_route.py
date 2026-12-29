@@ -231,7 +231,12 @@ class PlaceRouteOptimizer:
 
         # DRC checker factory
         def drc_checker_factory(check_pcb: PCB) -> DRCChecker:
-            return DRCChecker(check_pcb, manufacturer=manufacturer, layers=layers)
+            from kicad_tools.manufacturers.base import conservative_hole_spacing
+
+            checker = DRCChecker(check_pcb, manufacturer=manufacturer, layers=layers)
+            # Convergence requires the design margin for newly routed copper.
+            checker.design_rules = conservative_hole_spacing(checker.design_rules)
+            return checker
 
         return cls(
             pcb_path=pcb_path,

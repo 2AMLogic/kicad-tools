@@ -559,12 +559,12 @@ class TestCiGateCountsGatedFamilies:
 
 def test_authored_min_clearance_reaches_drc_checker(tmp_path):
     """A ``.kicad_pro`` ``rules.min_clearance`` is read for DRCChecker (#6575)."""
-    from kicad_tools.cli.check_cmd import _authored_min_clearance_mm
+    from kicad_tools.cli.check_cmd import _authored_minima
 
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text("(kicad_pcb (version 20240108))\n")
-    assert _authored_min_clearance_mm(pcb) is None
+    assert _authored_minima(pcb) == (None, None)
     (tmp_path / "b.kicad_pro").write_text(
         json.dumps({"board": {"design_settings": {"rules": {"min_clearance": 0.15}}}})
     )
-    assert _authored_min_clearance_mm(pcb) == 0.15
+    assert _authored_minima(pcb) == (0.15, None)

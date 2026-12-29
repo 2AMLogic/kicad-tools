@@ -97,8 +97,11 @@ _OVERRIDABLE_FIELDS: frozenset[str] = frozenset(
 # override permitted -- the override is rejected as unvalidated, not
 # silently accepted (see ``validate_fabrication_override``).
 _VERIFIED_ABSOLUTE_FLOORS_MM: dict[str, dict[str, float]] = {
-    # https://jlcpcb.com/capabilities/pcb-capabilities/ -- "Min Space between
-    # any two holes must be >= 0.45mm (0.0177Inch)" — verified 2026-09-10.
+    # https://jlcpcb.com/capabilities/pcb-capabilities/ -- "Pad Hole-to-Hole
+    # Spacing 0.45mm" -- verified 2026-12-29. (The 2026-09-10 wording of the
+    # same figure was "between any two holes".) The page's separate 0.2mm
+    # via-to-via figure is a pair-specific profile field, not an override of
+    # this scalar, which also governs via-to-pad pairs (#11983).
     "jlcpcb": {"min_hole_to_hole_mm": 0.45},
     "jlcpcb-tier1": {"min_hole_to_hole_mm": 0.45},
 }
@@ -342,7 +345,12 @@ def apply_fabrication_overrides(
     # is deliberately not in `_OVERRIDABLE_FIELDS`, so the override alone cannot
     # keep the floors ordered -- carry the inner floor down alongside at that
     # point, as the optimizer referee does (router/optimizer/pcb.py).
-    return replace(rules, **changes)  # type: ignore[arg-type]
+    result = replace(rules, **changes)  # type: ignore[arg-type]
+    if "min_hole_to_hole_mm" in changes:
+        # Issue #11983: mark the scalar as a deliberate board rule so
+        # ``hole_to_hole_requirement`` honours it against pair figures.
+        result = replace(result, hole_to_hole_overridden=True)
+    return result
 
 
 def resolve_pcb_fabrication_overrides(

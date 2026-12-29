@@ -621,6 +621,7 @@ def _run_drc_error_count_by_category(
     import shutil
     from dataclasses import replace
 
+    from kicad_tools.manufacturers.base import conservative_hole_spacing
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate import DRCChecker
     from kicad_tools.validate.rules.netclass_clearance_copper import (
@@ -648,6 +649,9 @@ def _run_drc_error_count_by_category(
             layers=layers,
             copper_oz=copper_oz,
         )
+        # Issue #11983: rewritten copper keeps the hole-to-hole design margin.
+        if rules := getattr(checker, "design_rules", None):
+            checker.design_rules = conservative_hole_spacing(rules)
         if min_clearance_mm is not None and min_clearance_mm > 0:
             # The board's authored rule governs both floors: lowering the outer
             # floor to it must carry the fab preset's inner floor down with it

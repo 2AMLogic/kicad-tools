@@ -63,7 +63,7 @@ from kicad_tools.cli.runner import run_drc
 from kicad_tools.core.pcb_item_locks import BoardItemLocks
 from kicad_tools.drc.report import load_native_connectivity_report
 from kicad_tools.manufacturers import get_profile
-from kicad_tools.manufacturers.base import DesignRules
+from kicad_tools.manufacturers.base import DesignRules, conservative_hole_spacing
 from kicad_tools.router.board_clearance_rules import (
     BoardClearanceRules,
     _layer_matches,
@@ -2224,7 +2224,8 @@ def _clear_j1_usb_pair(
         new_tracks, via = staged
         tracks.extend(new_tracks)
         vias.append(via)
-    dimensions = DimensionRules().check(pcb, rules)
+    # Issue #11983: moved vias keep the hole-to-hole design margin.
+    dimensions = DimensionRules().check(pcb, conservative_hole_spacing(rules))
     if any(
         v.rule_id == "hole_to_hole_clearance" and set(v.nets or ()).intersection(_USB2_NETS)
         for v in dimensions.errors

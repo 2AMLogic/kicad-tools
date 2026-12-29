@@ -210,18 +210,15 @@ def _finding_relationship(v: DRCViolation) -> str | None:
     return None
 
 
-def _authored_min_clearance_mm(pcb_path: str | Path) -> float | None:
-    """The board's authored minimum clearance (``.kicad_pro``), or ``None``.
-
-    Same resolver ``kct route`` records as ``_authored_min_clearance``
-    (Issue #6575).
-    """
+def _authored_minima(pcb_path: str | Path) -> tuple[float | None, float | None]:
+    """Return the project's copper and drill floors in mm from one read."""
     from kicad_tools.router.clearance_resolver import read_declared_clearance_rules
 
     try:
-        return read_declared_clearance_rules(pcb_path).project_min_clearance_mm
+        declared = read_declared_clearance_rules(pcb_path)
     except (OSError, ValueError):
-        return None
+        return None, None
+    return declared.project_min_clearance_mm, declared.project_min_hole_to_hole_mm
 
 
 def _is_floating_net(net: str) -> bool:
@@ -2886,6 +2883,7 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
                 len(pcb.copper_layers),
                 construction=construction,
             )
+        copper_floor, drill_floor = _authored_minima(pcb_path)
         checker = DRCChecker(
             pcb,
             manufacturer=effective_mfr,
@@ -2895,7 +2893,8 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             copper_oz_inner=resolved_copper_inner,
             suppress_library=args.suppress_library,
             net_class_map=net_class_map,
-            authored_min_clearance_mm=_authored_min_clearance_mm(pcb_path),
+            authored_min_clearance_mm=copper_floor,
+            authored_min_hole_to_hole_mm=drill_floor,
             declared_reference_height_mm=resolve_declared_reference_height_for_pcb(pcb_path),
             # The CLI already prints its own up-front INACTIVE warning
             # below, so suppress the per-rule checker-level warning here to
@@ -4120,6 +4119,7 @@ def build_check_rule_set(
             len(pcb.copper_layers),
             construction=construction,
         )
+    copper_floor, drill_floor = _authored_minima(project_pcb_path)
     checker = DRCChecker(
         pcb,
         manufacturer=effective_mfr,
@@ -4131,7 +4131,8 @@ def build_check_rule_set(
         fab_view_copper_oz=copper_outer,
         fab_view_gap_policy=fab_view_gap_policy,
         net_class_map=net_class_map,
-        authored_min_clearance_mm=_authored_min_clearance_mm(project_pcb_path),
+        authored_min_clearance_mm=copper_floor,
+        authored_min_hole_to_hole_mm=drill_floor,
         declared_reference_height_mm=resolve_declared_reference_height_for_pcb(project_pcb_path),
         warn_on_inactive_skew_rules=False,
         courtyard_waivers=courtyard_waivers,

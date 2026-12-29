@@ -6,7 +6,18 @@ for traces, vias, and annular rings against manufacturer design rules.
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+
+from kicad_tools.core.geometry import rotate_pad_offset, segment_to_segment_distance
+from kicad_tools.manufacturers.base import (
+    DEFAULT_HOLE_TO_HOLE_MM,
+    HOLE_PAIR_OTHER,
+    HOLE_PAIR_PAD,
+    HOLE_PAIR_VIA,
+    hole_to_hole_requirement,
+)
 
 from ..clearance_shapes import KVia as _KVia
 from ..clearance_shapes import hole_gap as _kernel_hole_gap
@@ -16,11 +27,87 @@ from .clearance import _transform_pad_position
 
 if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
-    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.schema.pcb import PCB, Pad, Via
 
 
 #: Outer copper layers: the only ones the #10173 JLCDFM trace-width evidence covers.
 _OUTER_COPPER_LAYERS = frozenset({"F.Cu", "B.Cu"})
+
+_SlotAxis = tuple[tuple[float, float], tuple[float, float]]
+
+
+@dataclass(frozen=True)
+class _DrillHole:
+    """One drilled hole as the hole-to-hole check sees it (Issue #11983).
+
+    ``pair_class`` is the pair this hole forms with another of the same class
+    (an ordinary through via or a round plated pad drill), or
+    ``HOLE_PAIR_OTHER`` for a hole no published figure covers. A slot is the
+    capsule swept by a drill of diameter ``drill`` along ``slot_axis``.
+    """
+
+    position: tuple[float, float]
+    drill: float
+    item: str
+    footprint: str  # "" for vias
+    net: str
+    pair_class: str
+    slot_axis: _SlotAxis | None = None
+    shape: _KVia = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Reuse the drill-only kernel shape across all round-hole comparisons.
+        object.__setattr__(self, "shape", _KVia(*self.position, diameter=0.0, drill=self.drill))
+
+
+def _via_pair_class(via: Via) -> str:
+    """Ordinary through via, or unspecified (micro, blind, buried, partial span)."""
+    if getattr(via, "is_micro", False):
+        return HOLE_PAIR_OTHER
+    if getattr(via, "via_type", None) not in (None, "through"):
+        return HOLE_PAIR_OTHER
+    layers = getattr(via, "layers", None)
+    if layers and set(layers) != _OUTER_COPPER_LAYERS:
+        return HOLE_PAIR_OTHER
+    return HOLE_PAIR_VIA
+
+
+def _edge_distance(a: _DrillHole, b: _DrillHole) -> float:
+    """Drill edge-to-edge distance in mm."""
+    if a.slot_axis is not None or b.slot_axis is not None:
+        # Round holes have a point centreline. The edge gap subtracts both
+        # drill radii from the shortest distance between the centrelines.
+        a_start, a_end = a.slot_axis or (a.position, a.position)
+        b_start, b_end = b.slot_axis or (b.position, b.position)
+        distance = segment_to_segment_distance(*a_start, *a_end, *b_start, *b_end)
+        return distance - a.drill / 2 - b.drill / 2
+    return _kernel_hole_gap(a.shape, b.shape)
+
+
+def _pad_drill_hole(
+    pad: Pad, position: tuple[float, float]
+) -> tuple[float, str, _SlotAxis | None] | None:
+    """``(drill, pair_class, slot_axis)`` for a plated pad's hole, or ``None``.
+
+    A slotted ``(drill oval W H)`` leaves the legacy ``pad.drill`` scalar at
+    zero; both axes are in ``pad.drill_size``.  Equal axes are a round hole.
+    """
+    size = getattr(pad, "drill_size", None)
+    if size is None:
+        if pad.drill > 0:
+            return pad.drill, HOLE_PAIR_PAD, None
+        return None
+    width, height = size
+    if min(width, height) <= 0:
+        return None
+    if width == height:
+        return width, HOLE_PAIR_PAD, None
+    diameter = min(width, height)
+    dx, dy = rotate_pad_offset(
+        (width - diameter) / 2, (height - diameter) / 2, getattr(pad, "rotation", 0.0)
+    )
+    x, y = position
+    return diameter, HOLE_PAIR_OTHER, ((x - dx, y - dy), (x + dx, y + dy))
 
 
 class DimensionRules(DRCRule):
@@ -38,6 +125,9 @@ class DimensionRules(DRCRule):
     rule_id = "dimensions"
     name = "Dimension Rules"
     description = "Check trace width, via drill, and annular ring dimensions"
+
+    def __init__(self, project_min_hole_to_hole_mm: float | None = None) -> None:
+        self.project_min_hole_to_hole_mm = project_min_hole_to_hole_mm
 
     def check(
         self,
@@ -250,20 +340,47 @@ class DimensionRules(DRCRule):
         design_rules: DesignRules,
         results: DRCResults,
     ) -> None:
-        """Check drill-to-drill (hole-to-hole) clearance.
+        """Check drill-to-drill (hole-to-hole) clearance, edge to edge.
 
-        Uses min_hole_to_hole_mm as the minimum edge-to-edge distance between
-        drill holes. This is a dedicated fab spec (canonically 0.5 mm),
-        distinct from min_clearance_mm (copper trace/space). It applies to
-        both vias and through-hole pads.
+        The required distance depends on the pair (Issue #11983), see
+        :func:`~kicad_tools.manufacturers.base.hole_to_hole_requirement`:
+
+        - two ordinary through vias: ``min_via_hole_to_hole_mm``;
+        - two round plated pad drills: ``min_pad_hole_to_hole_mm``;
+        - every other pair (via-to-pad, micro / blind / buried vias, slotted
+          drills), and every pair of a profile without pair figures:
+          ``min_hole_to_hole_mm``.
+
+        These are dedicated fab specs, distinct from ``min_clearance_mm``
+        (copper trace/space). Net relationship does not change the threshold.
         """
-        min_clearance = design_rules.min_hole_to_hole_mm
+        requirements = {
+            pair: hole_to_hole_requirement(design_rules, pair)
+            for pair in (HOLE_PAIR_VIA, HOLE_PAIR_PAD, HOLE_PAIR_OTHER)
+        }
+        # Profiles without pair figures keep the plain, unannotated message.
+        pair_specific = any(
+            getattr(design_rules, name, None) is not None
+            for name in ("min_via_hole_to_hole_mm", "min_pad_hole_to_hole_mm")
+        )
+        # A stricter project minimum can raise each pair independently. On a
+        # profile with pair figures, a project value that only repeats the
+        # profile scalar is not a tightening: kct writes that scalar into the
+        # projects it generates, and applying it would cancel the pair figures.
+        floor = self.project_min_hole_to_hole_mm
+        if floor is not None and not (
+            pair_specific
+            and any(
+                math.isclose(floor, echo)
+                for echo in (DEFAULT_HOLE_TO_HOLE_MM, design_rules.min_hole_to_hole_mm)
+            )
+        ):
+            for pair, (required, _) in requirements.items():
+                if floor > required:
+                    requirements[pair] = (floor, "project minimum")
 
         # Collect all drill holes: vias + through-hole pads
-        # Each entry: (position, drill_diameter, item_description,
-        #              footprint_reference, net_name)
-        # footprint_reference is "" for vias (no footprint context)
-        drills: list[tuple[tuple[float, float], float, str, str, str]] = []
+        drills: list[_DrillHole] = []
 
         # Add vias
         for via in pcb.vias:
@@ -275,54 +392,63 @@ class DimensionRules(DRCRule):
             # net-relationship classifier (check_cmd._net_relationship, #4127)
             # is floating-aware and treats such collisions as different-net.
             net_name = net.name if net else f"net:{via.net_number}"
-            drills.append((via.position, via.drill, net_name, "", net_name))
+            drills.append(
+                _DrillHole(via.position, via.drill, net_name, "", net_name, _via_pair_class(via))
+            )
 
         # Add through-hole pads from footprints
         for fp in pcb.footprints:
             for pad in fp.pads:
-                if pad.type == "thru_hole" and pad.drill > 0:
-                    position = _transform_pad_position(pad, fp)
-                    # As with vias above, every floating pad has net_number == 0
-                    # and net_name == "", so this fallback produces the same
-                    # "net:0" placeholder for all of them (they collide, not
-                    # distinct per-pad IDs). check_cmd._net_relationship is
-                    # floating-aware and classifies any such pair as
-                    # different-net (#4127).
-                    net_name = pad.net_name if pad.net_name else f"net:{pad.net_number}"
-                    drills.append(
-                        (
-                            position,
-                            pad.drill,
-                            f"{fp.reference}-{pad.number}:{net_name}",
-                            fp.reference,
-                            net_name,
-                        )
+                if pad.type != "thru_hole":
+                    continue
+                # Scalar-only profiles historically checked only round pad drills.
+                if not pair_specific and pad.drill <= 0:
+                    continue
+                position = _transform_pad_position(pad, fp)
+                hole = _pad_drill_hole(pad, position)
+                if hole is None:
+                    continue
+                drill, pair_class, slot_axis = hole
+                # As with vias above, every floating pad has net_number == 0
+                # and net_name == "", so this fallback produces the same
+                # "net:0" placeholder for all of them (they collide, not
+                # distinct per-pad IDs). check_cmd._net_relationship is
+                # floating-aware and classifies any such pair as
+                # different-net (#4127).
+                net_name = pad.net_name if pad.net_name else f"net:{pad.net_number}"
+                drills.append(
+                    _DrillHole(
+                        position,
+                        drill,
+                        f"{fp.reference}-{pad.number}:{net_name}",
+                        fp.reference,
+                        net_name,
+                        pair_class,
+                        slot_axis,
                     )
+                )
 
-        # Check all pairs for clearance.  Epic #5509 Phase 4d: the edge-to-edge
-        # distance is the shared clearance kernel's ``hole_gap`` between two
-        # drill-only ``KVia`` shapes (``diameter=0`` -- these are holes, not
-        # copper barrels) -- identical arithmetic to the retired
-        # ``center_distance - drill1/2 - drill2/2`` (two circular holes, so
-        # there was no approximation here to fix), kept on the kernel for the
-        # dedup.
-        for i, (pos1, drill1, item1, fp_ref1, net1) in enumerate(drills):
-            hole1 = _KVia(x=pos1[0], y=pos1[1], diameter=0.0, drill=drill1)
-            for pos2, drill2, item2, fp_ref2, net2 in drills[i + 1 :]:
-                hole2 = _KVia(x=pos2[0], y=pos2[1], diameter=0.0, drill=drill2)
-                edge_distance = _kernel_hole_gap(hole1, hole2)
+        # Check all pairs for clearance.
+        for i, first in enumerate(drills):
+            for second in drills[i + 1 :]:
+                pair = (
+                    first.pair_class if first.pair_class == second.pair_class else HOLE_PAIR_OTHER
+                )
+                required, source = requirements[pair]
+                edge_distance = _edge_distance(first, second)
 
-                if edge_distance + DRC_TOLERANCE < min_clearance:
+                if edge_distance + DRC_TOLERANCE < required:
                     # Downgrade to warning when both holes belong to the
                     # same footprint (e.g. dense connector pads).  These
                     # are intentional by design and should not block builds.
-                    same_footprint = fp_ref1 != "" and fp_ref1 == fp_ref2
+                    same_footprint = first.footprint != "" and first.footprint == second.footprint
                     severity = "warning" if same_footprint else "error"
                     message_prefix = "(same-footprint) " if same_footprint else ""
+                    message_suffix = f" ({pair}, {source})" if pair_specific else ""
 
                     # Use midpoint as violation location
-                    mid_x = (pos1[0] + pos2[0]) / 2
-                    mid_y = (pos1[1] + pos2[1]) / 2
+                    mid_x = (first.position[0] + second.position[0]) / 2
+                    mid_y = (first.position[1] + second.position[1]) / 2
 
                     results.add(
                         DRCViolation(
@@ -338,13 +464,13 @@ class DimensionRules(DRCRule):
                             message=(
                                 f"{message_prefix}Hole-to-hole clearance "
                                 f"{edge_distance:.3f}mm < "
-                                f"minimum {min_clearance:.3f}mm"
+                                f"minimum {required:.3f}mm{message_suffix}"
                             ),
                             location=(mid_x, mid_y),
                             layer=None,  # Drills span multiple layers
                             actual_value=edge_distance,
-                            required_value=min_clearance,
-                            items=(item1, item2),
-                            nets=(net1, net2),
+                            required_value=required,
+                            items=(first.item, second.item),
+                            nets=(first.net, second.net),
                         )
                     )
