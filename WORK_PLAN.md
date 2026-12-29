@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-29T12:11:57Z (snapshot; compare against live labels)_
+_Generated: 2026-12-29T18:31:41Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,7 +24,7 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-_None._
+- **#11982**: JLCPCB six-layer profile rejects its own 0.45 mm via with a 0.20 mm drill
 
 ## Ready
 
@@ -42,14 +42,14 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#11966**: Lattice throughput on dense boards: the 240-net fixture does not finish one negotiation round in an 800 s budget
-- **#11971**: Lattice router: follow the true board outline instead of its bounding box
+- **#11982**: JLCPCB six-layer profile rejects its own 0.45 mm via with a 0.20 mm drill
+- **#11983**: Classify JLCPCB drill spacing by hole type in the dimensions check
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#11975**: perf(router): cap each lattice search at its fair share of the budget (#11966)
+- **#12004**: fix(drc): classify JLCPCB drill spacing by hole type (#11983)
 
 ## Approved (Awaiting Merge)
 
@@ -65,8 +65,9 @@ Issues carrying `loom:curated`.
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#11966**: Lattice throughput on dense boards: the 240-net fixture does not finish one negotiation round in an 800 s budget *(curated)*
-- **#11971**: Lattice router: follow the true board outline instead of its bounding box *(curated)*
+- **#11982**: JLCPCB six-layer profile rejects its own 0.45 mm via with a 0.20 mm drill *(curated)*
+- **#11983**: Classify JLCPCB drill spacing by hole type in the dimensions check *(curated)*
+- **#11998**: validate: is_unconnected_pad_net misses KiCad's unit-lettered no-connect nets on multi-unit parts (follow-up to #11987) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -84,13 +85,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 0 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 8 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 6 |
+| Curated | 7 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
