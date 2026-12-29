@@ -252,11 +252,19 @@ class MeshOutline:
         edge: The same outline as the kernel's board-edge polyline.
     """
 
-    __slots__ = ("edge", "ring")
+    __slots__ = ("edge", "rectangular", "ring")
 
     def __init__(self, ring: tuple[Pt, ...], edge: KEdge) -> None:
         self.ring = ring
         self.edge = edge
+        xs = [x for x, _ in ring]
+        ys = [y for _, y in ring]
+        ends_x, ends_y = (min(xs), max(xs)), (min(ys), max(ys))
+        # Axis-aligned rectangle: every side is axis-parallel and every vertex
+        # lies on the bounding box.
+        self.rectangular = all(x in ends_x or y in ends_y for x, y in ring) and all(
+            ax == bx or ay == by for (ax, ay), (bx, by) in zip(ring, ring[1:], strict=False)
+        )
 
     def contains(self, p: Pt) -> bool:
         """True when ``p`` is inside the outline (boundary counts as inside).
@@ -286,12 +294,14 @@ class MeshOutline:
         """True when ``copper`` keeps ``required_mm`` from the board outline.
 
         A non-positive requirement means the caller has no copper-to-edge rule
-        to apply, and the branch short-circuits to the containment test alone
-        -- the behaviour every pre-Phase-3e call site had.
+        to apply.  On an axis-aligned rectangle the branch then short-circuits
+        to the containment test alone -- the behaviour every pre-Phase-3e call
+        site had.  Any other outline is still measured (issue #11955): two
+        contained endpoints do not keep a leg on a concave board.
         """
-        if required_mm <= 0.0:
+        if required_mm <= 0.0 and self.rectangular:
             return True
-        return copper_gap(copper, self.edge) >= required_mm - MESH_CLEARANCE_EPSILON_MM
+        return copper_gap(copper, self.edge) >= max(required_mm, 0.0) - MESH_CLEARANCE_EPSILON_MM
 
 
 def outline_of(outline: Sequence[Pt]) -> MeshOutline | None:

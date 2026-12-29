@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ..layers import LayerStack
 from ..primitives import Pad, Route, Segment, Via, pad_half_extents
@@ -38,8 +39,9 @@ from .geometry import (
     point_in_polygon,
     segment_polygon_interval,
 )
+from .kernel_adapter import clears_cut, copper_leg, outline_of
 from .navmesh import NavMesh
-from .obstacles import ObstacleModel, Rect
+from .obstacles import ObstacleModel
 from .octilinear import octilinear_fit
 
 
@@ -87,6 +89,8 @@ class MeshPathfinder:
         cutouts: list[list[Pt]] | None = None,
         cutout_margin: float = 0.0,
         cutout_floor: float = 0.0,
+        extra_outlines: list[list[Pt]] | None = None,
+        outline_margin: float = 0.0,
     ) -> None:
         from ..fixed_copper import FixedFillObstacles
 
@@ -106,11 +110,14 @@ class MeshPathfinder:
         # mesh holes (so corridors route around them) and as obstacle-model
         # polygons (so the 45-fit declines any leg entering a pour).
         self.pours: list[list[Pt]] = [list(p) for p in (pours or [])]
-        # Slightly-inset outline bbox used to clamp keep-out holes so poly2tri
-        # never sees a hole that pokes through the outer boundary.
-        xs = [p[0] for p in outline]
-        ys = [p[1] for p in outline]
-        self._bbox: Rect = (min(xs), min(ys), max(xs), max(ys))
+        # Issue #11955: ``outline`` is the true outer Edge.Cuts ring, not its
+        # bounding box.  A panel has further disjoint rings
+        # (``extra_outlines``); each is meshed separately, so no route crosses
+        # the gap between them.  ``outline_margin`` is the certified chord
+        # error of a curved outline, added to ``edge_clearance`` for every leg
+        # and via.
+        self.extra_outlines: list[list[Pt]] = [list(r) for r in (extra_outlines or [])]
+        self.outline_margin: float = max(float(outline_margin), 0.0)
         # Copper-to-board-edge requirement the 45-fit applies, in mm (Epic
         # #5509 Phase 3e).  Set by the router that owns this pathfinder from
         # its ALREADY-resolved ``Autorouter._edge_clearance`` -- the same value
@@ -123,8 +130,8 @@ class MeshPathfinder:
         # the epic's scope guard #1 forbids.
         self.edge_clearance: float = 0.0
         # Interior Edge.Cuts loops -- board windows, cutouts, round holes
-        # (issue #6822).  ``outline`` is only the outer bounding box, so
-        # without these the mesh happily routed straight across a cut.  Each
+        # (issue #6822).  ``outline`` is only the outer ring, so without
+        # these the mesh happily routed straight across a cut.  Each
         # enters the navmesh as a hole and every emitted leg and via is
         # measured against it at ``edge_clearance + cutout_margin``, or -- when
         # no clearance was resolved -- the #6043 physical floor
@@ -149,7 +156,12 @@ class MeshPathfinder:
         pours: list[list[Pt]] | None = None,
         layer_stack: LayerStack | None = None,
     ) -> MeshPathfinder:
-        """Build a pathfinder from a ``.kicad_pcb`` file or text."""
+        """Build a pathfinder from a ``.kicad_pcb`` file or text.
+
+        Raises:
+            ValueError: ``Edge.Cuts`` is empty, unclosed or branching, so no
+                outer board outline can be derived (issue #11955).
+        """
         from ..io import _extract_edge_segments, load_pads_for_analysis
 
         if isinstance(pcb_path_or_text, Path):
@@ -161,17 +173,19 @@ class MeshPathfinder:
 
         pads = load_pads_for_analysis(text)
         segments = _extract_edge_segments(text)
-        # This constructor still represents the board as a bounding box.
-        # A certified chord chain does not make that box equivalent to a
-        # curved outer boundary or an interior cutout. Keep the formerly
-        # unsupported geometry explicit rather than silently losing it.
-        if getattr(segments, "max_error_mm", 0.0) > 0:
-            raise ValueError(
-                "Unsupported curved Edge.Cuts in this bounding box constructor; "
-                "use the grid router to preserve the curved boundary"
-            )
-        outline = _outline_from_edges(segments)
-        return cls(outline, pads, rules, pours, layer_stack, cutouts=interior_edge_loops(segments))
+        outer = outer_edge_rings(segments)
+        error = float(getattr(segments, "max_error_mm", 0.0) or 0.0)
+        return cls(
+            outer[0],
+            pads,
+            rules,
+            pours,
+            layer_stack,
+            cutouts=interior_edge_loops(segments),
+            cutout_margin=error,
+            extra_outlines=outer[1:],
+            outline_margin=error,
+        )
 
     # -- static mesh ------------------------------------------------------
 
@@ -183,9 +197,9 @@ class MeshPathfinder:
     def build(self) -> NavMesh:
         """Build (once) and return the static per-board navmesh.
 
-        Every pad centre enters as a Steiner vertex (so any pad is a locatable
-        routing endpoint) and every in-bounds pour polygon enters as a hole (so
-        corridors route around filled copper).  This is the resolution of risk
+        Every on-board pad centre enters as a Steiner vertex (so it is a
+        locatable routing endpoint) and every in-bounds pour polygon enters as
+        a hole (so corridors route around filled copper).  This is the resolution of risk
         (e): the triangulation happens **once** -- subsequent negotiation passes
         mutate only portal occupancy/cost on the returned :class:`NavMesh`.
         """
@@ -200,8 +214,9 @@ class MeshPathfinder:
             # all-layer holes. Physical legality remains layer-specific and
             # hole-aware in every search edge and emitted fit below.
             from shapely.geometry import Point, Polygon  # type: ignore[import-untyped]
+            from shapely.ops import unary_union  # type: ignore[import-untyped]
 
-            board = Polygon(self.outline)
+            board = unary_union([Polygon(r) for r in self._outline_rings])
             for fill in self.fixed_fills.fills:
                 grown = fill.geometry.buffer(
                     self.rules.trace_width / 2
@@ -215,21 +230,89 @@ class MeshPathfinder:
                             (x, y) for x, y in ring.coords if board.contains(Point(x, y))
                         )
             steiner = list(dict.fromkeys(steiner))
-        holes = self._pour_holes()
+        regions = self._mesh_regions()
+        inner = _inset_regions(regions, 1e-3)
+        holes = self._pour_holes(inner)
         if self.cutouts:
-            holes, steiner = self._merge_cutout_holes(holes, steiner)
+            holes, steiner = self._merge_cutout_holes(holes, steiner, inner)
         self.triangulation_calls += 1
-        verts, tris = router_cpp.constrained_delaunay(self.outline, holes, steiner)
-        if not verts or not tris:
+
+        from shapely.geometry import Point, Polygon
+
+        vertices: list[Pt] = []
+        triangles: list[tuple[int, int, int]] = []
+        for region in regions:
+            shape = Polygon(region)
+            # poly2tri requires every hole and Steiner point strictly inside
+            # the ring it triangulates.
+            inside = [
+                pt
+                for pt in steiner
+                if shape.contains(Point(pt)) and shape.exterior.distance(Point(pt)) > 1e-6
+            ]
+            own_holes = [h for h in holes if shape.contains(Point(h[0]))]
+            verts, tris = router_cpp.constrained_delaunay(region, own_holes, inside)
+            base = len(vertices)
+            vertices.extend((float(v[0]), float(v[1])) for v in verts)
+            triangles.extend((base + int(t[0]), base + int(t[1]), base + int(t[2])) for t in tris)
+        if not vertices or not triangles:
             self._navmesh = NavMesh([], [], channel=self.channel)
         else:
-            vertices: list[Pt] = [(float(v[0]), float(v[1])) for v in verts]
-            triangles = [(int(t[0]), int(t[1]), int(t[2])) for t in tris]
             self._navmesh = NavMesh(vertices, triangles, channel=self.channel)
         return self._navmesh
 
-    def _pour_holes(self) -> list[list[Pt]]:
+    @property
+    def _outline_rings(self) -> list[list[Pt]]:
+        """Every outer board ring (one, except on a panel)."""
+        return [self.outline, *self.extra_outlines]
+
+    def _mesh_regions(self) -> list[list[Pt]]:
+        """The rings to triangulate (issue #11955).
+
+        A convex outline is used as it is: a taut funnel path never hugs its
+        edge.  A concave one is inset by the trace half-width plus the edge
+        requirement, because the funnel path turns *at* a reflex vertex and
+        copper there would overhang the notch.  A pad in the inset band keeps
+        a small patch of mesh so it stays a locatable endpoint.  The obstacle
+        model still measures every emitted leg against the true outline.
+        """
+        from shapely.geometry import Point, Polygon, box
+        from shapely.ops import unary_union
+
+        margin = 1e-3
+        grow = (
+            self.rules.trace_width / 2.0
+            + max(self.edge_clearance, 0.0)
+            + self.outline_margin
+            + margin
+        )
+        regions: list[list[Pt]] = []
+        for ring in self._outline_rings:
+            shape = Polygon(ring)
+            if shape.convex_hull.area - shape.area <= 1e-9:
+                regions.append(ring)
+                continue
+            inset = shape.buffer(-grow, join_style=2)
+            board = shape.buffer(-margin, join_style=2)
+            patches = [
+                box(p.x - 2 * grow, p.y - 2 * grow, p.x + 2 * grow, p.y + 2 * grow).intersection(
+                    board
+                )
+                for p in self.pads
+                if board.contains(Point(p.x, p.y)) and not inset.contains(Point(p.x, p.y))
+            ]
+            merged = unary_union([inset, *patches])
+            regions.extend(
+                _canonical_ring(part.exterior.coords[:-1])
+                for part in getattr(merged, "geoms", [merged])
+                if part.geom_type == "Polygon" and not part.is_empty
+            )
+        return regions
+
+    def _pour_holes(self, inner: Any = None) -> list[list[Pt]]:
         """Inflated pour polygons that lie inside the outline (poly2tri holes).
+
+        If omitted, ``inner`` is derived from the slightly inset mesh regions.
 
         Each pour edge is offset by the agent radius (half-trace + clearance),
         so a funnel geodesic hugging the hole keeps a full clearance from the
@@ -251,21 +334,13 @@ class MeshPathfinder:
         if not self.pours:
             return []
         from shapely.geometry import MultiPoint, Polygon
-        from shapely.ops import unary_union  # type: ignore[import-untyped]
+        from shapely.ops import unary_union
 
-        bx0, by0, bx1, by1 = self._bbox
-        margin = 1e-3
+        if inner is None:
+            inner = _inset_regions(self._mesh_regions(), 1e-3)
         agent_radius = self.rules.trace_width / 2.0 + self.rules.trace_clearance
         pad_points = MultiPoint([(p.x, p.y) for p in self.pads])
-
-        def inside(ring: list[Pt]) -> bool:
-            # poly2tri holes must not touch or cross the outer boundary.
-            return all(
-                bx0 + margin <= x <= bx1 - margin and by0 + margin <= y <= by1 - margin
-                for (x, y) in ring
-            )
-
-        holes: list[list[Pt]] = []
+        shapes = []
         for poly in self.pours:
             if len(poly) < 3:
                 continue
@@ -273,22 +348,17 @@ class MeshPathfinder:
             grown = Polygon(raw).buffer(agent_radius, join_style=2, mitre_limit=2.0)
             if grown.geom_type == "Polygon":
                 filled = Polygon(grown.exterior).simplify(1e-6)
-                ring = [(float(x), float(y)) for x, y in filled.exterior.coords[:-1]]
-                if inside(ring) and not filled.intersects(pad_points):
-                    holes.append(ring)
+                if inner.covers(filled) and not filled.intersects(pad_points):
+                    shapes.append(filled)
                     continue
-            ring = _inflate_polygon(raw, agent_radius)
-            if inside(ring):
-                holes.append(ring)
+            fallback = Polygon(_inflate_polygon(raw, agent_radius))
+            if inner.covers(fallback) and not fallback.intersects(pad_points):
+                shapes.append(fallback)
 
-        shapes = [Polygon(h) for h in holes]
         if any(a.intersects(b) for i, a in enumerate(shapes) for b in shapes[i + 1 :]):
             merged = unary_union(shapes)
-            holes = [
-                [(float(x), float(y)) for x, y in part.exterior.coords[:-1]]
-                for part in getattr(merged, "geoms", [merged])
-            ]
-        return holes
+            shapes = list(getattr(merged, "geoms", [merged]))
+        return [[(float(x), float(y)) for x, y in part.exterior.coords[:-1]] for part in shapes]
 
     @property
     def cutout_clearance(self) -> float:
@@ -307,7 +377,7 @@ class MeshPathfinder:
         return max(self.cutout_clearance, self.cutout_floor + self.cutout_margin - half, 0.0)
 
     def _merge_cutout_holes(
-        self, pour_holes: list[list[Pt]], steiner: list[Pt]
+        self, pour_holes: list[list[Pt]], steiner: list[Pt], inner: Any
     ) -> tuple[list[list[Pt]], list[Pt]]:
         """Navmesh holes with the interior Edge.Cuts loops added (issue #6822).
 
@@ -322,12 +392,9 @@ class MeshPathfinder:
         dropped.  Only called when the board has cutouts, so a board without
         one triangulates byte-identically.
         """
-        from shapely.geometry import MultiPoint, Point, Polygon, box
+        from shapely.geometry import MultiPoint, Point, Polygon
         from shapely.ops import unary_union
 
-        bx0, by0, bx1, by1 = self._bbox
-        margin = 1e-3
-        inner = box(bx0 + margin, by0 + margin, bx1 - margin, by1 - margin)
         half = self.rules.trace_width / 2.0
         grow = half + self._cutout_requirement(half)
         pad_points = MultiPoint([(p.x, p.y) for p in self.pads]) if self.pads else None
@@ -449,7 +516,8 @@ class MeshPathfinder:
             half=trace_w / 2,
             clearance=clearance,
             pads=self._foreign_pads(net),
-            edge_clearance=self.edge_clearance,
+            edge_clearance=self._outline_requirement,
+            extra_outlines=self.extra_outlines,
             pad_floors=self.rules.net_clearance_floors,
             cutouts=self.cutouts,
             cutout_clearance=self._cutout_requirement(trace_w / 2),
@@ -890,6 +958,8 @@ class MeshPathfinder:
                         return False
                 else:
                     return False
+        if not self._via_clears_outline(site):
+            return False
         if self.cutouts and not self._via_clears_cutouts(site):
             return False
         if not self.fixed_fills.via_clear(
@@ -914,14 +984,33 @@ class MeshPathfinder:
                     return False
         return True
 
+    @property
+    def _outline_requirement(self) -> float:
+        """Copper-to-outer-edge requirement in mm (issue #11955)."""
+        return max(self.edge_clearance, 0.0) + self.outline_margin
+
+    def _via_clears_outline(self, site: Pt) -> bool:
+        """True when a via body at ``site`` is on the board and off its edge.
+
+        Measured even with no clearance resolved: a via drilled across the
+        board edge is never valid output.
+        """
+        radius = self.rules.via_diameter / 2.0
+        body = copper_leg(site, site, radius)
+        for ring in self._outline_rings:
+            outline = outline_of(ring)
+            if outline is None:
+                return True
+            if outline.contains(site) and clears_cut(body, outline, self._outline_requirement):
+                return True
+        return False
+
     def _via_clears_cutouts(self, site: Pt) -> bool:
         """True when a via body at ``site`` keeps off every cutout (issue #6822).
 
         A through-via drills every layer, so its pad copper must sit outside
         each interior Edge.Cuts loop and keep :attr:`cutout_clearance` from it.
         """
-        from .kernel_adapter import clears_cut, copper_leg, outline_of
-
         radius = self.rules.via_diameter / 2.0
         body = copper_leg(site, site, radius)
         required = self._cutout_requirement(radius)
@@ -984,7 +1073,8 @@ class MeshPathfinder:
                 half=trace_w / 2,
                 clearance=clearance,
                 pads=self._foreign_pads_layer(net, lidx),
-                edge_clearance=self.edge_clearance,
+                edge_clearance=self._outline_requirement,
+                extra_outlines=self.extra_outlines,
                 pad_floors=self.rules.net_clearance_floors,
                 cutouts=self.cutouts,
                 cutout_clearance=self._cutout_requirement(trace_w / 2),
@@ -1374,53 +1464,142 @@ def _pull(
     return string_pull(navmesh.corridor_to_portals(corridor, start, end, consumed, pack))
 
 
-def _outline_from_edges(
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
-) -> list[Pt]:
-    """Board outline as a CCW bbox rectangle from Edge.Cuts segments.
+# Edge.Cuts endpoints closer than this are one vertex (issue #11955).
+_CHAIN_TOLERANCE_MM = 1e-3
 
-    P1 uses the Edge.Cuts bounding box as the outer boundary.  Every committed
-    fleet board in scope is rectangular, so the bbox is the exact outline; a
-    concave outline would only over-constrain the free space conservatively.
+Edges = list[tuple[tuple[float, float], tuple[float, float]]]
+
+
+def _edge_rings(segments: Edges) -> tuple[list[Any], Edges]:
+    """Closed rings of an Edge.Cuts segment set, and the endpoint-snapped segments.
+
+    Returns ``(rings, snapped)``: shapely polygons (the exterior of every face
+    the segments polygonize into), largest first.
     """
+    from shapely.geometry import MultiLineString, Polygon
+    from shapely.ops import polygonize
+
+    tol = _CHAIN_TOLERANCE_MM
+    cells: dict[tuple[int, int], list[Pt]] = {}
+
+    def snap(p: tuple[float, float]) -> Pt:
+        cx, cy = math.floor(p[0] / tol), math.floor(p[1] / tol)
+        for i in (cx - 1, cx, cx + 1):
+            for j in (cy - 1, cy, cy + 1):
+                for q in cells.get((i, j), ()):
+                    if math.hypot(p[0] - q[0], p[1] - q[1]) <= tol:
+                        return q
+        vertex = (float(p[0]), float(p[1]))
+        cells.setdefault((cx, cy), []).append(vertex)
+        return vertex
+
+    snapped = [(a, b) for a, b in ((snap(a), snap(b)) for a, b in segments) if a != b]
+    if not snapped:
+        return [], []
+    lines = MultiLineString(snapped)
+    rings = [Polygon(face.exterior) for face in polygonize(lines.union(lines)) if face.area > 1e-6]
+    rings.sort(key=lambda ring: ring.area, reverse=True)
+    return rings, snapped
+
+
+def _canonical_ring(coords: Any) -> list[Pt]:
+    """A ring without collinear vertices, counter-clockwise, from its least vertex.
+
+    For an axis-aligned rectangle this is ``(xmin, ymin), (xmax, ymin),
+    (xmax, ymax), (xmin, ymax)``.
+    """
+    points = [(float(x), float(y)) for x, y in coords]
+    i = 0
+    while len(points) > 3 and i < len(points):
+        (px, py), (x, y), (nx, ny) = points[i - 1], points[i], points[(i + 1) % len(points)]
+        cross = (x - px) * (ny - py) - (y - py) * (nx - px)
+        forward = (x - px) * (nx - x) + (y - py) * (ny - y) >= 0.0
+        if forward and abs(cross) <= 1e-9 * math.hypot(nx - px, ny - py):
+            del points[i]
+            i = max(i - 1, 0)
+        else:
+            i += 1
+    area = sum(
+        points[k - 1][0] * points[k][1] - points[k][0] * points[k - 1][1]
+        for k in range(len(points))
+    )
+    if area < 0:
+        points.reverse()
+    first = points.index(min(points))
+    return points[first:] + points[:first]
+
+
+def _inset_regions(regions: list[list[Pt]], margin: float) -> Any:
+    """The meshed rings shrunk by ``margin``, where holes may safely lie."""
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+
+    shapes = []
+    for ring in regions:
+        shape = Polygon(ring)
+        x0, y0, x1, y1 = shape.bounds
+        if shape.area >= (x1 - x0) * (y1 - y0) - 1e-9:
+            shapes.append(box(x0 + margin, y0 + margin, x1 - margin, y1 - margin))
+        else:
+            shapes.append(shape.buffer(-margin, join_style=2))
+    return unary_union(shapes)
+
+
+def outer_edge_rings(segments: Edges) -> list[list[Pt]]:
+    """The true outer board ring(s) of an Edge.Cuts segment set (issue #11955).
+
+    One ring for a single board; one per board for disjoint outlines (a
+    panel), largest first.  Rings are returned WITHOUT a repeated final vertex.
+
+    Raises:
+        ValueError: there are no segments, some of them lie outside every
+            closed loop (an unclosed outline), or two outer loops share an
+            edge (a crossing or branching outline).
+    """
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+    from shapely.prepared import prep  # type: ignore[import-untyped]
+
     if not segments:
-        return []
-    xs: list[float] = []
-    ys: list[float] = []
-    for (x1, y1), (x2, y2) in segments:
-        xs.extend((x1, x2))
-        ys.extend((y1, y2))
-    xmin, xmax = min(xs), max(xs)
-    ymin, ymax = min(ys), max(ys)
-    return [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+        raise ValueError("Board outline: there are no Edge.Cuts segments")
+    rings, snapped = _edge_rings(segments)
+    if not rings:
+        raise ValueError("Board outline: Edge.Cuts is not closed (it forms no closed loop)")
+    outer: list[Any] = []
+    for idx, ring in enumerate(rings):
+        probe = ring.representative_point()
+        if not any(other.contains(probe) for other in rings[:idx]):
+            outer.append(ring)
+    board = prep(unary_union(outer).buffer(_CHAIN_TOLERANCE_MM))
+    for a, b in snapped:
+        if not board.covers(LineString([a, b])):
+            raise ValueError(
+                "Board outline: Edge.Cuts is not closed (the edge "
+                f"({a[0]:.3f}, {a[1]:.3f})-({b[0]:.3f}, {b[1]:.3f}) is outside every closed loop)"
+            )
+    for idx, ring in enumerate(outer):
+        if any(ring.intersection(other).length > _CHAIN_TOLERANCE_MM for other in outer[:idx]):
+            raise ValueError(
+                "Board outline: Edge.Cuts crosses or branches (two outer loops share an edge)"
+            )
+    return [_canonical_ring(ring.exterior.coords[:-1]) for ring in outer]
 
 
-def interior_edge_loops(
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
-) -> list[list[Pt]]:
+def interior_edge_loops(segments: Edges) -> list[list[Pt]]:
     """The interior closed loops of an Edge.Cuts segment set (issue #6822).
 
     Board windows, cutouts and round holes: every closed ring the segments
-    polygonize into, other than the outer outline, that sits at an odd
-    nesting depth (inside the board, not an island inside a window).  The
-    outer outline is the ring with the largest enclosed area.  Rings are
-    returned WITHOUT a repeated final vertex.  Open or degenerate geometry
+    polygonize into, other than an outer outline, that sits at an odd
+    nesting depth (inside the board, not an island inside a window).  Rings
+    are returned WITHOUT a repeated final vertex.  Open or degenerate geometry
     yields ``[]``, i.e. no cutouts -- the pre-#6822 behaviour.
     """
     if not segments:
         return []
-    from shapely.geometry import MultiLineString, Polygon
-    from shapely.ops import polygonize
-
     try:
-        lines = MultiLineString([[tuple(a), tuple(b)] for a, b in segments if a != b])
-        faces = list(polygonize(lines.union(lines)))
+        rings, _ = _edge_rings(segments)
     except Exception:  # pragma: no cover - malformed geometry: no cutouts
         return []
-    rings = [Polygon(face.exterior) for face in faces if face.area > 0]
-    if len(rings) < 2:
-        return []
-    rings.sort(key=lambda ring: ring.area, reverse=True)
     loops: list[list[Pt]] = []
     for idx, ring in enumerate(rings[1:], start=1):
         probe = ring.representative_point()

@@ -107,6 +107,7 @@ class ObstacleModel:
         capsules: list[list[Pt]] | None = None,
         cutouts: Sequence[Sequence[Pt]] = (),
         cutout_clearance: float = 0.0,
+        extra_outlines: Sequence[Sequence[Pt]] = (),
     ) -> None:
         """Build an obstacle model.
 
@@ -125,9 +126,11 @@ class ObstacleModel:
                 and ``pours``.
             pads: Foreign pads, measured exactly against the leg's copper.
             edge_clearance: Copper-to-board-edge requirement in mm.  ``0.0``
-                (the default) means the caller resolved no board-edge rule and
-                the outline branch stays the pure containment test it was
-                before Epic #5509 Phase 3e.
+                (the default) means the caller resolved no board-edge rule: an
+                axis-aligned rectangular outline then gets the pure
+                containment test it had before Epic #5509 Phase 3e, and any
+                other outline still requires the copper not to cross it
+                (issue #11955).
             pad_floors: Issue #6243 -- per-net authored netclass minima
                 (``DesignRules.net_clearance_floors``).  A pad whose net (or
                 the pad itself) carries one is cleared at
@@ -141,8 +144,11 @@ class ObstacleModel:
                 (the default) is byte-identical.
             cutout_clearance: Copper-to-cut requirement in mm for ``cutouts``.
                 Measured even at ``0.0`` (copper may not overlap the cut).
+            extra_outlines: Issue #11955 -- further disjoint outer rings (a
+                panel).  A leg must lie on one of the boards.
         """
         self.outline = outline
+        self.extra_outlines = [list(ring) for ring in extra_outlines]
         self.keepouts = keepouts
         self.pours = pours or []
         self.capsules = capsules or []
@@ -179,7 +185,11 @@ class ObstacleModel:
                 max(self.clearance, pad_authored_floor(pad, self.pad_floors)) for pad in self.pads
             ]
             cached = _KernelShapes(
-                outline=outline_of(self.outline),
+                outlines=tuple(
+                    shape
+                    for shape in map(outline_of, [self.outline, *self.extra_outlines])
+                    if shape is not None
+                ),
                 keepouts=tuple(
                     (region, region_box(region))
                     for region in (region_of_rect(r[0], r[1], r[2], r[3]) for r in self.keepouts)
@@ -243,11 +253,14 @@ class ObstacleModel:
             return False
 
         shapes = self._shapes()
-        outline = shapes.outline
-        if outline is not None:
-            if not (outline.contains(a) and outline.contains(b)):
-                return False
-            if not outline.clears_edge(copper_leg(a, b, self.half), self.edge_clearance):
+        if shapes.outlines:
+            copper = copper_leg(a, b, self.half)
+            if not any(
+                outline.contains(a)
+                and outline.contains(b)
+                and outline.clears_edge(copper, self.edge_clearance)
+                for outline in shapes.outlines
+            ):
                 return False
 
         # Broad phase for every remaining branch (see ``kernel_adapter``'s
@@ -306,24 +319,24 @@ class _KernelShapes:
     """One :class:`ObstacleModel`'s obstacles, projected into kernel shapes.
 
     A plain cache built by :meth:`ObstacleModel._shapes`; see
-    :mod:`.kernel_adapter` for the projection itself.  ``outline`` is ``None``
+    :mod:`.kernel_adapter` for the projection itself.  ``outlines`` is empty
     when the model carries no usable outline, which is the case the original
     ``if self.outline and ...`` guard covered: no outline means no containment
     restriction, not "nothing is inside the board".
     """
 
-    __slots__ = ("capsules", "cutouts", "keepouts", "outline", "pads", "pours")
+    __slots__ = ("capsules", "cutouts", "keepouts", "outlines", "pads", "pours")
 
     def __init__(
         self,
-        outline: MeshOutline | None,
+        outlines: tuple[MeshOutline, ...],
         keepouts: tuple[tuple[MeshRegion, Box], ...],
         pours: tuple[tuple[MeshRegion, Box], ...],
         capsules: tuple[tuple[MeshRegion, Box], ...] = (),
         pads: tuple[tuple[MeshPad, Box, float], ...] = (),
         cutouts: tuple[tuple[MeshOutline, Box], ...] = (),
     ) -> None:
-        self.outline = outline
+        self.outlines = outlines
         self.keepouts = keepouts
         self.pours = pours
         self.capsules = capsules

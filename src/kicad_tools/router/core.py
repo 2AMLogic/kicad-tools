@@ -4747,39 +4747,57 @@ class Autorouter:
         return [r for r in routes if r.segments]
 
     def _ensure_mesh_pathfinder(self) -> Any:
-        """Lazily construct the per-board :class:`MeshPathfinder` (built once)."""
-        from .mesh.pathfinder import MeshPathfinder, interior_edge_loops
+        """Lazily construct the per-board :class:`MeshPathfinder` (built once).
+
+        Raises:
+            ValueError: the board has ``Edge.Cuts`` segments but no outer
+                outline can be derived from them (issue #11955).  Falling back
+                to the bounding box could route copper off the board.
+        """
+        from .mesh.pathfinder import MeshPathfinder, interior_edge_loops, outer_edge_rings
 
         if self._mesh_pathfinder is None:
-            # ``_board_bbox`` is only populated from Edge.Cuts (io.py) when the
-            # board actually has an outline; a board routed under
-            # ``--route-engine mesh`` with no edge cuts leaves it ``None``.
-            # Fall back to the grid origin/dimensions so the navmesh still gets
-            # a valid outer boundary instead of crashing on a ``None`` unpack
-            # (mirrors the guarded reader in ``cleanup_artifacts``).
-            if self._board_bbox is not None:
-                bx0, by0, bx1, by1 = self._board_bbox
+            edge_segments = self._edge_segments or []
+            if edge_segments:
+                # Issue #11955: the true outer ring(s), never the bbox.
+                try:
+                    outer = outer_edge_rings(edge_segments)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Mesh route engine cannot route this board. {exc}. "
+                        "Fix Edge.Cuts or use the grid route engine."
+                    ) from exc
             else:
-                bx0 = self.grid.origin_x
-                by0 = self.grid.origin_y
-                bx1 = self.grid.origin_x + self.grid.width
-                by1 = self.grid.origin_y + self.grid.height
-            outline = [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)]
+                # ``_board_bbox`` is only populated from Edge.Cuts (io.py) when
+                # the board actually has an outline; a board routed under
+                # ``--route-engine mesh`` with no edge cuts leaves it ``None``.
+                # Fall back to the grid origin/dimensions so the navmesh still
+                # gets a valid outer boundary instead of crashing on a ``None``
+                # unpack (mirrors the guarded reader in ``cleanup_artifacts``).
+                if self._board_bbox is not None:
+                    bx0, by0, bx1, by1 = self._board_bbox
+                else:
+                    bx0 = self.grid.origin_x
+                    by0 = self.grid.origin_y
+                    bx1 = self.grid.origin_x + self.grid.width
+                    by1 = self.grid.origin_y + self.grid.height
+                outer = [[(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)]]
             # Issue #4276: hand the mesh the board's real copper stack so the
             # 2.5D via injection replicates the mesh across the actual routing
             # layer count instead of assuming 2.
-            # Issue #6822: ``outline`` is only the outer bounding box, so the
-            # interior Edge.Cuts loops (windows, cutouts, round holes) are
-            # handed over separately and become navmesh holes plus measured
-            # obstacles.  Without them the mesh routed straight across a cut.
-            edge_segments = self._edge_segments or []
+            # Issue #6822: the interior Edge.Cuts loops (windows, cutouts,
+            # round holes) are handed over separately and become navmesh holes
+            # plus measured obstacles.
+            error = float(getattr(edge_segments, "max_error_mm", 0.0) or 0.0)
             self._mesh_pathfinder = MeshPathfinder(
-                outline,
+                outer[0],
                 list(self.pads.values()),
                 self.rules,
                 layer_stack=self.layer_stack,
                 cutouts=interior_edge_loops(edge_segments),
-                cutout_margin=float(getattr(edge_segments, "max_error_mm", 0.0) or 0.0),
+                cutout_margin=error,
+                extra_outlines=outer[1:],
+                outline_margin=error,
             )
         # Issue #6822: when no positive clearance was resolved the cutouts
         # keep the #6043 physical floor (a centreline radius), re-read every
