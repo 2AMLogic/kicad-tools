@@ -275,8 +275,13 @@ same change:
    tuple of `pcbnew.GetBuildVersion()` build tokens, matched whole. The image
    reports the bare release there and from `kicad-cli --version` (e.g.
    `"10.0.6"`); a distribution package reports its own build string and is a
-   separate entry with its own run. Add the new version only after step 5's
-   gates pass against the new image.
+   separate entry with its own run. The mask gate refuses an unlisted build
+   before pytest starts, so add the entry first to run the suite, and keep it
+   only if `scripts/ci/check_mask_copper_native.py` passes under the new build
+   with no failures or skips and step 5's gates are green. If KiCad's plot
+   behaviour changed, the suite must pin both the new behaviour and the old one
+   for the builds that stay listed, as the padstack witness does for 10.0.9
+   (#11948). Qualifying a build does not require moving the image pin.
 
 4. **Update the evidence toolchain** in
    `src/kicad_tools/cli/kicad_toolchain.py`: `PINNED_KICAD_IMAGE` (the

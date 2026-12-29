@@ -34,7 +34,7 @@ from .mask_geometry import _validate_structure
 #: package appends its own revision, so the Ubuntu 24.04 package of 10.0.8 is
 #: its own entry (#11795). An admitted release does not admit another
 #: packaging of it: each one needs its own run.
-QUALIFIED_NATIVE_VERSIONS = ("10.0.5", "10.0.6", "10.0.8", "10.0.8-10.0.8~ubuntu24.04.1")
+QUALIFIED_NATIVE_VERSIONS = ("10.0.5", "10.0.6", "10.0.8", "10.0.8-10.0.8~ubuntu24.04.1", "10.0.9")
 
 #: A leading ``major.minor.patch`` that ends the string or is followed by a
 #: packaging separator, so ``10.0.80`` and ``10.0.8.1`` are not read as 10.0.8.

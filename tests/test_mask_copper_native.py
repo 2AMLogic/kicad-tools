@@ -21,6 +21,7 @@ from kicad_tools.validate.mask_copper import (
     check_mask_to_copper,
     default_request_for_manufacturer,
 )
+from kicad_tools.validate.mask_copper_geometry import native_release
 from tests._mask_gerbonara_oracle import read_native_gerber
 from tests.test_mask_export_geometry import NATIVE_CASES, _board
 
@@ -824,7 +825,27 @@ def test_native_merged_bridge_exposes_third_copper_with_multiple_contributors(
     assert oracle.contains(Point(10, 10))
 
 
-@pytest.mark.parametrize("margin,web", [(0.05, 0), (-0.05, 0), (0.05, 0.2), (-0.05, 0.2)])
+#: B.Mask area (mm^2) KiCad plots for the padstack witness's 2 x 3 mm back
+#: land, per (pad_to_mask_clearance, solder_mask_min_width). Through 10.0.8 a
+#: direct-mode setter/read asymmetry leaves the opening at copper size unless
+#: web merging takes its own polygon expansion path.
+_PADSTACK_MASK_AREAS = {
+    (0.05, 0): 6,
+    (-0.05, 0): 6,
+    (0.05, 0.2): 6.507937,
+    (-0.05, 0.2): 6,
+}
+#: KiCad 10.0.9 applies the board clearance to the custom padstack's opening in
+#: every context (#11948).
+_PADSTACK_MASK_AREAS_10_0_9 = {
+    (0.05, 0): 6.507854,
+    (-0.05, 0): 5.51,
+    (0.05, 0.2): 6.507937,
+    (-0.05, 0.2): 5.51,
+}
+
+
+@pytest.mark.parametrize("margin,web", list(_PADSTACK_MASK_AREAS))
 def test_native_padstack_plot_branch_context(tmp_path, native_options, margin, web):
     path = _board(
         tmp_path / "stack-context.kicad_pcb",
@@ -834,13 +855,12 @@ def test_native_padstack_plot_branch_context(tmp_path, native_options, margin, w
     result = check_mask_to_copper(path, POLICY, **native_options)
     assert result.coverage == "complete", result.reasons
     assert result.passed, result.to_dict()
-    # Native direct-mode setter/read asymmetry leaves the padstack mask at
-    # copper size; web-merging uses a distinct polygon expansion path.
+    build = result.geometry_provenance["objects"]["native_version"]
+    areas = (
+        _PADSTACK_MASK_AREAS_10_0_9 if native_release(build) == "10.0.9" else _PADSTACK_MASK_AREAS
+    )
     oracle = read_native_gerber(native_options["artifact_dir"] / "stack-context-B_Mask.gbr")
-    if web == 0 or margin < 0:
-        assert oracle.area == pytest.approx(6, abs=0.00001)
-    elif margin > 0:
-        assert oracle.area > 6
+    assert oracle.area == pytest.approx(areas[margin, web], abs=0.00001)
 
 
 @pytest.mark.parametrize("case", ["custom", "back_roundrect", "negative"])
