@@ -78,9 +78,17 @@ class EscapeBoundary:
             dx, dy = bx - ax, by - ay
             if dy:
                 inside ^= ((ay > ys) != (by > ys)) & (xs < ax + (ys - ay) * dx / dy)
+            # Only points in the edge's own box can be on it.
+            near = np.flatnonzero(
+                (xs >= min(ax, bx) - 1e-9)
+                & (xs <= max(ax, bx) + 1e-9)
+                & (ys >= min(ay, by) - 1e-9)
+                & (ys <= max(ay, by) + 1e-9)
+            )
             length2 = dx * dx + dy * dy
-            t = np.clip(((xs - ax) * dx + (ys - ay) * dy) / length2, 0, 1) if length2 else 0.0
-            on_edge |= np.hypot(xs - (ax + t * dx), ys - (ay + t * dy)) <= 1e-9
+            px, py = xs[near], ys[near]
+            t = np.clip(((px - ax) * dx + (py - ay) * dy) / length2, 0, 1) if length2 else 0.0
+            on_edge[near] |= np.hypot(px - (ax + t * dx), py - (ay + t * dy)) <= 1e-9
         return inside | on_edge
 
     def segment_clear(self, a: Pt, b: Pt, half_width: float) -> bool:
