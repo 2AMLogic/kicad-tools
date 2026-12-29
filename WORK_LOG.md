@@ -19,6 +19,37 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-29
 
+- **PR #12006**: perf(router): skip the adaptive pad escape under the lattice engine (#11978)
+- **PR #11999**: fix(lvs): accept KiCad's unit-lettered no-connect nets on multi-unit parts
+- **PR #12005**: chore(loom): resync installed Loom to v0.20.203
+- **PR #12003**: fix(validate): report one via-in-pad finding per logical pad
+- **PR #11990**: feat(cli): warn when a pinned checker trails published releases
+- **PR #12001**: fix(router): keep closed pour links when --timeout cuts oracle completion (#11974)
+- **PR #11996**: fix: check via copper and drill edge clearances independently
+- **PR #12002**: perf(validate): memoize the physical-gap owner-pair predicate per scan
+- **PR #12000**: fix(validate): test footprint containment against the true Edge.Cuts arc (#11995)
+- **PR #11994**: fix(lvs): do not report a PCB-only board_only pad as missing from the schematic
+- **PR #11992**: perf: index dense outlines for zone edge clearance
+- **PR #11991**: fix(drc): skip non-copper apertures in min_pad_size (#11984)
+- **PR #11981**: perf(router): reject far segments early in the lattice pad-mask build (#11973)
+- **PR #11980**: test: keep CI's stock library tables out of the JSON-stdout contract children
+- **PR #11975**: perf(router): cap each lattice search at its fair share of the budget (#11966)
+- **PR #11979**: fix(router): lattice follows the true board outline instead of its bounding box
+- **Issue #11978** (closed): Lattice: skipping adaptive Phase 1 changes board 07 copper; find the grid-state dependency before dropping it
+- **Issue #11987** (closed): Label LVS treats KiCad multi-unit no-connect markers as real nets
+- **Issue #11997** (closed): Via-in-pad process check duplicates one blocking finding for overlapping pieces of the same pad
+- **Issue #11985** (closed): Warn before manufacturing checks when a consistent kct pin is many versions behind
+- **Issue #11974** (closed): Oracle completion on the dense fixture's 420 skipped-net pour links keeps nothing from a --timeout cut
+- **Issue #11988** (closed): Via edge clearance applies the drill-to-edge limit to the outer copper rim
+- **Issue #11993** (closed): physical_copper_gap repeats the same GEOS owner intersection thousands of times around antipads
+- **Issue #11995** (closed): Placement reports footprints inside standalone Edge.Cuts arcs as outside the board
+- **Issue #11989** (closed): kct check label LVS flags an explicitly board_only plated mounting hole on GND
+- **Issue #11986** (closed): EdgeClearanceRule still scans every tessellated edge for each poured zone vertex
+- **Issue #11984** (closed): min_pad_size counts stencil-only apertures as undersized copper lands
+- **Issue #11973** (closed): Lattice build takes 55-101 s on the 300-footprint dense fixture before the first search
+- **Issue #11977** (closed): Main CI red: zones fill JSON-stdout test exceeds its 50 s deadline in Test (extended)
+- **Issue #11966** (closed): Lattice throughput on dense boards: the 240-net fixture does not finish one negotiation round in an 800 s budget
+- **Issue #11971** (closed): Lattice router: follow the true board outline instead of its bounding box
 - **PR #11972**: fix(router): keep mesh via bodies clear of pour outlines
 - **PR #11969**: test: route the netclass board without wall-clock limits (#11879)
 - **PR #11967**: fix(route): finish a deadline-cut lattice run inside --timeout and report progress
