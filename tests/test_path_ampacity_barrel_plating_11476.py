@@ -226,10 +226,9 @@ class TestProfiles:
     def test_unknown_manufacturer_has_no_data(self):
         assert load_barrel_plating("no-such-fab") is None
 
-    def test_design_rules_appends_the_field_and_serializes_it(self):
-        names = [f.name for f in dataclasses.fields(type(_design_rules_2oz()))]
-        assert names[-1] == "annular_ring_via_warning_mm"
-        assert names[-2] == "barrel_plating"
+    def test_design_rules_keeps_barrel_plating_position_and_serializes_it(self):
+        # Keep the original positional index when new fields are appended.
+        assert dataclasses.fields(type(_design_rules_2oz()))[44].name == "barrel_plating"
         assert _design_rules_2oz().to_dict()["barrel_plating"] is None
         spec = _jlcpcb_profile()
         assert _rules(spec).to_dict()["barrel_plating"] == spec.to_dict()

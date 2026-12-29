@@ -646,7 +646,8 @@ def test_other_manufacturers_have_no_via_warning_band():
 def test_field_is_serialized_and_keeps_positional_constructor_order():
     rules = get_profile("jlcpcb").get_design_rules(4, 2.0)
     assert rules.to_dict()["annular_ring_via_warning_mm"] == pytest.approx(0.15)
-    assert [f.name for f in fields(DesignRules)][-1] == "annular_ring_via_warning_mm"
+    # Keep the original positional index when new fields are appended.
+    assert fields(DesignRules)[45].name == "annular_ring_via_warning_mm"
 
 
 # ---------------------------------------------------------------------------

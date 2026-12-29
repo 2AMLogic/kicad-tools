@@ -9,16 +9,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from kicad_tools.core.geometry import rotate_pad_offset, segment_to_segment_distance
 from kicad_tools.manufacturers.base import (
     HOLE_PAIR_OTHER,
     HOLE_PAIR_PAD,
     HOLE_PAIR_VIA,
     hole_to_hole_requirement,
 )
-from kicad_tools.router.clearance_kernel import make_pad as _make_pad
 
 from ..clearance_shapes import KVia as _KVia
-from ..clearance_shapes import copper_gap as _kernel_copper_gap
 from ..clearance_shapes import hole_gap as _kernel_hole_gap
 from ..violations import DRCResults, DRCViolation
 from .base import DRC_TOLERANCE, DRCRule
@@ -26,12 +25,13 @@ from .clearance import _transform_pad_position
 
 if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
-    from kicad_tools.router.clearance_kernel import KPad
     from kicad_tools.schema.pcb import PCB, Pad, Via
 
 
 #: Outer copper layers: the only ones the #10173 JLCDFM trace-width evidence covers.
 _OUTER_COPPER_LAYERS = frozenset({"F.Cu", "B.Cu"})
+
+_SlotAxis = tuple[tuple[float, float], tuple[float, float]]
 
 
 @dataclass(frozen=True)
@@ -40,8 +40,8 @@ class _DrillHole:
 
     ``pair_class`` is the pair this hole forms with another of the same class
     (an ordinary through via or a round plated pad drill), or
-    ``HOLE_PAIR_OTHER`` for a hole no published figure covers.  ``slot`` is the
-    hole outline of a slotted drill, ``None`` for a round one.
+    ``HOLE_PAIR_OTHER`` for a hole no published figure covers. A slot is the
+    capsule swept by a drill of diameter ``drill`` along ``slot_axis``.
     """
 
     position: tuple[float, float]
@@ -50,14 +50,7 @@ class _DrillHole:
     footprint: str  # "" for vias
     net: str
     pair_class: str
-    slot: KPad | None = None
-
-    def outline(self) -> KPad:
-        """The hole as a solid kernel shape, for slot-aware distances."""
-        if self.slot is not None:
-            return self.slot
-        x, y = self.position
-        return _make_pad("circle", self.drill, self.drill, cx=x, cy=y)
+    slot_axis: _SlotAxis | None = None
 
 
 def _via_pair_class(via: Via) -> str:
@@ -74,8 +67,13 @@ def _via_pair_class(via: Via) -> str:
 
 def _edge_distance(a: _DrillHole, b: _DrillHole) -> float:
     """Drill edge-to-edge distance in mm."""
-    if a.slot is not None or b.slot is not None:
-        return _kernel_copper_gap(a.outline(), b.outline())
+    if a.slot_axis is not None or b.slot_axis is not None:
+        # Round holes have a point centreline. The edge gap subtracts both
+        # drill radii from the shortest distance between the centrelines.
+        a_start, a_end = a.slot_axis or (a.position, a.position)
+        b_start, b_end = b.slot_axis or (b.position, b.position)
+        distance = segment_to_segment_distance(*a_start, *a_end, *b_start, *b_end)
+        return distance - a.drill / 2 - b.drill / 2
     # Epic #5509 Phase 4d: the shared clearance kernel's ``hole_gap`` between
     # two drill-only ``KVia`` shapes (``diameter=0`` -- holes, not barrels).
     return _kernel_hole_gap(
@@ -86,8 +84,8 @@ def _edge_distance(a: _DrillHole, b: _DrillHole) -> float:
 
 def _pad_drill_hole(
     pad: Pad, position: tuple[float, float]
-) -> tuple[float, str, KPad | None] | None:
-    """``(drill, pair_class, slot)`` for a plated pad's hole, ``None`` if it has none.
+) -> tuple[float, str, _SlotAxis | None] | None:
+    """``(drill, pair_class, slot_axis)`` for a plated pad's hole, or ``None``.
 
     A slotted ``(drill oval W H)`` leaves the legacy ``pad.drill`` scalar at
     zero; both axes are in ``pad.drill_size``.  Equal axes are a round hole.
@@ -102,15 +100,12 @@ def _pad_drill_hole(
         return None
     if width == height:
         return width, HOLE_PAIR_PAD, None
-    slot = _make_pad(
-        "oval",
-        width,
-        height,
-        rotation_deg=getattr(pad, "rotation", 0.0),
-        cx=position[0],
-        cy=position[1],
+    diameter = min(width, height)
+    dx, dy = rotate_pad_offset(
+        (width - diameter) / 2, (height - diameter) / 2, getattr(pad, "rotation", 0.0)
     )
-    return max(width, height), HOLE_PAIR_OTHER, slot
+    x, y = position
+    return diameter, HOLE_PAIR_OTHER, ((x - dx, y - dy), (x + dx, y + dy))
 
 
 class DimensionRules(DRCRule):
@@ -390,7 +385,7 @@ class DimensionRules(DRCRule):
                 hole = _pad_drill_hole(pad, position)
                 if hole is None:
                     continue
-                drill, pair_class, slot = hole
+                drill, pair_class, slot_axis = hole
                 # As with vias above, every floating pad has net_number == 0
                 # and net_name == "", so this fallback produces the same
                 # "net:0" placeholder for all of them (they collide, not
@@ -406,7 +401,7 @@ class DimensionRules(DRCRule):
                         fp.reference,
                         net_name,
                         pair_class,
-                        slot,
+                        slot_axis,
                     )
                 )
 

@@ -7,6 +7,7 @@ below are drill edge to edge.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -178,6 +179,17 @@ def test_slot_gap_follows_pad_rotation(tmp_path):
     assert _findings(_board(tmp_path, _pad("J1", 10, drill=SLOT), via), _rules()) == []
     (finding,) = _findings(_board(tmp_path, _pad("J1", 10, drill=SLOT, rotation=90), via), _rules())
     assert finding.actual_value == pytest.approx(0.4)
+
+
+def test_diagonal_slot_uses_kicad_rotation_direction(tmp_path):
+    # Along the +45 degree slot axis the via is 0.8 mm right and 0.8 mm up.
+    # With the opposite rotation it lies across the slot instead.
+    via = _via(10.8)
+    toward = _pad("J1", 10, drill="(drill oval 1.6 0.6)", y=10.8, rotation=45)
+    away = _pad("J1", 10, drill="(drill oval 1.6 0.6)", y=10.8, rotation=-45)
+    (finding,) = _findings(_board(tmp_path, toward, via), _rules())
+    assert finding.actual_value == pytest.approx(math.hypot(0.8, 0.8) - 0.8 - VIA_DRILL / 2)
+    assert _findings(_board(tmp_path, away, via), _rules()) == []
 
 
 def test_equal_axis_oval_is_a_round_pad_hole(tmp_path):
