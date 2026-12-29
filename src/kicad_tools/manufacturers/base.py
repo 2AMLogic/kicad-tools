@@ -1121,10 +1121,6 @@ class DesignRules:
     # existing profiles' shared annular-ring behavior.
     min_pth_annular_ring_mm: float | None = None
 
-    # Wire anchors are vias that get soldered. A profile whose via floor is too
-    # thin for that sets this (Issue #11982); None keeps the via floor.
-    min_wire_anchor_annular_ring_mm: float | None = None
-
     # Two-tier THT/anchor-via to SMD-pad spacing bands (Issues #8843, #9421, #10172):
     # error strictly below ``danger``, warning strictly below ``warning``.
     # None uses the rule's calibrated defaults. New fields go at the end to
@@ -1162,6 +1158,11 @@ class DesignRules:
     # edge JLCDFM was observed to grade Warning). ``None`` means no band is
     # recorded: only the danger floor applies, so no via warning is emitted.
     annular_ring_via_warning_mm: float | None = None
+
+    # Appended last too. Wire anchors are vias that get soldered; a profile
+    # whose via floor is too thin for that sets this (Issue #11982). ``None``
+    # keeps the via floor.
+    min_wire_anchor_annular_ring_mm: float | None = None
 
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
