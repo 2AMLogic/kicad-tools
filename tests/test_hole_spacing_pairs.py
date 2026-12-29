@@ -22,6 +22,7 @@ from kicad_tools.manufacturers.fabrication_overrides import (
     FabricationOverride,
     apply_fabrication_overrides,
 )
+from kicad_tools.manufacturers.project_generator import build_project_rules
 from kicad_tools.router.mfr_limits import get_mfr_limits
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.rules.dimensions import DimensionRules
@@ -325,7 +326,7 @@ def _check_dimensions(board: Path, mfr: str, layers: int) -> int:
     )
 
 
-@pytest.mark.parametrize(("floor", "expected"), [(None, 0), (0.1, 0), (0.5, 2), (0.6, 2)])
+@pytest.mark.parametrize(("floor", "expected"), [(None, 0), (0.1, 0), (0.5, 0), (0.6, 2)])
 def test_check_project_drill_floor(tmp_path, capsys, floor, expected):
     _via_pair(tmp_path, 0.4)
     board = tmp_path / "holes.kicad_pcb"
@@ -335,6 +336,36 @@ def test_check_project_drill_floor(tmp_path, capsys, floor, expected):
     assert _check_dimensions(board, "jlcpcb", 6) == expected
     if expected:
         assert f"minimum {floor:.3f}mm (via-to-via, project minimum)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mfr", JLC)
+def test_check_generated_project_keeps_pair_figures(tmp_path, mfr):
+    """The scalar kct writes into its own projects does not cancel the via figure."""
+    _via_pair(tmp_path, 0.4)
+    board = tmp_path / "holes.kicad_pcb"
+    generated = build_project_rules(_rules(mfr))
+    assert generated["min_hole_to_hole"] == 0.5
+    project = {"board": {"design_settings": {"rules": generated}}}
+    board.with_suffix(".kicad_pro").write_text(json.dumps(project))
+    assert _check_dimensions(board, mfr, 6) == 0
+
+
+@pytest.mark.parametrize(
+    ("override", "floor", "via", "mixed"),
+    [
+        (0.45, 0.45, 0.2, 0.45),  # project echoes the overridden scalar
+        (0.45, 0.5, 0.2, 0.45),  # project generated before the override
+        (0.45, 0.6, 0.6, 0.6),
+        (None, 0.3, 0.3, 0.5),  # not an echo: still a project tightening
+    ],
+)
+def test_project_floor_echo_and_tightening(tmp_path, override, floor, via, mixed):
+    rules = _rules() if override is None else _overridden(override)
+    for builder, required in ((_via_pair, via), (_mixed_pair, mixed)):
+        pcb = builder(tmp_path, 0.1)
+        results = DimensionRules(floor).check(pcb, rules)
+        (finding,) = [v for v in results.violations if v.rule_id == "hole_to_hole_clearance"]
+        assert finding.required_value == required
 
 
 @pytest.mark.parametrize(("mfr", "expected"), [("pcbway", 0), ("jlcpcb", 2), ("jlcpcb-tier1", 2)])

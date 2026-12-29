@@ -436,8 +436,11 @@ def _native_hole_pair(items: list[str]) -> str:
 
     kicad-cli 10 describes a through via as ``Via [net] on F.Cu - B.Cu``
     (other types are prefixed ``Micro via`` / ``Blind via`` / ``Buried via``)
-    and a plated pad as ``PTH pad N [net] of REF``; it does not report slotted
-    drills under this rule.  Anything else, including renamed outer layers, is
+    and a plated pad as ``PTH pad N [net] of REF``.  It does not report slotted
+    drills under this rule (probed on kicad-cli 10.0.8: two round PTH pads
+    0.4 mm apart are reported at a 0.5 mm minimum; slot-slot and slot-round
+    pairs at the same gap are not), so ``PTH pad`` here means a round drill.
+    Anything else, including renamed outer layers, is
     an unspecified pair.
     """
     from kicad_tools.manufacturers.base import HOLE_PAIR_OTHER, HOLE_PAIR_PAD, HOLE_PAIR_VIA

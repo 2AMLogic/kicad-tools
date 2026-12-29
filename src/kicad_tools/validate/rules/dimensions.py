@@ -6,11 +6,13 @@ for traces, vias, and annular rings against manufacturer design rules.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from kicad_tools.core.geometry import rotate_pad_offset, segment_to_segment_distance
 from kicad_tools.manufacturers.base import (
+    DEFAULT_HOLE_TO_HOLE_MM,
     HOLE_PAIR_OTHER,
     HOLE_PAIR_PAD,
     HOLE_PAIR_VIA,
@@ -356,16 +358,26 @@ class DimensionRules(DRCRule):
             pair: hole_to_hole_requirement(design_rules, pair)
             for pair in (HOLE_PAIR_VIA, HOLE_PAIR_PAD, HOLE_PAIR_OTHER)
         }
-        # The project's explicit minimum can raise each pair independently.
-        if self.project_min_hole_to_hole_mm is not None:
-            for pair, (required, _) in requirements.items():
-                if self.project_min_hole_to_hole_mm > required:
-                    requirements[pair] = (self.project_min_hole_to_hole_mm, "project minimum")
         # Profiles without pair figures keep the plain, unannotated message.
         pair_specific = any(
             getattr(design_rules, name, None) is not None
             for name in ("min_via_hole_to_hole_mm", "min_pad_hole_to_hole_mm")
         )
+        # A stricter project minimum can raise each pair independently. On a
+        # profile with pair figures, a project value that only repeats the
+        # profile scalar is not a tightening: kct writes that scalar into the
+        # projects it generates, and applying it would cancel the pair figures.
+        floor = self.project_min_hole_to_hole_mm
+        if floor is not None and not (
+            pair_specific
+            and any(
+                math.isclose(floor, echo)
+                for echo in (DEFAULT_HOLE_TO_HOLE_MM, design_rules.min_hole_to_hole_mm)
+            )
+        ):
+            for pair, (required, _) in requirements.items():
+                if floor > required:
+                    requirements[pair] = (floor, "project minimum")
 
         # Collect all drill holes: vias + through-hole pads
         drills: list[_DrillHole] = []
