@@ -29,7 +29,10 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
+
+import numpy as np
 
 from .geometry import Pt, Rect, dist, rects_overlap
 
@@ -66,6 +69,10 @@ class RefineRegion:
 class OctilinearLattice:
     """Balanced quadtree lattice over a rectangular board region.
 
+    ``material`` (``(xs, ys) -> mask``) drops the nodes, and their edges,
+    that fall outside a non-rectangular board (issue #11971).  The survivors
+    keep their keys and coordinates.
+
     Attributes:
         nodes: node key -> exact (x, y) coordinate.  Node keys are integer
             multiples of :attr:`unit` from :attr:`origin`, so coincident
@@ -82,11 +89,13 @@ class OctilinearLattice:
         refine_regions: list[RefineRegion],
         *,
         coarse: float = 3.2,
+        material: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
     ) -> None:
         if coarse <= 0:
             raise ValueError(f"coarse cell size must be positive, got {coarse}")
         self.bbox = bbox
         self.coarse = coarse
+        self.material = material
         self.refine_regions = list(refine_regions)
         self.max_level = max((r.level_for(coarse) for r in self.refine_regions), default=0)
         # Finest cell size actually representable, and the node-coordinate
@@ -288,6 +297,13 @@ class OctilinearLattice:
                     add_edge(mid, cb)
                 else:
                     add_edge(ca, cb)
+
+        if self.material is not None and nodes:
+            xy = np.array(list(nodes.values()), dtype=float)
+            keep = self.material(xy[:, 0], xy[:, 1])
+            if not keep.all():
+                nodes = {k: p for (k, p), ok in zip(nodes.items(), keep, strict=True) if ok}
+                edges = {(a, b) for a, b in edges if a in nodes and b in nodes}
 
         adj: dict[NodeKey, list[tuple[NodeKey, float]]] = defaultdict(list)
         for k1, k2 in edges:

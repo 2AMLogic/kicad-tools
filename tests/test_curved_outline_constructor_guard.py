@@ -1,4 +1,4 @@
-"""BBox-only engines must not silently admit newly supported curved edges."""
+"""Board constructors must not silently replace curved edges with a box."""
 
 import math
 
@@ -14,10 +14,22 @@ _CIRCLE_HOLE = (
 )
 
 
-@pytest.mark.parametrize("outline", [_CIRCLE_BOARD, _CIRCLE_HOLE])
-def test_bbox_constructor_refuses_curved_boundary(outline):
-    with pytest.raises(ValueError, match="curved Edge.Cuts.*bounding box"):
-        LatticePathfinder.from_board(f"(kicad_pcb {outline})")
+def test_lattice_keeps_a_curved_outer_boundary():
+    """Issue #11971: the circle, not its bounding box, is the board."""
+    router = LatticePathfinder.from_board(f"(kicad_pcb {_CIRCLE_BOARD})")
+    boundary = router._escape_boundary
+    assert boundary.margin > 0
+    assert boundary.segment_clear((5, 5), (6, 5), 0.1)
+    assert not boundary.segment_clear((0.5, 0.5), (0.5, 0.5), 0.1)
+
+
+def test_lattice_keeps_a_curved_cutout():
+    router = LatticePathfinder.from_board(f"(kicad_pcb {_CIRCLE_HOLE})")
+    assert router.outline == [(0, 0), (10, 0), (10, 10), (0, 10)]
+    boundary = router._escape_boundary
+    assert boundary.margin > 0
+    assert boundary.segment_clear((2, 2), (8, 2), 0.1)
+    assert not boundary.segment_clear((2, 5), (8, 5), 0.1)
 
 
 def test_mesh_keeps_a_curved_outer_boundary():

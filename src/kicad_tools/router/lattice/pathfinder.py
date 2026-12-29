@@ -1246,15 +1246,36 @@ class LatticePathfinder:
         from ..fixed_copper import FixedFillObstacles
 
         self.fixed_fills = FixedFillObstacles()
+        self._escape_boundary_key: tuple | None = None
         self.set_escape_boundary(None, 0.0)
 
     def set_escape_boundary(self, edges: list[tuple[Pt, Pt]] | None, clearance: float) -> None:
-        """Install actual Edge.Cuts and its clearance floor for all routed copper."""
-        from .escape_boundary import EscapeBoundary
+        """Install actual Edge.Cuts and its clearance floor for all routed copper.
 
+        ``None`` means no Edge.Cuts data: :attr:`outline` is the board.  An
+        empty list is an outline that rejects all copper.
+
+        Raises:
+            ValueError: the edges do not close into usable contours (#11971).
+        """
+        from .escape_boundary import EscapeBoundary, checked_outline_boundary
+
+        # Only real Edge.Cuts is validated, not the fallback or an empty list.
+        build = checked_outline_boundary if edges else EscapeBoundary
         if edges is None:
             edges = list(zip(self.outline, self.outline[1:] + self.outline[:1], strict=True))
-        self._escape_boundary = EscapeBoundary(edges, clearance)
+        # The router re-installs on every net: skip the work when unchanged.
+        key = (tuple(edges), getattr(edges, "max_error_mm", 0.0), clearance)
+        if key == self._escape_boundary_key:
+            return
+        boundary = build(edges, clearance)
+        previous = self._escape_boundary_key
+        self._escape_boundary = boundary
+        self._escape_boundary_key = key
+        # Lattice nodes were dropped against the old outline: build again.
+        if previous is not None and previous[0] != key[0]:
+            self._lattice = None
+            self._obstacles = None
 
     def set_pairwise(self, pairwise: LatticePairwise | None) -> None:
         """Install (or clear) the id-space HV pairwise projection (#4602).
@@ -1327,9 +1348,18 @@ class LatticePathfinder:
         pcb_path_or_text: str | Path,
         rules: DesignRules | None = None,
         layer_stack: LayerStack | None = None,
+        *,
+        edge_clearance: float = 0.0,
         **knobs: float,
     ) -> LatticePathfinder:
-        """Build a pathfinder from a ``.kicad_pcb`` file or text."""
+        """Build a pathfinder from a ``.kicad_pcb`` file or text.
+
+        Copper keeps ``edge_clearance`` mm (plus the certified chord error of
+        curved edges) from the true Edge.Cuts outline and cutouts.
+
+        Raises:
+            ValueError: the board has no usable closed outline.
+        """
         from ..io import _extract_edge_segments, load_pads_for_analysis
 
         if isinstance(pcb_path_or_text, Path):
@@ -1341,17 +1371,10 @@ class LatticePathfinder:
 
         pads = load_pads_for_analysis(text)
         segments = _extract_edge_segments(text)
-        # This constructor still represents the board as a bounding box.
-        # A certified chord chain does not make that box equivalent to a
-        # curved outer boundary or an interior cutout. Keep the formerly
-        # unsupported geometry explicit rather than silently losing it.
-        if getattr(segments, "max_error_mm", 0.0) > 0:
-            raise ValueError(
-                "Unsupported curved Edge.Cuts in this bounding box constructor; "
-                "use the grid router to preserve the curved boundary"
-            )
-        outline = _outline_from_edges(segments)
-        return cls(outline, pads, rules, layer_stack, **knobs)
+        # The bbox only frames the lattice; the edges say what is board.
+        pathfinder = cls(_outline_from_edges(segments), pads, rules, layer_stack, **knobs)
+        pathfinder.set_escape_boundary(segments, edge_clearance)
+        return pathfinder
 
     # -- static substrate ---------------------------------------------------
 
@@ -1371,7 +1394,12 @@ class LatticePathfinder:
         if self._lattice is not None:
             return self._lattice
         self.lattice_builds += 1
-        self._lattice = OctilinearLattice(self._bbox, self._refine_regions(), coarse=self.coarse)
+        self._lattice = OctilinearLattice(
+            self._bbox,
+            self._refine_regions(),
+            coarse=self.coarse,
+            material=self._escape_boundary.material_mask,
+        )
         self._obstacles = self._make_obstacles(self._lattice)
         return self._lattice
 
@@ -10630,13 +10658,16 @@ class LatticePathfinder:
 def _outline_from_edges(
     segments: list[tuple[tuple[float, float], tuple[float, float]]],
 ) -> list[Pt]:
-    """Board outline as a CCW bbox rectangle from Edge.Cuts segments.
+    """The CCW bounding rectangle of Edge.Cuts segments: the lattice's frame.
 
-    Same contract as the mesh engine's outline reader: every committed fleet
-    board in scope is rectangular, so the bbox is the exact outline.
+    Not the board shape -- :meth:`LatticePathfinder.set_escape_boundary` holds
+    that.
+
+    Raises:
+        ValueError: there are no segments.
     """
     if not segments:
-        return []
+        raise ValueError("Board outline: there are no Edge.Cuts segments")
     xs: list[float] = []
     ys: list[float] = []
     for (x1, y1), (x2, y2) in segments:
