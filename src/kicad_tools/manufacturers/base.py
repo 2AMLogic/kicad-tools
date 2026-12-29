@@ -1146,6 +1146,11 @@ class DesignRules:
     trace_width_tolerance: TraceWidthTolerance | None = None
     # Overall plated slot length divided by tool diameter. None leaves slots ungraded.
     min_plated_slot_length_width_ratio: float | None = None
+    # Wire anchors are vias that get soldered; a profile whose via floor is too
+    # thin for that sets this (Issue #11982). ``None`` keeps the via floor.
+    # Keyword-only, so it takes no positional constructor slot.
+    min_wire_anchor_annular_ring_mm: float | None = field(default=None, kw_only=True)
+
     # Appended last to preserve positional constructor order (Issue #11476).
     # Plated-hole wall copper and finished-bore tolerance with provenance, read
     # from the profile YAML's top-level ``barrel_plating`` block. ``None``
@@ -1158,11 +1163,6 @@ class DesignRules:
     # edge JLCDFM was observed to grade Warning). ``None`` means no band is
     # recorded: only the danger floor applies, so no via warning is emitted.
     annular_ring_via_warning_mm: float | None = None
-
-    # Appended last too. Wire anchors are vias that get soldered; a profile
-    # whose via floor is too thin for that sets this (Issue #11982). ``None``
-    # keeps the via floor.
-    min_wire_anchor_annular_ring_mm: float | None = None
 
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
