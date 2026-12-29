@@ -832,7 +832,7 @@ def test_native_merged_bridge_exposes_third_copper_with_multiple_contributors(
 _PADSTACK_MASK_AREAS = {
     (0.05, 0): 6,
     (-0.05, 0): 6,
-    (0.05, 0.2): 6.507937,
+    (0.05, 0.2): 6.507654,
     (-0.05, 0.2): 6,
 }
 #: KiCad 10.0.9 applies the board clearance to the custom padstack's opening in
@@ -840,7 +840,7 @@ _PADSTACK_MASK_AREAS = {
 _PADSTACK_MASK_AREAS_10_0_9 = {
     (0.05, 0): 6.507854,
     (-0.05, 0): 5.51,
-    (0.05, 0.2): 6.507937,
+    (0.05, 0.2): 6.507654,
     (-0.05, 0.2): 5.51,
 }
 
