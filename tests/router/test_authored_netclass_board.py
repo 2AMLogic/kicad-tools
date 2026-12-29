@@ -207,6 +207,13 @@ def _route(pcb: Path, backend: str) -> Path:
             "--seed",
             "42",
             "--force",
+            # This test is about netclass clearance (#6243), not time budgets:
+            # no wall-clock limit may decide whether the HV detour is found
+            # (#11879).  The subprocess timeout below still stops a hang.
+            "--timeout",
+            "0",
+            "--per-net-timeout",
+            "0",
         ],
         capture_output=True,
         text=True,
@@ -231,8 +238,8 @@ def _routed_census(out: Path) -> list:
 
 
 BACKENDS = [
-    # The pure-Python search needs ~60 s for the detour, over the bulk job's
-    # per-test budget; it runs in the slow-tests workflow instead.
+    # The pure-Python search takes 16-19 s for the HV detour on a dispatch
+    # host, longer on a loaded runner; it runs in the slow-tests workflow.
     pytest.param("python", marks=pytest.mark.slow),
     pytest.param("cpp", marks=pytest.mark.requires_router_cpp),
 ]
