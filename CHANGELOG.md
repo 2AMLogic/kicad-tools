@@ -7,6 +7,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-28
+
+### Upgrade notes / behaviour changes
+
+- **kicad-tools requires Python 3.11.5 or later; Python 3.10 users stay on 0.39.0**
+  (Issue #11929). Python 3.10 reached end of life in October 2026, and the
+  fixed releases of Pillow 13, filelock and soupsieve need 3.11, so the package
+  no longer installs there. A consumer repository that still declares
+  `requires-python = ">=3.10"` fails to lock with "No solution found when
+  resolving dependencies"; raise it to `>=3.11.5` before taking this release.
+  The `tomli` backport is no longer a dependency.
+
+- **`kct check` can now report `mask_negative_expansion` and
+  `mask_multi_segment` warnings on boards with a `.kicad_dru`** (Issue #11947),
+  and `optimize-traces --drc-aware` may roll back an edit there that exposes
+  copper. Review any new warnings.
+
+### Fixed
+
+- **`kct route` no longer stalls, then silently skips, the layer-stackup rewrite
+  on a board with a `)` in a layer alias** (Issue #11928). An entry such as
+  `(50 "User.1" user "Notes (top)")` sent the rewrite into exponential regex
+  backtracking and left the board declaring its old copper count; the stackup
+  is now read with quoted strings kept whole, so the update takes milliseconds
+  and the aliased entry survives intact. A stackup written on one line, as
+  kicad-tools' own compact output does, is now escalated too. Parsing a file
+  with a long run of `#` or `;` comments after its root expression no longer
+  hangs, and the reasoning agent's DRC check keeps its scratch files in a
+  private temporary directory that is removed when the save fails partway.
+
+- **`kct validate-footprints` no longer reports an overlap between pads that
+  share a number** (Issue #11936). Two pads carrying the same non-empty number
+  are one electrical contact, as in a module footprint that joins a surface
+  land to a plated hole, so the pair is no longer compared: the `pad_overlap`
+  error and the `pad_touching` and `pad_spacing` warnings are all dropped for
+  it, and `kct fix-footprints` no longer pulls such a pair apart. Overlapping
+  pads with different numbers, or with both numbers empty, are still errors.
+
+- **The two solder-mask opening checks now run on boards with custom design
+  rules** (Issue #11947). `mask_negative_expansion` and `mask_multi_segment`
+  read the `.kicad_dru` and report UNKNOWN only when it does not parse or names
+  a constraint that may change a mask opening. The `optimize-traces` mask
+  screen now runs on those boards too.
+
+### Added
+
+- **`kct sch add-headers` brings chosen nets out to 2-pin signal and ground
+  headers** (Issue #11933). `kct sch add-headers board.kicad_sch SCLK MISO MOSI`
+  places one `Connector_Generic:Conn_01x02` per named net in free space on the
+  sheet, with pin 1 on the net, pin 2 on `--ground-net` (default `GND`), a
+  unique `J` reference and the 2.54 mm pin-header footprint (`--footprint`
+  overrides it). Each pin gets a short wire stub carrying the kind of
+  attachment the net already uses -- a local label, a global label or a
+  power symbol -- so the header joins the net without routing, and the
+  command re-reads the netlist afterwards to confirm every new pin landed
+  where intended and no existing pin moved, restoring the files otherwise.
+  A local or hierarchical label is found by its bare or sheet-qualified name
+  (`/Sub/FOO`) and gets its header on the sheet that carries it; global and
+  power nets get theirs on the root sheet. A net that does not exist, is
+  auto-named, or is a local name on more than one sheet is rejected with its
+  name, as is a header whose stubs would join two nets, and nothing is
+  written; `--dry-run` lists the plan. Re-running skips nets that already
+  have such a header (`--force` adds another). Follow it with
+  `kct pcb sync-netlist` to place the footprints.
+
+### Changed
+
+- **`requires-python` is `>=3.11.5` and Pillow is 13** (Issue #11929). The
+  lock resolves one version each of Pillow (13.0.0), filelock (4.7.0) and
+  soupsieve (4.1.6) instead of forking on 3.10, which closes the Dependabot
+  alerts those packages carried. The Python 3.10 classifier is removed, and
+  ruff and mypy target 3.11. `kct doctor` compares the patch component too, so
+  3.11.4 is reported below the floor and 3.11.5 passes.
+
 ## [0.39.0] - 2026-12-26
 
 ### Upgrade notes / behaviour changes
@@ -22324,6 +22398,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.40.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.40.0
 [0.39.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.39.0
 [0.38.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.38.0
 [0.37.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.37.0
