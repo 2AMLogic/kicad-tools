@@ -30,8 +30,12 @@ The same child sheet placed twice annotates its second placement ``U11``
 and spells its units ``U11A``/``U11B`` (``unconnected-(U11B-TEST-Pad7)``).
 
 The project's subpart-ID settings do not change these spellings (probed:
-``subpart_first_id`` is ignored by the exporter), so the default letters
-are all a board can carry.
+``subpart_first_id`` is ignored by the exporter).
+
+A unit with a custom display name (``(unit_name "PortX")`` on its unit
+sub-symbol) is spelled with that name **instead of** its letter
+(``unconnected-(U1PortX-A1-Pad1)``; issue #12008), verbatim even when it
+holds spaces or ``/``.  An unnamed unit of the same part keeps its letter.
 """
 
 from __future__ import annotations
@@ -161,9 +165,20 @@ _SINGLE = (
 )
 
 
+def _dual_lib_named(unit_names: dict[str, str]) -> str:
+    """``_DUAL_LIB`` with ``(unit_name ...)`` on each given unit sub-symbol."""
+    lib = _DUAL_LIB
+    for sub_symbol, name in unit_names.items():
+        opening = f'(symbol "{sub_symbol}" '
+        assert opening in lib
+        lib = lib.replace(opening, f'{opening}(unit_name "{name}") ')
+    return lib
+
+
 def _write_schematic(
     path: Path,
     *,
+    dual_lib: str = _DUAL_LIB,
     with_unit_b: bool = True,
     with_u2: bool = True,
     placements: tuple[tuple[str, str | None], ...] = ((_ROOT_PATH, None),),
@@ -181,7 +196,7 @@ def _write_schematic(
     wiring = [item for part in parts for item in part[6]]
     path.write_text(
         f'(kicad_sch (version 20250114) (generator "test") (uuid "{uuid}") (paper "A3")\n'
-        f"(lib_symbols {_DUAL_LIB} {_SINGLE_LIB})\n" + "\n".join(symbols + flags + wiring) + "\n)\n"
+        f"(lib_symbols {dual_lib} {_SINGLE_LIB})\n" + "\n".join(symbols + flags + wiring) + "\n)\n"
     )
     return path
 
@@ -487,6 +502,104 @@ def test_repeated_sheet_placements_map_units_under_their_own_reference(tmp_path:
     board = _write_board(tmp_path / "swap.kicad_pcb", {"U1": u1, "U11": u11})
     result = compare_netlists(root, board)
     assert [(m.ref, m.pad) for m in result.mismatches] == [("U11", "7")]
+
+
+# --------------------------------------------------------------------------
+# Custom unit names replace the letter (issue #12008)
+# --------------------------------------------------------------------------
+
+# ``unit_name`` per sub-symbol -> the suffix KiCad 10.0.9 spells for unit A's
+# and unit B's pins (``kicad-cli sch export netlist`` on these fixtures).
+_NAMINGS = {
+    "both": ({"DUAL_1_1": "PortX", "DUAL_2_1": "Aux"}, "PortX", "Aux"),
+    "unit-a-only": ({"DUAL_1_1": "PortX"}, "PortX", "B"),
+    "unit-b-only": ({"DUAL_2_1": "Aux"}, "A", "Aux"),
+    "space-and-slash": ({"DUAL_1_1": "Port X", "DUAL_2_1": "A/B"}, "Port X", "A/B"),
+    "empty-name": ({"DUAL_1_1": ""}, "A", "B"),
+    "common-unit-named": ({"DUAL_0_1": "Com"}, "A", "B"),
+    "swapped-letters": ({"DUAL_1_1": "B", "DUAL_2_1": "A"}, "B", "A"),
+}
+
+
+def _named_ncs(a: str, b: str, common: str) -> dict[str, str]:
+    """U1's board pads with unit suffixes ``a``/``b``, and ``common`` on pad 9."""
+    return {
+        "1": f"unconnected-(U1{a}-A1-Pad1)",
+        "2": f"unconnected-(U1{a}-B-Pad2)",
+        "6": "/DOUT",
+        "7": f"unconnected-(U1{b}-TEST-Pad7)",
+        "8": "unconnected-(U1-Pad8)",
+        "9": f"unconnected-(U1{common}-VCC-Pad9)",
+    }
+
+
+@pytest.mark.parametrize(("unit_names", "a", "b"), _NAMINGS.values(), ids=_NAMINGS.keys())
+def test_custom_unit_names_replace_the_letter(
+    tmp_path: Path, unit_names: dict[str, str], a: str, b: str
+) -> None:
+    sch_path = _write_schematic(tmp_path / "dual.kicad_sch", dual_lib=_dual_lib_named(unit_names))
+    assert _schematic_unit_suffixes(sch_path) == {
+        ("U1", "1"): frozenset({a}),
+        ("U1", "2"): frozenset({a}),
+        ("U1", "6"): frozenset({b}),
+        ("U1", "7"): frozenset({b}),
+        ("U1", "9"): frozenset({a, b}),
+    }
+    for common in (a, b):  # either placed unit's copy of the common pin
+        u1 = _named_ncs(a, b, common)
+        board = _write_board(tmp_path / "dual.kicad_pcb", {"U1": u1, "U2": dict(_KICAD_U2)})
+        result = compare_netlists(sch_path, board)
+        assert result.clean is True
+        assert result.vacuous is False
+
+
+@pytest.mark.parametrize(
+    ("pad", "override"),
+    [
+        ("1", "unconnected-(U1A-A1-Pad1)"),  # the letter a named unit no longer has
+        ("1", "unconnected-(U1Aux-A1-Pad1)"),  # unit B's name on unit A's pin
+        ("7", "unconnected-(U1PortX-TEST-Pad7)"),  # unit A's name on unit B's pin
+        ("7", "unconnected-(U1Other-TEST-Pad7)"),  # no unit has this name
+        ("7", "unconnected-(U1Au-TEST-Pad7)"),  # prefix of the name
+        ("9", "unconnected-(U1B-VCC-Pad9)"),  # letter on the common pin
+        ("8", "unconnected-(U1Aux-Pad8)-Pad8)"),  # unnamed pin takes no name
+    ],
+)
+def test_wrong_unit_names_still_mismatch(tmp_path: Path, pad: str, override: str) -> None:
+    lib = _dual_lib_named({"DUAL_1_1": "PortX", "DUAL_2_1": "Aux"})
+    sch_path = _write_schematic(tmp_path / "dual.kicad_sch", dual_lib=lib)
+    u1 = _named_ncs("PortX", "Aux", "PortX") | {pad: override}
+    board = _write_board(tmp_path / "dual.kicad_pcb", {"U1": u1, "U2": dict(_KICAD_U2)})
+    result = compare_netlists(sch_path, board)
+    assert [(m.ref, m.pad) for m in result.mismatches] == [("U1", pad)]
+    assert result.mismatches[0].pcb_net == override
+
+
+def test_unplaced_units_name_is_rejected(tmp_path: Path) -> None:
+    lib = _dual_lib_named({"DUAL_1_1": "PortX", "DUAL_2_1": "Aux"})
+    sch_path = _write_schematic(tmp_path / "dual.kicad_sch", with_unit_b=False, dual_lib=lib)
+    u1 = {
+        "1": "unconnected-(U1PortX-A1-Pad1)",
+        "2": "unconnected-(U1PortX-B-Pad2)",
+        "9": "unconnected-(U1Aux-VCC-Pad9)",
+    }
+    board = _write_board(tmp_path / "dual.kicad_pcb", {"U1": u1, "U2": dict(_KICAD_U2)})
+    result = compare_netlists(sch_path, board)
+    assert [(m.ref, m.pad) for m in result.mismatches] == [("U1", "9")]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [("Std", "Alt", "Alt"), ("Std", "", "A"), ("", "Alt", "Alt"), ("Std", None, "Std")],
+)
+def test_last_body_style_name_in_file_order_wins(
+    tmp_path: Path, first: str, second: str | None, expected: str
+) -> None:
+    """Unit A with two body styles, spelled as ``kicad-cli`` 10.0.9 spells it."""
+    node = "" if second is None else f'(unit_name "{second}")'
+    lib = _dual_lib_named({"DUAL_1_1": first})[:-1] + f' (symbol "DUAL_1_2" {node}))'
+    sch_path = _write_schematic(tmp_path / "dual.kicad_sch", dual_lib=lib)
+    assert _schematic_unit_suffixes(sch_path)[("U1", "1")] == frozenset({expected})
 
 
 # --------------------------------------------------------------------------
