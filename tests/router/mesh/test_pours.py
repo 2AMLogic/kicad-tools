@@ -5,21 +5,23 @@ poly2tri mesh holes (so corridors route around them) and as obstacle-model
 polygons (so the 45-fit declines any leg entering a pour, or -- Issue #11954 --
 passing closer than the clearance to it).  These tests prove the
 segment-vs-polygon clearance predicate and that a net whose pour-blind P1
-corridor cut straight through a pour now routes cleanly around it.
+corridor cut straight through a pour now routes cleanly around it.  Issue
+#11970 applies the same requirement to via bodies.
 """
 
 from __future__ import annotations
 
 import pytest
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from kicad_tools.router.clearance_kernel import CLEARANCE_EPSILON_MM
 from kicad_tools.router.layers import Layer
 from kicad_tools.router.mesh.geometry import point_in_polygon, segments_intersect
+from kicad_tools.router.mesh.navmesh import NavMesh
 from kicad_tools.router.mesh.obstacles import ObstacleModel
 from kicad_tools.router.mesh.pathfinder import MeshPathfinder
 from kicad_tools.router.primitives import Pad
-from kicad_tools.router.rules import DesignRules
+from kicad_tools.router.rules import DesignRules, NetClassRouting
 
 pytestmark = pytest.mark.requires_router_cpp
 
@@ -225,3 +227,136 @@ def test_parallel_lane_pitch_against_committed_copper(pitch: float, routed: int)
     conns = [((n, 0), pads[2 * n - 2], pads[2 * n - 1], None) for n in (1, 2)]
     routes, stats = pf.route_netset(conns)
     assert stats.routed == routed
+
+
+# -- Issue #11970: via bodies need the same clearance from raw pour outlines ----
+
+# Far enough from every side of the board to get a mesh hole.
+_INNER_POUR = [(10.0, 5.0), (20.0, 5.0), (20.0, 10.0), (10.0, 10.0)]
+# Via body radius plus the default clearance.
+_VIA_REACH = _RULES.via_diameter / 2 + _CLEARANCE
+
+
+def _layer_pad(x: float, y: float, net: int, layer: Layer, height: float = 1.0) -> Pad:
+    return Pad(
+        x=x, y=y, width=1.0, height=height, net=net, net_name=f"N{net}",
+        layer=layer, ref=f"P{net}-{x}", pin="1",
+    )  # fmt: skip
+
+
+def _min_via_gap(route, pour: list[tuple[float, float]]) -> float:
+    """Smallest via-body-to-pour gap, measured independently with shapely."""
+    area = Polygon(pour)
+    return min(Point(v.x, v.y).distance(area) - v.diameter / 2 for v in route.vias)
+
+
+@pytest.mark.parametrize(
+    ("pour", "site", "allowed"),
+    [
+        # Interior pour, measured off its top side (y = 10).
+        (_INNER_POUR, (15.0, 7.5), False),  # inside
+        (_INNER_POUR, (15.0, 10.0), False),  # on the outline
+        (_INNER_POUR, (15.0, 10.2), False),  # body overlaps
+        (_INNER_POUR, (15.0, 10.0 + _VIA_REACH - 0.15), False),  # 0.05 mm gap
+        (_INNER_POUR, (15.0, 10.0 + _VIA_REACH), True),  # exactly at clearance
+        (_INNER_POUR, (15.0, 11.0), True),
+        # Off a corner the distance is radial, not the bounding box's.
+        (_INNER_POUR, (20.3, 10.3), False),
+        (_INNER_POUR, (20.4, 10.4), True),
+        # Edge-adjacent pour (no mesh hole), top side at y = 5.
+        (_EDGE_POUR, (15.0, 2.5), False),
+        (_EDGE_POUR, (15.0, 5.0), False),
+        (_EDGE_POUR, (15.0, 5.2), False),
+        (_EDGE_POUR, (15.0, 5.0 + _VIA_REACH - 0.15), False),
+        (_EDGE_POUR, (15.0, 5.0 + _VIA_REACH), True),
+        (_EDGE_POUR, (15.0, 6.0), True),
+    ],
+)
+def test_via_keeps_clearance_from_pour(
+    pour: list[tuple[float, float]], site: tuple[float, float], allowed: bool
+) -> None:
+    pf = MeshPathfinder(_SMALL_OUTLINE, [], _RULES, pours=[pour])
+    assert bool(pf._pour_holes()) is (pour is _INNER_POUR), "precondition: hole / no hole"
+    assert pf._via_allowed_at(site, 1, _VIA_REACH, (0, 1), {}) is allowed
+    # Without pours the same site is free.
+    bare = MeshPathfinder(_SMALL_OUTLINE, [], _RULES)
+    assert bare._via_allowed_at(site, 1, _VIA_REACH, (0, 1), {}) is True
+
+
+@pytest.mark.parametrize(
+    ("floors", "net_class"),
+    [
+        ({}, NetClassRouting(name="HV", priority=1, clearance=0.5)),
+        ({1: 0.5}, None),
+    ],
+    ids=["net-class", "authored-floor"],
+)
+def test_via_uses_the_routed_nets_clearance(monkeypatch, floors, net_class) -> None:
+    rules = DesignRules(net_clearance_floors=floors)
+    a = _layer_pad(3.0, 15.0, 1, Layer.F_CU)
+    b = _layer_pad(27.0, 15.0, 1, Layer.B_CU)
+    pf = MeshPathfinder(_SMALL_OUTLINE, [a, b], rules, pours=[_EDGE_POUR])
+    gates = []
+
+    def capture(*args, **kwargs):
+        gates.append(args[7])  # ``via_allowed``
+
+    monkeypatch.setattr(NavMesh, "astar_layered", capture)
+    pf._route_via_injection(a, b, net_class, {}, present_cost_factor=0.0)
+
+    (via_allowed,) = gates
+    body = rules.via_diameter / 2
+    assert not via_allowed((15.0, 5.0 + body + 0.4), 0, 1)
+    assert via_allowed((15.0, 5.0 + body + 0.5), 0, 1)
+
+
+def _slot_fixture(height: float):
+    """A layer change forced into a slot of ``height`` mm between two pours.
+
+    The other-net walls block B.Cu at x = 10 and F.Cu at x = 20, so the F.Cu ->
+    B.Cu via has to sit between them, where only the slot is free of pour.
+    """
+    lo, hi = 10.0 - height / 2, 10.0 + height / 2
+    pours = [
+        [(11.0, 1.0), (19.0, 1.0), (19.0, lo), (11.0, lo)],
+        [(11.0, hi), (19.0, hi), (19.0, 19.0), (11.0, 19.0)],
+    ]
+    pads = [
+        _layer_pad(3.0, 10.0, 1, Layer.F_CU),
+        _layer_pad(27.0, 10.0, 1, Layer.B_CU),
+        _layer_pad(10.0, 10.0, 2, Layer.B_CU, height=19.6),
+        _layer_pad(20.0, 10.0, 3, Layer.F_CU, height=19.6),
+    ]
+    return pads, pours
+
+
+def _edge_via_fixture():
+    """A layer change whose cheapest site sits 0.15 mm off a hole-less pour."""
+    pads = [_layer_pad(5.5, 16.5, 1, Layer.F_CU), _layer_pad(24.0, 13.0, 1, Layer.B_CU)]
+    return pads, [[(5.0, 0.1), (12.5, 0.1), (12.5, 6.0), (5.0, 6.0)]]
+
+
+@pytest.mark.parametrize(
+    ("fixture", "holes", "routed"),
+    [
+        (_edge_via_fixture(), False, True),
+        (_slot_fixture(1.2), True, True),  # room for the via
+        (_slot_fixture(0.9), True, False),  # room for the trace only
+    ],
+    ids=["edge-pour", "wide-slot", "narrow-slot"],
+)
+def test_layer_change_near_pour_never_violates(fixture, holes: bool, routed: bool) -> None:
+    pads, pours = fixture
+    pf = MeshPathfinder(_SMALL_OUTLINE, pads, _RULES, pours=pours)
+    assert bool(pf._pour_holes()) is holes
+
+    result = pf._route_via_injection(pads[0], pads[1], None, {}, present_cost_factor=0.0)
+
+    if not routed:
+        assert result is None
+        return
+    assert result is not None
+    route = result[0]
+    assert route.vias
+    for pour in pours:
+        assert _min_via_gap(route, pour) >= _CLEARANCE - CLEARANCE_EPSILON_MM

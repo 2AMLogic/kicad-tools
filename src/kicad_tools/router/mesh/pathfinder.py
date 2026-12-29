@@ -943,10 +943,14 @@ class MeshPathfinder:
         * inside a DIFFERENT net's pad -> a short, never allowed;
         * inside its OWN net's pad -> via-in-pad, allowed only when the fab tier
           permits it (default OFF -> pruned, so pad-site vias never ship);
+        * inside a pour outline, or closer to it than the routed net's
+          clearance (issue #11970) -> declined;
         * over copper another net committed on either spanned layer -> declined.
 
-        Portal midpoints are free-space by construction, so the default result
-        is "allowed"; this gate exists to prune the pathological sites.
+        ``via_radius`` is the via body radius plus the clearance resolved for
+        the routed net.  Portal midpoints are free-space by construction, so
+        the default result is "allowed"; this gate exists to prune the
+        pathological sites.
         """
         for pad in self.pads:
             half_w, half_h = pad_half_extents(pad)
@@ -961,6 +965,8 @@ class MeshPathfinder:
         if not self._via_clears_outline(site):
             return False
         if self.cutouts and not self._via_clears_cutouts(site):
+            return False
+        if self.pours and not self._via_clears_pours(site, via_radius):
             return False
         if not self.fixed_fills.via_clear(
             site,
@@ -1021,6 +1027,20 @@ class MeshPathfinder:
             if cut.contains(site) or not clears_cut(body, cut, required):
                 return False
         return True
+
+    def _via_clears_pours(self, site: Pt, via_radius: float) -> bool:
+        """True when a via body at ``site`` keeps off every pour (issue #11970).
+
+        The segment check's own predicate, asked of a zero-length leg as wide
+        as the via: ``site`` may not touch an outline, and the body must keep
+        the routed net's clearance (``via_radius`` less the body radius).
+        Pours carry no net or layer, so every one is foreign to a through-via.
+        """
+        radius = self.rules.via_diameter / 2.0
+        body = ObstacleModel(
+            [], [], self.pours, half=radius, clearance=max(via_radius - radius, 0.0)
+        )
+        return body.is_clear(site, site)
 
     def _route_via_injection(
         self,
