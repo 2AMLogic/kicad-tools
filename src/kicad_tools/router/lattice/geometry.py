@@ -85,6 +85,20 @@ def seg_rect_intersect(a: Pt, b: Pt, rect: Rect) -> bool:
     if pt_in_rect(a, rect) or pt_in_rect(b, rect):
         return True
     x0, y0, x1, y1 = rect
+    # Perf (#11973): most candidates miss by a wide margin, and the four side
+    # tests below cost far more than this rejection.  A segment whose bounding
+    # box clears the rectangle cannot cross or graze it.  The slack is wider
+    # than the 1e-12 graze tolerance, so contact still takes the full test.
+    ax, ay = a
+    bx, by = b
+    slack = 1e-9
+    if (
+        (ax < x0 - slack and bx < x0 - slack)
+        or (ax > x1 + slack and bx > x1 + slack)
+        or (ay < y0 - slack and by < y0 - slack)
+        or (ay > y1 + slack and by > y1 + slack)
+    ):
+        return False
     corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
     for c1, c2 in zip(corners, corners[1:] + corners[:1], strict=False):
         if segs_intersect(a, b, c1, c2):
