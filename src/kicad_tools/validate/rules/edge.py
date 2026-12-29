@@ -28,6 +28,9 @@ from .base import DRCRule, drc_clear
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from rtree.index import Index
+
+    from kicad_tools.core.board_outline import Point
     from kicad_tools.manufacturers import DesignRules
     from kicad_tools.schema.pcb import PCB, FilledOutlineRegion, Footprint, Pad
 
@@ -50,12 +53,38 @@ if TYPE_CHECKING:
 # to, so they keep this plain float epsilon.
 _CLEARANCE_EPSILON_MM = 1e-4
 
+# On short straight outlines a scalar scan costs less than an R-tree query.
+_ZONE_INDEX_MIN_EDGES = 64
+
 
 def _outline_geometry_error(
     outline_segments: Sequence[tuple[tuple[float, float], tuple[float, float]]],
 ) -> float:
     """Certified chord-chain error to subtract from measured copper clearances."""
     return float(getattr(outline_segments, "max_error_mm", 0.0) or 0.0)
+
+
+def _zone_edge_index(segments: Sequence[tuple[Point, Point]], reach: float) -> Index:
+    """Index the area around each segment where a vertex could fail clearance.
+
+    Any vertex within ``reach`` of a segment lies in its expanded bounding
+    box. The scalar distance and acceptance band decide the verdict.
+    """
+    from rtree.index import Index
+
+    return Index(
+        (
+            i,
+            (
+                min(x1, x2) - reach,
+                min(y1, y2) - reach,
+                max(x1, x2) + reach,
+                max(y1, y2) + reach,
+            ),
+            None,
+        )
+        for i, ((x1, y1), (x2, y2)) in enumerate(segments)
+    )
 
 
 def _pad_kernel_shape(pad: Pad, footprint: Footprint):
@@ -461,6 +490,11 @@ class EdgeClearanceRule(DRCRule):
 
         geometry_error = _outline_geometry_error(outline_segments)
 
+        # Add the certified chord error before pruning: it is deducted from
+        # the measured gap below. The index is shared by all checked polygons.
+        reach = max(0.0, min_clearance + geometry_error)
+        index = None
+
         for zone in pcb.zones:
             # Rule areas prohibit copper; their boundary is not copper, even
             # when it extends to (or beyond) the board edge.
@@ -470,26 +504,26 @@ class EdgeClearanceRule(DRCRule):
             polygons_to_check = zone.filled_polygons if zone.filled_polygons else [zone.polygon]
 
             for polygon in polygons_to_check:
+                if index is None and polygon and len(outline_segments) >= _ZONE_INDEX_MIN_EDGES:
+                    index = _zone_edge_index(outline_segments, reach)
                 for point in polygon:
-                    # Zone polygon vertices are already in board-relative space.
-                    board_point = point
-                    distance = (
-                        self._min_distance_to_outline(board_point, outline_segments)
-                        - geometry_error
-                    )
-                    hit = _first_point_inside_region(filled_regions, (board_point,))
-
-                    if hit is not None:
+                    region = _kernel_inside_region(filled_regions, *point)
+                    if region is not None:
                         distance = 0.0
+                    else:
+                        candidates = outline_segments
+                        if index is not None:
+                            candidates = [outline_segments[i] for i in index.intersection(point)]
+                        distance = self._min_distance_to_outline(point, candidates) - geometry_error
 
                     # Issue #9724: zone copper rides the probed copper-to-edge
                     # band, like traces and SMD pads.
                     if not drc_clear(distance, min_clearance):
                         items: tuple[str, ...] = (zone.net_name or f"Net {zone.net_number}",)
-                        if hit is not None:
+                        if region is not None:
                             items = (
                                 zone.net_name or f"Net {zone.net_number}",
-                                f"Inside filled {hit[0].shape_type} cut-out",
+                                f"Inside filled {region.shape_type} cut-out",
                             )
                         results.add(
                             DRCViolation(
