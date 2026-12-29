@@ -14,8 +14,9 @@ mechanism landed untested in PR #5532 (there were no consumer items to
 exercise it), so :func:`test_every_unmigrated_consumer_item_carries_xfail`
 asserts it over the whole collected suite.
 
-**A row whose group is in ``report.MIGRATED_GROUPS`` is a merge gate.**  Its
-consumer has had its Phase 3/4 PR, the hook leaves the item un-``xfail``\\ ed,
+**A row whose group is in ``report.GATED_GROUPS`` is a merge gate.**  Its
+consumer has had its Phase 3/4 PR (or, for group 13, is gated as it stands,
+Issue #11949), the hook leaves the item un-``xfail``\\ ed,
 and :func:`test_adapter_agrees_with_kicad_cli` asserts agreement for real.
 The gated reading drives that same unmodified consumer at the clearance
 **kicad-cli itself applies** (``adapter.verdicts_at_project_rules``), so the
@@ -84,6 +85,7 @@ from tests.conformance.report import (
     ADVISORY_TRACE_SEEDS,
     CLASSIFICATIONS,
     CONSERVATIVE,
+    GATED_GROUPS,
     MIGRATED_GROUPS,
     OUT_OF_SCOPE,
     QUANTISED_GROUPS,
@@ -283,10 +285,10 @@ def _consumer_verdicts(adapter: ConsumerAdapter, case) -> set[frozenset[str]]:
     rule axis to ground truth's own value is what makes the gate a statement
     about the thing the migration actually moved.
     """
-    if adapter.group in MIGRATED_GROUPS:
+    if adapter.group in GATED_GROUPS:
         at_project = getattr(adapter, "verdicts_at_project_rules", None)
         assert at_project is not None, (
-            f"{adapter.name} (group {adapter.group}) is in MIGRATED_GROUPS but "
+            f"{adapter.name} (group {adapter.group}) is in GATED_GROUPS but "
             "does not implement verdicts_at_project_rules(case); a gated row "
             "must be drivable at kicad-cli's own rule value"
         )
@@ -314,7 +316,7 @@ def test_adapter_agrees_with_kicad_cli(
     exactly, so a red (well, xfailed) item here corresponds to a non-zero cell
     in the published table.
 
-    For a **migrated** group (``report.MIGRATED_GROUPS``) the item carries no
+    For a **gated** group (``report.GATED_GROUPS``) the item carries no
     ``xfail`` -- that is the flip its epic phase exists to make -- and the
     consumer is driven at kicad-cli's own rule value; see
     :func:`_consumer_verdicts` for why the two readings differ.  A gated
@@ -349,7 +351,7 @@ def test_adapter_agrees_with_kicad_cli(
         elif in_truth and not in_consumer:
             under.append(f"{pair.kind} {sorted(pair.nets)} gap={pair.target_gap_mm:.4f}")
 
-    if adapter.group in MIGRATED_GROUPS and not compared:
+    if adapter.group in GATED_GROUPS and not compared:
         # A gate over an empty denominator is green for the wrong reason.  An
         # xfailed row can afford to be vacuous (the published table carries
         # the real denominator); a gated one cannot, because "no in-scope pair
@@ -378,7 +380,7 @@ def test_adapter_agrees_with_kicad_cli(
             "re-pin CI_SEEDS or widen the scope"
         )
 
-    if adapter.group in MIGRATED_GROUPS:
+    if adapter.group in GATED_GROUPS:
         assert_migrated_group_agrees(
             adapter,
             over=over,
@@ -577,11 +579,11 @@ def test_migrated_groups_are_wired_and_drivable_at_ground_truths_rule_value() ->
       #5654 rule defect instead of for a geometry disagreement.
     """
     consumer_groups = {g for g in WIRED_GROUPS if g != KERNEL_GROUP}
-    assert not (MIGRATED_GROUPS - consumer_groups), (
-        "MIGRATED_GROUPS names groups that are not wired consumer groups: "
-        f"{sorted(MIGRATED_GROUPS - consumer_groups)}"
+    assert not (GATED_GROUPS - consumer_groups), (
+        "GATED_GROUPS names groups that are not wired consumer groups: "
+        f"{sorted(GATED_GROUPS - consumer_groups)}"
     )
-    for group in sorted(MIGRATED_GROUPS):
+    for group in sorted(GATED_GROUPS):
         adapter = _ADAPTERS_BY_GROUP[group]
         assert hasattr(adapter, "verdicts_at_project_rules"), (
             f"{adapter.name} (group {group}) is migrated but cannot be driven "
@@ -637,7 +639,7 @@ def test_every_unmigrated_consumer_item_carries_xfail(request: pytest.FixtureReq
     would fail the moment a consumer starts agreeing, which is the outcome the
     epic is working towards).
     """
-    candidates = [i for i in _consumer_items(request) if item_group(i) not in MIGRATED_GROUPS]
+    candidates = [i for i in _consumer_items(request) if item_group(i) not in GATED_GROUPS]
 
     missing = [item.nodeid for item in candidates if item.get_closest_marker("xfail") is None]
     assert not missing, f"consumer items collected without an auto-xfail: {missing}"
@@ -655,7 +657,7 @@ def test_migrated_consumer_items_are_hard_gates(request: pytest.FixtureRequest) 
 
     The mirror image of the test above, and the assertion that makes "group N
     is no longer report-only" checkable rather than declared.  Registering a
-    group in ``MIGRATED_GROUPS`` while the hook still xfails its items would
+    group in ``GATED_GROUPS`` while the hook still xfails its items would
     leave the epic's Phase 3/4 acceptance criterion unmet *and* invisible --
     the suite would stay green either way.
 
@@ -663,7 +665,7 @@ def test_migrated_consumer_items_are_hard_gates(request: pytest.FixtureRequest) 
     ``-k`` or a single-module run there may be no migrated item present, which
     says nothing about the mechanism.
     """
-    gated = [i for i in _consumer_items(request) if item_group(i) in MIGRATED_GROUPS]
+    gated = [i for i in _consumer_items(request) if item_group(i) in GATED_GROUPS]
     if not gated:
         pytest.skip(
             "no migrated-group consumer items collected -- run the whole "
@@ -672,7 +674,7 @@ def test_migrated_consumer_items_are_hard_gates(request: pytest.FixtureRequest) 
 
     still_xfailed = [item.nodeid for item in gated if item.get_closest_marker("xfail") is not None]
     assert not still_xfailed, (
-        "these consumer items belong to a group in MIGRATED_GROUPS but are "
+        "these consumer items belong to a group in GATED_GROUPS but are "
         f"still auto-xfailed, so their disagreement cannot redden a build: {still_xfailed}"
     )
 
@@ -681,7 +683,7 @@ def test_migrated_consumer_items_are_hard_gates(request: pytest.FixtureRequest) 
 # The advisory rows at a matched rule (Issue #9922)
 # ---------------------------------------------------------------------------
 #
-# Thirteen groups are gated outright.  The other six -- ``report.ADVISORY_GROUPS``
+# Fourteen groups are gated outright.  The other five -- ``report.ADVISORY_GROUPS``
 # -- are advisory: their ``consumer`` rows above stay auto-xfailed, because a
 # kernel migration that has not been scheduled must not be forced by a gate.
 # What *can* be gated today is their classification.  ``report.CLASSIFICATIONS``
@@ -724,9 +726,6 @@ RULE_VALUE_LEDGER: dict[tuple[int, int], tuple[str, ...]] = {
     (12, 0): ("pad-via ['N5', 'N6'] gap=0.1782",),
     (12, 1): ("pad-via ['N6', 'N7'] gap=0.1933",),
     (12, 2): ("seg-seg ['N3', 'N4'] gap=0.1752",),
-    (13, 0): ("pad-via ['N5', 'N6'] gap=0.1782",),
-    (13, 1): ("pad-via ['N6', 'N7'] gap=0.1933",),
-    (13, 2): ("seg-seg ['N3', 'N4'] gap=0.1752",),
 }
 
 _SAME_RULE_LEDGERS = (SAME_RULE_OVER_LEDGER, SAME_RULE_UNDER_LEDGER, RULE_VALUE_LEDGER)

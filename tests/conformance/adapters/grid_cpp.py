@@ -18,6 +18,11 @@ The argument order mirrors the production call site
 with both hash lists empty (no same-component relaxation is in effect on these
 boards) and no diff-pair partner.
 
+This group's corpus and named-fixture rows are a merge gate without a kernel
+migration (``report.REFINEMENT_GATED_GROUPS``, Issue #11949), and
+``test_commit_gate_boundary.py`` holds each distance check at the threshold.
+What the adapter does not exercise is listed in ``report.GATE_EXCLUSIONS``.
+
 **Pads carry no roundrect / oval flag.**  ``Grid3D::add_pad`` takes
 ``is_circular`` and a rotation, and nothing else: "Oval and roundrect pads
 retain conservative rectangle bounds" (``grid.cpp``).  That single missing bit
@@ -86,6 +91,16 @@ class GridCppAdapter:
         production call site.
         """
         return self._verdicts(case, project_rules(case))
+
+    def violation_at_project_rules(self, case: CopperCase, context: PairContext) -> int | None:
+        """One pair's ``violation_type`` at kicad-cli's clearance, ``None`` if valid.
+
+        For ``test_commit_gate_boundary`` (Issue #11949), which names the branch
+        it expects to answer and chooses the insertion order itself, so the
+        candidate-via-vs-stored-segment check is reachable too.
+        """
+        result = self._validate(_cpp(), case, context, net_ids(case), project_rules(case))
+        return None if result.valid else result.violation_type
 
     def _verdicts(self, case: CopperCase, rules) -> set[Verdict]:
         router_cpp = _cpp()
