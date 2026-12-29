@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
+from kicad_tools.core.geometry import point_to_segment_distance
 
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
@@ -27,6 +28,14 @@ def point_in_polygon(x: float, y: float, polygon: list[tuple[float, float]]) -> 
     edge or vertex is acceptable; issue #7224).
     """
     return _core_point_in_polygon(x, y, polygon, boundary_inside=True)
+
+
+def _within(x: float, y: float, polygon: list[tuple[float, float]], distance: float) -> bool:
+    """Whether the point is within ``distance`` mm of the polygon's boundary."""
+    return any(
+        point_to_segment_distance(x, y, ax, ay, bx, by) <= distance
+        for (ax, ay), (bx, by) in zip(polygon, polygon[1:] + polygon[:1], strict=True)
+    )
 
 
 class FootprintOutsideBoardRule(DRCRule):
@@ -61,7 +70,7 @@ class FootprintOutsideBoardRule(DRCRule):
         """
         results = DRCResults()
 
-        outline_polygon = pcb.get_board_outline()
+        outline_polygon, outline_error = pcb.get_board_outline_tessellated()
         if not outline_polygon or len(outline_polygon) < 3:
             # No usable board outline -- nothing to check.
             results.rules_checked += 1
@@ -74,7 +83,12 @@ class FootprintOutsideBoardRule(DRCRule):
 
         for footprint in pcb.footprints:
             fx, fy = footprint.position
-            if not point_in_polygon(fx, fy, outline_polygon):
+            # An origin on a curved edge can fall just outside its chords,
+            # by at most the tessellation bound.
+            inside = point_in_polygon(fx, fy, outline_polygon) or (
+                outline_error > 0 and _within(fx, fy, outline_polygon, outline_error)
+            )
+            if not inside:
                 # Compute distance to nearest edge for the message.
                 distance = EdgeClearanceRule()._min_distance_to_outline((fx, fy), outline_segments)
                 results.add(
