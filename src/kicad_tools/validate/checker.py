@@ -2607,7 +2607,7 @@ class DRCChecker:
         Returns:
             DRCResults containing ``via_in_pad`` /
             ``via_in_pad_process_missing`` / ``via_in_pad_process_ineligible``
-            violations (one per offending via/pad pair).  Empty only
+            violations (one per offending via/logical pad pair).  Empty only
             when every in-pad via satisfies a declared, eligible process
             (e.g. JLCPCB Capability Plus's 4+ layer POFV process).  Also
             ``via_at_pad_edge`` warnings (issue #7220).

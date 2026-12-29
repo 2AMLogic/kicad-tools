@@ -59,6 +59,13 @@ Via at pad edge (issue #7220):
   as ``via_in_pad``, and not for a via that is legal in-pad under the
   declared eligible process).
 
+One logical pad, one finding (issue #11997):
+
+* A logical pad is one pad number on one footprint instance.  It may be built
+  from several copper pieces (composite thermal pads).  Each via gets at most
+  one finding per logical pad: in-pad if the drill overlaps any piece, else at
+  most one ``via_at_pad_edge`` carrying the smallest gap over the pieces.
+
 Out of scope (explicitly): blind/buried vias, microvias, and
 controlled-impedance differential pairs.  These require additional
 DesignRules fields (see issue #2635 acceptance criteria and the
@@ -178,8 +185,8 @@ class ViaInPadRule(DRCRule):
             design_rules: The active manufacturer's design rules.
 
         Returns:
-            DRCResults containing one violation per (via, pad) pair that
-            violates the rule -- see the class docstring for the three
+            DRCResults containing one violation per (via, logical pad) pair
+            that violates the rule -- see the class docstring for the three
             distinct rule_ids this can emit.
         """
         results = DRCResults()
@@ -197,8 +204,16 @@ class ViaInPadRule(DRCRule):
         # Collect SMD pads grouped by net number for O(N+M) scanning
         # rather than O(N*M) full cross product.  Net 0 is unconnected
         # and is intentionally excluded -- vias near unconnected pads
-        # are caught by the clearance rule.
-        pads_by_net: dict[int, list[tuple[Footprint, Pad, tuple[float, float, float, float]]]] = {}
+        # are caught by the clearance rule.  Within a net, the copper pieces
+        # of one logical pad (footprint instance, pad number) are kept
+        # together so each via reports it once (issue #11997).
+        pads_by_net: dict[
+            int,
+            dict[
+                tuple[int, str],
+                list[tuple[Footprint, Pad, tuple[float, float, float, float]]],
+            ],
+        ] = {}
         # Share the router's complete physical census: anonymous NPTH holes
         # count too, and malformed drilled geometry must fail closed.
         component_holes = component_holes_from_document(pcb)
@@ -209,7 +224,8 @@ class ViaInPadRule(DRCRule):
                 if pad.net_number == 0:
                     continue
                 bbox = _pad_absolute_bbox(pad, fp)
-                pads_by_net.setdefault(pad.net_number, []).append((fp, pad, bbox))
+                logical_pads = pads_by_net.setdefault(pad.net_number, {})
+                logical_pads.setdefault((id(fp), pad.number), []).append((fp, pad, bbox))
 
         layer_count = len(pcb.copper_layers) if hasattr(pcb, "copper_layers") else None
 
@@ -223,43 +239,52 @@ class ViaInPadRule(DRCRule):
             [pad_to_mask, 0.0]
             + [
                 float(margin)
-                for entries in pads_by_net.values()
-                for _fp, pad, _bbox in entries
+                for logical_pads in pads_by_net.values()
+                for pieces in logical_pads.values()
+                for _fp, pad, _bbox in pieces
                 if (margin := getattr(pad, "solder_mask_margin", None)) is not None
             ]
         )
 
-        # For each via, check pads on the same net.
+        # For each via, check the logical pads on the same net.
         for via in pcb.vias:
             if via.net_number == 0:
                 continue
             candidates = pads_by_net.get(via.net_number)
             if not candidates:
                 continue
-            for fp, pad, bbox in candidates:
-                if not _via_inside_pad(via, bbox, pad, fp):
+            for pieces in candidates.values():
+                in_pad = next(
+                    ((fp, pad) for fp, pad, bbox in pieces if _via_inside_pad(via, bbox, pad, fp)),
+                    None,
+                )
+                if in_pad is None:
                     # Issue #7220: a drill that misses the copper can still
                     # sit closer to the pad's mask aperture than the fab's
                     # minimum mask dam -- no web is left to hold the tent.
-                    if (
-                        self.report_pad_edge
-                        and dam > DRC_TOLERANCE
-                        and self._near_bbox(via, bbox, dam + mask_reach)
-                    ):
-                        gap = drill_to_mask_aperture_gap(
-                            via, pad, fp, pad_to_mask_clearance=pad_to_mask
-                        )
-                        if (
-                            gap is not None
-                            and gap < dam - DRC_TOLERANCE
-                            and not self._pofv_eligible(via, process, layer_count, component_holes)
-                        ):
-                            results.add(
-                                self._make_edge_violation(
-                                    via, fp, pad, gap, dam, pad_mask_margin(pad, pad_to_mask)
-                                )
+                    if not (self.report_pad_edge and dam > DRC_TOLERANCE):
+                        continue
+                    near = [
+                        (gap, fp, pad)
+                        for fp, pad, bbox in pieces
+                        if self._near_bbox(via, bbox, dam + mask_reach)
+                        and (
+                            gap := drill_to_mask_aperture_gap(
+                                via, pad, fp, pad_to_mask_clearance=pad_to_mask
                             )
+                        )
+                        is not None
+                        and gap < dam - DRC_TOLERANCE
+                    ]
+                    if near and not self._pofv_eligible(via, process, layer_count, component_holes):
+                        gap, fp, pad = min(near, key=lambda item: item[0])
+                        results.add(
+                            self._make_edge_violation(
+                                via, fp, pad, gap, dam, pad_mask_margin(pad, pad_to_mask)
+                            )
+                        )
                     continue
+                fp, pad = in_pad
                 if not supported:
                     results.add(self._make_violation(via, fp, pad))
                     continue
