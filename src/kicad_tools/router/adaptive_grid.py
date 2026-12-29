@@ -108,6 +108,7 @@ class AdaptiveGridResult:
         phase2_time_ms: Time spent on channel routing (Phase 2)
         coarse_resolution: Grid resolution used for channel routing
         fine_resolutions: Map of component ref to fine resolution used
+        pad_escape_skipped: True when the caller turned Phase 1 off
     """
 
     escape_result: SubGridResult | None = None
@@ -119,6 +120,7 @@ class AdaptiveGridResult:
     phase2_time_ms: float = 0.0
     coarse_resolution: float = 0.0
     fine_resolutions: dict[str, float] = field(default_factory=dict)
+    pad_escape_skipped: bool = False
 
     @property
     def all_routes(self) -> list[Route]:
@@ -153,10 +155,13 @@ class AdaptiveGridResult:
         if self.fine_resolutions:
             for ref, res in sorted(self.fine_resolutions.items()):
                 lines.append(f"  Fine grid ({ref}): {res:.4f}mm")
-        lines.append(
-            f"  Phase 1 (pad escape): {self.escaped_pads} pads escaped, "
-            f"{self.failed_escapes} failed, {self.phase1_time_ms:.0f}ms"
-        )
+        if self.pad_escape_skipped:
+            lines.append("  Phase 1 (pad escape): skipped")
+        else:
+            lines.append(
+                f"  Phase 1 (pad escape): {self.escaped_pads} pads escaped, "
+                f"{self.failed_escapes} failed, {self.phase1_time_ms:.0f}ms"
+            )
         lines.append(
             f"  Phase 2 (channel routing): {self.nets_routed}/{self.nets_attempted} nets, "
             f"{self.phase2_time_ms:.0f}ms"
@@ -354,6 +359,8 @@ class AdaptiveGridRouter:
         nets: dict[int, list[tuple[str, str]]],
         pads: dict[tuple[str, str], Pad],
         route_fn: Callable[[], list[Route]] | None = None,
+        *,
+        pad_escape: bool = True,
     ) -> AdaptiveGridResult:
         """Execute two-phase adaptive grid routing.
 
@@ -365,18 +372,25 @@ class AdaptiveGridRouter:
             pads: Map of (ref, pin) to Pad objects
             route_fn: Callable that routes all nets and returns list[Route].
                 If None, uses self.router (must be set).
+            pad_escape: Run Phase 1.  Pass False for a Phase 2 engine that
+                reaches pads by exact geometry and cannot see grid escape
+                stubs (the lattice, Issue #11978); Phase 1's escape search,
+                its grid marking and its hard-fail check are then skipped.
 
         Returns:
             AdaptiveGridResult with escape and channel routes
         """
-        result = AdaptiveGridResult(coarse_resolution=self.grid.resolution)
+        result = AdaptiveGridResult(
+            coarse_resolution=self.grid.resolution, pad_escape_skipped=not pad_escape
+        )
 
         # Phase 1: Pad escape routing
-        phase1_start = time.time()
-        result.escape_result, result.escape_routes, result.fine_resolutions = (
-            self._phase1_pad_escape(pads)
-        )
-        result.phase1_time_ms = (time.time() - phase1_start) * 1000
+        if pad_escape:
+            phase1_start = time.time()
+            result.escape_result, result.escape_routes, result.fine_resolutions = (
+                self._phase1_pad_escape(pads)
+            )
+            result.phase1_time_ms = (time.time() - phase1_start) * 1000
 
         # Phase 2: Channel routing
         phase2_start = time.time()
