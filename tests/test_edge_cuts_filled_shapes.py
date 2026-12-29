@@ -394,9 +394,9 @@ class TestEdgeClearanceFilledCutouts:
         pcb = _write_board(tmp_path, BARE_CIRCLE, INTERIOR_VIA + "\n  " + EXTERIOR_VIA)
         results = _run_rule(pcb)
         vias = [v for v in results.errors if v.rule_id == "edge_clearance_via"]
-        assert len(vias) == 1
-        assert vias[0].actual_value == pytest.approx(0.0)
-        assert vias[0].location == pytest.approx((61.0, 51.0))
+        assert sorted(v.required_value for v in vias) == [0.3, 0.5]
+        assert all(v.actual_value == 0.0 for v in vias)
+        assert all(v.location == pytest.approx((61.0, 51.0)) for v in vias)
 
     def test_pad_inside_cutout_flagged(self, tmp_path):
         # The single U1 pad sits at the circle centre (footprint at 60, 50).
@@ -697,8 +697,8 @@ class TestEdgeClearanceFootprintCutouts:
         pcb = _write_fp_board(tmp_path, FP_BARE_CIRCLE, INTERIOR_VIA + "\n  " + EXTERIOR_VIA)
         results = _run_rule(pcb)
         vias = [v for v in results.errors if v.rule_id == "edge_clearance_via"]
-        assert len(vias) == 1
-        assert vias[0].actual_value == pytest.approx(0.0)
+        assert sorted(v.required_value for v in vias) == [0.3, 0.5]
+        assert all(v.actual_value == 0.0 for v in vias)
 
 
 # ---------------------------------------------------------------------------
