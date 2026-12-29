@@ -22590,7 +22590,9 @@ def _route_parser() -> argparse.ArgumentParser:
             "the zone fill, route exactly the links kicad-cli reports as "
             "unconnected_items on GND/VCC-style pours, up to N rounds, stopping "
             "at zero or when the count stops falling. Default 12; 0 disables the "
-            "loop and the stranded-pad verdict."
+            "loop and the stranded-pad verdict. When --timeout cannot fit one "
+            "attempt, links are first closed in batches that do not count "
+            "against N."
         ),
     )
     parser.add_argument(
