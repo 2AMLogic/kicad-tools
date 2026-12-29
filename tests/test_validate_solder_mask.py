@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.rules.solder_mask import SolderMaskPadRules
 
 # -- Mock classes ----------------------------------------------------------
@@ -52,7 +53,7 @@ class MockPad:
         self.drill_offset = (0.0, 0.0)
         self.position = position
         self.size = size
-        self.layers = layers or ["F.Cu", "F.Paste", "F.Mask"]
+        self.layers = ["F.Cu", "F.Paste", "F.Mask"] if layers is None else layers
         self.drill = drill
         self.net_name = net_name
         self.net_number = net_number
@@ -332,6 +333,80 @@ class TestMinPadSize:
         pad_violations = [v for v in results.violations if v.rule_id == "min_pad_size"]
         assert len(pad_violations) == 1
         assert pad_violations[0].location == pytest.approx((105.0, 203.0))
+
+
+# -- Non-Copper Aperture Tests ----------------------------------------------
+
+
+def _size_violations(pad: MockPad) -> list:
+    pcb = MockPCB(footprints=[MockFootprint(pads=[pad])])
+    results = SolderMaskPadRules().check(pcb, MockDesignRules(min_pad_size_mm=0.25))
+    return [v for v in results.violations if v.rule_id == "min_pad_size"]
+
+
+class TestMinPadSizeApertures:
+    """Issue #11984: stencil and mask apertures are not copper lands."""
+
+    @pytest.mark.parametrize(
+        "layers",
+        [
+            ["F.Paste"],
+            ["B.Paste"],
+            ["F.Mask"],
+            ["B.Mask"],
+            ["F.Paste", "F.Mask"],
+            ["*.Paste", "*.Mask"],
+        ],
+    )
+    def test_non_copper_aperture_skipped(self, layers):
+        assert _size_violations(MockPad(number="", size=(0.2, 0.5), layers=layers)) == []
+
+    @pytest.mark.parametrize(
+        "number, layers",
+        [
+            ("1", ["F.Cu", "F.Paste"]),
+            ("1", ["B.Cu", "B.Paste", "B.Mask"]),
+            ("1", ["*.Cu", "*.Mask"]),
+            ("1", ["F&B.Cu"]),
+            ("", ["F.Cu"]),
+            ("1", []),
+            ("1", ["Mystery.Layer"]),
+            ("1", ["F.Paste", "Mystery.Layer"]),
+        ],
+    )
+    def test_copper_or_unknown_layers_still_measured(self, number, layers):
+        violations = _size_violations(MockPad(number=number, size=(0.2, 0.5), layers=layers))
+
+        assert len(violations) == 1
+        assert violations[0].items == (f"U1-{number}",)
+
+    def test_mask_only_aperture_still_gets_mask_clearance_check(self):
+        pad = MockPad(size=(0.2, 0.5), layers=["F.Mask"], solder_mask_margin=0.02)
+        pcb = MockPCB(footprints=[MockFootprint(pads=[pad])])
+
+        results = SolderMaskPadRules().check(pcb, MockDesignRules())
+
+        assert [v.rule_id for v in results.violations] == ["solder_mask_clearance"]
+
+    def test_parsed_paste_window_beside_undersized_land(self, tmp_path):
+        """The issue's synthetic pair gives one finding, at the copper pad."""
+        board = tmp_path / "test.kicad_pcb"
+        board.write_text(
+            """(kicad_pcb (version 20240108) (generator "test")
+  (net 0 "") (net 1 "N")
+  (footprint "Test" (layer "F.Cu") (at 10 10)
+    (property "Reference" "U1")
+    (pad "" smd rect (at 0 0) (size 0.20 0.50) (layers "F.Paste"))
+    (pad "1" smd rect (at 2 0) (size 0.20 0.50) (layers "F.Cu" "F.Mask") (net 1 "N"))))
+"""
+        )
+        rules = MockDesignRules(min_pad_size_mm=0.25)
+
+        results = SolderMaskPadRules().check(PCB.load(board), rules)
+
+        violations = [v for v in results.violations if v.rule_id == "min_pad_size"]
+        assert [v.items for v in violations] == [("U1-1",)]
+        assert violations[0].location == pytest.approx((12.0, 10.0))
 
 
 # -- Rotation-Correct Location Tests ---------------------------------------
