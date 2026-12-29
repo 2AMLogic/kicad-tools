@@ -230,6 +230,14 @@ _DEFAULT_VIA_LENGTH_MM = 1.6
 _CROSSING_LAUNCH_MM = 1.5
 
 
+# Issue #11962: how far past the negotiation deadline the A* loop may still
+# serve the deferred diff-pair fallback legs, in total.
+_FALLBACK_SEARCH_GRACE_S = 5.0
+# Issue #11962: A* pops between two looks at the negotiation deadline.  A
+# search shorter than this never reads the clock.
+_SEARCH_DEADLINE_CHECK_POPS = 256
+
+
 class _FallbackDeadlineExpired(Exception):
     """Unwind the optional leg searches and their trial copper."""
 
@@ -1132,6 +1140,15 @@ class LatticePathfinder:
         # Keys the caller excludes from the gateway retry (a trunk the #6535
         # tap-chain retry handles first).
         self.pair_gateway_skip: frozenset[object] = frozenset()
+        # Issue #11962: negotiation progress sink (``None`` = silent) and the
+        # longest a round runs without reporting.  The caller prints; the
+        # pathfinder only counts.
+        self.progress: Callable[[str], None] | None = None
+        self.progress_interval_s: float = 30.0
+        # Issue #11962: the negotiation's ``time.monotonic()`` deadline, seen
+        # by the A* loop itself.  A between-connections check cannot stop one
+        # search, and a single search on a dense board ran for over a minute.
+        self._search_deadline: float | None = None
         # Log line when :meth:`route_netset` re-negotiated without gateways.
         self.pair_gateway_rollback: str | None = None
         # Issue #6446: per-end gateway verdict of the latest gateway retry,
@@ -3886,7 +3903,13 @@ class LatticePathfinder:
             vp_moves[mk] = out
             return out
 
+        search_deadline = self._search_deadline
+        pops = 0
         while heap:
+            if search_deadline is not None:
+                pops += 1
+                if not pops % _SEARCH_DEADLINE_CHECK_POPS and time.monotonic() >= search_deadline:
+                    return None, "deadline-exceeded"
             f, _c, state = heapq.heappop(heap)
             if state == _GOAL:
                 if came[_GOAL][1] in ("arrive-edge", "arrive-vpair"):
@@ -9186,9 +9209,13 @@ class LatticePathfinder:
         self.hybrid_parity_log = {}
         self.extra_parity_log = {}
         link_history = _LinkSearchHistory()
-        routes, stats = self._route_netset_gateways(
-            connections, link_history=link_history, **kwargs
-        )
+        self._search_deadline = kwargs.get("deadline")
+        try:
+            routes, stats = self._route_netset_gateways(
+                connections, link_history=link_history, **kwargs
+            )
+        finally:
+            self._search_deadline = None
         # The selected copper may predate a rejected retry that hit the deadline.
         stats = replace(
             stats,
@@ -9896,6 +9923,21 @@ class LatticePathfinder:
         pass_order = {item[0]: idx for idx, (_l, kind, item) in enumerate(items) if kind == 0}
         repairs = 0
         best_repairs: tuple[str, ...] = ()
+        # Issue #11962: progress for the caller, one line per round plus a
+        # heartbeat inside a round that runs longer than the interval.
+        heartbeat = link_history.started
+
+        def report(prefix: str, detail: str = "") -> None:
+            nonlocal heartbeat
+            if self.progress is None:
+                return
+            heartbeat = time.monotonic()
+            self.progress(
+                f"{prefix} {iterations_run}/{max_iterations}: "
+                f"{routed_items}/{len(items)} connections routed{detail} "
+                f"({heartbeat - link_history.started:.0f}s elapsed)"
+            )
+
         for it in range(max_iterations):
             # Issue #4472: abort before starting a fresh pass once the per-link
             # budget is spent; the best pass seen so far is returned below.
@@ -10107,16 +10149,27 @@ class LatticePathfinder:
                     return
                 # Issue #6703: the legs are routed partner-aware so a pair's
                 # two legs take the same way round an obstacle wall.
-                flushed = self._route_fallback_pairs_into(
-                    list(deferred_fallback),
-                    routes,
-                    committed=committed,
-                    history=history,
-                    present=present,
-                    escape_plan=escape_plan,
-                    deadline=deadline,
-                    journal=pass_commits,
-                )
+                # Issue #11962: these legs are also routed after a deadline
+                # cut (an open net is worse than an uncoupled one), so the
+                # A* loop gives them a short grace instead of declining all.
+                search_deadline = self._search_deadline
+                if search_deadline is not None:
+                    self._search_deadline = max(
+                        search_deadline, time.monotonic() + _FALLBACK_SEARCH_GRACE_S
+                    )
+                try:
+                    flushed = self._route_fallback_pairs_into(
+                        list(deferred_fallback),
+                        routes,
+                        committed=committed,
+                        history=history,
+                        present=present,
+                        escape_plan=escape_plan,
+                        deadline=deadline,
+                        journal=pass_commits,
+                    )
+                finally:
+                    self._search_deadline = search_deadline
                 for legs in flushed:
                     legs_ok = 0
                     for pol in ("P", "N"):
@@ -10152,6 +10205,11 @@ class LatticePathfinder:
                     deadline_hit = True
                     link_history.record_cut(items[_idx:], reasons, pair_outcomes)
                     break
+                if (
+                    self.progress is not None
+                    and time.monotonic() - heartbeat >= self.progress_interval_s
+                ):
+                    report("  Lattice progress, round", f", {_idx}/{len(items)} searched")
                 # Issue #9581: reaching the item here means its search starts
                 # this pass (the deadline check above is the only gate
                 # between it and the search calls) -- record the key as
@@ -10284,6 +10342,7 @@ class LatticePathfinder:
             flush_fallbacks()
 
             self._trace_negotiation_pass(iterations_run, (routes, reasons))
+            report("  Lattice round", ", cut by the deadline" if deadline_hit else "")
 
             # Issue #9581: fold this pass's real decline reasons into the
             # cross-pass record -- a later truncated pass that becomes the

@@ -6036,6 +6036,7 @@ class Autorouter:
         from .lattice.round_cap import (
             LATTICE_NEGOTIATION_DEFAULT_ROUNDS,
             lattice_deadline_binding,
+            lattice_open_summary,
             lattice_stop_reason,
         )
 
@@ -6155,6 +6156,9 @@ class Autorouter:
                 )
             if hasattr(pf, "kept_anchors"):
                 pf.kept_anchors = dict(self._lattice_kept_anchors)
+            # Issue #11962: routed/total per round, before the deadline.
+            if hasattr(pf, "progress"):
+                pf.progress = functools.partial(print, flush=True)
             routes, stats_ = pf.route_netset(
                 conns,
                 coupled=pairs,
@@ -6299,6 +6303,10 @@ class Autorouter:
                 print(
                     f"    decline[{reason}]: {len(names)} connection(s) "
                     f"on {len(uniq)} net(s): {', '.join(uniq)}"
+                )
+            if stats.deadline_hit:
+                print(
+                    f"    {lattice_open_summary(pf.failure_reasons, self._lattice_attempted_keys)}"
                 )
 
         # Honest per-pair reporting (issue #4270 acceptance): engaged /

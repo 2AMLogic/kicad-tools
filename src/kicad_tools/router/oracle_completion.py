@@ -58,6 +58,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.router.hard_limit import HardTimeLimit, hard_time_limit
+
 if TYPE_CHECKING:
     from kicad_tools.drc.geometric import GeometricDRCResult
     from kicad_tools.drc.violation import DRCViolation
@@ -795,6 +797,18 @@ def _repair_suspects(
     return out
 
 
+@dataclass
+class _Checkpoint:
+    """The last judged board of a running loop, for :class:`HardTimeLimit`."""
+
+    board: bytes | None = None
+    result: OracleCompletionResult | None = None
+    links: list[OracleLink] = field(default_factory=list)
+
+    def save(self, pcb_path: Path, result: OracleCompletionResult, links: list[OracleLink]) -> None:
+        self.board, self.result, self.links = pcb_path.read_bytes(), result, list(links)
+
+
 def run_oracle_completion(
     pcb_path: Path,
     *,
@@ -808,6 +822,73 @@ def run_oracle_completion(
     call_cost_estimate: float = 0.0,
     cut_attributor: CutAttributor | None = None,
     declared_via: tuple[float, float] | None = None,
+    hard_limit_s: float | None = None,
+) -> OracleCompletionResult:
+    """Run :func:`_run_oracle_rounds` inside the hard ``--timeout`` (Issue #11962).
+
+    The loop's own ``time_left`` checks refuse to START a call it cannot
+    afford, but their estimate comes from measured DRC calls: an attempt
+    closing hundreds of links costs many times that.  So the whole loop is
+    also interrupted after ``hard_limit_s`` seconds (``None`` = unbounded).
+    The board is then put back to the last state the gates judged and the
+    result says ``deadline``.  The other arguments and the result are those of
+    :func:`_run_oracle_rounds`.
+    """
+    checkpoint = _Checkpoint()
+    # A spent budget still gets a bound: with no cost estimate the loop's own
+    # check would start the first call anyway.
+    limit = None if hard_limit_s is None else max(hard_limit_s, 1.0)
+    try:
+        with hard_time_limit(limit):
+            return _run_oracle_rounds(
+                pcb_path,
+                oracle=oracle,
+                closer=closer,
+                nets=nets,
+                max_rounds=max_rounds,
+                max_retries=max_retries,
+                log=log,
+                time_left=time_left,
+                call_cost_estimate=call_cost_estimate,
+                cut_attributor=cut_attributor,
+                declared_via=declared_via,
+                checkpoint=checkpoint,
+            )
+    except HardTimeLimit:
+        detail = "interrupted a running call at the --timeout budget (issue #11962)"
+        if log is not None:
+            log(f"  deadline: {detail}; board restored to the last kept state")
+        result = checkpoint.result
+        if result is None:
+            return OracleCompletionResult(
+                ran=False,
+                stop_reason=STOP_DEADLINE,
+                note=detail,
+                deadline_detail=detail,
+            )
+        assert checkpoint.board is not None
+        pcb_path.write_bytes(checkpoint.board)
+        result.stop_reason = STOP_DEADLINE
+        result.deadline_detail = detail
+        result.final_links = len(checkpoint.links)
+        result.final_link_details = list(checkpoint.links)
+        return result
+
+
+def _run_oracle_rounds(
+    pcb_path: Path,
+    *,
+    oracle: Oracle,
+    closer: LinkCloser,
+    nets: Iterable[str],
+    max_rounds: int,
+    max_retries: int,
+    log: Callable[[str], None] | None,
+    time_left: Callable[[], float | None] | None,
+    call_cost_estimate: float,
+    cut_attributor: CutAttributor | None,
+    declared_via: tuple[float, float] | None,
+    checkpoint: _Checkpoint,
 ) -> OracleCompletionResult:
     """Close the KiCad-reported unconnected links on ``nets``, round by round.
 
@@ -966,6 +1047,7 @@ def run_oracle_completion(
     repair: tuple[int, bytes, GeometricDRCResult, list[OracleLink], set[str]] | None = None
     repaired = False
     rnd = -1
+    checkpoint.save(pcb_path, result, links)
     while rnd + 1 < max_rounds:
         rnd += 1
         count, errors = len(links), geo.error_count
@@ -1301,6 +1383,7 @@ def run_oracle_completion(
             kept_caps.update(attempt.footprints)
             result.relaxed_links.extend(attempt.relaxed)
         geo, links = geo_after, after_links
+        checkpoint.save(pcb_path, result, links)
         say(f"    kept: {count} -> {len(links)} link(s)")
         if not links:
             result.stop_reason = STOP_CONVERGED

@@ -11,6 +11,7 @@ not say which limit fired, so a reader cannot tell "give it more rounds"
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -75,3 +76,31 @@ def lattice_stop_reason(
     if stats.iterations >= cap:
         return f"stopped by: round cap ({cap}) -- raise --lattice-iterations for more rounds"
     return None
+
+
+def lattice_open_summary(
+    failure_reasons: Mapping[object, str], attempted: Collection[object]
+) -> str:
+    """Split a deadline-cut run's open connections by what was tried (#11962).
+
+    A ``deadline-exceeded`` decline alone does not say whether a connection is
+    hard or was simply never reached.  ``attempted`` holds the keys whose
+    search started in any round: a key outside it was never searched; a key
+    inside it either carries its own decline reason or, still stamped
+    ``deadline-exceeded``, got no verdict: its search was cut by the
+    deadline, or the kept round never came back to it.
+    """
+    never = sum(1 for key in failure_reasons if key not in attempted)
+    cut = sum(
+        1
+        for key, reason in failure_reasons.items()
+        if key in attempted and reason == "deadline-exceeded"
+    )
+    declined = len(failure_reasons) - never - cut
+    text = (
+        f"open: {len(failure_reasons)} connection(s) -- {never} never attempted before "
+        f"the deadline, {declined} searched and declined"
+    )
+    if cut:
+        text += f", {cut} cut by the deadline without a verdict"
+    return text

@@ -75,6 +75,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from kicad_tools.core.kicad_lock import check_kicad_lock
+from kicad_tools.router.hard_limit import HardTimeLimit, hard_time_limit
 from kicad_tools.router.neck_report import (
     class_width_lookup,
     collect_necked_copper,
@@ -612,6 +613,22 @@ def _optimization_fits_budget(args, quiet: bool = False, stage: str = "Optimizin
             f"under the {need:.0f}s kept for save / zone fill / DRC; issue #6273) ---"
         )
     return False
+
+
+def _oracle_hard_limit(args) -> float | None:
+    """Seconds the KiCad oracle completion may run before it is cut (#11962).
+
+    What is left of ``--timeout`` less what the run still owes afterwards: the
+    post-route DRC (estimated, as :func:`run_post_route_drc` does, from the
+    measured zone fill) and the reporting that follows it, which together may
+    take at most half of what is left.  ``None`` without ``--timeout``.
+    """
+    left = _finishing_time_left(args)
+    if left is None:
+        return None
+    fill = float(getattr(args, "_zone_fill_seconds", 0.0) or 0.0)
+    owed = fill * _DRC_DEADLINE_SAFETY + _FINISHING_EXIT_MARGIN_SEC
+    return left - min(owed, 0.5 * left)
 
 
 def _post_route_drc_budget(args) -> dict:
@@ -4738,6 +4755,9 @@ _interrupt_state: dict[str, Any] = {
     # #5639: path of the ``.access_witness.json`` the last partial save wrote,
     # so the deadline handler can name it in the ``.timeout.json`` receipt.
     "access_witness_path": None,
+    # Issue #11962: ``time.monotonic()`` stop for a clean partial save's
+    # witness replay; ``None`` on the interrupt paths.
+    "replay_deadline": None,
     # Issue #6314 -- the three keys ``_reset_partial_save_state`` owns:
     #
     # ``pre_save_hook``: registered by a stage that mutates the router and the
@@ -4782,6 +4802,7 @@ def _reset_partial_save_state() -> None:
     moved-placement text or a restore hook belongs to one router and one
     placement source, and must never be paired with another flow's copper.
     """
+    _interrupt_state["replay_deadline"] = None
     _interrupt_state["pre_save_hook"] = None
     _interrupt_state["placement_text"] = None
     _interrupt_state["partial_save_info"] = None
@@ -5089,6 +5110,10 @@ def _save_partial_results() -> bool:
 
     Returns:
         True if partial results were saved, False otherwise.
+
+    ``_interrupt_state["replay_deadline"]`` (``time.monotonic()``, Issue
+    #11962) stops the access-witness replay; the interrupt paths leave it
+    unset.
     """
     router = _interrupt_state["router"]
     output_path = _interrupt_state["output_path"]
@@ -5278,7 +5303,11 @@ def _save_partial_results() -> bool:
             # SIGTERM -> SIGKILL grace window the supervisor allows.
             step = "writing the access-witness sidecar"
             _interrupt_state["access_witness_path"] = _write_access_witness_sidecar(
-                cast(Path, save_path), router, quiet=quiet, journal_first=True
+                cast(Path, save_path),
+                router,
+                quiet=quiet,
+                journal_first=True,
+                replay_deadline=_interrupt_state.get("replay_deadline"),
             )
 
             if not quiet:
@@ -7526,7 +7555,8 @@ def run_post_route_drc(
 
     try:
         # Load the routed PCB
-        pcb = PCB.load(str(output_path))
+        with hard_time_limit(_left()):
+            pcb = PCB.load(str(output_path))
 
         # Run DRC
         checker = DRCChecker(
@@ -7549,7 +7579,10 @@ def run_post_route_drc(
             # Issue #11165: judge the sidecar's declared shunt measurements.
             current_path_measurements=measurements,
         )
-        results = checker.check_all()
+        # Issue #11962: the cost estimate above is 0 when no zone fill was
+        # measured, and ``check_all`` takes no time limit of its own.
+        with hard_time_limit(_left()):
+            results = checker.check_all()
         # Recorded even with no declared paths (an empty set): the entry is
         # what tells the chained pass this board's audit ran at all.  Building
         # it must never take the rest of this DRC down (the geometric
@@ -7595,10 +7628,11 @@ def run_post_route_drc(
         # via the shared run_geometric_drc helper (issue #3803).
         from kicad_tools.drc import run_geometric_drc
 
-        if preserve_filled_copper:
-            geo = run_geometric_drc(output_path, refill_zones=False)
-        else:
-            geo = run_geometric_drc(output_path)
+        with hard_time_limit(_left()):
+            if preserve_filled_copper:
+                geo = run_geometric_drc(output_path, refill_zones=False)
+            else:
+                geo = run_geometric_drc(output_path)
 
         # Issue #8717: fold native-only error classes into the chained-pass
         # record.  Only when native DRC ran AND an internal entry exists; with
@@ -7727,6 +7761,16 @@ def run_post_route_drc(
                 _list_findings(error_count)
 
         return error_count, warning_count
+
+    except HardTimeLimit:
+        # Half a verification is none: drop what the finished part recorded.
+        _path_ampacity_errors.pop(_record_key, None)
+        _drc_error_findings.pop(_record_key, None)
+        print(
+            "\n--- DRC Validation ---\n  SKIPPED: DRC did not finish within --timeout "
+            "(issue #11962).  The saved board is UNVERIFIED -- run `kct check` on it."
+        )
+        return DRC_SKIPPED_FOR_TIME
 
     except Exception as e:
         if not quiet:
@@ -11937,6 +11981,8 @@ def _run_pour_oracle_stage(output_path: Path, *, args, quiet: bool = False, rout
             # cannot finish (a killed run loses its saved board).
             time_left=lambda: _finishing_time_left(args),
             call_cost_estimate=float(getattr(args, "_zone_fill_seconds", 0.0) or 0.0),
+            # Issue #11962: and stop one that outruns that estimate.
+            hard_limit_s=_oracle_hard_limit(args),
             # Issue #6428: a round may not open a link on any net; blame the
             # closer copper that cut the pour whose link count rose.
             cut_attributor=closer.cut_culprits,
@@ -29838,7 +29884,18 @@ def _run_main_impl(args, parser, argv) -> int:
     # deadline or Ctrl+C through the interrupt state (#6322), which is the case
     # where no ``-o`` board exists.  Revisit only with a ladder-level owner for
     # "which attempt's partial is canonical".
-    if not all_nets_routed and not args.dry_run and router.routes:
+    # Issue #11962: the ``_partial`` copy only duplicates ``-o``, so it is not
+    # written once --timeout is spent; its witness replay stops at the budget.
+    _partial_left = _finishing_time_left(args)
+    if (
+        not all_nets_routed
+        and not args.dry_run
+        and router.routes
+        and (_partial_left is None or _partial_left > 0)
+    ):
+        _interrupt_state["replay_deadline"] = (
+            None if _partial_left is None else time.monotonic() + _partial_left
+        )
         partial_saved = _save_partial_results()
         if partial_saved and not quiet:
             # Make the authoritative file unambiguous: the -o target (written
