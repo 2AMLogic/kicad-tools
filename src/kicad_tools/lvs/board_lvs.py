@@ -12,6 +12,15 @@ placeholder, the induced *pad partitions* are compared instead of the
 strings, because the text is invented by whichever tool wrote the file and
 carries no design intent (issue #4615).  See :func:`compare_netlists`.
 
+KiCad's **explicit no-connect sentinel** is the other non-comparison: a
+pad whose schematic pin is marked no-connect (or left floating) is written
+with the single-pad net ``unconnected-(<REF>-<PINNAME>-Pad<PAD>)``, which
+is normalized to ``None`` *only when it names that very pad*.  A
+multi-unit symbol spells the reference with its unit letter
+(``unconnected-(U1B-TEST-Pad7)``); that spelling is honoured only for a
+unit the schematic really places on that pin (issue #11987; see
+:func:`_schematic_unit_suffixes`).
+
 Inputs:
 
 * ``.kicad_sch`` — the full sheet hierarchy is walked (root sheet plus
@@ -37,7 +46,7 @@ result should fail the build (it raises
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeGuard
@@ -49,7 +58,7 @@ from kicad_tools.sexp import SExp, parse_file
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle guard, types only
     from kicad_tools.schematic.models.schematic import Schematic
-    from kicad_tools.schematic.models.symbol import SymbolInstance
+    from kicad_tools.schematic.models.symbol import SymbolDef, SymbolInstance
 
 # An auto-generated ("placeholder") net name: the synthetic name a netlister
 # invents for a connected component that carries no label or power symbol.
@@ -142,6 +151,31 @@ def _is_sheet_path_variant(sch_net: str | None, pcb_net: str | None) -> bool:
     if not sch_net.startswith("/") or pcb_net.startswith("/") or not pcb_net:
         return False
     return pcb_net == sch_net[1:] or pcb_net == sch_net.rsplit("/", 1)[-1]
+
+
+def _is_nc_sentinel(name: str, ref: str, pad: str, unit_suffixes: Collection[str] = ()) -> bool:
+    """True when ``name`` is KiCad's no-connect sentinel for exactly ``(ref, pad)``.
+
+    KiCad writes an explicitly no-connect (or floating) pin's pad with the
+    single-pad net ``unconnected-(<REF>-<PINNAME>-Pad<PAD>)``.  The pin
+    name is tool-chosen and not checked; what must match is the pad
+    (``-Pad<PAD>)`` closes the name, so ``Pad1`` never matches ``Pad11``)
+    and the reference, followed by a ``-`` so ``U1`` never matches
+    ``U10``.
+
+    A multi-unit symbol spells the reference with the owning unit's letter
+    (``unconnected-(U1B-TEST-Pad7)``; verified with ``kicad-cli`` 10.0.9,
+    issue #11987).  That form is accepted only for a suffix in
+    ``unit_suffixes`` — the units the schematic places on *this* pin (see
+    :func:`_schematic_unit_suffixes`).  An empty collection, which is what
+    a single-unit part or a caller without unit evidence supplies, accepts
+    the unsuffixed form only, exactly as before.
+    """
+    if not name.endswith(f"-Pad{pad})"):
+        return False
+    if name.startswith(f"unconnected-({ref}-"):
+        return True
+    return any(name.startswith(f"unconnected-({ref}{suffix}-") for suffix in unit_suffixes)
 
 
 @dataclass(frozen=True)
@@ -467,6 +501,86 @@ def _iter_instance_symbols(sch_path: Path) -> Iterator[tuple[str, SymbolInstance
             yield renames.get(ref, ref), sym, visit
 
 
+def _unit_suffix(unit: int) -> str:
+    """KiCad's subpart letter for schematic unit ``unit``: 1 -> ``A``, 27 -> ``AA``.
+
+    This is the spelling ``kicad-cli sch export netlist`` puts in a
+    multi-unit symbol's reference (``U1A``, ``U1B``; verified with KiCad
+    10.0.9, which emits ``AA`` for unit 27).  The project's subpart-ID
+    settings do not change the netlist spelling, so this one scheme is
+    all the PCB side can carry.
+    """
+    letters = ""
+    while unit > 0:
+        unit, index = divmod(unit - 1, 26)
+        letters = chr(ord("A") + index) + letters
+    return letters
+
+
+def _schematic_unit_suffixes(sch_path: str | Path) -> dict[tuple[str, str], frozenset[str]]:
+    """Map ``(ref, pad)`` to the unit letters KiCad may put in its NC sentinel.
+
+    KiCad names the unconnected pad of a **multi-unit** symbol
+    ``unconnected-(<REF><UNIT>-<PINNAME>-Pad<PAD>)`` -- ``U1B`` for a pin
+    of unit B, and the netlist lists one such net per *placed* unit's copy
+    of a unit-0 (common) pin.  A single-unit symbol gets no letter, and
+    neither does an unnamed pin (``~``).  So the PCB-side normalization
+    needs to know which units own each pin, and that evidence lives only
+    on the schematic side: :func:`compare_pin_bindings` accepts a suffixed
+    sentinel only for a letter recorded here.
+
+    For each placed reference:
+
+    * a single-unit part contributes nothing, so its pads accept the
+      unsuffixed sentinel only -- a stray ``U1B`` on a one-unit ``U1``
+      still mismatches;
+    * a pin owned by unit N (``Pin.unit == N``) admits ``{letter(N)}``
+      when that unit is placed, and nothing when it is not (a pin of an
+      unplaced unit never reaches the PCB);
+    * a unit-0 common pin admits the letters of every placed unit, since
+      each placed unit's copy is a netlist node for this very pad;
+    * an unnamed pin (``~``) admits nothing: KiCad spells its sentinel
+      ``unconnected-(<REF>-Pad<PAD>)`` whatever unit draws it.
+
+    References are the per-placement designators of
+    :func:`_iter_instance_symbols` -- the same ones
+    :func:`_schematic_pin_to_net` keys its pins by -- so a sheet file
+    placed twice maps each placement's own units.  A schematic path that
+    does not exist yields an empty map (the walk finds no sheet), which
+    leaves callers that monkeypatch the pin map with today's behaviour.
+    """
+    placed: dict[str, set[int]] = {}
+    defs: dict[str, SymbolDef] = {}
+    for ref, sym, _visit in _iter_instance_symbols(Path(sch_path)):
+        if not ref or ref.startswith("#"):
+            continue
+        placed.setdefault(ref, set()).add(getattr(sym, "unit", 1) or 1)
+        symbol_def = getattr(sym, "symbol_def", None)
+        if symbol_def is not None:
+            defs.setdefault(ref, symbol_def)
+
+    out: dict[tuple[str, str], frozenset[str]] = {}
+    for ref, units in placed.items():
+        symbol_def = defs.get(ref)
+        if symbol_def is None:
+            continue
+        if symbol_def.unit_count() < 2 and len(units) < 2:
+            continue
+        for pin in symbol_def.pins:
+            if not pin.number or pin.name in ("", "~"):
+                continue
+            pin_unit = getattr(pin, "unit", 0)
+            if pin_unit == 0:
+                owners = units
+            elif pin_unit in units:
+                owners = {pin_unit}
+            else:
+                continue
+            key = (ref, pin.number)
+            out[key] = out.get(key, frozenset()) | frozenset(map(_unit_suffix, owners))
+    return out
+
+
 def _sheet_net_identities(
     visit: _SheetVisit, priorities: dict[str, tuple[int, int, str]]
 ) -> dict[str, str]:
@@ -714,6 +828,19 @@ def compare_netlists(sch_path: str | Path, pcb_path: str | Path) -> LVSResult:
     all, so a board that collapses them onto one bare ``SENSE`` still fails
     on every affected pad.
 
+    **KiCad's no-connect sentinel is collapsed for the pad it names**
+    (issues #4003, #11987).  A pad whose schematic pin is no-connect or
+    floating is written ``unconnected-(<REF>-<PINNAME>-Pad<PAD>)`` and
+    compares equal to the schematic's ``None`` only when the sentinel
+    names that very pad: another pad's or another reference's sentinel,
+    and any sentinel under a schematic pin that expects a real net, still
+    mismatches.  A multi-unit symbol spells the reference with its unit
+    letter (``unconnected-(U1B-TEST-Pad7)``), so the schematic is walked
+    for the units placed on each pin (:func:`_schematic_unit_suffixes`)
+    and a letter that does not own the pin -- another unit, a unit the
+    part does not have, or any letter on a single-unit part -- still
+    mismatches.
+
     **PCB-only footprints** (issue #11989): when every footprint carrying a
     reference is ``(attr board_only)`` and no schematic symbol carries that
     reference, its pads are not reported as absent from the schematic.  The
@@ -754,7 +881,9 @@ def compare_netlists(sch_path: str | Path, pcb_path: str | Path) -> LVSResult:
         # contributes no key there but still exists.
         unsymbolled -= {ref for ref, _sym, _visit in _iter_instance_symbols(sch_path)}
     pcb_only = frozenset(key for key in pcb_map if key[0] in unsymbolled)
-    return compare_pin_bindings(sch_map, pcb_map, pcb_only=pcb_only)
+    return compare_pin_bindings(
+        sch_map, pcb_map, pcb_only=pcb_only, sch_unit_suffixes=_schematic_unit_suffixes(sch_path)
+    )
 
 
 def compare_pin_bindings(
@@ -762,8 +891,15 @@ def compare_pin_bindings(
     pcb_map: dict[tuple[str, str], str | None],
     *,
     pcb_only: frozenset[tuple[str, str]] = frozenset(),
+    sch_unit_suffixes: Mapping[tuple[str, str], Collection[str]] | None = None,
 ) -> LVSResult:
     """Compare extracted per-pin net identities using the board LVS alias and partition rules.
+
+    ``sch_unit_suffixes`` maps a schematic ``(ref, pad)`` to the unit
+    letters KiCad may spell into that pin's no-connect sentinel
+    (:func:`_schematic_unit_suffixes`).  Omit it -- as callers holding
+    only pin maps do -- and only the unsuffixed ``unconnected-(<REF>-...)``
+    sentinel is collapsed.
 
     ``pcb_only`` names PCB pads that have no schematic counterpart by design.
     They are never reported and are not PCB evidence for the vacuity guard,
@@ -816,10 +952,19 @@ def compare_pin_bindings(
     # pad's unconnected sentinel is a genuine anomaly and still mismatches.
     # A schematic pin that expects a real net over a PCB no-connect also
     # still mismatches (sch side is non-None).
+    #
+    # A multi-unit symbol spells the reference with the owning unit's
+    # letter (``unconnected-(U1B-TEST-Pad7)``, issue #11987).  The letter
+    # is honoured only when the schematic places that unit on this pin:
+    # ``sch_unit_suffixes`` comes from the symbol definitions and placed
+    # units, so ``U1C`` on a two-unit part, ``U1A`` on unit B's pin, or
+    # any letter on a single-unit part is a foreign sentinel and keeps
+    # its mismatch.  Callers that supply no units get the unsuffixed rule
+    # alone.
     def _norm_pcb(name: str | None, ref: str, pad: str) -> str | None:
         if name is None or name == "":
             return None
-        if name.startswith(f"unconnected-({ref}-") and name.endswith(f"-Pad{pad})"):
+        if _is_nc_sentinel(name, ref, pad, (sch_unit_suffixes or {}).get((ref, pad), ())):
             return None
         return name
 
