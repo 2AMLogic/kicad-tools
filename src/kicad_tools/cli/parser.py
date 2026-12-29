@@ -9607,6 +9607,12 @@ def _add_doctor_parser(subparsers) -> None:
         help="Output format (default: text)",
     )
     doctor_parser.add_argument(
+        "--check-updates",
+        dest="doctor_check_updates",
+        action="store_true",
+        help="Check PyPI for the latest kicad-tools release and cache it for offline warnings",
+    )
+    doctor_parser.add_argument(
         "--strict",
         dest="doctor_strict",
         action="store_true",

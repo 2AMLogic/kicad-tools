@@ -207,6 +207,11 @@ def main(argv: list[str] | None = None) -> int:
                 with cli_entry():
                     return entry(sub_argv)
             return entry(sub_argv)
+        # Advise once at the CLI boundary, outside gate output capture.
+        # For example, readiness invokes check_cmd internally.
+        from .release_check import advise
+
+        advise(args)
         return _dispatch_command(args)
     except KeyboardInterrupt:
         print("\nInterrupted", file=sys.stderr)
