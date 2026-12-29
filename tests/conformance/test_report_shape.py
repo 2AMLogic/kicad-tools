@@ -32,6 +32,8 @@ from tests.conformance.report import (
     CONSERVATIVE,
     DISPOSITIONS,
     DOC_PATH,
+    GATE_EXCLUSIONS,
+    GATED_GROUPS,
     GROUPS,
     KERNEL_GROUP,
     KERNEL_TABLE_BEGIN,
@@ -389,7 +391,7 @@ def test_report_refuses_to_write_without_ground_truth(
 # Issue #9922 -- the advisory classification is part of the document's shape
 # ---------------------------------------------------------------------------
 #
-# Thirteen of the nineteen rows are gated.  The other six are advisory, and
+# Fourteen of the nineteen rows are gated.  The other five are advisory, and
 # before this section the document said only *that* they disagreed -- never
 # whether the disagreement was the caller's rule value or its arithmetic,
 # which are the acceptance audit's E1 / C3 items and call for opposite
@@ -465,9 +467,21 @@ def test_advisory_groups_are_the_rows_no_gate_has_claimed() -> None:
     assert {g.number for g in GROUPS} - MIGRATED_GROUPS - set(
         REFINEMENT_GATED_GROUPS
     ) == ADVISORY_GROUPS
-    assert frozenset({3, 11, 12, 13, 14, 19}) == ADVISORY_GROUPS, "Issue #9922 classified these six"
-    assert not ADVISORY_GROUPS & MIGRATED_GROUPS
-    assert {g.number for g in GROUPS} == ADVISORY_GROUPS | MIGRATED_GROUPS
+    assert frozenset({3, 11, 12, 14, 19}) == ADVISORY_GROUPS
+    assert set(REFINEMENT_GATED_GROUPS) == {13}, "Issue #11949 gates the C++ commit check"
+    assert not ADVISORY_GROUPS & GATED_GROUPS
+    assert {g.number for g in GROUPS} == ADVISORY_GROUPS | GATED_GROUPS
+    assert not MIGRATED_GROUPS & set(REFINEMENT_GATED_GROUPS), "drop the entry on migration"
+
+
+def test_every_unmigrated_gated_group_states_its_limits() -> None:
+    assert set(GATE_EXCLUSIONS) == set(REFINEMENT_GATED_GROUPS)
+    doc = DOC_PATH.read_text(encoding="utf-8")
+    for limits in GATE_EXCLUSIONS.values():
+        assert limits
+        for _limit, reason in limits:
+            assert reason.strip()
+            assert reason in doc, "regenerate docs/clearance-conformance.md"
 
 
 def test_every_advisory_group_is_classified_and_nothing_else_is() -> None:
@@ -565,10 +579,10 @@ def test_an_empty_denominator_reads_not_measured_not_zero() -> None:
 
 
 def test_the_table_refuses_a_classification_its_measurement_contradicts() -> None:
-    """Group 13 is classified a pure rule value; a matched-rule under-rejection refutes that."""
-    contradicting = _reading(13, compared=16, own_under=6, at_under=2, flips=4)
-    with pytest.raises(AssertionError, match="group 13's classification is contradicted"):
-        render_advisory_table({13: contradicting})
+    """Group 12 is classified a pure rule value; a matched-rule under-rejection refutes that."""
+    contradicting = _reading(12, compared=16, own_under=6, at_under=2, flips=4)
+    with pytest.raises(AssertionError, match="group 12's classification is contradicted"):
+        render_advisory_table({12: contradicting})
 
 
 @pytest.mark.parametrize(
@@ -659,7 +673,7 @@ def test_committed_document_carries_a_measured_classification() -> None:
     The counts are shape, like the group table's, and are not re-derived
     here.  Two things are content and are asserted.  No row may read ``not
     measured``: a regeneration on a machine without the native extensions
-    would blank groups 3 and 13 and the document would say so only in a
+    would blank group 3 and the document would say so only in a
     cell.  And the ``kicad-cli`` stamp must be CI's pinned release, because
     the numbers are evidence only for the release that produced them -- a
     pin bump therefore has to regenerate this document in the same PR.

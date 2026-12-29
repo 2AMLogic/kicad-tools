@@ -18,7 +18,7 @@ Two classes of assertion:
 Consumer comparisons live at the bottom of the file, clearly separated: they
 carry ``@pytest.mark.consumer`` and are auto-``xfail``ed, because a measured
 disagreement is this epic's *output*, not a broken build -- **unless** the
-consumer's group appears in ``report.MIGRATED_GROUPS``, in which case its
+consumer's group appears in ``report.GATED_GROUPS``, in which case its
 phase has landed and its rows are gated exactly as ``test_corpus`` gates them:
 driven at kicad-cli's own clearance, zero under-rejection, and no
 over-rejection beyond :data:`FIXTURE_QUANTISATION_LEDGER` (which only the
@@ -60,7 +60,12 @@ from tests.conformance.fixtures import (
 )
 from tests.conformance.generator import pad_shape
 from tests.conformance.oracle import run_oracle
-from tests.conformance.report import ADAPTERS, MIGRATED_GROUPS, QUANTISED_GROUPS
+from tests.conformance.report import (
+    ADAPTERS,
+    GATED_GROUPS,
+    QUANTISED_GROUPS,
+    REFINEMENT_GATED_GROUPS,
+)
 
 pytestmark = requires_kicad_cli
 
@@ -469,6 +474,29 @@ FIXTURE_QUANTISATION_LEDGER: dict[tuple[int, str], tuple[str, ...]] = {
 }
 
 
+# Known limits of a group gated without migration (``report.GATE_EXCLUSIONS``):
+# the over-rejection each is still allowed, with its reason.  Held exactly like
+# the quantisation ledger -- a new entry and a vanished one both fail -- and an
+# under-rejection is never listable.
+FIXTURE_CONSERVATIVE_LEDGER: dict[tuple[int, str], tuple[str, ...]] = {
+    # ``Grid3D::add_pad`` has no roundrect flag, so group 13 bounds the pad by
+    # its rectangle: 0.1164 mm where the true outline is 0.22 mm from the track.
+    (13, "roundrect-corner-gap"): ("['CORNER_TRACK', 'PAD_ROUNDRECT']",),
+}
+
+
+def test_the_fixture_conservative_ledger_only_names_unmigrated_gated_rows() -> None:
+    stale = sorted(
+        key
+        for key in FIXTURE_CONSERVATIVE_LEDGER
+        if key[0] not in REFINEMENT_GATED_GROUPS or key[1] not in NAMED_FIXTURES
+    )
+    assert not stale, f"fixture-ledger entries no gated row consults: {stale}"
+    assert all(FIXTURE_CONSERVATIVE_LEDGER.values()), (
+        "an empty ledger entry is the default -- drop the key"
+    )
+
+
 def test_the_fixture_quantisation_ledger_only_names_quantised_rows() -> None:
     """Every ledger key is a cell-set group on a fixture that exists.
 
@@ -581,7 +609,7 @@ def test_named_fixture_adapter_agrees_with_kicad_cli(name: str, adapter_name: st
     truth = _truth_pairs(name)
     consumer = _adapter_pairs(adapter_name, name)
 
-    if adapter.group in MIGRATED_GROUPS:
+    if adapter.group in GATED_GROUPS:
         # The gated reading, for the reason ``test_corpus._consumer_verdicts``
         # gives: a migration moved geometry, never a rule value.
         consumer = _adapter_pairs_at_project_rules(adapter_name, name)
@@ -589,12 +617,13 @@ def test_named_fixture_adapter_agrees_with_kicad_cli(name: str, adapter_name: st
     over = sorted(sorted(p) for p in consumer - truth)
     under = sorted(sorted(p) for p in truth - consumer)
 
-    if adapter.group in MIGRATED_GROUPS:
+    if adapter.group in GATED_GROUPS:
         assert_migrated_group_agrees(
             adapter,
             over=[str(pair) for pair in over],
             under=[str(pair) for pair in under],
-            expected_over=FIXTURE_QUANTISATION_LEDGER.get((adapter.group, name), ()),
+            expected_over=FIXTURE_QUANTISATION_LEDGER.get((adapter.group, name), ())
+            + FIXTURE_CONSERVATIVE_LEDGER.get((adapter.group, name), ()),
             what=f"fixture {name}",
         )
         return

@@ -21,12 +21,13 @@ own epic phase.  kicad-cli-truth assertions carry no such marker and are hard
 failures.
 
 The hook's **one exception** is a group listed in
-:data:`~tests.conformance.report.MIGRATED_GROUPS`: that consumer has had its
-Phase 3/4 PR, so its rows are deliberately left un-``xfail``\\ ed and a
-disagreement reddens the build.  The exception is keyed off the item's own
-``adapter`` parameter rather than off a second marker, so a migrated group
-cannot be flipped in one place and forgotten in the other -- there is exactly
-one registry.
+:data:`~tests.conformance.report.GATED_GROUPS`: a consumer that has had its
+Phase 3/4 PR (``MIGRATED_GROUPS``), or one gated as it stands
+(``REFINEMENT_GATED_GROUPS``).  Its rows are deliberately left
+un-``xfail``\\ ed and a disagreement reddens the build.  The exception is keyed
+off the item's own ``adapter`` parameter rather than off a second marker, so a
+group cannot be flipped in one place and forgotten in the other -- there is
+exactly one registry.
 
 ``test_corpus.py`` asserts both halves over the whole collected suite
 (``test_every_unmigrated_consumer_item_carries_xfail`` and
@@ -62,7 +63,7 @@ from collections.abc import Callable
 import pytest
 
 from tests.conformance.oracle import OracleResult, kicad_cli_available, run_oracle
-from tests.conformance.report import MIGRATED_GROUPS
+from tests.conformance.report import GATED_GROUPS
 
 requires_kicad_cli = pytest.mark.skipif(not kicad_cli_available(), reason="kicad-cli not installed")
 """Module-level gate for tests that need ``kicad-cli`` as ground truth."""
@@ -231,7 +232,7 @@ def assert_migrated_group_agrees(
 
     assert not under, (
         f"{name} (group {group}) UNDER-rejects on {what}: it accepts copper "
-        f"kicad-cli flags (GATED: this consumer is on the shared kernel).\n"
+        f"kicad-cli flags (GATED).\n"
         f"  under-rejected (KiCad flags, consumer clean): {under}\n"
         f"  over-rejected (consumer flags, KiCad clean): {over}\n"
         "An under-rejection is a real defect, never a ledger entry."
@@ -239,7 +240,7 @@ def assert_migrated_group_agrees(
     )
     assert sorted(over) == sorted(expected_over), (
         f"{name} (group {group}) over-rejects differently than recorded on {what} "
-        "(GATED: this consumer is on the shared kernel).\n"
+        "(GATED).\n"
         f"  measured: {sorted(over)}\n"
         f"  recorded: {sorted(expected_over)}\n"
         "A new entry means the consumer grew; a missing one means it shrank. "
@@ -290,9 +291,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         marker = item.get_closest_marker("consumer")
         if marker is None:
             continue
-        if item_group(item) in MIGRATED_GROUPS:
-            # Switched to the kernel in its own epic phase: the whole point of
-            # that phase is that this row stops being allowed to disagree.
+        if item_group(item) in GATED_GROUPS:
+            # A merge gate: this row is not allowed to disagree.
             continue
         raises = marker.kwargs.get("raises")
         if raises is None and _item_needs_router_cpp(item) and not router_cpp_built:

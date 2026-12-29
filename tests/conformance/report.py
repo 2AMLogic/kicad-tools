@@ -39,7 +39,7 @@ not one of the nineteen groups -- it is the model they are to be unified onto
 
 The rows that are still **advisory** -- neither migrated nor gated -- are
 classified as well as measured (Issue #9922).  :data:`ADVISORY_GROUPS` is
-their complement of :data:`MIGRATED_GROUPS`; :data:`CLASSIFICATIONS` states
+the complement of :data:`GATED_GROUPS`; :data:`CLASSIFICATIONS` states
 each one's production caller, the two rule values it is compared at and its
 disposition, and :func:`measure_corpus` reads every advisory adapter a second
 time at kicad-cli's own rule value so the published classification carries
@@ -115,6 +115,8 @@ __all__ = [
     "DISPOSITIONS",
     "GROUPS",
     "KERNEL_GROUP",
+    "GATED_GROUPS",
+    "GATE_EXCLUSIONS",
     "MIGRATED_GROUPS",
     "NOTES",
     "NOT_MEASURED",
@@ -415,7 +417,7 @@ names a group outside this set.
 """
 
 
-REFINEMENT_GATED_GROUPS: dict[int, str] = {}
+REFINEMENT_GATED_GROUPS: dict[int, str] = {13: "Issue #11949"}
 """Groups that are a merge gate **without** having been migrated, and by whose issue.
 
 :data:`MIGRATED_GROUPS` answers *"which consumers are on the shared kernel"*.
@@ -424,23 +426,79 @@ disagree"*, and conflating the two leaves a third state unrepresentable: a
 consumer that already agrees with ground truth, whose agreement someone paid
 for, and which no later epic phase is scheduled to re-verify.
 
-Groups 4 and 5 -- the search-time route-halo refinement, Python and native --
-used to be exactly that: #5410 drove their over-rejection (a *legal*
-candidate refused because a conservative halo swallowed it, the defect that
-exhausted A*'s expansion budget on Board 07's DQ3) to zero, and driven at
-kicad-cli's own clearance they agreed in both directions, but they still
-carried their own arithmetic rather than the Phase 1b kernel.
-``tests/conformance/test_route_halo_refinement_gate.py`` held that agreement
-as a hard gate in the meantime, deliberately short of
-:data:`MIGRATED_GROUPS` so as not to misreport the epic's progress.
+Groups 4 and 5 -- the search-time route-halo refinement -- were in that state
+until Epic #5509 Phase 3b (#5661) switched them onto the kernel.
 
-Epic #5509 Phase 3b (#5661) did the actual switch, so groups 4 and 5 moved
-into :data:`MIGRATED_GROUPS` and that dedicated gate module was retired --
-``test_corpus.py``'s own migrated-group gate (``assert_migrated_group_agrees``)
-now covers exactly the same property, so keeping both would have run one
-assertion twice.  This registry stays (now empty) as the mechanism for the
-*next* consumer that reaches "agrees with ground truth" before its own
-kernel-switch phase lands.
+Group 13 -- the C++ commit gate, ``Grid3D::validate_route`` -- is in it now
+(Issue #11949).  It decides whether a routed path is accepted, agrees with
+kicad-cli at a matched rule, and still carries its own distance arithmetic.
+Its corpus and named-fixture rows are held like a migrated group's, and
+``test_commit_gate_boundary.py`` places copper 0.005 mm either side of the
+requirement for each distance check.  What that does not cover is listed in
+:data:`GATE_EXCLUSIONS`.
+
+The name is historical: the registry holds any gated, unmigrated group.
+"""
+
+
+GATED_GROUPS: frozenset[int] = MIGRATED_GROUPS | frozenset(REFINEMENT_GATED_GROUPS)
+"""Every group whose rows are a hard merge gate, migrated or not.
+
+What ``conftest``'s ``xfail`` hook and the gated reading in ``test_corpus`` /
+``test_named_fixtures`` key on.  :data:`MIGRATED_GROUPS` is only the epic's
+progress on the shared kernel.
+"""
+
+
+GATE_EXCLUSIONS: dict[int, tuple[tuple[str, str], ...]] = {
+    13: (
+        (
+            "Rounded and oval pads",
+            "`Grid3D::add_pad` takes `is_circular` and a rotation and no shape "
+            "flag, so oval and roundrect pads are bounded by a rectangle and can "
+            "be over-rejected at a corner. Pinned on `roundrect-corner-gap` in "
+            "`test_named_fixtures.FIXTURE_CONSERVATIVE_LEDGER`.",
+        ),
+        (
+            "Wrapper-level behaviour",
+            "The adapter drives `Grid3D::validate_route` directly, not "
+            "`CppPathfinder._validate_route_clearance`, so the wrapper's fixed "
+            "fill, off-grid stored segments and same-component carve-outs are "
+            "not exercised (both ref-hash lists are empty).",
+        ),
+        (
+            "Fixed fill and component holes",
+            "No fill or component drill is registered on the grid. The fill "
+            "predicate is group 6's gated row.",
+        ),
+        (
+            "Diff-pair partner",
+            "`partner_net` is -1, so the intra-pair clearance branch is dormant.",
+        ),
+        (
+            "Pairwise matrix and authored floors",
+            "Neither is installed, so domain widening and authored per-net "
+            "minima are dormant. The matrix is measured on the "
+            "`hv-pair-matrix-coupon` fixture.",
+        ),
+        (
+            "Drill-to-drill spacing",
+            "The same-net hole spacing check is a `hole_to_hole` question; every "
+            "object here carries its own net.",
+        ),
+        (
+            "The caller's own rule value",
+            "Only the reading at kicad-cli's clearance is gated. At the router's "
+            "0.15 mm trace rule the row still under-rejects, which is a rule "
+            "value (#5398 / #5654), not arithmetic.",
+        ),
+    ),
+}
+"""What a gated-but-unmigrated group's gate does **not** cover, and why.
+
+``(limit, reason)`` pairs, rendered into the document.  Every group in
+:data:`REFINEMENT_GATED_GROUPS` must list its limits here
+(``test_report_shape``), so "gated" cannot be read as more than it is.
 """
 
 
@@ -628,9 +686,11 @@ NOTES: dict[int, str] = {
     ),
     12: "Via-first insertion order only; the other order is #5398's fixture.",
     13: (
-        "Via-first insertion order only. Pads carry no roundrect/oval flag -- "
-        "`Grid3D::add_pad` takes `is_circular` and a rotation and nothing else, "
-        "which is the `roundrect-corner-gap` mechanism."
+        "The percentages are measured via-first; the gate's threshold cases "
+        "also run the candidate-via-vs-stored-segment order. Pads carry no "
+        "roundrect/oval flag -- `Grid3D::add_pad` takes `is_circular` and a "
+        "rotation and nothing else, which is the `roundrect-corner-gap` "
+        "mechanism."
     ),
     14: (
         "Scalar (`dru`) behaviour: every net at 0 V, so no creepage widening "
@@ -790,7 +850,8 @@ ADVISORY_GROUPS: frozenset[int] = (
 Derived, never typed: a group is advisory exactly while it is neither
 migrated nor refinement-gated, so moving one into :data:`MIGRATED_GROUPS`
 retires its classification here in the same edit rather than leaving a stale
-one behind.  Issue #9922 classified six -- 3, 11, 12, 13, 14 and 19.
+one behind.  Issue #9922 classified six -- 3, 11, 12, 13, 14 and 19 -- and
+Issue #11949 has since gated 13.
 """
 
 ADVISORY_TRACE_SEEDS: range = range(0, 3)
@@ -956,29 +1017,6 @@ CLASSIFICATIONS: dict[int, Classification] = {
             "seeds 0 and 1, the retry, ordinary Python pathfinder, occupancy "
             "halo and C++ commit validator all reject the pairs whose KiCad gaps "
             "are 0.1782 and 0.1933 mm."
-        ),
-    ),
-    13: Classification(
-        group=13,
-        caller="`Grid3D::validate_route`, through `CppPathfinder._validate_route_clearance`",
-        rule=(
-            "`trace_clearance` 0.15 mm for `seg-seg` and pad pairs, "
-            "`max(trace_clearance, via_clearance)` 0.20 mm for `seg-via` "
-            "(#6272), against the project minimum 0.20 mm"
-        ),
-        dispositions=frozenset({RULE_VALUE}),
-        retained=(
-            "Nothing. Every disagreement at the caller's own rule value is a "
-            "`seg-seg`, `pad-seg` or `pad-via` pair between 0.15 mm and 0.20 mm "
-            "-- the kinds `validate_route` judges at the trace rule -- and each "
-            "is flagged once that argument is 0.20 mm: over seeds 0-199, 346 of "
-            "1294 comparisons move and none survive. The row is advisory, not "
-            "gated, only because its kernel migration has not been scheduled: "
-            "driven at kicad-cli's own clearance it agrees in both directions on "
-            "every traced seed and on the whole corpus. Its pad model keeps "
-            "oval and roundrect pads inside a rectangle, which could over-reject "
-            "(`roundrect-corner-gap`); over the same corpus at the matched rule "
-            "it never does."
         ),
     ),
     14: Classification(
@@ -1291,6 +1329,16 @@ def _row_note(number: int) -> str:
             "consumer at the project netclass clearance kicad-cli itself applies, "
             f"{fails_on}; the percentages in this row keep the consumer's own rule "
             "values."
+        )
+        return f"{prefix} {note}".strip()
+    if number in REFINEMENT_GATED_GROUPS:
+        prefix = (
+            f"**Gated without having been migrated ({REFINEMENT_GATED_GROUPS[number]}) -- "
+            "no longer report-only.** The merge gate drives this same consumer at "
+            "the project netclass clearance kicad-cli itself applies, so it fails "
+            "on a **geometry** disagreement in either direction, apart from the "
+            "limits listed under the gate exclusions; the percentages in this row "
+            "keep the consumer's own rule values."
         )
         return f"{prefix} {note}".strip()
     if number in ADVISORY_GROUPS:
@@ -1682,18 +1730,22 @@ def render_document(
                     for n in sorted(REFINEMENT_GATED_GROUPS)
                 )
                 + ". Being on the shared kernel and being allowed to disagree "
-                "are two different questions, and the search-time route-halo "
-                "refinement is the case where they come apart: its "
-                "over-rejection -- a legal candidate refused because a "
-                "conservative halo swallowed it -- was driven to zero by "
-                "#5410, and driven at kicad-cli's own clearance it now agrees "
-                "in **both** directions, but it still carries its own "
-                "arithmetic and its kernel switch is Phase 3b (#5661). "
-                "`tests/conformance/test_route_halo_refinement_gate.py` holds "
-                "that agreement as a hard failure so a regression reddens the "
-                "build instead of quietly becoming a number in this table; "
-                "the percentages below still keep the consumer's own rule "
-                "values, so the rule axis stays measured rather than gated.",
+                "are two different questions. Such a consumer still carries its "
+                "own arithmetic, but at kicad-cli's own clearance its corpus and "
+                "named-fixture rows are hard failures in either direction, and "
+                "`tests/conformance/test_commit_gate_boundary.py` places copper "
+                "0.005 mm either side of the requirement for each distance check "
+                "of the C++ commit gate. The percentages below still keep the "
+                "consumer's own rule values, so the rule axis stays measured "
+                "rather than gated.",
+                "",
+                "What the gate does **not** cover:",
+                "",
+                *(
+                    f"- group {n}, {limit.lower()}: {reason}"
+                    for n in sorted(REFINEMENT_GATED_GROUPS)
+                    for limit, reason in GATE_EXCLUSIONS[n]
+                ),
                 "",
             ]
             if REFINEMENT_GATED_GROUPS
