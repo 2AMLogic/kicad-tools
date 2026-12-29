@@ -21452,7 +21452,9 @@ def _build_complete_link_report(router: "Autorouter", pcb_path: Path) -> dict | 
       (:meth:`~kicad_tools.router.lattice.pathfinder.LatticePathfinder.route_netset`);
       any other reason means the link was attempted (and declined or
       rolled back).  Per link, ``deadline_hit`` is true only for the
-      deadline-exceeded reason; ``attempted`` comes from the negotiation's
+      deadline-exceeded reason; ``budget_cut`` is true for that reason and
+      for ``search-budget`` (the per-search cap, issue #11966), i.e. the
+      search returned no verdict; ``attempted`` comes from the negotiation's
       attempted-keys set (true when the search reached the link in ANY
       pass), falling back to the reason's complement when the set is
       absent
@@ -21579,11 +21581,15 @@ def _build_complete_link_report(router: "Autorouter", pcb_path: Path) -> dict | 
         # OR-ed with / copied from the whole-run negotiation totals,
         # so once a run hit its deadline every link was flagged.)
         deadline_reason = reason == "deadline-exceeded"
+        # Issue #11966: ``budget_cut`` covers every time limit -- the netset
+        # deadline AND the per-search cap (``search-budget``).  Such a link got
+        # no verdict, so its blocking copper is context, not the diagnosis.
         entry: dict = {
             "net": net_name,
             "reason": reason,
             "link": {"start": ep[0], "end": ep[1]} if ep else None,
             "deadline_hit": bool(deadline_reason),
+            "budget_cut": reason in ("deadline-exceeded", "search-budget"),
             "attempted": bool(
                 (key in attempted_keys) if attempted_keys is not None else (not deadline_reason)
             ),
@@ -21625,6 +21631,7 @@ def _build_complete_link_report(router: "Autorouter", pcb_path: Path) -> dict | 
                 # creepage) -- attempted, not deadline-hit, and the timing
                 # totals below are run-level quantities, not per link.
                 "deadline_hit": False,
+                "budget_cut": False,
                 "attempted": True,
                 "layer_constrained": False,
                 "elapsed_s": None,
@@ -21672,6 +21679,8 @@ def _print_complete_link_report(report: dict) -> None:
         # attempted link that the search declined on its own merits.
         if entry.get("attempted") is False:
             print("      not attempted: the run's deadline passed before this link was reached")
+        elif entry["reason"] == "search-budget":
+            print("      no verdict: the search was cut by the per-search cap (#11966)")
         if entry.get("required_mm") is not None:
             print(
                 f"      creepage: {entry['net']} vs {entry['blocking_net']}: "
@@ -22650,7 +22659,7 @@ def _route_parser() -> argparse.ArgumentParser:
             "Issue #4477 (epic #4465, Phase 4): write the structured, "
             "machine-readable --complete unroutable-link report to PATH as "
             "JSON (run elapsed time and budget, plus each link's net, pad "
-            "endpoints, attempted and deadline_hit flags, and blocking copper from 'kct net-status "
+            "endpoints, attempted, deadline_hit and budget_cut flags, and blocking copper from 'kct net-status "
             "--why' obstruction enumeration). Only written when --complete "
             "left one or more links unroutable; a human-readable summary is "
             "always printed regardless of this flag. Ignored without "
@@ -28666,31 +28675,7 @@ def _run_main_impl(args, parser, argv) -> int:
             # adaptive branch byte-for-byte: on board 07 the escape pre-phase
             # routes far worse than adaptive (#3438), so pre-empting on
             # every dense package regressed it.
-            #
-            # Issue #11966: the lattice engine never takes the adaptive
-            # branch.  Its Phase 1 lays grid escape stubs the lattice cannot
-            # see (#4271) -- ``do_routing``'s return value is discarded, so
-            # they are never written, and on the 300-footprint dense fixture
-            # the escape search alone cost 35 s of an 800 s budget for 80 of
-            # 640 pads.  The lattice reaches pads by exact geometry, so the
-            # coarse resolution the plan picked is kept and only Phase 1 is
-            # skipped.
-            use_adaptive_grid = (
-                multi_res_plan is not None
-                and multi_res_plan.is_multi_resolution
-                and _resolve_route_engine(args) != "lattice"
-            )
-            if (
-                not use_adaptive_grid
-                and multi_res_plan is not None
-                and multi_res_plan.is_multi_resolution
-                and not quiet
-            ):
-                flush_print(
-                    "  Adaptive grid Phase 1 (pad escape) skipped for --route-engine "
-                    "lattice: pads are reached by exact geometry, and the lattice cannot "
-                    "see grid escape stubs (#11966)"
-                )
+            use_adaptive_grid = multi_res_plan is not None and multi_res_plan.is_multi_resolution
             use_escape_routing, escape_message = _escape_routing_decision(
                 router, escape_routing_flag
             )

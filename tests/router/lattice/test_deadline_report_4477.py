@@ -104,12 +104,13 @@ class TestDeadlineExceededNeverSilent:
 
         # Deterministic clock: call #1 is ``start_time``; call #2 is the
         # top-of-loop deadline check (before pass 0 -- not yet expired);
-        # call #3 is the mid-pass check before item 0 (not yet expired, so
-        # item 0 is attempted for real); call #4 is the mid-pass check
-        # before item 1 (now past the deadline); call #5 is the trailing
-        # ``elapsed_s`` computation.  ``_route_impl`` makes no ``monotonic``
-        # calls of its own (grep-verified), so this sequence is exact.
-        clock = iter([0.0, 1.0, 2.0, 100.0, 150.0])
+        # call #3 sizes the round's per-search cap (#11966); call #4 is the
+        # mid-pass check before item 0 (not yet expired, so item 0 is
+        # attempted for real); call #5 starts that search's cap (#11966; this
+        # tiny search never polls the clock); call #6 is the mid-pass check
+        # before item 1 (now past the deadline); call #7 is the trailing
+        # ``elapsed_s`` computation, so this sequence is exact.
+        clock = iter([0.0, 1.0, 1.5, 2.0, 2.5, 100.0, 150.0])
         with patch("kicad_tools.router.lattice.pathfinder.time.monotonic", lambda: next(clock)):
             routes, stats = pf.route_netset(connections, max_iterations=1, deadline=50.0)
 

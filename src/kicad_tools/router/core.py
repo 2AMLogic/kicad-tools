@@ -6122,13 +6122,15 @@ class Autorouter:
             # Issue #11966: say how one exhaustive search is kept from spending
             # the whole netset budget (the pathfinder installs the cap itself
             # per round; this is the same formula evaluated now).
+            # Function-level like every ``.lattice`` import here: the engine
+            # loads only when selected.
             from .lattice.pathfinder import _SEARCH_CAP_GROWTH, _SEARCH_CAP_MIN_S
 
             _cap = max(_SEARCH_CAP_MIN_S, (deadline - _now) / link_count)
             print(
                 f"  Per-search cap: {_cap:.1f}s in round 1 (the deadline's fair share "
                 f"over {link_count} connection(s)), x{_SEARCH_CAP_GROWTH:g} each round; "
-                "a search cut by it is retried, never dropped"
+                "a search cut by it is retried with a larger cap in the next round"
             )
 
         ran: dict[int, list[Any]] = {}

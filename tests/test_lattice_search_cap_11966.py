@@ -9,25 +9,18 @@ time left over the round's connections, doubling each round.  A search cut by
 the cap is declined ``search-budget`` -- apart from the netset's own
 ``deadline-exceeded`` -- and comes back next round with more time.  The
 deadline, the default clearance and the DRC rules are unchanged.
-
-Under ``--route-engine lattice`` the adaptive grid's Phase 1 (pad escape) is
-skipped too: the lattice cannot see grid stubs (#4271), the stubs were never
-written, and on the fixture the escape search alone cost 35 s.
 """
 
 from __future__ import annotations
 
 import re
-from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
 
 from kicad_tools.cli import route_cmd
-from kicad_tools.router.adaptive_grid import AdaptiveGridRouter
-from kicad_tools.router.core import Autorouter
-from kicad_tools.router.io import FineZone, MultiResolutionGridPlan
 from kicad_tools.router.lattice import pathfinder
 from kicad_tools.router.lattice.pathfinder import LatticePathfinder
 from kicad_tools.router.lattice.round_cap import lattice_open_summary
+from kicad_tools.router.partial_rescue import UnroutableLink
 from tests.test_route_finishing_time_limit_11962 import _lattice_route
 
 # ---------------------------------------------------------------------------
@@ -159,69 +152,30 @@ def test_a_cap_cut_is_not_repaired_as_a_near_miss(tmp_path, monkeypatch, capsys)
 
 
 # ---------------------------------------------------------------------------
-# The adaptive grid under the lattice engine
+# The --complete link report
 # ---------------------------------------------------------------------------
 
 
-def _plan() -> MultiResolutionGridPlan:
-    zone = FineZone(ref="U1", x_min=0.0, y_min=0.0, x_max=10.0, y_max=10.0, resolution=0.05)
-    return MultiResolutionGridPlan(
-        coarse_resolution=0.1,
-        fine_zones=[zone],
-        total_cell_estimate=1000,
-        uniform_fallback=0.1,
+def test_complete_report_flags_a_cap_cut_link_as_budget_cut(tmp_path, capsys):
+    """A cap-cut link is not reported as declined on its merits."""
+    reasons = {(1, 0): "search-budget", (2, 0): "deadline-exceeded", (3, 0): "no-path"}
+    router = SimpleNamespace(
+        _lattice_negotiation_stats=SimpleNamespace(
+            deadline_hit=False, elapsed_s=1.0, budget_s=30.0
+        ),
+        _lattice_failure_reasons=reasons,
+        _lattice_connection_endpoints={},
+        _lattice_attempted_keys=frozenset(reasons),
+        net_names={1: "A", 2: "B", 3: "C"},
     )
+    report = route_cmd._build_complete_link_report(router, tmp_path / "x.kicad_pcb")
+    assert report is not None
+    links = {entry["reason"]: entry for entry in report["unroutable_links"]}
+    assert links["search-budget"]["budget_cut"] is True
+    assert links["search-budget"]["deadline_hit"] is False
+    assert links["deadline-exceeded"]["budget_cut"] is True
+    assert links["no-path"]["budget_cut"] is False
+    assert UnroutableLink.from_report_entry(links["search-budget"]).budget_cut is True
 
-
-def _run_lattice(pcb: Path, tmp_path: Path, *, extra: list[str] | None = None):
-    calls: list[str] = []
-
-    def _adaptive(self, *args, **kwargs):
-        calls.append("route_adaptive")
-        raise RuntimeError("stub: stop after branch selection")
-
-    def _route_all(self, *args, **kwargs):
-        calls.append("route_all")
-        return []
-
-    with (
-        patch("kicad_tools.router.io.compute_multi_resolution_plan", return_value=_plan()),
-        patch.object(AdaptiveGridRouter, "route_adaptive", _adaptive),
-        patch.object(AdaptiveGridRouter, "preview_phase1", _adaptive),
-        patch.object(Autorouter, "route_all", _route_all),
-    ):
-        route_cmd.main(
-            [
-                str(pcb),
-                "-o",
-                str(tmp_path / "routed.kicad_pcb"),
-                "--grid",
-                "auto",
-                "--route-engine",
-                "lattice",
-                "--strategy",
-                "basic",
-                "--layers",
-                "2",
-                "--no-auto-layers",
-                "--no-cache",
-                "--skip-drc",
-                "--allow-unsafe-grid",
-                "--force",
-                *(extra or []),
-            ]
-        )
-    return calls
-
-
-def test_lattice_skips_the_adaptive_phase1(routing_test_pcb, tmp_path, capsys):
-    """A multi-resolution plan under the lattice engine runs no grid pad escape."""
-    calls = _run_lattice(routing_test_pcb, tmp_path)
-    assert calls == ["route_all"]
-    out = capsys.readouterr().out
-    assert "Using adaptive multi-resolution grid strategy" not in out
-    assert "pads escaped" not in out
-    assert (
-        "Adaptive grid Phase 1 (pad escape) skipped for --route-engine lattice: pads are "
-        "reached by exact geometry, and the lattice cannot see grid escape stubs (#11966)" in out
-    )
+    route_cmd._print_complete_link_report(report)
+    assert capsys.readouterr().out.count("cut by the per-search cap") == 1
