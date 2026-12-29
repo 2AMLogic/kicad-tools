@@ -135,6 +135,30 @@ Git and SHA pins (`--tag vX.Y.Z`, `--rev <sha>`) and local checkouts
 a fix that is not on PyPI yet, ask for a patch release rather than carrying a
 SHA pin. Run `./scripts/install-kct.sh --help` for every option.
 
+### Check a project pin before manufacturing
+
+Run `kct doctor --check-updates` from the board repository to compare the
+installed version with PyPI. This optional lookup requests only the public
+`kicad-tools` package metadata. It saves the release number and check date in
+`$XDG_CACHE_HOME/kicad-tools/release.json` (default
+`~/.cache/kicad-tools/release.json`). A failed lookup preserves the last result.
+The command leaves project pins and installed packages alone.
+
+`kct doctor`, `check`, `audit`, `export`, `readiness`, `tapeout-sign-off` and
+`submit-jlcpcb` consult that cache offline. They warn when a known stable
+release has a higher major version or the minor version number is at least
+three higher within the same major. For example, 0.29.0 to 0.39.0 is a gap
+of ten even if some numbers were skipped. Pre-release and unrecognized
+versions are excluded from this comparison.
+
+Without a check in the last 30 days, a matching installer record at least
+30 days old prompts you to check the pin. The notice reports its age.
+A confirmed version gap takes precedence, even with an older cache. Review
+the release notes and rerun validation before accepting a pin change.
+These notices go to stderr and leave machine output, artifacts and exit
+codes unchanged, including `doctor --strict`. Use `kct --quiet` to suppress
+them.
+
 ## Quick Start
 
 ### Command Line (`kct`)
