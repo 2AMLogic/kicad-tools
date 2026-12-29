@@ -19,6 +19,14 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-29
 
+- **PR #12010**: fix(mfr): accept the JLCPCB six-layer profile's own 0.45/0.20 mm via
+- **PR #12011**: fix(lvs): accept no-connect nets of custom-named symbol units
+- **PR #12004**: fix(drc): classify JLCPCB drill spacing by hole type (#11983)
+- **PR #12009**: fix(validate): accept unit-lettered no-connect nets on multi-unit parts
+- **Issue #12008** (closed): lvs: no-connect nets of custom-named symbol units (unit_name) are reported as mismatches
+- **Issue #11998** (closed): validate: is_unconnected_pad_net misses KiCad's unit-lettered no-connect nets on multi-unit parts (follow-up to #11987)
+- **Issue #11983** (closed): Classify JLCPCB drill spacing by hole type in the dimensions check
+- **Issue #11982** (closed): JLCPCB six-layer profile rejects its own 0.45 mm via with a 0.20 mm drill
 - **PR #12006**: perf(router): skip the adaptive pad escape under the lattice engine (#11978)
 - **PR #11999**: fix(lvs): accept KiCad's unit-lettered no-connect nets on multi-unit parts
 - **PR #12005**: chore(loom): resync installed Loom to v0.20.203
