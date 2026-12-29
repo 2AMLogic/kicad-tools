@@ -24,6 +24,10 @@ Inputs:
   ``(footprint ... (pad N ... (net K "NAME")))`` shape.  Pads with no
   ``(net ...)`` child are treated as unconnected (``None``).
 
+A footprint declared ``(attr board_only)`` whose reference has no schematic
+symbol (a plated mounting hole, say) is PCB-only by design: its pads are not
+reported as missing from the schematic (issue #11989).
+
 The comparator is pure: no logging, no side-effects, no exceptions for
 mismatches.  The board recipe is the one that decides whether a dirty
 result should fail the build (it raises
@@ -616,7 +620,18 @@ def _schematic_pin_to_net(sch_path: Path) -> dict[tuple[str, str], str | None]:
     return {pad: resolved.get(net, net) if net is not None else None for pad, net in out.items()}
 
 
-def _pcb_pin_to_net(pcb_path: Path) -> dict[tuple[str, str], str | None]:
+class _PcbPinMap(dict[tuple[str, str], str | None]):
+    """A PCB pin map that also carries the footprints' PCB-only declarations.
+
+    ``board_only_refs`` holds the references whose footprints are *all*
+    ``(attr board_only)``.  Their pads stay in the map: whether such a
+    reference really has no symbol is for the schematic side to say.
+    """
+
+    board_only_refs: frozenset[str] = frozenset()
+
+
+def _pcb_pin_to_net(pcb_path: Path) -> _PcbPinMap:
     """Build ``{(ref, pad) -> net_name | None}`` from a routed PCB.
 
     ``None`` means the pad exists on the board but has no ``(net ...)``
@@ -625,11 +640,16 @@ def _pcb_pin_to_net(pcb_path: Path) -> dict[tuple[str, str], str | None]:
     take part in an LVS comparison.
     """
     doc = parse_file(pcb_path)
-    out: dict[tuple[str, str], str | None] = {}
+    out = _PcbPinMap()
+    board_only: set[str] = set()
+    ordinary: set[str] = set()
     for fp in _find_all_footprints(doc):
         ref = _ref_of(fp)
         if ref is None:
             continue
+        attr = fp.find_child("attr")
+        is_board_only = attr is not None and "board_only" in attr.get_atoms()
+        (board_only if is_board_only else ordinary).add(ref)
         for pad in fp.find_all("pad"):
             pad_num = pad.get_string(0)
             if pad_num is None:
@@ -647,6 +667,7 @@ def _pcb_pin_to_net(pcb_path: Path) -> dict[tuple[str, str], str | None]:
                 # the human-readable name.
                 net_name = net.get_string(1)
             out[(ref, pad_num)] = net_name
+    out.board_only_refs = frozenset(board_only - ordinary)
     return out
 
 
@@ -693,6 +714,13 @@ def compare_netlists(sch_path: str | Path, pcb_path: str | Path) -> LVSResult:
     all, so a board that collapses them onto one bare ``SENSE`` still fails
     on every affected pad.
 
+    **PCB-only footprints** (issue #11989): when every footprint carrying a
+    reference is ``(attr board_only)`` and no schematic symbol carries that
+    reference, its pads are not reported as absent from the schematic.  The
+    BOM and placement exclusion flags, the reference prefix and the footprint
+    name grant nothing.  A symbol with that reference, even one without the
+    pad's number, keeps the comparison strict.
+
     Args:
         sch_path: Path to a root ``.kicad_sch``.  The full sheet
             hierarchy is walked — every ``(sheet ...)`` sub-sheet is
@@ -720,13 +748,28 @@ def compare_netlists(sch_path: str | Path, pcb_path: str | Path) -> LVSResult:
 
     sch_map = _schematic_pin_to_net(sch_path)
     pcb_map = _pcb_pin_to_net(pcb_path)
-    return compare_pin_bindings(sch_map, pcb_map)
+    unsymbolled: frozenset[str] = getattr(pcb_map, "board_only_refs", frozenset())
+    if unsymbolled:
+        # Ask the placed symbols, not ``sch_map``: a symbol with no pins
+        # contributes no key there but still exists.
+        unsymbolled -= {ref for ref, _sym, _visit in _iter_instance_symbols(sch_path)}
+    pcb_only = frozenset(key for key in pcb_map if key[0] in unsymbolled)
+    return compare_pin_bindings(sch_map, pcb_map, pcb_only=pcb_only)
 
 
 def compare_pin_bindings(
-    sch_map: dict[tuple[str, str], str | None], pcb_map: dict[tuple[str, str], str | None]
+    sch_map: dict[tuple[str, str], str | None],
+    pcb_map: dict[tuple[str, str], str | None],
+    *,
+    pcb_only: frozenset[tuple[str, str]] = frozenset(),
 ) -> LVSResult:
-    """Compare extracted per-pin net identities using the board LVS alias and partition rules."""
+    """Compare extracted per-pin net identities using the board LVS alias and partition rules.
+
+    ``pcb_only`` names PCB pads that have no schematic counterpart by design.
+    They are never reported and are not PCB evidence for the vacuity guard,
+    but their net names still count when judging whether a spelling is
+    ambiguous.
+    """
 
     # --- Vacuity guard (issue #4681, mirroring the copper leg's #4005
     #     guard): when the PCB side supplies **zero** net bindings — every
@@ -748,7 +791,8 @@ def compare_pin_bindings(
     #     board with >=1 net-bearing pad is likewise unchanged — genuine
     #     partial mismatches keep their per-pad records.
     sch_bound = sum(1 for v in sch_map.values() if v is not None)
-    pcb_bound = sum(1 for v in pcb_map.values() if v)  # non-None AND non-empty
+    # non-None AND non-empty; a PCB-only pad says nothing about the schematic.
+    pcb_bound = sum(1 for k, v in pcb_map.items() if v and k not in pcb_only)
     if pcb_map and sch_bound and not pcb_bound:
         vacuity = LVSMismatch(
             ref=NETLIST_VACUOUS_REF,
@@ -899,7 +943,7 @@ def compare_pin_bindings(
         ref, pad = key
         sch_net = sch_map.get(key)
         pcb_net = norm_pcb_map[key]
-        if sch_net == pcb_net:
+        if sch_net == pcb_net or key in pcb_only:
             continue
         if (
             _is_placeholder_net(sch_net)
