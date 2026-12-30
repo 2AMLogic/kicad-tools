@@ -8,9 +8,10 @@ its registration as a ``kct check`` category.
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
-from dataclasses import fields, replace
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -646,8 +647,14 @@ def test_other_manufacturers_have_no_via_warning_band():
 def test_field_is_serialized_and_keeps_positional_constructor_order():
     rules = get_profile("jlcpcb").get_design_rules(4, 2.0)
     assert rules.to_dict()["annular_ring_via_warning_mm"] == pytest.approx(0.15)
-    # Keep the original positional index when new fields are appended.
-    assert fields(DesignRules)[45].name == "annular_ring_via_warning_mm"
+    # Keep the original positional index when new fields are added. Read the
+    # constructor: ``dataclasses.fields`` also counts keyword-only fields.
+    positional = [
+        p.name
+        for p in inspect.signature(DesignRules).parameters.values()
+        if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    ]
+    assert positional[45] == "annular_ring_via_warning_mm"
 
 
 # ---------------------------------------------------------------------------
