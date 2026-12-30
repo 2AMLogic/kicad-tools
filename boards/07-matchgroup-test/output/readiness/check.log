@@ -8233,8 +8233,8 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
       "binding": {
         "source_sha256": "f4f9dd129f4ff7a761e3558c20ad36c9334a9001782b4942e27251d979775bb7",
         "project_sha256": "285bd5ec73c3129d76ec70544309fd2e794f9df53df4bb23b0d439219b9a0f5a",
-        "rules_sha256": "c6cc909f1b1fe676c8a21f75ad028bd079a463d3ae4903876a6ce617fdbef51c",
-        "export_profile_sha256": "7dc77ad8b01874c52d03792fc1f115d28b933a3fdda05497b209c61b9a611627"
+        "rules_sha256": "de03eca7a61d4b0dce385b2e79868733e2740115aa955d03fe01d9e06da77f17",
+        "export_profile_sha256": "c1a7c1ae1f3b5645aa8811c5c878e8f9812f00c826e1f6c58668a051783fc0fe"
       },
       "measurements": [
         {
@@ -18449,13 +18449,10 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
         "export": {
           "source_sha256": "f4f9dd129f4ff7a761e3558c20ad36c9334a9001782b4942e27251d979775bb7",
           "project_sha256": "285bd5ec73c3129d76ec70544309fd2e794f9df53df4bb23b0d439219b9a0f5a",
-          "rules_sha256": "c6cc909f1b1fe676c8a21f75ad028bd079a463d3ae4903876a6ce617fdbef51c",
+          "rules_sha256": "de03eca7a61d4b0dce385b2e79868733e2740115aa955d03fe01d9e06da77f17",
           "native_version": "10.0.6",
           "export_identity": {
             "command": [
-              "docker",
-              "run",
-              "kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec",
               "kicad-cli"
             ],
             "arguments": [
@@ -18472,6 +18469,7 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
             "profile": "macro-free-native-gerber",
             "board_plot_params": false,
             "variables": [],
+            "command_file_sha256": "170493658ffb66d554137711b4e1a8c760de23a5056267424f0148d3e3323f68",
             "plot_profile_source_sha256": "f4f9dd129f4ff7a761e3558c20ad36c9334a9001782b4942e27251d979775bb7",
             "stdout": "Plotted to '<scratch>/gerbers/checked-F_Cu.gbr'.\nPlotted to '<scratch>/gerbers/checked-B_Cu.gbr'.\nPlotted to '<scratch>/gerbers/checked-F_Mask.gbr'.\nPlotted to '<scratch>/gerbers/checked-B_Mask.gbr'.\n",
             "stderr": ""
@@ -41054,10 +41052,10 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
             }
           },
           "gerber_sha256": {
-            "F.Mask": "442e6f782965503131846654a032ea83828f46f109074be9831041fc8a6ad410",
-            "B.Mask": "3f65f1ae5613f26ec75d931947025c4bfcfa5732d213a92c9717453ea57362c0",
-            "F.Cu": "d31b54a1f38d1ffeeacaf3538760cb60c3bc69ec1287cd3b3ff044d0ae4dd739",
-            "B.Cu": "81caf34942224cb54c3532fe07c44544af1a42a82e9156348f350bd9e373d7d4"
+            "F.Mask": "2873bd5bae940a2ce01e763f2fdb6070a8282ca35ba215179b938e7221ecd9df",
+            "B.Mask": "093ad9ff067ca8d8f300a3b2f3e9bc3b18605d2e01b6c1b9f48f729865e98586",
+            "F.Cu": "065528696038b7a5b71dfc5f13d0a3c3e56de38a7ce0755efc472e8f6e67c4b2",
+            "B.Cu": "530fc044e4759a99b647bec220d1ad7c5834579b0a13a1f86afc95dae832d70d"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -41065,9 +41063,6 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
         "objects": {
           "worker_sha256": "41a6a311d9ba9c5fb3d08260029b17d823d23af37355e45708601ef2a5d39348",
           "native_python_command": [
-            "docker",
-            "run",
-            "kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec",
             "python3"
           ],
           "native_version": "10.0.6",
@@ -61931,8 +61926,8 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "442e6f782965503131846654a032ea83828f46f109074be9831041fc8a6ad410",
-              "F.Cu": "d31b54a1f38d1ffeeacaf3538760cb60c3bc69ec1287cd3b3ff044d0ae4dd739"
+              "F.Mask": "2873bd5bae940a2ce01e763f2fdb6070a8282ca35ba215179b938e7221ecd9df",
+              "F.Cu": "065528696038b7a5b71dfc5f13d0a3c3e56de38a7ce0755efc472e8f6e67c4b2"
             },
             "openings": [
               {
@@ -67057,8 +67052,8 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "3f65f1ae5613f26ec75d931947025c4bfcfa5732d213a92c9717453ea57362c0",
-              "B.Cu": "81caf34942224cb54c3532fe07c44544af1a42a82e9156348f350bd9e373d7d4"
+              "B.Mask": "093ad9ff067ca8d8f300a3b2f3e9bc3b18605d2e01b6c1b9f48f729865e98586",
+              "B.Cu": "530fc044e4759a99b647bec220d1ad7c5834579b0a13a1f86afc95dae832d70d"
             },
             "openings": [
               {
@@ -73663,7 +73658,7 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
     "flag_overrides_stackup": false,
     "floors_outer_oz": 1.0,
     "dfm_table": {
-      "version": 5,
+      "version": 6,
       "stackup": "6-layer, 1oz outer / 0.434286oz inner",
       "construction": null,
       "resolved_by": "weight",
@@ -73695,12 +73690,12 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
           }
         },
         "annular_ring_via": {
-          "danger_mm": 0.15,
+          "danger_mm": 0.05,
           "warning_mm": null,
           "warning_basis": null,
           "basis": "capability_page",
           "source_url": "https://jlcpcb.com/capabilities/pcb-capabilities",
-          "retrieved": "2026-01-16"
+          "retrieved": "2026-12-29"
         },
         "annular_ring_pth": {
           "danger_mm": 0.15,
@@ -73915,15 +73910,15 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
       "blocking": false
     },
     "mask_multi_segment": {
-      "status": "unknown:incomplete:mask_geometry (custom-rules, project-mask-settings)",
+      "status": "unknown:incomplete:mask_geometry (project-mask-settings)",
       "state": "unknown",
-      "reason": "incomplete:mask_geometry (custom-rules, project-mask-settings)",
+      "reason": "incomplete:mask_geometry (project-mask-settings)",
       "blocking": false
     },
     "mask_negative_expansion": {
-      "status": "unknown:incomplete:mask_geometry (custom-rules, project-mask-settings)",
+      "status": "unknown:incomplete:mask_geometry (project-mask-settings)",
       "state": "unknown",
-      "reason": "incomplete:mask_geometry (custom-rules, project-mask-settings)",
+      "reason": "incomplete:mask_geometry (project-mask-settings)",
       "blocking": false
     },
     "mask_to_copper": {
@@ -74738,5 +74733,5 @@ NOTE: 3D coverage not evaluated for 43 footprint(s): no model library at ${KICAD
       "reason": "GPIO-driven by U1 on net 'LED_FAIL' with unknown I/O supply voltage for VDDA on '+3V3_A'"
     }
   ]
-}DRC-constraint sidecars updated: validation/checked.kicad_pro, validation/checked.kicad_dru
-
+}
+DRC-constraint sidecars updated: validation/checked.kicad_pro, validation/checked.kicad_dru

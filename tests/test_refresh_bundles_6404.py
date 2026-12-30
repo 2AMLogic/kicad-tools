@@ -355,6 +355,19 @@ def test_board07_package_follows_the_checked_board(mod):
             assert source.read(name) == (board / name).read_bytes()
 
 
+def test_board07_checked_files_match_the_published_routed_board(mod):
+    """Issue #12017: a sidecar-only rules change must refresh the checked copies too."""
+    board = REPO / "boards/07-matchgroup-test"
+    routed = board / mod.rr.BOARDS[board.name].routed_pcb
+    for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
+        checked = board / "output/readiness" / f"checked{suffix}"
+        # Compare digests so a mismatch never renders a huge sequence diff.
+        assert mod.sha256(checked) == mod.sha256(routed.with_suffix(suffix)), (
+            f"{checked.relative_to(REPO)} is stale: re-run "
+            "scripts/boards/refresh_bundles_6404.py on the pinned KiCad toolchain"
+        )
+
+
 def test_board07_evidence_refuses_evidence_under_other_rules(mod, tmp_path):
     board, cfg = _staged(tmp_path)
     routed = board / cfg.routed_pcb
