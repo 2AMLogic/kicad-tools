@@ -19,6 +19,8 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-30
 
+- **PR #12018**: fix(board-07): refresh evidence under the 0.05 mm via ring rule
+- **Issue #12017** (closed): Nightly bundle drift gate failed
 - **PR #12014**: test: check DesignRules positional order via the constructor signature
 - **Issue #12013** (closed): Main verification CI is red
 
