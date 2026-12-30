@@ -7,6 +7,207 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-30
+
+### Upgrade notes / behaviour changes
+
+- **The mesh route engine now fails on an unclosed or branching `Edge.Cuts`
+  outline** (Issue #11955) instead of routing inside its bounding box. Close the
+  outline, or use the grid route engine.
+
+- **The lattice route engine now raises on an unusable outline** (Issue #11971).
+  An unclosed, branching or stray-edge Edge.Cuts outline used to leave every
+  net unrouted; it is now a `ValueError` naming the problem. Fix Edge.Cuts or
+  use the grid route engine.
+
+- **Re-emit six-layer JLCPCB rules** (Issue #11982). A previously generated
+  `.kicad_dru` still carries the 0.15 mm via annular ring; re-run
+  `kct check --emit-dru` or `kct mfr apply-rules` to pick up 0.05 mm. A project
+  that wants a wider via ring can keep it as its own `min_via_annular_width`.
+
+- **JLCPCB checks now include slotted plated drills** (Issue #11983). On
+  `jlcpcb` and `jlcpcb-tier1`, a slot must clear other holes by the profile's
+  `min_hole_to_hole_mm` (0.5 mm by default). Same-footprint pairs produce
+  warnings. A stricter KiCad project minimum can also raise the required
+  spacing for round holes.
+
+- **Recheck vias near board edges if your copper-to-edge minimum exceeds your hole-to-edge minimum** (Issue #11988). A copper rim inside that clearance can now block `kct check`. Move the via inward to meet the reported minimum.
+
+### Fixed
+
+- **The mesh router keeps clearance from foreign pour outlines** (Issue #11954).
+  Legs checked against `MeshPathfinder(pours=...)` outlines were only refused
+  when the centreline touched them, so copper could violate clearance or overlap
+  a pour. The trace half-width and resolved clearance now apply, and corridor
+  holes are offset perpendicular to each pour edge. A net with no legal leg is
+  declined. `ObstacleModel` callers passing pre-inflated committed copper must
+  now use `capsules=` rather than `pours=`.
+
+- **The mesh route engine follows the real board outline** (Issue #11955).
+  `--route-engine mesh` and `MeshPathfinder.from_board` used the bounding box of
+  `Edge.Cuts`, so on concave, notched, chamfered or rounded boards they could
+  route copper off the board. Legs and vias are now held inside the outer ring
+  (plus the chord error on curved outlines), panels are meshed board by board,
+  and `from_board` accepts curved outlines.
+
+- **A lattice `kct route` cut by its deadline finishes inside `--timeout`**
+  (Issue #11962). The KiCad oracle completion of the pour nets and the
+  post-route DRC are now interrupted at the budget instead of running until
+  the supervisor kills the run (the board is put back to the last judged state
+  and reported unverified), and one long lattice search no longer runs past the
+  negotiation deadline. The negotiation also prints routed/total and elapsed
+  time per round (and every 30 s inside a long one), and a deadline-cut run
+  says how many open connections were never searched and how many were
+  searched and declined.
+
+- **Mesh router vias keep clear of pour outlines** (Issue #11970). A
+  `MeshPathfinder` built with `pours=` could place a via inside a pour, or
+  closer to it than the routed net's clearance. Via sites now meet the same
+  requirement as track legs. `kct route --route-engine mesh` passes no
+  `pours=`, so its output is unchanged.
+
+- **The lattice router follows the true board outline** (Issue #11971).
+  `LatticePathfinder.from_board` replaced an L-shaped or notched Edge.Cuts
+  outline with its bounding box and could route off the board; it now keeps
+  the real edges and cutouts, accepts rounded outlines, and takes an
+  `edge_clearance` keyword. Both it and `kct route --route-engine lattice`
+  drop lattice nodes outside the board and report an unclosed or branching
+  outline by name. Endpoint gaps under 0.001 mm are chained.
+
+- **A `--timeout` cut during pour completion keeps the links already closed**
+  (Issue #11974). When one attempt cannot fit the time left, `kct route` now
+  closes stranded pour links in batches, each checked by KiCad DRC and kept on
+  its own; wide pads go first. A KiCad report capped at 499 unconnected items
+  no longer reads newly listed signal links as copper the batch opened.
+
+- **JLCPCB six-layer profiles accept their own 0.45 / 0.20 mm via** (Issue
+  #11982). The through-via ring floor under `--mfr jlcpcb` and `jlcpcb-tier1`
+  (6 layers) is now 0.05 mm radial, from JLC's "via diameter 0.1 mm larger than
+  hole size" (retrieved 2026-12-29), instead of the 0.15 mm component PTH ring.
+  Plated component pads still require 0.15 mm, `kct reinforce` wire anchors keep
+  their 0.15 mm ring, and `kct drc --mfr` judges KiCad pad annular-width reports
+  against the PTH floor. `kct stitch` and `kct fix-vias`
+  now size six-layer vias at the profile's 0.45 mm minimum for a 0.20 mm drill
+  (they widened them to 0.50 mm before).
+
+- **`kct check` applies JLCPCB's drill spacing by hole type** (Issue #11983).
+  On `jlcpcb` and `jlcpcb-tier1` (every stackup), two ordinary through vias
+  need 0.2 mm edge to edge and two round plated pad drills 0.45 mm; every
+  other pair, including via-to-pad, keeps the 0.5 mm design margin. Findings
+  name the pair class and whether the figure is a published capability or a
+  fallback, and `kct drc --mfr` judges native via and pad pairs the same way.
+  A stricter project `min_hole_to_hole` raises the required gap for each pair,
+  except that on these two profiles a value equal to the profile scalar (0.5 mm,
+  which kct writes into generated projects) is not treated as a tightening; to
+  require 0.5 mm for every pair, set `min_hole_to_hole_mm` in
+  `fabrication_overrides.json`. Native KiCad DRC still enforces the project
+  value.
+  Generated KiCad constraints, routing, stitching, optimization and repair
+  retain the 0.5 mm design margin.
+
+- **`min_pad_size` no longer flags stencil and mask apertures** (Issue #11984).
+  Pads declared only on non-copper layers, such as the unnumbered `F.Paste`
+  windows of a segmented thermal pad, are not copper lands and are skipped.
+  Pads with a missing or unrecognised layer are still measured.
+
+- **Label LVS accepts KiCad's unit-lettered no-connect nets on multi-unit
+  parts** (Issue #11987). KiCad 10 names the unconnected pad of a
+  multi-unit symbol `unconnected-(U1B-TEST-Pad7)`, with the unit letter
+  after the reference, so label LVS reported a mismatch on every
+  no-connect pin of a multi-unit part while copper LVS was clean. The
+  comparator now reads the units the schematic places on each pin and
+  collapses that spelling only for a unit that owns the pin: a wrong
+  reference (`U10` on `U1`), another pad, a unit the part does not have
+  (`U1C`), a unit that does not own the pin, any letter on a single-unit
+  part, and a real schematic net over an NC name still mismatch.
+  `compare_pin_bindings` takes an optional `sch_unit_suffixes` map;
+  callers that pass bare pin maps keep the unsuffixed rule.
+
+- **`kct check --only edge` measures via clearance from both the copper rim and the drill wall** (Issue #11988). Each gap is checked against its own minimum. A via that clears both limits now passes, and a via that fails both reports both measurements.
+
+- **`kct check` label LVS no longer flags a PCB-only footprint** (Issue #11989).
+  A footprint marked `(attr board_only)` whose reference has no schematic
+  symbol, such as a plated mounting hole on `GND`, is no longer reported as a
+  missing pin. Copper LVS and DRC still check the pad, and the BOM or placement
+  exclusion flags alone do not exempt it.
+
+- **`footprint_outside_board` follows curved board edges** (Issue #11995).
+  Placement containment tested each `gr_arc`/`fp_arc` as two chords, so round
+  boards reported footprints inside the edge as outside, and inward arcs let
+  footprints in the notch pass. It now tests against the tessellated arc.
+
+- **`kct check` reports a via in a composite pad once** (Issue #11997). Copper
+  pieces that share a pad number on one footprint are now one logical pad, so
+  each via gets a single `via_in_pad`, `via_in_pad_process_missing`,
+  `via_in_pad_process_ineligible` or `via_at_pad_edge` finding for it, instead
+  of one per piece. An in-pad finding also replaces the edge warning a
+  neighbouring piece used to add. Finding keys and thresholds are unchanged.
+
+- **Netlist, consistency and firmware-target checks accept KiCad's unit-lettered
+  no-connect nets** (Issue #11998). On a multi-unit part, a pad carrying
+  `unconnected-(U1B-TEST-Pad7)` now counts as not connected when unit B owns
+  pin 7, matching label LVS (#11987). A wrong unit, reference or pad is still
+  reported.
+
+- **Label LVS accepts the no-connect nets of custom-named symbol units**
+  (Issue #12008). KiCad spells a unit that has a `unit_name` with that name
+  instead of its letter (`unconnected-(U1PortX-TEST-Pad7)`); those pads were
+  reported as mismatches. A name is accepted only on a pin that unit owns.
+
+- **Board 07's readiness evidence records the current via rule** (Issue
+  #12017). The checked rules and reviewed reports still carried the 0.15 mm
+  non-micro via annular ring minimum that #11982 lowered to 0.05 mm, so the
+  nightly bundle drift gate failed. Evidence, receipt and archives are
+  refreshed; the PCB and Gerbers are unchanged.
+
+### Added
+
+- **The `mask_to_copper` check runs on KiCad 10.0.9** (Issue #11948). The bare
+  `10.0.9` build is now qualified; the Ubuntu package build stays refused.
+  KiCad 10.0.9 applies `pad_to_mask_clearance` to custom padstack mask
+  openings, so results on such pads can differ from earlier releases.
+
+- **`kct doctor --check-updates` checks a pin against PyPI** (Issue #11985).
+  Doctor and manufacturing commands use the saved result offline to warn
+  about large version gaps. An old install record prompts a version check
+  when recent release information is missing.
+
+### Performance
+
+- **One exhaustive lattice search no longer spends the whole negotiation
+  budget** (Issue #11966). Every A* search in a `--route-engine lattice`
+  round is now capped at the deadline's fair share over the round's
+  connections (printed as `Per-search cap`), doubling each round; a search
+  cut by it is declined `search-budget`, named in the open-connection
+  summary apart from a deadline cut, and retried with a larger cap next
+  round. The `--complete-report` JSON gains a per-link `budget_cut` flag,
+  true when the deadline or the cap left the link without a verdict.
+
+- **The lattice build is several times faster on dense boards** (Issue
+  #11973). The segment/rectangle test behind the pad keep-out masks now
+  rejects segments whose bounding box misses the rectangle before testing its
+  sides. On the 300-footprint synthetic fixture `build` went from about 25 s
+  to about 4 s, with identical masks.
+
+- **`--route-engine lattice` no longer runs the adaptive grid's pad-escape
+  search** (Issue #11978). Under `--grid auto` with a multi-resolution plan,
+  Phase 1 searched for sub-grid escape stubs that the lattice cannot see and
+  never wrote. Only that search is skipped; the Phase 2 routing call is
+  unchanged. A lattice run also no longer aborts when that search would have
+  escaped 0 pads of a fine-pitch part.
+
+- **Zone-to-edge clearance checks on curved boards run faster** (Issue #11986). `kct check --only edge` indexes dense outlines and measures each pour vertex against nearby segments, preserving finding order and reported clearances.
+
+- **`physical_copper_gap` no longer repeats one GEOS owner-pair predicate
+  thousands of times around antipads** (Issue #11993). The slit scan's
+  shoulder screen asked, for every candidate, whether a via and the pour
+  behind it overlap; that answer is a property of the source pair, so it is
+  now evaluated once per pair per scan (keyed by source index, with the more
+  complex geometry as the prepared left operand) and only the connector
+  distance stays per candidate. On the 12-via antipad fixture over a
+  130k-vertex pour the pass went from 16,128 predicate calls and about 21 s
+  to 12 calls and about 5 s with identical ordered candidates.
+
 ## [0.40.0] - 2026-12-28
 
 ### Upgrade notes / behaviour changes
@@ -22398,6 +22599,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.41.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.41.0
 [0.40.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.40.0
 [0.39.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.39.0
 [0.38.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.38.0
