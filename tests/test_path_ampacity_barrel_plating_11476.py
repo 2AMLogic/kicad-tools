@@ -13,6 +13,7 @@ rule's findings and structured records, and the CLI output.
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import json
 from pathlib import Path
 
@@ -227,8 +228,14 @@ class TestProfiles:
         assert load_barrel_plating("no-such-fab") is None
 
     def test_design_rules_keeps_barrel_plating_position_and_serializes_it(self):
-        # Keep the original positional index when new fields are appended.
-        assert dataclasses.fields(type(_design_rules_2oz()))[44].name == "barrel_plating"
+        # Keep the original positional index when new fields are added. Read the
+        # constructor: ``dataclasses.fields`` also counts keyword-only fields.
+        positional = [
+            p.name
+            for p in inspect.signature(type(_design_rules_2oz())).parameters.values()
+            if p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+        ]
+        assert positional[44] == "barrel_plating"
         assert _design_rules_2oz().to_dict()["barrel_plating"] is None
         spec = _jlcpcb_profile()
         assert _rules(spec).to_dict()["barrel_plating"] == spec.to_dict()
