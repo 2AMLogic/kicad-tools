@@ -20,6 +20,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 ### 2026-12-30
 
 - **PR #12014**: test: check DesignRules positional order via the constructor signature
+- **Issue #12013** (closed): Main verification CI is red
 
 ### 2026-12-29
 
