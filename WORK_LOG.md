@@ -17,6 +17,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-30
+
+- **PR #12014**: test: check DesignRules positional order via the constructor signature
+
 ### 2026-12-29
 
 - **PR #12010**: fix(mfr): accept the JLCPCB six-layer profile's own 0.45/0.20 mm via
@@ -3607,36 +3611,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **Issue #8153** (closed): pcb move-via --check does not evaluate hole clearance (passes moves kicad-cli rejects)
 - **PR #8139**: refactor(ci): move board04 paid-drill dispatch out of vendored routed-DRC gate
 - **Issue #8134** (closed): install-kct.sh vendors .kct/ci/check_routed_drc.py with board04-specific paid-drill code
-
-### 2026-10-30
-
-- **PR #8169**: test: mock check_saved_fill in mocked zones fill success tests
-- **PR #8162**: fix: clear stale manifest.json in sign-off Gate 1
-- **PR #8152**: chore(research): add hybrid-parity relaxation study driver for board 03 USB_D
-- **Issue #8168** (closed): test flake: tests/test_zones_cmd.py::TestFillSuccess::test_fill_calls_run_fill_zones fails on Test job
-- **Issue #8158** (closed): tapeout: re-running into an existing bundle dir fails sign-off Gate 1 on the previous run's stale manifest.json
-- **Issue #8149** (closed): study: what bounded extra-length or skew trade would give a via-equal hybrid leg pair on board 03 USB_D (J1.A6→U2.3)? Measure, no tolerance change
-- **PR #8146**: chore(deps): Bump joserfc from 1.7.5 to 1.7.6
-- **PR #8138**: feat(pcb): add move-via command that drags attached trace endpoints
-- **Issue #8135** (closed): No CLI to move a free via (move-footprint only moves footprints)
-- **Issue #8078** (closed): board 03 bench: pour completion hits its deadline near --timeout, leaving 20 GND/VCC links unconnected
-- **PR #8144**: chore(release): v0.26.0
-- **PR #8141**: fix(drc): reject JSON input that is not a DRC report
-- **PR #8137**: fix(audit): apply waivers sidecar in audit DRC
-- **PR #8136**: fix(export): accept DIP parts on same-pin-count Diode_Bridge_DIP footprints
-- **Issue #8133** (closed): kct drc --waivers --allow-incomplete treats a non-DRC JSON file as zero findings and passes
-- **Issue #8132** (closed): LCSC discrete-footprint guard false-FAILs DIP-4 bridge rectifiers on Diode_Bridge_* footprints
-- **Issue #8130** (closed): report.md Manufacturing Readiness verdict counts ampacity findings that kct check waivers cover
-- **PR #8140**: fix(check): report when a designer DRU rule suppresses the attach-zone exemption
-- **Issue #8131** (closed): Attach-zone kct check exemption is silently inactive when designer DRU rules suppress the managed block
-- **PR #8128**: fix(export): parse pin-count-first BGA and LFCSP LCSC packages as ICs
-- **Issue #8127** (closed): parse_ic_package misses pin-count-first BGA forms ('48-TFBGA (6x8)') and LFCSP
-- **PR #8126**: fix(export): match whole LCSC IC-category phrases in discrete-footprint guard
-- **Issue #8124** (closed): LCSC discrete-footprint IC guard: bare 'Logic'/'Memory' substring can false-FAIL real diodes/caps
-- **PR #8123**: fix: flag IC parts on discrete footprints in LCSC guard and tapeout Gate 4
-- **PR #8122**: feat(export): add bom_lcsc_stock preflight check and --boards flag
-- **Issue #8121** (closed): BOM gate accepts an LCSC part whose stock is below qty x boards (0-stock C4223175 counted resolved)
-- **Issue #8113** (closed): BOM resolution gate accepts an LCSC number whose package/category contradicts the footprint (BGA MCU on a D_SMA diode)
 
 ### 2026-07-20 (evening)
 
