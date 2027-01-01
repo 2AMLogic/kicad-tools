@@ -1064,15 +1064,8 @@ class TestReconcilerApplyIntegration:
         Path(pcb_path).unlink()
 
     def test_apply_preserves_existing_actions(self):
-        """Test that rename and update_value actions still work after refactor."""
+        """Test that a rename and a value update use the same loaded PCB."""
         reconciler, sch_path, pcb_path = self._make_reconciler()
-
-        mock_fp = MagicMock()
-        mock_fp_text_ref = MagicMock()
-        mock_fp_text_ref.get_string.return_value = "reference"
-        mock_fp_text_val = MagicMock()
-        mock_fp_text_val.get_string.return_value = "value"
-        mock_fp.find_children.return_value = [mock_fp_text_ref, mock_fp_text_val]
 
         analysis = SyncAnalysis(
             matches=[
@@ -1109,15 +1102,10 @@ class TestReconcilerApplyIntegration:
 
         mock_pcb = MagicMock()
         mock_pcb.get_board_outline.return_value = []
-        mock_pcb._sexp = MagicMock()
+        mock_pcb.update_footprint_reference.return_value = True
+        mock_pcb.update_footprint_value.return_value = True
 
-        with (
-            patch("kicad_tools.schema.pcb.PCB.load", return_value=mock_pcb),
-            patch(
-                "kicad_tools.cli.pcb_modify.find_footprint_sexp",
-                return_value=mock_fp,
-            ),
-        ):
+        with patch("kicad_tools.schema.pcb.PCB.load", return_value=mock_pcb):
             changes = reconciler.apply(analysis, dry_run=False)
 
         assert len(changes) == 2
@@ -1125,6 +1113,8 @@ class TestReconcilerApplyIntegration:
         assert changes[0].applied is True
         assert changes[1].change_type == "update_value"
         assert changes[1].applied is True
+        mock_pcb.update_footprint_reference.assert_called_once_with("R99", "R1")
+        mock_pcb.update_footprint_value.assert_called_once_with("C1", "10nF")
         mock_pcb.save.assert_called_once()
 
         Path(sch_path).unlink()
@@ -1133,11 +1123,6 @@ class TestReconcilerApplyIntegration:
     def test_apply_mixed_add_and_rename(self):
         """Test applying both rename and add_footprint actions together."""
         reconciler, sch_path, pcb_path = self._make_reconciler()
-
-        mock_fp = MagicMock()
-        mock_fp_text_ref = MagicMock()
-        mock_fp_text_ref.get_string.return_value = "reference"
-        mock_fp.find_children.return_value = [mock_fp_text_ref]
 
         analysis = SyncAnalysis(
             matches=[
@@ -1169,15 +1154,9 @@ class TestReconcilerApplyIntegration:
 
         mock_pcb = MagicMock()
         mock_pcb.get_board_outline.return_value = []
-        mock_pcb._sexp = MagicMock()
+        mock_pcb.update_footprint_reference.return_value = True
 
-        with (
-            patch("kicad_tools.schema.pcb.PCB.load", return_value=mock_pcb),
-            patch(
-                "kicad_tools.cli.pcb_modify.find_footprint_sexp",
-                return_value=mock_fp,
-            ),
-        ):
+        with patch("kicad_tools.schema.pcb.PCB.load", return_value=mock_pcb):
             changes = reconciler.apply(analysis, dry_run=False)
 
         assert len(changes) == 2
@@ -1187,6 +1166,7 @@ class TestReconcilerApplyIntegration:
         assert len(add_changes) == 1
         assert rename_changes[0].applied is True
         assert add_changes[0].applied is True
+        mock_pcb.update_footprint_reference.assert_called_once_with("R99", "R1")
 
         Path(sch_path).unlink()
         Path(pcb_path).unlink()

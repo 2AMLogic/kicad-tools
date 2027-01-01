@@ -1,8 +1,7 @@
 """Schematic-to-PCB synchronization and reconciliation.
 
-This module bridges the gap between read-only consistency checking
-(validate/consistency.py) and PCB mutation (cli/pcb_modify.py) by
-analyzing mismatches and applying fixes.
+This module analyzes mismatches between the schematic and PCB with the
+consistency checker and applies fixes through the ``kicad_tools.schema.pcb.PCB`` API.
 
 Key classes:
     SyncAnalysis - Result of analyzing schematic/PCB mismatches
