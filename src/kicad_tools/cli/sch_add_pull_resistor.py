@@ -39,7 +39,7 @@ from datetime import datetime
 from pathlib import Path
 
 from kicad_tools.cli.sch_json import add_format_flag, record, run_with_json_summary
-from kicad_tools.cli.sch_wire_common import resolve_pin_position
+from kicad_tools.cli.sch_wire_common import resolve_placed_pin
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
 from kicad_tools.schema import LibraryManager, Schematic
 from kicad_tools.schema.instances import build_instance_path, find_project_name
@@ -299,8 +299,8 @@ def run_add_pull_resistor(args) -> int:
     )
 
     # --- Resolve target pin position ---
-    pin_pos = resolve_pin_position(sch, lib_manager, args.ref, args.pin)
-    if pin_pos is None:
+    placed_pin = resolve_placed_pin(sch, lib_manager, args.ref, args.pin)
+    if placed_pin is None:
         # Determine whether the ref or pin is invalid for a better error
         symbol = sch.get_symbol(args.ref)
         if symbol is None:
@@ -315,6 +315,7 @@ def run_add_pull_resistor(args) -> int:
             )
         return 1
 
+    ic_symbol, pin_pos = placed_pin
     pin_x, pin_y = pin_pos
 
     # --- Compute geometry ---
@@ -456,13 +457,10 @@ def run_add_pull_resistor(args) -> int:
     if ic_wire_crossings and not force:
         # Try L-shaped reroute: find a clear vertical column, then route
         # horizontally from IC pin to the column, then vertically to resistor
-        ic_symbol = sch.get_symbol(args.ref)
-        ic_center_x = ic_symbol.position[0] if ic_symbol else pin_x
-
         clear_x = _find_clear_offset(
             sch,
             ic_pin_snapped,
-            ic_center_x,
+            ic_symbol.position[0],
             wire_start_y=ic_pin_snapped[1],
             wire_end_y=ic_side_snapped[1],
         )

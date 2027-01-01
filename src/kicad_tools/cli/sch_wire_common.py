@@ -201,6 +201,22 @@ def resolve_symbol_pins(symbol: SymbolInstance, lib_manager: LibraryManager) -> 
     return ResolvedPins(lib_sym, positions)
 
 
+def resolve_placed_pin(
+    schematic: Schematic,
+    lib_manager: LibraryManager,
+    reference: str,
+    pin_number: str,
+) -> tuple[SymbolInstance, tuple[float, float]] | None:
+    """Return the first placed unit that has this pin, and the pin's sheet position."""
+    for symbol in schematic.symbols:
+        if symbol.reference != reference:
+            continue
+        pins = resolve_symbol_pins(symbol, lib_manager)
+        if pins is not None and pin_number in pins.positions:
+            return symbol, pins.positions[pin_number]
+    return None
+
+
 def resolve_pin_position(
     schematic: Schematic,
     lib_manager: LibraryManager,
@@ -208,13 +224,8 @@ def resolve_pin_position(
     pin_number: str,
 ) -> tuple[float, float] | None:
     """Return the sheet position from the first placed unit that has this pin."""
-    for symbol in schematic.symbols:
-        if symbol.reference != reference:
-            continue
-        pins = resolve_symbol_pins(symbol, lib_manager)
-        if pins is not None and pin_number in pins.positions:
-            return pins.positions[pin_number]
-    return None
+    placed = resolve_placed_pin(schematic, lib_manager, reference, pin_number)
+    return placed[1] if placed is not None else None
 
 
 def _build_no_connect_sexp(x: float, y: float) -> SExp:
