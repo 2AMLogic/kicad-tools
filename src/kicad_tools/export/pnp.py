@@ -162,6 +162,35 @@ class PnPFormatter(ABC):
         return result
 
 
+_JLCPCB_SEEED_HEADERS = ("Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer")
+
+
+def _format_jlcpcb_seeed_csv(formatter: PnPFormatter, placements: list[PlacementData]) -> str:
+    """Write the CPL format shared by JLCPCB and Seeed Fusion."""
+    filtered = formatter.filter_placements(placements)
+
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(formatter.get_headers())
+
+    for placement in sorted(filtered, key=lambda p: p.reference):
+        transformed = formatter.apply_transforms(placement)
+        layer = "Top" if transformed.layer == "F.Cu" else "Bottom"
+        writer.writerow(
+            [
+                transformed.reference,
+                transformed.value,
+                transformed.footprint,
+                f"{transformed.x:.4f}mm",
+                f"{transformed.y:.4f}mm",
+                f"{transformed.rotation:.1f}",
+                layer,
+            ]
+        )
+
+    return output.getvalue()
+
+
 class JLCPCBPnPFormatter(PnPFormatter):
     """Pick-and-place formatter for JLCPCB assembly service.
 
@@ -189,7 +218,7 @@ class JLCPCBPnPFormatter(PnPFormatter):
 
     def get_headers(self) -> list[str]:
         """JLCPCB CPL column headers."""
-        return ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"]
+        return list(_JLCPCB_SEEED_HEADERS)
 
     def format(self, placements: list[PlacementData]) -> str:
         """
@@ -204,28 +233,7 @@ class JLCPCBPnPFormatter(PnPFormatter):
         - Rotation: Rotation in degrees
         - Layer: Top or Bottom
         """
-        filtered = self.filter_placements(placements)
-
-        output = io.StringIO()
-        writer = csv.writer(output, lineterminator="\n")
-        writer.writerow(self.get_headers())
-
-        for placement in sorted(filtered, key=lambda p: p.reference):
-            transformed = self.apply_transforms(placement)
-            layer = "Top" if transformed.layer == "F.Cu" else "Bottom"
-            writer.writerow(
-                [
-                    transformed.reference,
-                    transformed.value,
-                    transformed.footprint,
-                    f"{transformed.x:.4f}mm",
-                    f"{transformed.y:.4f}mm",
-                    f"{transformed.rotation:.1f}",
-                    layer,
-                ]
-            )
-
-        return output.getvalue()
+        return _format_jlcpcb_seeed_csv(self, placements)
 
 
 class PCBWayPnPFormatter(PnPFormatter):
@@ -292,7 +300,7 @@ class SeeedPnPFormatter(PnPFormatter):
 
     def get_headers(self) -> list[str]:
         """Seeed Fusion CPL column headers."""
-        return ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"]
+        return list(_JLCPCB_SEEED_HEADERS)
 
     def format(self, placements: list[PlacementData]) -> str:
         """
@@ -301,28 +309,7 @@ class SeeedPnPFormatter(PnPFormatter):
         Seeed Fusion accepts a standard CSV pick-and-place format
         with millimetre coordinates and Top/Bottom layer designation.
         """
-        filtered = self.filter_placements(placements)
-
-        output = io.StringIO()
-        writer = csv.writer(output, lineterminator="\n")
-        writer.writerow(self.get_headers())
-
-        for placement in sorted(filtered, key=lambda p: p.reference):
-            transformed = self.apply_transforms(placement)
-            layer = "Top" if transformed.layer == "F.Cu" else "Bottom"
-            writer.writerow(
-                [
-                    transformed.reference,
-                    transformed.value,
-                    transformed.footprint,
-                    f"{transformed.x:.4f}mm",
-                    f"{transformed.y:.4f}mm",
-                    f"{transformed.rotation:.1f}",
-                    layer,
-                ]
-            )
-
-        return output.getvalue()
+        return _format_jlcpcb_seeed_csv(self, placements)
 
 
 class GenericPnPFormatter(PnPFormatter):
