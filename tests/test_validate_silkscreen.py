@@ -55,11 +55,15 @@ from kicad_tools.schema.pcb import (
     Pad,
 )
 from kicad_tools.sexp import SExp, parse_string
+from kicad_tools.validate.rules import silkscreen as silkscreen_rules
 from kicad_tools.validate.rules.factory_clearance import check_silk_pad_clearance
 from kicad_tools.validate.rules.silkscreen import (
     SILK_EDGE_CLEARANCE_MM,
     SILK_GEOMETRY_UNMODELED_RULE_ID,
     _iter_pad_apertures,
+    _iter_silk_elements,
+    _iter_silk_geometries,
+    _iter_silk_typed,
     _iter_via_apertures,
     _stroke_geometry,
     check_all_silkscreen,
@@ -1411,6 +1415,150 @@ class TestSilkOverlap:
         overlaps = [v for v in results.violations if v.rule_id == "silk_overlap"]
         assert len(overlaps) == 1
         assert overlaps[0].severity == "warning"
+
+
+class TestSilkSingleTraversal:
+    """One silk traversal feeds every rule, and no stroke is built twice (#12040)."""
+
+    def _outline_footprint(self) -> Footprint:
+        """A rotated footprint mixing intentional joints with real crossings.
+
+        Joints (one drawing, never a finding): the ``lead`` ends on the
+        ``body`` rect, the ``hook`` arc continues the lead end-to-end, and
+        ``edge-a`` / ``edge-b`` meet at a corner.  Crossings (findings): the
+        ``slash`` cuts through the body and ``cross`` runs through ``edge-b``
+        mid-span.
+        """
+        hook = _silk_arc(uuid="hook")
+        hook.start, hook.mid, hook.end = (-6.0, 0.0), (-5.0, 1.0), (-4.0, 0.0)
+        return _make_footprint(
+            reference="J1",
+            rotation=90.0,
+            graphics=[
+                FootprintGraphic(
+                    graphic_type="rect",
+                    layer="F.SilkS",
+                    stroke_width=0.12,
+                    start=(-1.5, -0.5),
+                    end=(1.5, 0.5),
+                    uuid="body",
+                ),
+                _silk_line(start=(-4.0, 0.0), end=(-1.5, 0.0), stroke_width=0.12, uuid="lead"),
+                hook,
+                _silk_line(start=(3.0, 2.0), end=(5.0, 2.0), uuid="edge-a"),
+                _silk_line(start=(5.0, 2.0), end=(5.0, 4.0), uuid="edge-b"),
+                _silk_line(start=(0.0, -2.0), end=(0.0, 2.0), uuid="slash"),
+                _silk_line(start=(3.0, 3.0), end=(6.0, 3.0), uuid="cross"),
+            ],
+        )
+
+    def test_overlap_builds_each_footprint_stroke_once(self, monkeypatch):
+        """A footprint line, arc and rect are each built once per overlap check.
+
+        Before #12040 the rule collected the silk geometry and then walked the
+        footprints again, rebuilding every line, arc and rect just to recover
+        its endpoints for the joint exemptions.
+        """
+        pcb = _empty_pcb()
+        pcb._footprints.append(self._outline_footprint())
+        built: list[tuple[str, str]] = []
+        build = silkscreen_rules._stroke_geometry
+
+        def counting(graphic, transform):
+            built.append((graphic.graphic_type, graphic.uuid))
+            return build(graphic, transform)
+
+        monkeypatch.setattr(silkscreen_rules, "_stroke_geometry", counting)
+
+        results = check_silk_overlap(pcb, _rules())
+
+        assert sorted(built) == [
+            ("arc", "hook"),
+            ("line", "cross"),
+            ("line", "edge-a"),
+            ("line", "edge-b"),
+            ("line", "lead"),
+            ("line", "slash"),
+            ("rect", "body"),
+        ]
+        # The joints stay exempt and the crossings still flag, each attributed
+        # to the one stroke by UUID, in the rule's sorted reporting order.
+        assert [v.items for v in results.violations] == [
+            ("J1 (fp_line) {edge-b}", "J1 (fp_line) {cross}"),
+            ("J1 (fp_rect) {body}", "J1 (fp_line) {slash}"),
+        ]
+
+    def test_views_are_projections_of_one_traversal(self):
+        """The 6-, 7- and 8-field views agree element for element.
+
+        ``kind`` and ``owner`` come from the traversal, not from the label or
+        UUID: board text reading ``gr_arc`` with no UUID is still text, and a
+        real ``gr_arc`` beside it is still a graphic.
+        """
+        pcb = _empty_pcb()
+        pcb._board_origin = (100.0, 50.0)
+        pcb._footprints.append(
+            _make_footprint(
+                reference="U1",
+                rotation=90.0,
+                texts=[_ref_text(position=(0.0, -3.0))],
+                graphics=[_silk_line(start=(-2.0, 0.0), end=(2.0, 0.0), uuid="stroke")],
+            )
+        )
+        pcb._texts.append(
+            GraphicText(
+                text="gr_arc",
+                position=(120.0, 70.0),
+                layer="B.SilkS",
+                font_size=(1.0, 1.0),
+                font_thickness=0.15,
+            )
+        )
+        arc = BoardGraphic(
+            graphic_type="arc",
+            layer="B.SilkS",
+            stroke_width=0.15,
+            start=(129.0, 70.0),
+            end=(131.0, 70.0),
+        )
+        arc.mid = (130.0, 71.0)
+        pcb._graphics.append(arc)
+
+        elements = list(_iter_silk_elements(pcb))
+        geometries = list(_iter_silk_geometries(pcb))
+        typed = list(_iter_silk_typed(pcb))
+
+        assert [
+            (side, label, layer, uuid) for side, _geom, label, _loc, layer, uuid in geometries
+        ] == [
+            ("F", "U1 (reference)", "F.SilkS", ""),
+            ("F", "U1 (fp_line)", "F.SilkS", "stroke"),
+            ("B", "gr_arc", "B.SilkS", ""),
+            ("B", "gr_arc", "B.SilkS", ""),
+        ]
+        assert [(kind, owner) for _side, kind, _geom, _label, owner, *_rest in typed] == [
+            ("text", "U1"),
+            ("graphic", "U1"),
+            ("text", ""),
+            ("graphic", ""),
+        ]
+        assert [item for *_rest, item in elements] == [
+            "U1 (reference)",
+            "U1 (fp_line@-2/0~2/0)",
+            "gr_arc",
+            "gr_arc@129/70~130/71~131/70",
+        ]
+        # Board-level silk is reported in the board-relative frame.
+        assert [loc for _side, _geom, _label, loc, _layer, _uuid in geometries][2:] == [
+            (20.0, 20.0),
+            (29.0, 20.0),
+        ]
+        for (side, geom, label, loc, layer, uuid, _item), six, eight in zip(
+            elements, geometries, typed, strict=True
+        ):
+            assert (side, label, loc, layer, uuid) == (six[0], *six[2:])
+            assert (side, label, layer, uuid, loc) == (eight[0], *eight[3:4], *eight[5:])
+            assert geom.wkb == six[1].wkb == eight[2].wkb
 
 
 # ---------------------------------------------------------------------------
