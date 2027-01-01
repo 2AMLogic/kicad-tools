@@ -12,6 +12,7 @@ import sys
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -144,7 +145,10 @@ class TestTune:
         assert skew["ADDR_BUS"] == pytest.approx(report.targets[0].after_skew_mm)
 
     def test_provenance_record(self, src):
-        report = run(src)
+        from kicad_tools.router import kicad_length
+
+        with patch.object(kicad_length, "_pcb_pads", wraps=kicad_length._pcb_pads) as pads:
+            report = run(src)
         prov = json.loads((src.parent / "out.kicad_pcb.retune.json").read_text())
         assert prov["input_sha256"] == digest(src) == report.input_sha256
         assert prov["output_sha256"] == digest(src.parent / "out.kicad_pcb")
@@ -155,6 +159,9 @@ class TestTune:
         assert lengths["A3"]["before"] == pytest.approx(33.0)
         assert lengths["A3"]["after"] > lengths["A3"]["before"]
         assert "OTHER" not in lengths
+        # OTHER belongs to no group or pair. Even collecting its pads for the report is wasted.
+        scanned = [pcb.nets[net_id].name for (pcb, net_id), _ in pads.call_args_list]
+        assert scanned.count("OTHER") == 0
         assert prov["changed_nets"] == ["A1", "A2", "A3"]
 
     def test_repeatable(self, src):

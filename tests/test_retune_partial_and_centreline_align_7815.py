@@ -196,10 +196,24 @@ class TestKeepAchieved:
         by_name = {t.name: t for t in err.value.targets}
         assert by_name["ADDR_BUS"].achieved and not by_name["DATA_BUS"].achieved
 
-    def test_achieved_target_is_written_and_failure_reported(self, tmp_path, no_data_bus_tuning):
+    def test_achieved_target_is_written_and_failure_reported(
+        self, tmp_path, no_data_bus_tuning, monkeypatch
+    ):
+        from kicad_tools.router import pcb_retune
+
         src = _two_group_board(tmp_path)
         before = digest(src)
         out = tmp_path / "out.kicad_pcb"
+        measure = pcb_retune._measure
+        recheck_lengths = []
+
+        def record_measure(path, *args, **kwargs):
+            result = measure(path, *args, **kwargs)
+            if path == out:
+                recheck_lengths.append(result[2])
+            return result
+
+        monkeypatch.setattr(pcb_retune, "_measure", record_measure)
         report = retune_pcb(
             src,
             out,
@@ -217,6 +231,7 @@ class TestKeepAchieved:
         # Measured on the written board: DATA_BUS is as routed.
         assert data.before_skew_mm == pytest.approx(4.0)
         assert data.after_skew_mm == pytest.approx(4.0)
+        assert recheck_lengths == [{}]  # The final recheck needs only skew.
         assert report.changed_nets == ["A1", "A2", "A3"]
         prov = json.loads(Path(report.provenance_path).read_text())
         assert prov["status"] == "partial"
