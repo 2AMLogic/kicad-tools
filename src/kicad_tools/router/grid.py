@@ -705,7 +705,7 @@ def _rect_segment_centerline_distance(
 
     Returns the minimum distance from the segment's centerline to the
     rectangle.  The sign convention matches
-    ``_rect_circle_clearance`` (validate/rules/clearance.py):
+    ``_rect_segment_centerline_distance`` (validate/rules/clearance.py):
 
     - **Positive** -- segment is entirely outside the rectangle.
     - **Zero**     -- segment touches/crosses the rectangle boundary.

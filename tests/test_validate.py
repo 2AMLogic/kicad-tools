@@ -764,7 +764,7 @@ class TestClearanceRuleDistanceCalculations:
         """Test circle-to-circle clearance calculation."""
         from kicad_tools.validate.rules.clearance import (
             CopperElement,
-            _circle_circle_clearance,
+            _calculate_clearance,
         )
 
         # Two circles with known geometry
@@ -783,7 +783,7 @@ class TestClearanceRuleDistanceCalculations:
             reference="Via2",
         )
 
-        clearance, loc_x, loc_y = _circle_circle_clearance(c1, c2)
+        clearance, loc_x, loc_y = _calculate_clearance(c1, c2)
         # Distance between centers = 2, radii = 0.5 each
         # Clearance = 2 - 0.5 - 0.5 = 1.0
         assert clearance == pytest.approx(1.0)
