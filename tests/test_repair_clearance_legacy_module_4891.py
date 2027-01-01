@@ -1,20 +1,18 @@
-"""Regression tests: ``drc/repair_clearance.py`` on pre-KiCad-6 ``(module ...)`` boards.
+"""Clearance repair must find pads and footprints on pre-KiCad-6 boards (#4891).
 
-``ClearanceRepairer._find_pads_near`` and ``ClearanceRepairer._find_footprint_by_ref``
-both used ``self.doc.find_all("footprint")``, so every pad and footprint living
-inside a legacy ``(module ...)`` container was invisible to pad-clearance nudging
-and footprint-nudge repair, even though ``schema/pcb.py`` (#4879) already parses
-``(module ...)`` as a footprint (issue #4891).
+The copper index and footprint lookup must both recognize legacy ``(module ...)``
+containers alongside modern ``(footprint ...)`` containers.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from kicad_tools.drc.repair_clearance import ClearanceRepairer
 
-# Two 0603 footprints on a legacy (module ...) board, pads close enough
-# together to be found by a nearby-point search.
+# Two 0402 resistors with opposite pad-to-net assignments.
 _LEGACY_MODULE_BOARD = """(kicad_pcb (version 4)
   (net 0 "")
   (net 1 "GND")
@@ -57,26 +55,28 @@ def _write(tmp_path: Path, text: str) -> Path:
     return path
 
 
-class TestFindPadsNearLegacyModuleBoards:
-    """``_find_pads_near`` must see pads inside ``(module ...)`` footprints."""
+@pytest.mark.parametrize(
+    "board", [_LEGACY_MODULE_BOARD, _MODERN_FOOTPRINT_BOARD], ids=["module", "footprint"]
+)
+def test_indexed_pad_lookup(tmp_path: Path, board: str):
+    repairer = ClearanceRepairer(_write(tmp_path, board))
+    pads = [item for item in repairer._ensure_index() if item.kind == "pad"]
+    assert len(pads) == 4
 
-    def test_finds_pads_inside_module_footprints(self, tmp_path: Path):
-        repairer = ClearanceRepairer(_write(tmp_path, _LEGACY_MODULE_BOARD))
+    by_ref_and_number = {}
+    for pad in pads:
+        assert pad.fp_node is not None
+        ref = repairer._footprint_ref(pad.fp_node)
+        by_ref_and_number[ref, str(pad.node.get_first_atom())] = pad
 
-        results = repairer._find_pads_near(100.5, 100.0, radius=1.0, layer=None, nets=None)
-
-        assert len(results) >= 2, "zero pads found inside (module ...) footprints (issue #4891)"
-
-    def test_matches_modern_footprint_spelling_pad_count(self, tmp_path: Path):
-        legacy = ClearanceRepairer(_write(tmp_path, _LEGACY_MODULE_BOARD))
-        modern_path = tmp_path / "modern.kicad_pcb"
-        modern_path.write_text(_MODERN_FOOTPRINT_BOARD)
-        modern = ClearanceRepairer(modern_path)
-
-        legacy_results = legacy._find_pads_near(100.5, 100.0, radius=1.0, layer=None, nets=None)
-        modern_results = modern._find_pads_near(100.5, 100.0, radius=1.0, layer=None, nets=None)
-
-        assert len(legacy_results) == len(modern_results)
+    assert {key: pad.net for key, pad in by_ref_and_number.items()} == {
+        ("R1", "1"): "GND",
+        ("R1", "2"): "+3.3V",
+        ("R2", "1"): "+3.3V",
+        ("R2", "2"): "GND",
+    }
+    resolved = repairer._resolve_item("R1-2", uuid="", loc=None, other=None)
+    assert resolved is by_ref_and_number["R1", "2"]
 
 
 class TestFindFootprintByRefLegacyModuleBoards:

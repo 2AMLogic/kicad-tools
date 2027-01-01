@@ -286,7 +286,6 @@ src/kicad_tools/drc/repair_clearance.py	arg-type	Argument N to "float" has incom
 src/kicad_tools/drc/repair_clearance.py	arg-type	Argument N to "float" has incompatible type "str | int | float | None"; expected "str | Buffer | SupportsFloat | SupportsIndex"
 src/kicad_tools/drc/repair_clearance.py	arg-type	Argument N to "float" has incompatible type "str | int | float | None"; expected "str | Buffer | SupportsFloat | SupportsIndex"
 src/kicad_tools/drc/repair_clearance.py	arg-type	Argument N to "float" has incompatible type "str | int | float | None"; expected "str | Buffer | SupportsFloat | SupportsIndex"
-src/kicad_tools/drc/repair_clearance.py	arg-type	Argument N to "resolve_net_atom" has incompatible type "str | int | float | None"; expected "str | None"
 src/kicad_tools/drc/repair_clearance.py	misc	"None" object is not iterable
 src/kicad_tools/drc/repair_drill_clearance.py	arg-type	Argument N to "float" has incompatible type "str | int | float | None"; expected "str | Buffer | SupportsFloat | SupportsIndex"
 src/kicad_tools/drc/repair_drill_clearance.py	arg-type	Argument N to "resolve_net_atom" has incompatible type "str | int | float | None"; expected "str | None"
