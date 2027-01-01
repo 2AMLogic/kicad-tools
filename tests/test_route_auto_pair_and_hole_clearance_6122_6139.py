@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli.runner import find_kicad_cli
+from kicad_tools.router import board_clearance_rules
 from kicad_tools.router.board_clearance_rules import (
     KICAD_CONSTRAINT_KEYWORDS,
     BoardClearanceRules,
@@ -1025,6 +1026,49 @@ def test_net_requirement_is_the_largest_pair() -> None:
     )
     assert rules.net_requirement("/SIG", {"/OTHER"}) == pytest.approx(0.15)
     assert rules.net_requirement("/SIG", {"/OTHER", "/MAINS"}) == pytest.approx(0.5)
+
+
+def test_net_requirement_parses_each_distinct_condition_once(monkeypatch) -> None:
+    mains = "A.NetName == '/MAINS'"
+    via = "A.Type == 'Via' && B.Type == 'Pad'"
+    rules = _rules(
+        dru_rules=[
+            DruRule("hv", mains, None, (("clearance", 0.5),)),
+            DruRule("via to pad", via, None, (("clearance", 0.3),)),
+            DruRule("hv physical", mains, None, (("physical_clearance", 0.4),)),
+        ],
+    )
+    tokenized: list[str] = []
+    tokenize = board_clearance_rules._tokenize
+
+    def record(text: str) -> list[tuple[str, str]]:
+        tokenized.append(text)
+        return tokenize(text)
+
+    board_clearance_rules._parse_condition.cache_clear()
+    monkeypatch.setattr(board_clearance_rules, "_tokenize", record)
+    assert rules.net_requirement("/SIG", {"/OTHER", "/MAINS", "/GND"}) == pytest.approx(0.5)
+    assert sorted(tokenized) == sorted([mains, via])
+
+
+def test_cached_condition_uses_current_items_and_board() -> None:
+    condition = "A.hasNetclass('HV') && B.Type == 'Track'"
+    hv = _rules(netclass_assignments={"/MAINS": "HV"})
+    mains, signal = ItemProps("Track", "/MAINS"), ItemProps("Track", "/SIG")
+    assert evaluate_condition(condition, mains, signal, hv) is True
+    assert evaluate_condition(condition, signal, mains, hv) is False
+    assert evaluate_condition(condition, mains, ItemProps("Via", "/SIG"), hv) is False
+    assert evaluate_condition(condition, mains, signal, _rules()) is False
+    assert evaluate_condition(condition, ItemProps("Track", None), signal, hv) is None
+
+
+@pytest.mark.parametrize("condition", ["A.Type = 'Pad'", "A.Type =="])
+def test_malformed_condition_is_cached_as_unknown(condition: str) -> None:
+    board_clearance_rules._parse_condition.cache_clear()
+    a, b = ItemProps("Pad", "/A"), ItemProps("Via", "/B")
+    assert evaluate_condition(condition, a, b) is None
+    assert evaluate_condition(condition, b, a) is None
+    assert board_clearance_rules._parse_condition.cache_info().hits == 1
 
 
 @pytest.mark.parametrize(
