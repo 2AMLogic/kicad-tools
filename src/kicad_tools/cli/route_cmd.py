@@ -6560,8 +6560,9 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
     """Validate + load the ``--current-paths`` sidecar before any routing (#4980).
 
     Stashes the result on ``args._loaded_current_paths`` (always set, even
-    when empty) so each of the four post-route DRC call sites reads one
-    already-validated value instead of re-parsing.  Mirrors the
+    when empty) so the post-route DRC of every routing sub-flow
+    (:func:`_run_post_route_drc_and_repair`) reads one already-validated
+    value instead of re-parsing.  Mirrors the
     ``--net-class-map`` preload's placement (before dispatching to any
     ``route_with_*`` sub-flow, so the error paths short-circuit regardless
     of which routing path the args select) and ``kct check
@@ -7930,6 +7931,101 @@ def _should_auto_fix(args) -> bool:
     if dry_run or skip_drc:
         return False
     return True
+
+
+def _run_post_route_drc_and_repair(
+    args,
+    output_path: Path,
+    *,
+    router,
+    layers: int,
+    quiet: bool,
+) -> tuple[int, int, int | None]:
+    """Run the post-route DRC on a saved board, then ``--auto-fix`` it (Issue #12052).
+
+    The one place ``kct route`` assembles what :func:`run_post_route_drc`
+    needs.  The single-attempt flow and the three escalation flows all call
+    it, so an option threaded to the checker reaches it in every routing mode
+    and the selected mode cannot change which constraints are checked.
+
+    ``router`` and ``layers`` describe the attempt that was saved to
+    ``output_path``; everything else is read from ``args``.  Whether to check
+    at all (``--skip-drc``, ``--dry-run``, nothing routed) stays with the
+    caller, as does what the result means for its verdict and exit code.
+
+    Returns ``(drc_errors, drc_warnings, fix_result)``.  The counts are the
+    checker's own -- sentinels included, and *not* cleared by a repair.
+    ``fix_result`` is fix-drc's exit code, or ``None`` when repair did not run.
+    """
+    drc_errors, drc_warnings = run_post_route_drc(
+        output_path=output_path,
+        # Issue #6273: never start a DRC the --timeout cannot finish.  Read
+        # here, as the call is made, so the budget is what is left right now.
+        **_post_route_drc_budget(args),
+        preserve_filled_copper=bool(
+            getattr(args, "_placement_disposition", None)
+            and args._placement_disposition.preserve_copper_nets
+        ),
+        source_pcb_path=Path(args.pcb),
+        manufacturer=args.manufacturer,
+        layers=layers,
+        quiet=quiet,
+        # Issue #4700: judge at the SAME copper weight the trace-width
+        # floor was resolved from (--copper > board stackup > 1oz), so
+        # the sidecars and this DRC agree with `kct check --copper`.
+        copper_oz=float(getattr(args, "copper_oz", 1.0) or 1.0),
+        # Issue #8674: the route's edge clearance, as a track/via DRU rule.
+        edge_clearance=getattr(args, "edge_clearance", None),
+        # Issue #2652, Epic #2556 Phase 2.5b: thread the autorouter's
+        # net_class_map into the post-route DRC so the diff-pair
+        # routing-continuity rule can re-derive its engagement state.
+        net_class_map=getattr(router, "net_class_map", None),
+        # Issue #4178: forward --strict-drc so a native DRC that did
+        # not run becomes a hard failure instead of a soft NOTE.
+        strict_drc=getattr(args, "strict_drc", False),
+        # Issue #4428: thread the resolved --net-class-map INPUT path +
+        # loaded map so the derived sidecar never overwrites the user's
+        # authored file and preserves authored HV/ampacity fields.
+        net_class_map_input_path=(
+            Path(args.net_class_map).resolve() if getattr(args, "net_class_map", None) else None
+        ),
+        loaded_net_class_map=getattr(args, "_loaded_net_class_map", None),
+        # Issue #4980: thread the loaded --current-paths declarations so
+        # path_ampacity checks each declared branch against its OWN
+        # current, and the specs are re-emitted next to the routed board
+        # for kct check auto-discovery.
+        current_path_specs=getattr(args, "_loaded_current_paths", None),
+        current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+        current_loops=getattr(args, "_loaded_current_loops", ()),
+        trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+        barrel_plating=getattr(args, "_loaded_barrel_plating", None),
+        measurements=getattr(args, "_loaded_current_path_measurements", ()),
+        current_paths_input_path=getattr(args, "_current_paths_input_path", None),
+        # Issue #5519 (Epic #5510, Phase 1): thread the report-only
+        # RoutingPlan so it is serialized to
+        # <output_stem>.routing_plan.json next to the routed PCB.
+        routing_plan=getattr(router, "routing_plan", None),
+        # Issue #5517 (Epic #5508, Phase 1b): thread the router so its
+        # ordered commit journal is serialized to
+        # <output_stem>.access_witness.json next to the routed PCB.
+        router=router,
+    )
+
+    # Issue #6273: a DRC skipped for --timeout is "unverified", not a pass.
+    # Recorded before repair, which reads the same deadline.
+    _record_post_route_drc(args, drc_errors)
+
+    # Auto-fix DRC violations if requested
+    fix_result: int | None = None
+    if drc_errors > 0 and _should_auto_fix(args):
+        fix_result = _run_auto_fix(
+            output_path=output_path,
+            max_passes=getattr(args, "auto_fix_passes", 1),
+            quiet=quiet,
+            args=args,  # Issue #2802: honor total wall-clock deadline
+            layers=layers,
+        )
+    return drc_errors, drc_warnings, fix_result
 
 
 # =============================================================================
@@ -15975,71 +16071,13 @@ def route_with_layer_escalation(
     # DRC-only failure reason cannot apply to a board nobody checked.
     drc_errors = 0
     if not args.skip_drc and final_result.nets_routed > 0:
-        drc_errors, _ = run_post_route_drc(
-            output_path=output_path,
-            # Issue #6273: never start a DRC the --timeout cannot finish.
-            **_post_route_drc_budget(args),
-            preserve_filled_copper=bool(
-                getattr(args, "_placement_disposition", None)
-                and args._placement_disposition.preserve_copper_nets
-            ),
-            source_pcb_path=Path(args.pcb),
-            manufacturer=args.manufacturer,
+        drc_errors, _, fix_result = _run_post_route_drc_and_repair(
+            args,
+            output_path,
+            router=final_result.router,
             layers=final_result.layer_count,
             quiet=quiet,
-            # Issue #4700: judge at the SAME copper weight the trace-width
-            # floor was resolved from (--copper > board stackup > 1oz), so
-            # the sidecars and this DRC agree with `kct check --copper`.
-            copper_oz=float(getattr(args, "copper_oz", 1.0) or 1.0),
-            # Issue #8674: the route's edge clearance, as a track/via DRU rule.
-            edge_clearance=getattr(args, "edge_clearance", None),
-            # Issue #2652, Epic #2556 Phase 2.5b: thread the autorouter's
-            # net_class_map into the post-route DRC so the diff-pair
-            # routing-continuity rule can re-derive its engagement state.
-            net_class_map=getattr(final_result.router, "net_class_map", None),
-            # Issue #4178: forward --strict-drc so a native DRC that did
-            # not run becomes a hard failure instead of a soft NOTE.
-            strict_drc=getattr(args, "strict_drc", False),
-            # Issue #4428: thread the resolved --net-class-map INPUT path +
-            # loaded map so the derived sidecar never overwrites the user's
-            # authored file and preserves authored HV/ampacity fields.
-            net_class_map_input_path=(
-                Path(args.net_class_map).resolve() if getattr(args, "net_class_map", None) else None
-            ),
-            loaded_net_class_map=getattr(args, "_loaded_net_class_map", None),
-            # Issue #4980: thread the loaded --current-paths declarations so
-            # path_ampacity checks each declared branch against its OWN
-            # current, and the specs are re-emitted next to the routed board
-            # for kct check auto-discovery.
-            current_path_specs=getattr(args, "_loaded_current_paths", None),
-            current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
-            current_loops=getattr(args, "_loaded_current_loops", ()),
-            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
-            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
-            measurements=getattr(args, "_loaded_current_path_measurements", ()),
-            current_paths_input_path=getattr(args, "_current_paths_input_path", None),
-            # Issue #5519 (Epic #5510, Phase 1): thread the report-only
-            # RoutingPlan so it is serialized to
-            # <output_stem>.routing_plan.json next to the routed PCB.
-            routing_plan=getattr(final_result.router, "routing_plan", None),
-            # Issue #5517 (Epic #5508, Phase 1b): thread the router so its
-            # ordered commit journal is serialized to
-            # <output_stem>.access_witness.json next to the routed PCB.
-            router=final_result.router,
         )
-
-        # Issue #6273: a DRC skipped for --timeout is "unverified", not a pass.
-        _record_post_route_drc(args, drc_errors)
-
-        # Auto-fix DRC violations if requested
-        if drc_errors > 0 and _should_auto_fix(args):
-            fix_result = _run_auto_fix(
-                output_path=output_path,
-                max_passes=getattr(args, "auto_fix_passes", 1),
-                quiet=quiet,
-                args=args,  # Issue #2802: honor total wall-clock deadline
-                layers=final_result.layer_count,
-            )
 
     # Issue #4588: board-level HV pairwise clearance gate.  A no-op without
     # --voltage-map; otherwise it audits the copper this engine committed.
@@ -17046,71 +17084,13 @@ def route_with_rule_relaxation(
     # DRC-only failure reason cannot apply to a board nobody checked.
     drc_errors = 0
     if not args.skip_drc and final_result.nets_routed > 0:
-        drc_errors, _ = run_post_route_drc(
-            output_path=output_path,
-            # Issue #6273: never start a DRC the --timeout cannot finish.
-            **_post_route_drc_budget(args),
-            preserve_filled_copper=bool(
-                getattr(args, "_placement_disposition", None)
-                and args._placement_disposition.preserve_copper_nets
-            ),
-            source_pcb_path=Path(args.pcb),
-            manufacturer=args.manufacturer,
+        drc_errors, _, fix_result = _run_post_route_drc_and_repair(
+            args,
+            output_path,
+            router=final_result.router,
             layers=final_result.layer_count,
             quiet=quiet,
-            # Issue #4700: judge at the SAME copper weight the trace-width
-            # floor was resolved from (--copper > board stackup > 1oz), so
-            # the sidecars and this DRC agree with `kct check --copper`.
-            copper_oz=float(getattr(args, "copper_oz", 1.0) or 1.0),
-            # Issue #8674: the route's edge clearance, as a track/via DRU rule.
-            edge_clearance=getattr(args, "edge_clearance", None),
-            # Issue #2652, Epic #2556 Phase 2.5b: thread the autorouter's
-            # net_class_map into the post-route DRC so the diff-pair
-            # routing-continuity rule can re-derive its engagement state.
-            net_class_map=getattr(final_result.router, "net_class_map", None),
-            # Issue #4178: forward --strict-drc so a native DRC that did
-            # not run becomes a hard failure instead of a soft NOTE.
-            strict_drc=getattr(args, "strict_drc", False),
-            # Issue #4428: thread the resolved --net-class-map INPUT path +
-            # loaded map so the derived sidecar never overwrites the user's
-            # authored file and preserves authored HV/ampacity fields.
-            net_class_map_input_path=(
-                Path(args.net_class_map).resolve() if getattr(args, "net_class_map", None) else None
-            ),
-            loaded_net_class_map=getattr(args, "_loaded_net_class_map", None),
-            # Issue #4980: thread the loaded --current-paths declarations so
-            # path_ampacity checks each declared branch against its OWN
-            # current, and the specs are re-emitted next to the routed board
-            # for kct check auto-discovery.
-            current_path_specs=getattr(args, "_loaded_current_paths", None),
-            current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
-            current_loops=getattr(args, "_loaded_current_loops", ()),
-            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
-            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
-            measurements=getattr(args, "_loaded_current_path_measurements", ()),
-            current_paths_input_path=getattr(args, "_current_paths_input_path", None),
-            # Issue #5519 (Epic #5510, Phase 1): thread the report-only
-            # RoutingPlan so it is serialized to
-            # <output_stem>.routing_plan.json next to the routed PCB.
-            routing_plan=getattr(final_result.router, "routing_plan", None),
-            # Issue #5517 (Epic #5508, Phase 1b): thread the router so its
-            # ordered commit journal is serialized to
-            # <output_stem>.access_witness.json next to the routed PCB.
-            router=final_result.router,
         )
-
-        # Issue #6273: a DRC skipped for --timeout is "unverified", not a pass.
-        _record_post_route_drc(args, drc_errors)
-
-        # Auto-fix DRC violations if requested
-        if drc_errors > 0 and _should_auto_fix(args):
-            fix_result = _run_auto_fix(
-                output_path=output_path,
-                max_passes=getattr(args, "auto_fix_passes", 1),
-                quiet=quiet,
-                args=args,  # Issue #2802: honor total wall-clock deadline
-                layers=final_result.layer_count,
-            )
 
     # Issue #4588: board-level HV pairwise clearance gate (see the
     # layer-escalation wrapper above for why each terminal path needs it).
@@ -19680,71 +19660,13 @@ def route_with_combined_escalation(
     # DRC-only failure reason cannot apply to a board nobody checked.
     drc_errors = 0
     if not args.skip_drc and final_result.nets_routed > 0:
-        drc_errors, _ = run_post_route_drc(
-            output_path=output_path,
-            # Issue #6273: never start a DRC the --timeout cannot finish.
-            **_post_route_drc_budget(args),
-            preserve_filled_copper=bool(
-                getattr(args, "_placement_disposition", None)
-                and args._placement_disposition.preserve_copper_nets
-            ),
-            source_pcb_path=Path(args.pcb),
-            manufacturer=args.manufacturer,
+        drc_errors, _, fix_result = _run_post_route_drc_and_repair(
+            args,
+            output_path,
+            router=final_result.router,
             layers=final_result.layer_count,
             quiet=quiet,
-            # Issue #4700: judge at the SAME copper weight the trace-width
-            # floor was resolved from (--copper > board stackup > 1oz), so
-            # the sidecars and this DRC agree with `kct check --copper`.
-            copper_oz=float(getattr(args, "copper_oz", 1.0) or 1.0),
-            # Issue #8674: the route's edge clearance, as a track/via DRU rule.
-            edge_clearance=getattr(args, "edge_clearance", None),
-            # Issue #2652, Epic #2556 Phase 2.5b: thread the autorouter's
-            # net_class_map into the post-route DRC so the diff-pair
-            # routing-continuity rule can re-derive its engagement state.
-            net_class_map=getattr(final_result.router, "net_class_map", None),
-            # Issue #4178: forward --strict-drc so a native DRC that did
-            # not run becomes a hard failure instead of a soft NOTE.
-            strict_drc=getattr(args, "strict_drc", False),
-            # Issue #4428: thread the resolved --net-class-map INPUT path +
-            # loaded map so the derived sidecar never overwrites the user's
-            # authored file and preserves authored HV/ampacity fields.
-            net_class_map_input_path=(
-                Path(args.net_class_map).resolve() if getattr(args, "net_class_map", None) else None
-            ),
-            loaded_net_class_map=getattr(args, "_loaded_net_class_map", None),
-            # Issue #4980: thread the loaded --current-paths declarations so
-            # path_ampacity checks each declared branch against its OWN
-            # current, and the specs are re-emitted next to the routed board
-            # for kct check auto-discovery.
-            current_path_specs=getattr(args, "_loaded_current_paths", None),
-            current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
-            current_loops=getattr(args, "_loaded_current_loops", ()),
-            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
-            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
-            measurements=getattr(args, "_loaded_current_path_measurements", ()),
-            current_paths_input_path=getattr(args, "_current_paths_input_path", None),
-            # Issue #5519 (Epic #5510, Phase 1): thread the report-only
-            # RoutingPlan so it is serialized to
-            # <output_stem>.routing_plan.json next to the routed PCB.
-            routing_plan=getattr(final_result.router, "routing_plan", None),
-            # Issue #5517 (Epic #5508, Phase 1b): thread the router so its
-            # ordered commit journal is serialized to
-            # <output_stem>.access_witness.json next to the routed PCB.
-            router=final_result.router,
         )
-
-        # Issue #6273: a DRC skipped for --timeout is "unverified", not a pass.
-        _record_post_route_drc(args, drc_errors)
-
-        # Auto-fix DRC violations if requested
-        if drc_errors > 0 and _should_auto_fix(args):
-            fix_result = _run_auto_fix(
-                output_path=output_path,
-                max_passes=getattr(args, "auto_fix_passes", 1),
-                quiet=quiet,
-                args=args,  # Issue #2802: honor total wall-clock deadline
-                layers=final_result.layer_count,
-            )
 
     # Issue #4588: board-level HV pairwise clearance gate (see the
     # layer-escalation wrapper above for why each terminal path needs it).
@@ -29541,69 +29463,12 @@ def _run_main_impl(args, parser, argv) -> int:
 
     if not args.dry_run and not args.skip_drc and stats["nets_routed"] > 0:
         drc_ran = True
-        drc_errors, drc_warnings = run_post_route_drc(
-            output_path=output_path,
-            # Issue #6273: never start a DRC the --timeout cannot finish.
-            **_post_route_drc_budget(args),
-            preserve_filled_copper=bool(
-                getattr(args, "_placement_disposition", None)
-                and args._placement_disposition.preserve_copper_nets
-            ),
-            source_pcb_path=Path(args.pcb),
-            manufacturer=args.manufacturer,
-            layers=layer_stack.num_layers,
-            quiet=quiet,
-            # Issue #4700: judge at the SAME copper weight the trace-width
-            # floor was resolved from (--copper > board stackup > 1oz), so
-            # the sidecars and this DRC agree with `kct check --copper`.
-            copper_oz=float(getattr(args, "copper_oz", 1.0) or 1.0),
-            # Issue #8674: the route's edge clearance, as a track/via DRU rule.
-            edge_clearance=getattr(args, "edge_clearance", None),
-            # Issue #2652, Epic #2556 Phase 2.5b: see other call sites.
-            net_class_map=getattr(router, "net_class_map", None),
-            # Issue #4178: forward --strict-drc (see other call sites).
-            strict_drc=getattr(args, "strict_drc", False),
-            # Issue #4428: never overwrite the user's --net-class-map input
-            # (see other call sites); preserve authored fields round-trip.
-            net_class_map_input_path=(
-                Path(args.net_class_map).resolve() if getattr(args, "net_class_map", None) else None
-            ),
-            loaded_net_class_map=getattr(args, "_loaded_net_class_map", None),
-            # Issue #4980: thread the loaded --current-paths declarations so
-            # path_ampacity checks each declared branch against its OWN
-            # current, and the specs are re-emitted next to the routed board
-            # for kct check auto-discovery.
-            current_path_specs=getattr(args, "_loaded_current_paths", None),
-            current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
-            current_loops=getattr(args, "_loaded_current_loops", ()),
-            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
-            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
-            measurements=getattr(args, "_loaded_current_path_measurements", ()),
-            current_paths_input_path=getattr(args, "_current_paths_input_path", None),
-            # Issue #5519 (Epic #5510, Phase 1): thread the report-only
-            # RoutingPlan so it is serialized to
-            # <output_stem>.routing_plan.json next to the routed PCB.
-            routing_plan=getattr(router, "routing_plan", None),
-            # Issue #5517 (Epic #5508, Phase 1b): thread the router so its
-            # ordered commit journal is serialized to
-            # <output_stem>.access_witness.json next to the routed PCB.
-            router=router,
+        drc_errors, drc_warnings, fix_result = _run_post_route_drc_and_repair(
+            args, output_path, router=router, layers=layer_stack.num_layers, quiet=quiet
         )
-
-        # Issue #6273: a DRC skipped for --timeout is "unverified", not a pass.
-        _record_post_route_drc(args, drc_errors)
-
-        # Auto-fix DRC violations if requested
-        if drc_errors > 0 and _should_auto_fix(args):
-            fix_result = _run_auto_fix(
-                output_path=output_path,
-                max_passes=getattr(args, "auto_fix_passes", 1),
-                quiet=quiet,
-                args=args,  # Issue #2802: honor total wall-clock deadline
-                layers=layer_stack.num_layers,
-            )
-            if fix_result == 0:
-                drc_errors = 0
+        # A repair that exits 0 cleared the errors; the warnings stand.
+        if fix_result == 0:
+            drc_errors = 0
 
     _rss.mark("post-drc")
 

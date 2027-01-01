@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
@@ -389,6 +390,133 @@ def test_recipe_distinguishes_post_route_drc_from_a_failed_repair(
     )
 
 
+#: One declaration in every section of a current-paths sidecar, so each of the
+#: checker's current-path inputs is a distinct, non-empty value. The checker is
+#: stubbed where this is used, so the names need not exist on the routed board.
+_EVERY_CURRENT_PATH_SECTION = {
+    "paths": [
+        {
+            "name": "LOAD",
+            "net": "NET1",
+            "source": {"ref": "J1", "pad": "1"},
+            "sink": {"ref": "J2", "pad": "1"},
+            "continuous_a": 0.05,
+        }
+    ],
+    "cases": [{"name": "on", "contributions": [{"path": "LOAD", "current_a": 0.05}]}],
+    "loops": [
+        {
+            "name": "LOOP",
+            "continuous_a": 0.05,
+            "forward": [{"path": "LOAD", "direction": "forward"}],
+            "return": [{"path": "LOAD", "direction": "reverse"}],
+        }
+    ],
+    "trace_width_tolerance": {
+        "default": {
+            "minus_pct": 10.0,
+            "basis": "order_confirmed",
+            "source": "quote",
+            "retrieved": "2026-12-01",
+        }
+    },
+    "barrel_plating": {
+        "min_wall_um": 17.0,
+        "basis": "order_confirmed",
+        "source": "quote",
+        "retrieved": "2026-12-01",
+    },
+    "measurements": [
+        {
+            "name": "SHUNT",
+            "shunt": {"ref": "R9", "pad": "1"},
+            "sense": {"ref": "U3", "pads": ["3", "4"]},
+            "quantity": "total",
+        }
+    ],
+}
+
+#: A deadline budget no run without ``--timeout`` produces, so a dropped one shows.
+_DRC_BUDGET = {"time_left": 321.0, "drc_cost_estimate": 4.5}
+
+
+def _spy_on_post_route_drc(monkeypatch, route_cmd, drc_result, fix_result):
+    """Stub the checker and the repair; record what each was handed, in call order."""
+    seen = SimpleNamespace(order=[], saved_routers=[])
+    record_drc = route_cmd._record_post_route_drc
+    write_search_failures = route_cmd._write_search_failures_sidecar
+
+    def budget(args):
+        seen.order.append("budget")
+        seen.args = args
+        return dict(_DRC_BUDGET)
+
+    def drc(*positional, **kwargs):
+        seen.order.append("drc")
+        seen.drc_positional, seen.drc = positional, kwargs
+        return drc_result
+
+    def record(args, drc_errors):
+        seen.order.append("record")
+        record_drc(args, drc_errors)
+
+    def repair(**kwargs):
+        seen.order.append("repair")
+        seen.repair = kwargs
+        return fix_result
+
+    def saved(output_path, router):
+        # Every routing mode writes this sidecar for the attempt it just saved.
+        seen.saved_routers.append(router)
+        write_search_failures(output_path, router)
+
+    monkeypatch.setattr(route_cmd, "_post_route_drc_budget", budget)
+    monkeypatch.setattr(route_cmd, "run_post_route_drc", drc)
+    monkeypatch.setattr(route_cmd, "_record_post_route_drc", record)
+    monkeypatch.setattr(route_cmd, "_run_auto_fix", repair)
+    monkeypatch.setattr(route_cmd, "_write_search_failures_sidecar", saved)
+    return seen
+
+
+def _assert_drc_checked_the_selected_attempt(seen, routed, current_paths, *, repair_ran):
+    """Issue #12052: no routing mode changes which constraints reach the checker."""
+    from kicad_tools.router.current_paths import load_current_path_sidecar
+
+    # The budget is read as the check starts; its outcome is recorded before repair.
+    assert seen.order == ["budget", "drc", "record"] + ["repair"] * repair_ran
+    drc = seen.drc
+    assert not seen.drc_positional and drc["output_path"] == routed
+    assert {key: drc[key] for key in _DRC_BUDGET} == _DRC_BUDGET
+
+    # The attempt that was saved: its router, at its own layer count.
+    (router,) = seen.saved_routers
+    assert drc["router"] is router
+    assert drc["net_class_map"] is getattr(router, "net_class_map", None)
+    assert drc["routing_plan"] is getattr(router, "routing_plan", None)
+    assert drc["layers"] == router.layer_stack.num_layers
+    assert drc["layers"] == len(PCB.load(str(routed)).copper_layers)
+
+    # Every section the sidecar declares, each in its own argument.
+    declared = load_current_path_sidecar(current_paths)
+    sections = {
+        "current_path_specs": declared.specs,
+        "current_path_cases": declared.cases,
+        "current_loops": declared.loops,
+        "trace_width_tolerances": declared.trace_width_tolerances,
+        "barrel_plating": declared.barrel_plating,
+        "measurements": declared.measurements,
+    }
+    for argument, section in sections.items():
+        assert section, f"the sidecar must declare {argument}"
+        assert drc[argument] == section, argument
+    assert drc["current_paths_input_path"] == current_paths.resolve()
+
+    if repair_ran:
+        assert seen.repair["args"] is seen.args
+        assert seen.repair["output_path"] == routed
+        assert seen.repair["layers"] == drc["layers"]
+
+
 @pytest.mark.timeout(240)
 @pytest.mark.parametrize(
     ("layer_args", "drc_errors", "fix_result"),
@@ -409,12 +537,20 @@ def test_recipe_distinguishes_post_route_drc_from_a_failed_repair(
 def test_route_json_reports_verified_post_route_drc(
     tmp_path, capsys, monkeypatch, layer_args, drc_errors, fix_result
 ):
-    """Report the final DRC verdict for the selected route in every layer/rule mode."""
+    """Report the final DRC verdict for the selected route in every layer/rule mode.
+
+    Issue #12052: and hand the checker the same inputs in every mode -- the
+    saved attempt's router and layer count, every declared current-path
+    section and the deadline budget.
+    """
     from kicad_tools.cli import main, route_cmd
 
     pcb = tmp_path / "input.kicad_pcb"
     shutil.copyfile(Path(__file__).parent / "fixtures/projects/test_project.kicad_pcb", pcb)
-    monkeypatch.setattr(route_cmd, "run_post_route_drc", lambda *a, **kw: (drc_errors, 0))
+    # Not a name sidecar discovery looks for: only the flag can load it.
+    current_paths = tmp_path / "declarations.json"
+    current_paths.write_text(json.dumps(_EVERY_CURRENT_PATH_SECTION))
+    seen = _spy_on_post_route_drc(monkeypatch, route_cmd, (drc_errors, 0), fix_result)
     args = [
         "route",
         str(pcb),
@@ -426,17 +562,23 @@ def test_route_json_reports_verified_post_route_drc(
         "--no-placement-feedback",
         "--oracle-rounds",
         "0",
-        "--no-current-paths",
+        "--current-paths",
+        str(current_paths),
         "--format",
         "json",
         *layer_args,
     ]
     if fix_result is not None:
-        monkeypatch.setattr(route_cmd, "_run_auto_fix", lambda **kwargs: fix_result)
         args.append("--auto-fix")
     rc = main(args)
     doc = json.loads(capsys.readouterr().out)
     assert (tmp_path / "out.kicad_pcb").is_file()
+    _assert_drc_checked_the_selected_attempt(
+        seen,
+        tmp_path / "out.kicad_pcb",
+        current_paths,
+        repair_ran=drc_errors > 0 and fix_result is not None,
+    )
     errors_remain = drc_errors > 0 and fix_result != 0
     if "--adaptive-rules" in layer_args:
         assert doc["exit_code"] == rc
