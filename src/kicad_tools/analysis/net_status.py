@@ -1169,23 +1169,10 @@ class NetStatusAnalyzer:
         # Build segment components for reuse
         segment_components = self._build_segment_components(segments)
 
-        # Connect pads through segment chains: a pad joins the chain when its
-        # center is within POSITION_TOLERANCE of a segment endpoint.
-        for component in segment_components:
-            component_pads: set[str] = set()
-            for seg_idx in component:
-                seg = segments[seg_idx]
-                component_pads.update(self._find_pads_at_point(seg.start, pad_positions))
-                component_pads.update(self._find_pads_at_point(seg.end, pad_positions))
-
-            pad_list = list(component_pads)
-            for i, pad in enumerate(pad_list):
-                for other in pad_list[i + 1 :]:
-                    graph[pad].add(other)
-                    graph[other].add(pad)
-
         # Connect pads through vias: pad center within POSITION_TOLERANCE of
-        # the via center.
+        # the via center.  This is the only bond for pads sharing a via that
+        # no track touches, so it stays even though the chains below also
+        # collect the pads of every via they reach.
         for via in vias:
             via_pads = self._find_pads_at_point(via.position, pad_positions)
             for pad in via_pads:
@@ -1224,6 +1211,14 @@ class NetStatusAnalyzer:
         # when the copper geometry is ``None``, so
         # cross-component bridging via coincident via-centre endpoints still
         # works without shapely (only ring landings need the geometry path).
+        #
+        # Every segment component lands in exactly one extended chain (a chain
+        # no via touches is just that component), and a pad joins a chain when
+        # its center is within POSITION_TOLERANCE of one of the chain's segment
+        # endpoints.  So this loop alone bonds the pads of each plain segment
+        # chain and any two pads sharing a segment endpoint; together with the
+        # via loop above it covers every copper point, and no separate
+        # per-component or per-point scan is needed (Issue #12023).
         extended_chains = self._merge_chains_via_vias(
             segments, segment_components, vias, require_layer_span=True
         )
@@ -1276,27 +1271,6 @@ class NetStatusAnalyzer:
             net_zones,
             zone_boundaries,
         )
-
-        # Connect pads that share a piece of copper (segments and vias only).
-        # Zone polygon vertices are NOT sampled here because the pad-to-zone
-        # and via-to-zone polygon containment checks above already handle zone
-        # connectivity properly.  The previous zone_points[:1000] sampling cap
-        # caused false-positive incomplete reports on boards with many filled
-        # polygons (Issue #2035).
-        #
-        # Two pads bond when both centers land within POSITION_TOLERANCE of
-        # the same segment endpoint / via center.
-        all_copper = [seg.start for seg in segments] + [seg.end for seg in segments]
-        all_copper.extend([via.position for via in vias])
-
-        for pad_id, pad_pos in pad_positions.items():
-            for copper_pos in all_copper:
-                if self._points_close(pad_pos, copper_pos):
-                    # Find other pads at this copper point
-                    for other_id, other_pos in pad_positions.items():
-                        if other_id != pad_id and self._points_close(copper_pos, other_pos):
-                            graph[pad_id].add(other_id)
-                            graph[other_id].add(pad_id)
 
         return graph
 
@@ -1960,18 +1934,20 @@ class NetStatusAnalyzer:
                         segment_graph[i].add(j)
                         segment_graph[j].add(i)
         else:
+            # The endpoint test is symmetric and a match records both graph
+            # edges, so each unordered pair is evaluated once (Issue #12023).
             for i, seg_a in enumerate(segments):
-                for j, seg_b in enumerate(segments):
-                    if i != j:
-                        connected = (
-                            self._points_close(seg_a.start, seg_b.start)
-                            or self._points_close(seg_a.start, seg_b.end)
-                            or self._points_close(seg_a.end, seg_b.start)
-                            or self._points_close(seg_a.end, seg_b.end)
-                        )
-                        if connected:
-                            segment_graph[i].add(j)
-                            segment_graph[j].add(i)
+                for j in range(i + 1, len(segments)):
+                    seg_b = segments[j]
+                    connected = (
+                        self._points_close(seg_a.start, seg_b.start)
+                        or self._points_close(seg_a.start, seg_b.end)
+                        or self._points_close(seg_a.end, seg_b.start)
+                        or self._points_close(seg_a.end, seg_b.end)
+                    )
+                    if connected:
+                        segment_graph[i].add(j)
+                        segment_graph[j].add(i)
 
         # Find connected components
         visited: set[int] = set()
