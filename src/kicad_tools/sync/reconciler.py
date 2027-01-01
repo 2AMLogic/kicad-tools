@@ -1,7 +1,7 @@
 """Reconciliation engine for schematic-to-PCB synchronization.
 
-Wraps the consistency checker's analysis output and bridges it to the
-PCB mutation primitives in pcb_modify.py.
+The reconciler uses the consistency checker to propose changes and
+applies them through the ``kicad_tools.schema.pcb.PCB`` API.
 
 The reconciler works in two phases:
   1. Analyze: Detect mismatches and propose mappings with confidence levels.
@@ -1803,73 +1803,6 @@ class Reconciler:
             new_value=new_value,
             applied=success,
         )
-
-    def _apply_action(self, sexp, action: dict[str, Any], dry_run: bool) -> SyncChange | None:
-        """Apply a single action to the PCB s-expression.
-
-        Args:
-            sexp: The PCB s-expression tree.
-            action: Action dict with "type" and relevant fields.
-            dry_run: If True, don't actually modify the s-expression.
-
-        Returns:
-            SyncChange record, or None if the action failed.
-        """
-        from kicad_tools.cli.pcb_modify import find_footprint_sexp
-
-        action_type = action["type"]
-
-        if action_type == "rename":
-            old_ref = action["old_value"]
-            new_ref = action["new_value"]
-
-            fp = find_footprint_sexp(sexp, old_ref)
-            if not fp:
-                return None
-
-            if not dry_run:
-                for fp_text in fp.find_children("fp_text"):
-                    if fp_text.get_string(0) == "reference":
-                        fp_text.set_value(1, new_ref)
-                        break
-
-            return SyncChange(
-                reference=old_ref,
-                change_type="rename",
-                old_value=old_ref,
-                new_value=new_ref,
-                applied=not dry_run,
-            )
-
-        elif action_type == "update_value":
-            ref = action["reference"]
-            old_val = action["old_value"]
-            new_val = action["new_value"]
-
-            fp = find_footprint_sexp(sexp, ref)
-            if not fp:
-                return None
-
-            if not dry_run:
-                for fp_text in fp.find_children("fp_text"):
-                    if fp_text.get_string(0) == "value":
-                        fp_text.set_value(1, new_val)
-                        break
-
-            return SyncChange(
-                reference=ref,
-                change_type="update_value",
-                old_value=old_val,
-                new_value=new_val,
-                applied=not dry_run,
-            )
-
-        elif action_type == "update_footprint":
-            # update_footprint is handled by _apply_update_footprint() with
-            # full PCB object access. If we reach here, something is wrong.
-            return None
-
-        return None
 
     def save_mapping(self, analysis: SyncAnalysis, output: str | Path) -> None:
         """Save the analysis as a JSON mapping file.
