@@ -693,9 +693,10 @@ def _rect_segment_centerline_distance(
 ) -> float:
     """Signed centerline distance between an axis-aligned rectangle and a segment.
 
-    Issue #2908: Mirror of the validator-side helper introduced in PR #2787
-    (``src/kicad_tools/validate/rules/clearance.py::
-    _rect_segment_centerline_distance``).  The router-side validator was
+    Issue #2908: Introduced as a mirror of the validator-side helper from
+    PR #2787.  That twin was removed once ``kct check`` measured through
+    the shared clearance kernel (Issue #12039); this function is
+    unchanged.  The router-side validator was
     previously modelling rectangular SMD pads as discs of radius
     ``max(w, h) / 2``; on rectangular pads where ``w != h`` the disc model
     over-blocks along the SHORT axis (phantom inflation) AND under-detects
@@ -704,8 +705,7 @@ def _rect_segment_centerline_distance(
     geometry to mirror the post-route DRC's geometric semantics.
 
     Returns the minimum distance from the segment's centerline to the
-    rectangle.  The sign convention matches
-    ``_rect_segment_centerline_distance`` (validate/rules/clearance.py):
+    rectangle.  Sign convention:
 
     - **Positive** -- segment is entirely outside the rectangle.
     - **Zero**     -- segment touches/crosses the rectangle boundary.
@@ -4999,8 +4999,9 @@ class RoutingGrid:
             # (the disc's rounded corner clips inside the rectangle's sharp
             # corner). Only explicitly circular pads use the disc model;
             # square rectangles retain their copper corners (#5229).
-            # This mirrors PR #2787's distance calculation at
-            # ``validate/rules/clearance.py::_segment_circle_clearance``.
+            # This mirrors PR #2787's validator-side distance calculation
+            # (since replaced there by the shared clearance kernel, and
+            # removed in Issue #12039).
             # Rect-aware: signed centerline-to-rect distance.  Negative means
             # the segment centerline lies inside the pad rectangle (a real DRC
             # defect; the magnitude is the deepest signed depth).  Issue
