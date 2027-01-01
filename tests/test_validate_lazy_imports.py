@@ -26,6 +26,9 @@ def run_fresh(code):
         "from kicad_tools.validate.rules import DRCRule",
         "from kicad_tools.validate.rules import check_all_silkscreen",
         "import kicad_tools.validate.rules.silkscreen",
+        # Shares the open-wedge predicate with the router through
+        # ``kicad_tools.geometry.acute_wedge``, never through the router (Issue #12036).
+        "import kicad_tools.validate.rules.sharp_trace_corner",
     ],
 )
 def test_lightweight_import_does_not_load_checker_or_router(statement):
