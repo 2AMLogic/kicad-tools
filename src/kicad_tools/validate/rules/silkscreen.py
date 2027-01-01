@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kicad_tools._shapely import require_shapely
 
@@ -1284,39 +1284,64 @@ def _iter_via_apertures(
             yield side, geom, label
 
 
-def _iter_silk_geometries(
-    pcb: PCB,
-) -> Iterator[tuple[str, _Geometry, str, tuple[float, float], str, str]]:
-    """Yield ``(side, geom, label, location, layer, uuid)`` for every silk element.
+class _SilkElement(NamedTuple):
+    """One modeled silk element, with the source its geometry was built from.
 
-    Thin projection of :func:`_iter_silk_elements` that drops the per-primitive
-    ``item`` name -- see there for the full contract.
+    The tuple views the rules consume (:func:`_iter_silk_elements`,
+    :func:`_iter_silk_geometries`, :func:`_iter_silk_typed`) are projections
+    of this record.  ``footprint``, ``graphic`` and ``transform`` keep what
+    those tuples drop, so a rule that needs a stroke's authored endpoints
+    reads them off the element it already holds instead of walking the
+    footprints again and building the same stroke a second time
+    (Issue #12040).
     """
-    for side, geom, label, location, layer, uuid, _item in _iter_silk_elements(pcb):
-        yield side, geom, label, location, layer, uuid
+
+    side: str  # "F" | "B"
+    kind: str  # "text" | "graphic"
+    geom: _Geometry  # printed ink in the board-relative frame
+    label: str
+    layer: str
+    uuid: str  # the element's own KiCad UUID, "" when unset
+    location: tuple[float, float]
+    footprint: Footprint | None = None  # None for board-level silk
+    graphic: FootprintGraphic | BoardGraphic | None = None  # None for text
+    transform: _Transform | None = None  # footprint-local -> board; None for board-level silk
+    #: Painted polarity runs a footprint stroke belongs to; only filled in
+    #: when the traversal is asked for them (:func:`_iter_silk_sources`).
+    marks: set[object] | None = None
+
+    @property
+    def owner(self) -> str:
+        """The owning footprint's reference, ``""`` for board-level silk."""
+        return self.footprint.reference if self.footprint is not None else ""
+
+    @property
+    def item(self) -> str:
+        """Finding-key name (Issue #6015); see :func:`_iter_silk_elements`."""
+        if self.graphic is None:
+            return self.label
+        if self.footprint is None:
+            return _graphic_descriptor("gr", self.graphic)
+        return f"{self.footprint.reference} ({_graphic_descriptor('fp', self.graphic)})"
 
 
-def _iter_silk_elements(
-    pcb: PCB,
-    radial_marks: dict[int, set[object]] | None = None,
-) -> Iterator[tuple[str, _Geometry, str, tuple[float, float], str, str, str]]:
-    """Yield ``(side, geom, label, location, layer, uuid, item)`` for every silk element.
+def _iter_silk_sources(pcb: PCB, *, radial_marks: bool = False) -> Iterator[_SilkElement]:
+    """Yield every modeled silk element with its source -- the one silk traversal.
 
-    ``side`` is ``"F"`` or ``"B"``.  ``geom`` is a shapely geometry in board
-    coordinates.  Covers footprint texts/graphics (transformed from local) and
-    board-level gr_text/gr_graphics (shifted by the board origin into the
-    same board-relative frame).  Hidden text is
-    skipped; zero-length text and unmodeled graphics are skipped.  ``uuid`` is
-    the element's own KiCad UUID (``""`` when unset, e.g. synthetic fixtures)
-    -- consumers that need to disambiguate same-label siblings (multiple
-    ``fp_line`` strokes on one footprint all share the same generic label) can
-    append it; most consumers ignore it.
+    Covers footprint texts/graphics (transformed from local) and board-level
+    gr_text/gr_graphics (shifted by the board origin into the same
+    board-relative frame).  Hidden text is skipped; zero-length text and
+    unmodeled graphics are skipped.  Order is footprints in board order
+    (each one's texts, then its graphics), then board texts, then board
+    graphics.
 
-    ``item`` is the finding-key name for the element (Issue #6015).  For texts
-    it equals ``label``; for graphics it embeds the primitive's own geometry
-    via :func:`_graphic_descriptor` (footprint-local for ``fp_*``), e.g.
-    ``J1 (fp_line@-2.11/-2.11~-1.635/-2.11)``, so two strokes of one footprint
-    get distinct keys that survive the footprint being moved or rotated.
+    ``radial_marks`` also records on each footprint stroke the painted
+    polarity runs it belongs to (:func:`_radial_polarity_strokes`), on the
+    same element as the geometry they describe.  Only
+    :func:`check_silk_overlap` asks for them.
+
+    Nothing is cached on ``pcb``: each call walks the board as it is now, so
+    every rule can still run on its own against an edited tree.
     """
     # Footprint silk
     for footprint in pcb.footprints:
@@ -1337,12 +1362,21 @@ def _iter_silk_elements(
             )
             if geom is None:
                 continue
-            label = f"{footprint.reference} ({fp_text.text_type})"
-            yield side, geom, label, center, fp_text.layer, fp_text.uuid, label
+            yield _SilkElement(
+                side=side,
+                kind="text",
+                geom=geom,
+                label=f"{footprint.reference} ({fp_text.text_type})",
+                layer=fp_text.layer,
+                uuid=fp_text.uuid,
+                location=center,
+                footprint=footprint,
+                transform=transform,
+            )
 
         marks = (
             _radial_polarity_strokes(footprint, _pad_margin_for(pcb, footprint))
-            if radial_marks is not None
+            if radial_marks
             else {}
         )
         for index, graphic in enumerate(footprint.graphics):
@@ -1352,11 +1386,19 @@ def _iter_silk_elements(
             geom = _stroke_geometry(graphic, transform)
             if geom is None:
                 continue
-            label = f"{footprint.reference} (fp_{graphic.graphic_type})"
-            if radial_marks is not None and index in marks:
-                radial_marks[id(geom)] = marks[index]
-            item = f"{footprint.reference} ({_graphic_descriptor('fp', graphic)})"
-            yield side, geom, label, footprint.position, graphic.layer, graphic.uuid, item
+            yield _SilkElement(
+                side=side,
+                kind="graphic",
+                geom=geom,
+                label=f"{footprint.reference} (fp_{graphic.graphic_type})",
+                layer=graphic.layer,
+                uuid=graphic.uuid,
+                location=footprint.position,
+                footprint=footprint,
+                graphic=graphic,
+                transform=transform,
+                marks=marks.get(index),
+            )
 
     # Board-level silk.  Footprints (and so pads/outline) were shifted to the
     # board-relative frame at load, but gr_text / gr_* keep the file's
@@ -1382,8 +1424,15 @@ def _iter_silk_elements(
         )
         if geom is None:
             continue
-        label = text.text[:20] if text.text else "gr_text"
-        yield side, geom, label, center, text.layer, text.uuid, label
+        yield _SilkElement(
+            side=side,
+            kind="text",
+            geom=geom,
+            label=text.text[:20] if text.text else "gr_text",
+            layer=text.layer,
+            uuid=text.uuid,
+            location=center,
+        )
 
     for board_graphic in pcb.graphics:
         side = _silk_side(board_graphic.layer)
@@ -1392,15 +1441,91 @@ def _iter_silk_elements(
         geom = _stroke_geometry(board_graphic, board_xf)
         if geom is None:
             continue
-        label = f"gr_{board_graphic.graphic_type}"
+        yield _SilkElement(
+            side=side,
+            kind="graphic",
+            geom=geom,
+            label=f"gr_{board_graphic.graphic_type}",
+            layer=board_graphic.layer,
+            uuid=board_graphic.uuid,
+            location=to_board(_graphic_anchor(board_graphic)),
+            graphic=board_graphic,
+        )
+
+
+def _iter_silk_geometries(
+    pcb: PCB,
+) -> Iterator[tuple[str, _Geometry, str, tuple[float, float], str, str]]:
+    """Yield ``(side, geom, label, location, layer, uuid)`` for every silk element.
+
+    :func:`_iter_silk_elements` without the per-primitive ``item`` name -- see
+    there for the full contract.
+    """
+    for element in _iter_silk_sources(pcb):
         yield (
-            side,
-            geom,
-            label,
-            to_board(_graphic_anchor(board_graphic)),
-            board_graphic.layer,
-            board_graphic.uuid,
-            _graphic_descriptor("gr", board_graphic),
+            element.side,
+            element.geom,
+            element.label,
+            element.location,
+            element.layer,
+            element.uuid,
+        )
+
+
+def _iter_silk_elements(
+    pcb: PCB,
+) -> Iterator[tuple[str, _Geometry, str, tuple[float, float], str, str, str]]:
+    """Yield ``(side, geom, label, location, layer, uuid, item)`` for every silk element.
+
+    A projection of :func:`_iter_silk_sources`, which defines what is covered
+    and in what order.  ``side`` is ``"F"`` or ``"B"``.  ``geom`` is a shapely
+    geometry in board coordinates.  ``uuid`` is the element's own KiCad UUID
+    (``""`` when unset, e.g. synthetic fixtures) -- consumers that need to
+    disambiguate same-label siblings (multiple ``fp_line`` strokes on one
+    footprint all share the same generic label) can append it; most consumers
+    ignore it.
+
+    ``item`` is the finding-key name for the element (Issue #6015).  For texts
+    it equals ``label``; for graphics it embeds the primitive's own geometry
+    via :func:`_graphic_descriptor` (footprint-local for ``fp_*``), e.g.
+    ``J1 (fp_line@-2.11/-2.11~-1.635/-2.11)``, so two strokes of one footprint
+    get distinct keys that survive the footprint being moved or rotated.
+    """
+    for element in _iter_silk_sources(pcb):
+        yield (
+            element.side,
+            element.geom,
+            element.label,
+            element.location,
+            element.layer,
+            element.uuid,
+            element.item,
+        )
+
+
+def _iter_silk_typed(
+    pcb: PCB,
+) -> Iterator[tuple[str, str, Any, str, str, str, str, tuple[float, float]]]:
+    """Yield ``(side, kind, geom, label, owner, layer, uuid, location)``.
+
+    The keepout and under-body checks need what :func:`_iter_silk_elements`
+    yields plus two things it drops: whether the element is ``text`` or
+    ``graphic`` (a keepout can forbid only one of the two) and the owning
+    footprint's reference (``""`` for board-level silk) so a footprint's own
+    silk can be exempt from its neighbours' bodies.  Both are carried by the
+    traversal itself, never recovered from the label or UUID.  Same elements,
+    order and geometries as :func:`_iter_silk_elements`.
+    """
+    for element in _iter_silk_sources(pcb):
+        yield (
+            element.side,
+            element.kind,
+            element.geom,
+            element.label,
+            element.owner,
+            element.layer,
+            element.uuid,
+            element.location,
         )
 
 
@@ -2473,16 +2598,6 @@ def check_silk_overlap(
 
     results = DRCResults(rules_checked=1)
 
-    # Reuse the single silk traversal shared with silk_over_copper /
-    # silk_edge_clearance; partition by side so F silk never pairs with B silk.
-    by_side: dict[str, list[tuple[_Geometry, str, tuple[float, float], str, str]]] = {
-        "F": [],
-        "B": [],
-    }
-    radial_marks: dict[int, set[object]] = {}
-    for side, geom, label, location, layer, uuid, _ in _iter_silk_elements(pcb, radial_marks):
-        by_side[side].append((geom, label, location, layer, uuid))
-
     # A library outline is often several joined line primitives. Their round
     # stroke caps overlap at the common vertex, which is intentional artwork,
     # not the line crossings or text collisions this rule detects.
@@ -2497,50 +2612,55 @@ def check_silk_overlap(
     # A lead line ending on its own footprint's rect body outline is the same
     # one drawing (#8159): rects are recorded separately (their ring has no
     # 2-endpoint form) and only ever paired with a line of the same footprint.
-    line_endpoints = {}
-    rect_rings = {}
+    #
+    # Each table is keyed by (label, geometry bytes) and holds the stroke's
+    # board-frame points with its width.
+    line_endpoints: dict[
+        tuple[str, bytes], tuple[tuple[tuple[float, float], tuple[float, float]], float]
+    ] = {}
+    rect_rings: dict[tuple[str, bytes], tuple[list[tuple[float, float]], float]] = {}
     # Arcs (#8863) are open strokes too: an arc joined end-to-end to a line or
     # another arc of the same footprint is one drawn outline, so overlap
     # confined to the shared joint is not a finding.
-    arc_endpoints = {}
-    for footprint in pcb.footprints:
-        transform = _fp_transform(footprint)
-        for graphic in footprint.graphics:
-            if (
-                graphic.graphic_type not in ("line", "rect", "arc")
-                or _silk_side(graphic.layer) is None
-            ):
-                continue
-            geom = _stroke_geometry(graphic, transform)
-            if geom is None:
-                continue
-            if graphic.graphic_type == "arc":
-                arc_endpoints[(f"{footprint.reference} (fp_arc)", geom.wkb)] = (
-                    (transform(graphic.start), transform(graphic.end)),
-                    graphic.stroke_width,
-                )
-                continue
-            if graphic.graphic_type == "rect":
-                sx, sy = graphic.start
-                ex, ey = graphic.end
-                ring = [(sx, sy), (ex, sy), (ex, ey), (sx, ey), (sx, sy)]
-                rect_rings[(f"{footprint.reference} (fp_rect)", geom.wkb)] = (
-                    [transform(p) for p in ring],
-                    graphic.stroke_width,
-                )
-                continue
-            label = f"{footprint.reference} (fp_line)"
-            line_endpoints[(label, geom.wkb)] = (
-                (transform(graphic.start), transform(graphic.end)),
-                graphic.stroke_width,
-            )
+    arc_endpoints: dict[
+        tuple[str, bytes], tuple[tuple[tuple[float, float], tuple[float, float]], float]
+    ] = {}
+
+    # One silk traversal, shared with silk_over_copper / silk_edge_clearance;
+    # partition by side so F silk never pairs with B silk.  The joint tables
+    # above are filled in the same pass, from the graphic and transform each
+    # footprint stroke was built from, so no stroke is built twice (#12040).
+    by_side: dict[str, list[_SilkElement]] = {"F": [], "B": []}
+    for element in _iter_silk_sources(pcb, radial_marks=True):
+        by_side[element.side].append(element)
+        graphic, transform = element.graphic, element.transform
+        if (
+            element.footprint is None
+            or graphic is None
+            or transform is None
+            or graphic.graphic_type not in ("line", "rect", "arc")
+        ):
+            continue
+        key = (element.label, element.geom.wkb)
+        if graphic.graphic_type == "rect":
+            sx, sy = graphic.start
+            ex, ey = graphic.end
+            ring = [(sx, sy), (ex, sy), (ex, ey), (sx, ey), (sx, sy)]
+            rect_rings[key] = ([transform(p) for p in ring], graphic.stroke_width)
+            continue
+        endpoints = arc_endpoints if graphic.graphic_type == "arc" else line_endpoints
+        endpoints[key] = (
+            (transform(graphic.start), transform(graphic.end)),
+            graphic.stroke_width,
+        )
 
     found: list[DRCViolation] = []
     for entries in by_side.values():
         if len(entries) < 2:
             continue
-        tree = STRtree([g for g, _, _, _, _ in entries])
-        for i, (geom, label_a, location, layer, uuid_a) in enumerate(entries):
+        tree = STRtree([element.geom for element in entries])
+        for i, first in enumerate(entries):
+            geom, label_a, uuid_a = first.geom, first.label, first.uuid
             for raw_idx in tree.query(geom):
                 j = int(raw_idx)
                 # Skip self-pairing, and emit each unordered pair once by
@@ -2549,13 +2669,13 @@ def check_silk_overlap(
                 # elements and must still pair with each other.
                 if j <= i:
                     continue
-                other_geom, label_b, _, _, uuid_b = entries[j]
+                second = entries[j]
+                other_geom, label_b, uuid_b = second.geom, second.label, second.uuid
                 if not geom.intersects(other_geom):
                     continue
-                if id(geom) in radial_marks and id(other_geom) in radial_marks:
-                    if radial_marks[id(geom)] & radial_marks[id(other_geom)] and not geom.equals(
-                        other_geom
-                    ):
+                # Two strokes of one painted polarity run are one drawing.
+                if first.marks and second.marks and first.marks & second.marks:
+                    if not geom.equals(other_geom):
                         continue
                 overlap = geom.intersection(other_geom)
                 if overlap.area < _MIN_SILK_OVERLAP_AREA_MM2:
@@ -2633,8 +2753,8 @@ def check_silk_overlap(
                         rule_id="silk_overlap",
                         severity="warning",
                         message=(f"Silkscreen {label_a} overlaps silkscreen {label_b}"),
-                        location=location,
-                        layer=layer,
+                        location=first.location,
+                        layer=first.layer,
                         items=(item_a, item_b),
                     )
                 )
@@ -3310,112 +3430,6 @@ def _zone_matches_reference(zone: Zone, ref: str) -> bool:
     if _DRU_AREA_UUID_RE.fullmatch(ref):
         return ref.lower() == (zone.uuid or "").lower()
     return bool(ref) and _kicad_name_matches(zone.name or "", ref)
-
-
-def _iter_silk_typed(
-    pcb: PCB,
-) -> Iterator[tuple[str, str, Any, str, str, str, str, tuple[float, float]]]:
-    """Yield ``(side, kind, geom, label, owner, layer, uuid, location)``.
-
-    The keepout and under-body checks need what :func:`_iter_silk_elements`
-    yields plus two things it drops: whether the element is ``text`` or
-    ``graphic`` (a keepout can forbid only one of the two) and the owning
-    footprint's reference (``""`` for board-level silk) so a footprint's own
-    silk can be exempt from its neighbours' bodies.  Geometries are in the
-    same board-relative frame as :func:`_iter_silk_elements`.
-    """
-    for footprint in pcb.footprints:
-        transform = _fp_transform(footprint)
-        for fp_text in footprint.texts:
-            side = _silk_side(fp_text.layer)
-            if side is None or fp_text.hidden:
-                continue
-            center = transform(fp_text.position)
-            geom = _text_bbox_geometry(
-                fp_text.text,
-                fp_text.font_size,
-                fp_text.font_thickness,
-                center,
-                _footprint_text_drawn_angle(fp_text.rotation, fp_text.keep_upright),
-                fp_text.justify,
-            )
-            if geom is None:
-                continue
-            yield (
-                side,
-                "text",
-                geom,
-                f"{footprint.reference} ({fp_text.text_type})",
-                footprint.reference,
-                fp_text.layer,
-                fp_text.uuid,
-                center,
-            )
-        for graphic in footprint.graphics:
-            side = _silk_side(graphic.layer)
-            if side is None:
-                continue
-            geom = _stroke_geometry(graphic, transform)
-            if geom is None:
-                continue
-            yield (
-                side,
-                "graphic",
-                geom,
-                f"{footprint.reference} (fp_{graphic.graphic_type})",
-                footprint.reference,
-                graphic.layer,
-                graphic.uuid,
-                footprint.position,
-            )
-    ox, oy = getattr(pcb, "_board_origin", (0.0, 0.0))
-
-    def to_board(p: tuple[float, float]) -> tuple[float, float]:
-        return (p[0] - ox, p[1] - oy)
-
-    board_xf = to_board if (ox or oy) else None
-    for text in pcb.texts:
-        side = _silk_side(text.layer)
-        if side is None or text.hidden:
-            continue
-        center = to_board(text.position)
-        geom = _text_bbox_geometry(
-            text.text,
-            text.font_size,
-            text.font_thickness,
-            center,
-            text.rotation,
-            text.justify,
-        )
-        if geom is None:
-            continue
-        yield (
-            side,
-            "text",
-            geom,
-            text.text[:20] if text.text else "gr_text",
-            "",
-            text.layer,
-            text.uuid,
-            center,
-        )
-    for board_graphic in pcb.graphics:
-        side = _silk_side(board_graphic.layer)
-        if side is None:
-            continue
-        geom = _stroke_geometry(board_graphic, board_xf)
-        if geom is None:
-            continue
-        yield (
-            side,
-            "graphic",
-            geom,
-            f"gr_{board_graphic.graphic_type}",
-            "",
-            board_graphic.layer,
-            board_graphic.uuid,
-            to_board(_graphic_anchor(board_graphic)),
-        )
 
 
 def check_silk_in_keepout(
