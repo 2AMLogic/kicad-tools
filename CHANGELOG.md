@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.1] - 2027-01-01
+
+### Performance
+
+- **Legacy net-status connectivity makes about half as many endpoint
+  comparisons** (Issue #12023). `kct net-status --legacy-proximity` and
+  `kct check --legacy-connectivity` (`NetStatusAnalyzer(strict=False)`) no
+  longer rescan the pads of each segment component and of each copper point:
+  the via-merged chains and the per-via loop already bond those pads. Each
+  segment pair is also tested once instead of in both orders. Results are
+  unchanged -- across 20 committed board files every pad adjacency map and
+  report is identical, with 49.6% fewer point comparisons (122.8M to 61.9M).
+  The pair scan is still quadratic, and the default strict model is not
+  affected.
+
 ## [0.41.0] - 2026-12-30
 
 ### Upgrade notes / behaviour changes
@@ -22599,6 +22614,7 @@ All blocks feature:
 - Python 3.10+
 - numpy >= 1.20
 
+[0.41.1]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.41.1
 [0.41.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.41.0
 [0.40.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.40.0
 [0.39.0]: https://github.com/rjwalters/kicad-tools/releases/tag/v0.39.0
