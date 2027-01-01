@@ -37,9 +37,10 @@ from kicad_tools.cli.sch_wire_common import (
     _wire_endpoint_counts,
     _wire_start_end,
     endpoint_bucket,
+    resolve_symbol_pins,
     tolerance_units,
 )
-from kicad_tools.schema import LibraryManager, Schematic
+from kicad_tools.schema import LibraryManager, Schematic, SymbolInstance
 from kicad_tools.sexp import SExp
 
 POINT_TOLERANCE = 1.27  # mm - standard KiCad grid
@@ -60,10 +61,9 @@ class RemoveComponentResult:
 def _collect_all_connectable_points(
     schematic: Schematic,
     lib_manager: LibraryManager,
-    exclude_reference: str,
+    exclude_symbol: SymbolInstance,
 ) -> set[tuple[int, int]]:
-    """Collect all connectable points in the schematic *except* for the symbol
-    identified by ``exclude_reference``.
+    """Collect all connectable points except those of the unit being removed.
 
     Connectable points include:
     - Pin positions of all other symbols (resolved via library)
@@ -75,21 +75,13 @@ def _collect_all_connectable_points(
 
     # Other symbol pin positions
     for sym in schematic.symbols:
-        if sym.reference == exclude_reference:
+        # Other units with the same reference remain on the sheet.
+        if sym is exclude_symbol:
             continue
 
-        lib_sym = lib_manager.get_symbol(sym.lib_id)
-        if lib_sym is None and ":" in sym.lib_id:
-            sym_name = sym.lib_id.split(":", 1)[1]
-            lib_sym = lib_manager.get_symbol(sym_name)
-
-        if lib_sym is not None:
-            pin_positions = lib_sym.get_all_pin_positions(
-                instance_pos=sym.position,
-                instance_rot=sym.rotation,
-                mirror=sym.mirror,
-            )
-            for pos in pin_positions.values():
+        pins = resolve_symbol_pins(sym, lib_manager)
+        if pins is not None:
+            for pos in pins.positions.values():
                 points.add(endpoint_bucket(pos[0], pos[1]))
         else:
             # Fallback: use symbol origin as a connectable point
@@ -156,6 +148,30 @@ def _is_wire_exclusive(
         # connectable point, the wire endpoint is dangling and exclusive
 
     return True
+
+
+def _find_component_wires(
+    schematic: Schematic,
+    lib_manager: LibraryManager,
+    symbol: SymbolInstance,
+) -> tuple[int, list[SExp], list[SExp]]:
+    """Return a placed unit's pin count, connected wires and exclusive wires."""
+    pins = resolve_symbol_pins(symbol, lib_manager)
+    # Only a missing library definition falls back to the symbol origin.
+    # A known unit without pins connects to nothing.
+    points = [symbol.position] if pins is None else list(pins.positions.values())
+
+    connected: dict[int, SExp] = {}
+    for pos in points:
+        for wire in _find_wires_at_point(schematic, pos):
+            connected[id(wire)] = wire
+
+    pin_keys = {endpoint_bucket(x, y) for x, y in points}
+    other_connectable = _collect_all_connectable_points(schematic, lib_manager, symbol)
+    exclusive = [
+        wire for wire in connected.values() if _is_wire_exclusive(wire, pin_keys, other_connectable)
+    ]
+    return len(pins.positions) if pins is not None else 0, list(connected.values()), exclusive
 
 
 def _get_symbol_uuid(sym_sexp: SExp) -> str | None:
@@ -233,56 +249,7 @@ def remove_component(
     sym_uuid = _get_symbol_uuid(sym_sexp) or ""
     lib_id = symbol.lib_id
 
-    # Resolve pin positions
-    pin_positions: dict[str, tuple[float, float]] = {}
-    lib_sym = lib_manager.get_symbol(symbol.lib_id)
-    if lib_sym is None and ":" in symbol.lib_id:
-        sym_name = symbol.lib_id.split(":", 1)[1]
-        lib_sym = lib_manager.get_symbol(sym_name)
-
-    if lib_sym is not None:
-        pin_positions = lib_sym.get_all_pin_positions(
-            instance_pos=symbol.position,
-            instance_rot=symbol.rotation,
-            mirror=symbol.mirror,
-        )
-
-    pin_keys = {endpoint_bucket(p[0], p[1]) for p in pin_positions.values()}
-
-    # If no pin positions resolved, use symbol origin as fallback
-    if not pin_keys:
-        pin_keys = {endpoint_bucket(symbol.position[0], symbol.position[1])}
-
-    # Collect connectable points from other elements
-    other_connectable = _collect_all_connectable_points(
-        schematic,
-        lib_manager,
-        reference,
-    )
-
-    # Find wires connected to this symbol
-    all_connected_wires: list[SExp] = []
-    seen_ids: set[int] = set()
-    for pos in pin_positions.values():
-        for wire in _find_wires_at_point(schematic, pos):
-            wire_id = id(wire)
-            if wire_id not in seen_ids:
-                seen_ids.add(wire_id)
-                all_connected_wires.append(wire)
-
-    # Also check symbol origin for power symbols with no resolved pins
-    if not pin_positions:
-        for wire in _find_wires_at_point(schematic, symbol.position):
-            wire_id = id(wire)
-            if wire_id not in seen_ids:
-                seen_ids.add(wire_id)
-                all_connected_wires.append(wire)
-
-    # Determine which wires are exclusive
-    exclusive_wires: list[SExp] = []
-    for wire in all_connected_wires:
-        if _is_wire_exclusive(wire, pin_keys, other_connectable):
-            exclusive_wires.append(wire)
+    _, _, exclusive_wires = _find_component_wires(schematic, lib_manager, symbol)
 
     # Remove exclusive wires and collect their endpoints for junction cleanup
     wire_endpoints: list[tuple[float, float]] = []
@@ -353,51 +320,7 @@ def preview_remove_component(
     if symbol is None:
         return {"error": f"Symbol '{reference}' not found"}
 
-    # Resolve pin positions
-    pin_positions: dict[str, tuple[float, float]] = {}
-    lib_sym = lib_manager.get_symbol(symbol.lib_id)
-    if lib_sym is None and ":" in symbol.lib_id:
-        sym_name = symbol.lib_id.split(":", 1)[1]
-        lib_sym = lib_manager.get_symbol(sym_name)
-
-    if lib_sym is not None:
-        pin_positions = lib_sym.get_all_pin_positions(
-            instance_pos=symbol.position,
-            instance_rot=symbol.rotation,
-            mirror=symbol.mirror,
-        )
-
-    pin_keys = {endpoint_bucket(p[0], p[1]) for p in pin_positions.values()}
-    if not pin_keys:
-        pin_keys = {endpoint_bucket(symbol.position[0], symbol.position[1])}
-
-    other_connectable = _collect_all_connectable_points(
-        schematic,
-        lib_manager,
-        reference,
-    )
-
-    # Find connected wires
-    all_connected_wires: list[SExp] = []
-    seen_ids: set[int] = set()
-    for pos in pin_positions.values():
-        for wire in _find_wires_at_point(schematic, pos):
-            wire_id = id(wire)
-            if wire_id not in seen_ids:
-                seen_ids.add(wire_id)
-                all_connected_wires.append(wire)
-
-    if not pin_positions:
-        for wire in _find_wires_at_point(schematic, symbol.position):
-            wire_id = id(wire)
-            if wire_id not in seen_ids:
-                seen_ids.add(wire_id)
-                all_connected_wires.append(wire)
-
-    exclusive_count = sum(
-        1 for w in all_connected_wires if _is_wire_exclusive(w, pin_keys, other_connectable)
-    )
-    shared_count = len(all_connected_wires) - exclusive_count
+    pin_count, connected, exclusive = _find_component_wires(schematic, lib_manager, symbol)
 
     lib_id = symbol.lib_id
     remaining_after = _count_lib_id_usage(schematic, lib_id) - 1
@@ -407,10 +330,10 @@ def preview_remove_component(
         "reference": reference,
         "lib_id": lib_id,
         "position": list(symbol.position),
-        "pins": len(pin_positions),
-        "wires_connected": len(all_connected_wires),
-        "wires_exclusive": exclusive_count,
-        "wires_shared": shared_count,
+        "pins": pin_count,
+        "wires_connected": len(connected),
+        "wires_exclusive": len(exclusive),
+        "wires_shared": len(connected) - len(exclusive),
         "will_remove_lib_symbol": will_remove_lib,
     }
 

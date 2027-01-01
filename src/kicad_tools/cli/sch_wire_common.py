@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 import uuid as uuid_mod
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from kicad_tools.core.sheet_properties import SHEET_FILE_KEY_RE
@@ -26,7 +27,7 @@ from kicad_tools.operations.wire_primitives import (
     find_wires_at_point_with_index,
     iter_wire_endpoint_matches,
 )
-from kicad_tools.schema import Schematic
+from kicad_tools.schema import LibraryManager, LibrarySymbol, Schematic, SymbolInstance
 from kicad_tools.sexp import SExp
 
 # Default matching tolerance for the bucketed ``_find_wires_at_point``.
@@ -170,6 +171,61 @@ def _find_symbol_sexp(schematic: Schematic, reference: str) -> SExp | None:
                 if prop_value == reference:
                     return sym_sexp
     return None
+
+
+@dataclass(frozen=True)
+class ResolvedPins:
+    """Library definition and pin positions for one placed unit."""
+
+    library: LibrarySymbol
+    positions: dict[str, tuple[float, float]]
+
+
+def resolve_symbol_pins(symbol: SymbolInstance, lib_manager: LibraryManager) -> ResolvedPins | None:
+    """Resolve a placed unit's pins, including pins shared by all units.
+
+    A missing library definition returns None. A known unit can have no pins.
+    """
+    lib_sym = lib_manager.get_symbol(symbol.lib_id)
+    if lib_sym is None and ":" in symbol.lib_id:
+        lib_sym = lib_manager.get_symbol(symbol.lib_id.split(":", 1)[1])
+    if lib_sym is None:
+        return None
+
+    positions = lib_sym.get_all_pin_positions(
+        instance_pos=symbol.position,
+        instance_rot=symbol.rotation,
+        mirror=symbol.mirror,
+        unit=symbol.unit,
+    )
+    return ResolvedPins(lib_sym, positions)
+
+
+def resolve_placed_pin(
+    schematic: Schematic,
+    lib_manager: LibraryManager,
+    reference: str,
+    pin_number: str,
+) -> tuple[SymbolInstance, tuple[float, float]] | None:
+    """Return the first placed unit that has this pin, and the pin's sheet position."""
+    for symbol in schematic.symbols:
+        if symbol.reference != reference:
+            continue
+        pins = resolve_symbol_pins(symbol, lib_manager)
+        if pins is not None and pin_number in pins.positions:
+            return symbol, pins.positions[pin_number]
+    return None
+
+
+def resolve_pin_position(
+    schematic: Schematic,
+    lib_manager: LibraryManager,
+    reference: str,
+    pin_number: str,
+) -> tuple[float, float] | None:
+    """Return the sheet position from the first placed unit that has this pin."""
+    placed = resolve_placed_pin(schematic, lib_manager, reference, pin_number)
+    return placed[1] if placed is not None else None
 
 
 def _build_no_connect_sexp(x: float, y: float) -> SExp:

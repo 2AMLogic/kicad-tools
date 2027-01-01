@@ -32,6 +32,8 @@ from pathlib import Path
 from kicad_tools.cli.sch_json import add_format_flag, record, run_with_json_summary
 from kicad_tools.cli.sch_wire_common import (
     _build_no_connect_sexp,
+    resolve_pin_position,
+    resolve_symbol_pins,
 )
 from kicad_tools.schema import LibraryManager, Schematic
 
@@ -80,37 +82,6 @@ def _find_all_connection_points(schematic: Schematic) -> set[tuple[int, int]]:
     return points
 
 
-def resolve_pin_position(
-    schematic: Schematic,
-    lib_manager: LibraryManager,
-    reference: str,
-    pin_number: str,
-) -> tuple[float, float] | None:
-    """Resolve a pin's absolute position using library data.
-
-    Returns (x, y) or None if the symbol or pin cannot be found.
-    """
-    symbol = schematic.get_symbol(reference)
-    if symbol is None:
-        return None
-
-    lib_sym = lib_manager.get_symbol(symbol.lib_id)
-    if lib_sym is None and ":" in symbol.lib_id:
-        sym_name = symbol.lib_id.split(":", 1)[1]
-        lib_sym = lib_manager.get_symbol(sym_name)
-
-    if lib_sym is None:
-        return None
-
-    pin_positions = lib_sym.get_all_pin_positions(
-        instance_pos=symbol.position,
-        instance_rot=symbol.rotation,
-        mirror=symbol.mirror,
-    )
-
-    return pin_positions.get(pin_number)
-
-
 def find_unconnected_pins(
     schematic: Schematic,
     lib_manager: LibraryManager,
@@ -124,25 +95,12 @@ def find_unconnected_pins(
         if symbol.lib_id.startswith("power:"):
             continue
 
-        lib_sym = lib_manager.get_symbol(symbol.lib_id)
-        if lib_sym is None and ":" in symbol.lib_id:
-            sym_name = symbol.lib_id.split(":", 1)[1]
-            lib_sym = lib_manager.get_symbol(sym_name)
-
-        if lib_sym is None:
+        pins = resolve_symbol_pins(symbol, lib_manager)
+        if pins is None:
             continue
 
-        pin_positions = lib_sym.get_all_pin_positions(
-            instance_pos=symbol.position,
-            instance_rot=symbol.rotation,
-            mirror=symbol.mirror,
-        )
-
-        for lib_pin in lib_sym.pins:
-            if lib_pin.number not in pin_positions:
-                continue
-
-            pos = pin_positions[lib_pin.number]
+        for lib_pin in pins.library.get_pins_for_unit(symbol.unit):
+            pos = pins.positions[lib_pin.number]
             key = (int(pos[0] * 10), int(pos[1] * 10))
 
             # Skip if already connected or already has no-connect

@@ -38,11 +38,7 @@ from kicad_tools.schema.library import LibrarySymbol
 from kicad_tools.schematic.grid import snap_to_grid
 from kicad_tools.sexp import SExp
 
-from .sch_disconnect import (
-    POINT_TOLERANCE,
-    resolve_pin_position,
-)
-from .sch_wire_common import _find_wires_at_point
+from .sch_wire_common import POINT_TOLERANCE, _find_wires_at_point, resolve_pin_position
 
 # Standard KiCad grid spacing
 GRID = 2.54
