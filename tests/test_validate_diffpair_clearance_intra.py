@@ -17,16 +17,27 @@ Covers:
 - Per-pair threshold lookup (different pairs may carry different
   intra_pair_clearance values).
 - Empty-PCB / no-segment edge cases.
+- Only the segments of a detected pair are compared, with the findings, their
+  order and the measured segment pairs of the all-pairs scan (Issue #12064).
 """
 
 from __future__ import annotations
 
+import itertools
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 
+import kicad_tools.validate.rules.diffpair_clearance_intra as rule_module
 from kicad_tools.manufacturers import DesignRules
-from kicad_tools.validate.rules.clearance import ClearanceRule
+from kicad_tools.validate.rules.base import drc_clear
+from kicad_tools.validate.rules.clearance import (
+    ClearanceRule,
+    CopperElement,
+    _segment_segment_clearance,
+)
 from kicad_tools.validate.rules.diffpair_clearance_intra import (
     DiffPairClearanceIntraRule,
 )
@@ -726,3 +737,269 @@ def test_explicit_pair_without_suffix_has_one_clearance_finding(group):
     checker.design_rules = _design_rules(0.127)
     assert not checker.check_clearances().violations
     assert [v.required_value for v in checker.check_diffpair_clearance_intra().violations] == [0.2]
+
+
+# ---------------------------------------------------------------------------
+# Issue #12064: only the segments of a detected pair are compared.
+#
+# The rule used to visit every segment against every later one on its layer,
+# and only then ask whether the two nets were a detected pair: 36.8 M visits
+# for 1,430 measurements on one repository board.  ``_all_pairs_scan`` below is
+# that loop, kept as the oracle -- the rule must report its findings in its
+# order, and measure its segment pairs in its argument order, without visiting
+# the rest.
+# ---------------------------------------------------------------------------
+
+# LINK_N is half of two pairs: LINK_P/LINK_N (which the suffixes also infer)
+# and LINK_N/AUX (which only a declaration gives).  CLK is in no pair and net 0
+# is unconnected copper.
+_SCAN_NETS = {0: "", 1: "LINK_P", 2: "LINK_N", 3: "AUX", 4: "CLK"}
+_SCAN_PAIRS = {(1, 2), (2, 3)}
+_SCAN_THRESHOLDS = {(1, 2): 0.075, (2, 3): 0.15}
+
+# ``(net, centreline y)`` of the six 0.2 mm tracks on each layer.  Each layer
+# measures four segment pairs and reports two of them, one per threshold:
+#
+# - F.Cu: LINK_P to the LINK_N above it is 0.06 mm (under 0.075) and to the
+#   one below it 0.10 mm (clear); AUX to the nearer LINK_N is 0.10 mm (under
+#   its own 0.15, though it would clear 0.075).
+# - B.Cu: LINK_P to the LINK_N above it is 0.08 mm (clear) and to the one
+#   below it 0.06 mm (under 0.075); AUX to the nearer LINK_N is 0.05 mm.
+#
+# The net-0 and CLK tracks lie on top of pair copper and are never measured.
+_SCAN_TRACKS = {
+    "F.Cu": [(1, 0.0), (2, 0.26), (3, 0.56), (2, -0.30), (0, 0.10), (4, 0.40)],
+    "B.Cu": [(1, 0.0), (2, 0.28), (3, 0.53), (2, -0.26), (0, 0.10), (4, 0.40)],
+}
+
+
+def _track(layer: str, net: int, name: str, y: float) -> _StubSegment:
+    """A 2 mm horizontal track, 0.2 mm wide, centred on ``y``."""
+    return _StubSegment(
+        start=(0.0, y), end=(2.0, y), width=0.2, layer=layer, net_number=net, net_name=name
+    )
+
+
+def _scan_board(order: Sequence[int], names: dict[int, str] = _SCAN_NETS) -> _StubPCB:
+    """The two-layer board with F.Cu's tracks in ``order`` and B.Cu's in reverse.
+
+    The two layers' tracks alternate in the board's own segment list.
+    """
+    front = [(net, y) for net, y in (_SCAN_TRACKS["F.Cu"][i] for i in order)]
+    back = [(net, y) for net, y in (_SCAN_TRACKS["B.Cu"][i] for i in reversed(order))]
+    segments: list[_StubSegment] = []
+    for (front_net, front_y), (back_net, back_y) in zip(front, back, strict=True):
+        segments.append(_track("F.Cu", front_net, names[front_net], front_y))
+        segments.append(_track("B.Cu", back_net, names[back_net], back_y))
+    return _StubPCB(
+        _nets={number: _StubNet(number, name) for number, name in names.items()},
+        _segments=segments,
+        _layers=[_StubLayer("F.Cu"), _StubLayer("B.Cu")],
+    )
+
+
+def _reported(violation) -> tuple:
+    """A finding's layer, ordered items and nets, threshold, gap and location."""
+    return (
+        violation.layer,
+        violation.items,
+        violation.nets,
+        violation.required_value,
+        violation.actual_value,
+        violation.location,
+    )
+
+
+def _all_pairs_scan(
+    pcb: _StubPCB,
+    pairs: set[tuple[int, int]],
+    thresholds: dict[tuple[int, int], float],
+    fallback: float,
+) -> tuple[list[tuple], list[tuple[str, str, str]]]:
+    """The scan the rule replaced: every segment against every later one on its layer.
+
+    Returns its findings, as :func:`_reported` gives them, and the segment
+    pairs it measured, each ``(layer, first reference, second reference)``.
+    """
+    findings: list[tuple] = []
+    measured: list[tuple[str, str, str]] = []
+    for layer in pcb.copper_layers:
+        segments = [CopperElement.from_segment(seg) for seg in pcb.segments_on_layer(layer.name)]
+        for index, first in enumerate(segments):
+            for second in segments[index + 1 :]:
+                nets = (first.net_number, second.net_number)
+                if nets[0] == nets[1] or 0 in nets:
+                    continue
+                key = (min(nets), max(nets))
+                if key not in pairs:
+                    continue
+                threshold = thresholds.get(key, fallback)
+                measured.append((layer.name, first.reference, second.reference))
+                clearance, x, y = _segment_segment_clearance(first, second)
+                if not drc_clear(clearance, threshold):
+                    findings.append(
+                        (
+                            layer.name,
+                            (first.reference, second.reference),
+                            (first.net_name, second.net_name),
+                            threshold,
+                            round(clearance, 4),
+                            (round(x, 3), round(y, 3)),
+                        )
+                    )
+    return findings, measured
+
+
+@pytest.fixture
+def scan_spy(monkeypatch):
+    """What a ``check`` did: the segment pairs it measured and the net IDs it read.
+
+    ``measured`` holds ``(layer, first reference, second reference)`` per
+    distance call.  ``net_reads`` counts reads of a segment's net ID, which is
+    how a scan decides whether two segments are worth measuring: the all-pairs
+    scan read both IDs of every segment pair on the layer, so the count sees
+    the visits that never reach the distance call.
+    """
+    spy = SimpleNamespace(measured=[], net_reads=0)
+
+    class CountedElement:
+        """Stands in for the rule's ``CopperElement``, counting net-ID reads."""
+
+        def __init__(self, element: CopperElement) -> None:
+            self._element = element
+
+        @classmethod
+        def from_segment(cls, seg, origin=(0.0, 0.0)):
+            return cls(CopperElement.from_segment(seg, origin))
+
+        @property
+        def net_number(self) -> int:
+            spy.net_reads += 1
+            return self._element.net_number
+
+        def __getattr__(self, name: str):
+            return getattr(self._element, name)
+
+    def measure(first, second):
+        spy.measured.append((first.layer, first.reference, second.reference))
+        return _segment_segment_clearance(first, second)
+
+    monkeypatch.setattr(rule_module, "CopperElement", CountedElement)
+    monkeypatch.setattr(rule_module, "_segment_segment_clearance", measure)
+    return spy
+
+
+@pytest.mark.parametrize(
+    "rule_kwargs",
+    [
+        pytest.param({"detected_pairs": set(_SCAN_PAIRS)}, id="resolved-pairs"),
+        pytest.param({"diff_pair_overrides": [("LINK_N", "AUX")]}, id="inferred-and-declared"),
+    ],
+)
+def test_every_segment_order_matches_the_all_pairs_scan(rule_kwargs, scan_spy):
+    """All 720 orders of a layer's tracks: same findings, same order, same pairs.
+
+    The orders interleave the two pairs' segments every possible way, so each
+    finding's ``items`` and ``nets`` must follow the segment order and not the
+    pair's net order, and findings of the two pairs must come out merged.
+    """
+    rule = DiffPairClearanceIntraRule(_SCAN_THRESHOLDS, **rule_kwargs)
+    rules = _design_rules()
+
+    for order in itertools.permutations(range(6)):
+        pcb = _scan_board(order)
+        findings, measured = _all_pairs_scan(
+            pcb, _SCAN_PAIRS, _SCAN_THRESHOLDS, rules.min_clearance_mm
+        )
+        assert (len(findings), len(measured)) == (4, 8)
+        assert {finding[3] for finding in findings} == {0.075, 0.15}
+
+        scan_spy.measured.clear()
+        results = rule.check(pcb, rules)
+
+        assert [_reported(v) for v in results.violations] == findings, order
+        assert sorted(scan_spy.measured) == sorted(measured), order
+        assert results.rules_checked == 2
+        assert results.rules_checked_by_rule == {"diffpair_clearance_intra": 2}
+
+
+def test_unpaired_copper_is_never_a_candidate(scan_spy):
+    """Three layers of 60 tracks, 15 of them pair copper: 225 candidates, not 5,310.
+
+    Counting distance calls cannot tell the two scans apart -- the all-pairs
+    scan made the same 225, after reading the net IDs of all 5,310 segment
+    pairs to discard the rest.  So the net-ID reads are bounded as well.
+    """
+    layers = ["F.Cu", "In1.Cu", "B.Cu"]
+    tracks_per_layer, net_count = 60, 12
+    # Five tracks of each net per layer.  A pair's tracks sit 5 tracks apart
+    # (0.10 mm gap) and 7 apart (0.22 mm): the first gap is under all three
+    # thresholds, the second under LINK_N/AUX's 0.30 mm only.
+    segments = []
+    for shift, layer in enumerate(layers):
+        for k in range(tracks_per_layer):
+            net = (5 * k + shift) % net_count
+            segments.append(_track(layer, net, f"N{net}", k * 0.06))
+    pcb = _StubPCB(
+        _nets={n: _StubNet(n, f"N{n}") for n in range(net_count)},
+        _segments=segments,
+        _layers=[_StubLayer(layer) for layer in layers],
+    )
+    pairs = {(1, 2), (2, 3), (5, 6)}
+    thresholds = {(1, 2): 0.15, (2, 3): 0.30}  # (5, 6) falls back to the fab minimum
+    rules = _design_rules(min_clearance_mm=0.127)
+    findings, measured = _all_pairs_scan(pcb, pairs, thresholds, rules.min_clearance_mm)
+    all_pairs = len(layers) * tracks_per_layer * (tracks_per_layer - 1) // 2
+    assert (all_pairs, len(measured)) == (5310, 225)
+    assert {finding[3] for finding in findings} == {0.15, 0.30, 0.127}
+
+    rule = DiffPairClearanceIntraRule(thresholds, detected_pairs=pairs)
+    results = rule.check(pcb, rules)
+
+    assert [_reported(v) for v in results.violations] == findings
+    assert sorted(scan_spy.measured) == sorted(measured)
+    # One read per segment groups a layer by net.  Visiting every segment
+    # pair takes at least two reads each: 10,620 here.
+    assert scan_spy.net_reads <= 2 * len(segments)
+    assert results.rules_checked_by_rule == {"diffpair_clearance_intra": 3}
+
+
+@pytest.mark.parametrize(
+    ("names", "rule_kwargs"),
+    [
+        # Inference would pair LINK_P/LINK_N; an explicitly empty set wins.
+        pytest.param(_SCAN_NETS, {"detected_pairs": set()}, id="explicitly-empty"),
+        pytest.param({0: "", 1: "SDA", 2: "SCL", 3: "AUX", 4: "CLK"}, {}, id="none-inferred"),
+    ],
+)
+def test_board_without_pairs_measures_nothing(names, rule_kwargs, scan_spy):
+    """No detected pair: no candidates, no findings, and no per-rule counter."""
+    pcb = _scan_board(range(6), names)
+
+    results = DiffPairClearanceIntraRule(_SCAN_THRESHOLDS, **rule_kwargs).check(
+        pcb, _design_rules()
+    )
+
+    assert results.violations == []
+    assert scan_spy.measured == []
+    assert scan_spy.net_reads <= 2 * len(pcb._segments)
+    assert results.rules_checked == 2
+    assert results.rules_checked_by_rule == {}
+
+
+def test_keys_the_all_pairs_scan_never_matched_measure_nothing(scan_spy):
+    """Net 0, a net paired with itself, and a (higher, lower) key stay inert.
+
+    The all-pairs scan skipped unconnected and same-net segments before it
+    looked a pair up, and looked it up as (lower net, higher net) only.
+    """
+    pcb = _scan_board(range(6))
+    pairs = {(0, 1), (0, 4), (2, 2), (2, 1), (3, 2)}
+    rules = _design_rules()
+    assert _all_pairs_scan(pcb, pairs, {}, rules.min_clearance_mm) == ([], [])
+
+    results = DiffPairClearanceIntraRule(detected_pairs=pairs).check(pcb, rules)
+
+    assert results.violations == []
+    assert scan_spy.measured == []
+    assert results.rules_checked_by_rule == {"diffpair_clearance_intra": 5}
