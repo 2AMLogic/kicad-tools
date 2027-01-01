@@ -2574,46 +2574,6 @@ def _run_step_erc(ctx: BuildContext, console: Console) -> BuildResult:
         )
 
 
-def _print_sync_analysis_detail(analysis, console: Console) -> None:
-    """Print per-category sync analysis detail.
-
-    Mirrors :func:`pipeline_cmd._print_sync_analysis_detail` so the build
-    command surfaces the same actionable detail as ``kct pipeline``.
-    """
-    if analysis.value_mismatches:
-        console.print(f"    Value mismatches ({len(analysis.value_mismatches)}):")
-        for mm in analysis.value_mismatches:
-            console.print(
-                f"      {mm['reference']}: sch={mm['schematic_value']} pcb={mm['pcb_value']}"
-            )
-
-    if analysis.footprint_mismatches:
-        console.print(f"    Footprint mismatches ({len(analysis.footprint_mismatches)}):")
-        for mm in analysis.footprint_mismatches:
-            console.print(
-                f"      {mm['reference']}: sch={mm['schematic_footprint']}"
-                f" pcb={mm['pcb_footprint']}"
-            )
-
-    if analysis.add_footprint_actions:
-        console.print(f"    Add footprint ({len(analysis.add_footprint_actions)}):")
-        for action in analysis.add_footprint_actions:
-            ref = action["reference"]
-            fp = action.get("footprint", "")
-            val = action.get("value", "")
-            console.print(f"      {ref}: {fp} ({val})")
-
-    if analysis.schematic_orphans:
-        console.print(f"    Schematic-only ({len(analysis.schematic_orphans)}):")
-        for ref in analysis.schematic_orphans:
-            console.print(f"      {ref} - missing from PCB")
-
-    if analysis.pcb_orphans:
-        console.print(f"    PCB-only ({len(analysis.pcb_orphans)}):")
-        for ref in analysis.pcb_orphans:
-            console.print(f"      {ref} - not in schematic")
-
-
 def _run_step_sync(ctx: BuildContext, console: Console) -> BuildResult:
     """Reconcile schematic <-> PCB component sets in-process.
 
@@ -2697,16 +2657,12 @@ def _run_step_sync(ctx: BuildContext, console: Console) -> BuildResult:
             message="sync: in sync",
         )
 
-    # Print the summary plus per-category detail
+    from .pipeline_cmd import _non_blocking_sync_message, _print_sync_analysis_detail
+
     if not ctx.quiet:
-        for line in analysis.summary().splitlines():
-            console.print(f"    {line}")
         _print_sync_analysis_detail(analysis, console)
 
     schematic_orphans = list(analysis.schematic_orphans)
-    value_mismatch_count = len(analysis.value_mismatches)
-    footprint_mismatch_count = len(analysis.footprint_mismatches)
-    pcb_orphan_count = len(analysis.pcb_orphans)
 
     # Schematic orphans are blocking (parallels ERC's blocking semantics).
     # --force lets the user bypass; otherwise the build halts here so no
@@ -2736,21 +2692,10 @@ def _run_step_sync(ctx: BuildContext, console: Console) -> BuildResult:
             ),
         )
 
-    # No blocking schematic orphans, but other drift exists -> warn, success=True
-    parts = []
-    if value_mismatch_count:
-        parts.append(f"{value_mismatch_count} value mismatch(es)")
-    if footprint_mismatch_count:
-        parts.append(f"{footprint_mismatch_count} footprint mismatch(es)")
-    if pcb_orphan_count:
-        parts.append(f"{pcb_orphan_count} PCB-only ref(s)")
-
     return BuildResult(
         step="sync",
         success=True,
-        message=(
-            "sync: drift detected — " + (", ".join(parts) if parts else "non-blocking issues")
-        ),
+        message=_non_blocking_sync_message(analysis),
     )
 
 
@@ -2759,7 +2704,7 @@ def _print_net_status_detail(result, console: Console, max_nets: int = 10) -> No
 
     Lists at most ``max_nets`` offending nets sorted by status (incomplete
     first, then unrouted), then by name.  Mirrors the indentation used by
-    :func:`_print_sync_analysis_detail` so the build command's surface
+    :func:`pipeline_cmd._print_sync_analysis_detail` so the build command's surface
     reads consistently across SYNC and PREFLIGHT_ROUTING failures.
     """
     # Nets are already sorted by status in NetStatusResult.analyze()

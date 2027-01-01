@@ -73,6 +73,7 @@ from kicad_tools.manufacturers import get_all_manufacturer_names
 
 if TYPE_CHECKING:
     from ..erc import ERCReport, ERCViolation
+    from ..sync.reconciler import SyncAnalysis
 
 logger = logging.getLogger(__name__)
 
@@ -901,8 +902,11 @@ def _run_step_fix_silkscreen(ctx: PipelineContext, console: Console) -> Pipeline
     )
 
 
-def _print_sync_analysis_detail(analysis, console: Console) -> None:
-    """Print per-category sync analysis detail (mirrors sync_cmd._output_table)."""
+def _print_sync_analysis_detail(analysis: SyncAnalysis, console: Console) -> None:
+    """Print the sync summary and per-category details for build and pipeline."""
+    for line in analysis.summary().splitlines():
+        console.print(f"    {line}")
+
     if analysis.value_mismatches:
         console.print(f"    Value mismatches ({len(analysis.value_mismatches)}):")
         for mm in analysis.value_mismatches:
@@ -935,6 +939,17 @@ def _print_sync_analysis_detail(analysis, console: Console) -> None:
         console.print(f"    PCB-only ({len(analysis.pcb_orphans)}):")
         for ref in analysis.pcb_orphans:
             console.print(f"      {ref} - not in schematic")
+
+
+def _non_blocking_sync_message(analysis: SyncAnalysis) -> str:
+    """Summarize drift when no schematic orphans block the step."""
+    counts = (
+        (len(analysis.value_mismatches), "value mismatch(es)"),
+        (len(analysis.footprint_mismatches), "footprint mismatch(es)"),
+        (len(analysis.pcb_orphans), "PCB-only ref(s)"),
+    )
+    details = ", ".join(f"{count} {label}" for count, label in counts if count)
+    return f"sync: drift detected — {details or 'non-blocking issues'}"
 
 
 def _run_step_sync(ctx: PipelineContext, console: Console) -> PipelineResult:
@@ -1002,16 +1017,10 @@ def _run_step_sync(ctx: PipelineContext, console: Console) -> PipelineResult:
             message="sync: in sync",
         )
 
-    # Print the summary plus per-category detail
     if not ctx.quiet:
-        for line in analysis.summary().splitlines():
-            console.print(f"    {line}")
         _print_sync_analysis_detail(analysis, console)
 
     schematic_orphans = list(analysis.schematic_orphans)
-    value_mismatch_count = len(analysis.value_mismatches)
-    footprint_mismatch_count = len(analysis.footprint_mismatches)
-    pcb_orphan_count = len(analysis.pcb_orphans)
 
     # --apply-sync: invoke Reconciler.apply() to auto-add missing footprints
     # and apply high-confidence value/footprint corrections.
@@ -1081,21 +1090,10 @@ def _run_step_sync(ctx: PipelineContext, console: Console) -> PipelineResult:
             ),
         )
 
-    # No blocking schematic orphans, but other drift exists -> WARN, success=True
-    parts = []
-    if value_mismatch_count:
-        parts.append(f"{value_mismatch_count} value mismatch(es)")
-    if footprint_mismatch_count:
-        parts.append(f"{footprint_mismatch_count} footprint mismatch(es)")
-    if pcb_orphan_count:
-        parts.append(f"{pcb_orphan_count} PCB-only ref(s)")
-
     return PipelineResult(
         step=PipelineStep.SYNC,
         success=True,
-        message=(
-            "sync: drift detected — " + (", ".join(parts) if parts else "non-blocking issues")
-        ),
+        message=_non_blocking_sync_message(analysis),
         warning=True,
     )
 
