@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pytest
 from rich.console import Console
 
+from kicad_tools.cli import pipeline_cmd
 from kicad_tools.cli.build_cmd import (
     BuildContext,
     BuildStep,
@@ -264,6 +265,94 @@ class TestSyncStepBehaviour:
 
         assert result.success is False
         assert "failed to analyze" in result.message
+
+
+def _mixed_drift() -> SyncAnalysis:
+    return SyncAnalysis(
+        value_mismatches=[
+            {"reference": "R1", "schematic_value": "10k", "pcb_value": "1k"},
+            {"reference": "R2", "schematic_value": "22k", "pcb_value": "2k"},
+        ],
+        footprint_mismatches=[
+            {"reference": "U1", "schematic_footprint": "SOIC-8", "pcb_footprint": "DIP-8"}
+        ],
+        pcb_orphans=["MH1"],
+    )
+
+
+class TestSharedSyncOutput:
+    """Build and pipeline report the same drift before handling it independently."""
+
+    def test_mixed_drift_detail(self, pcb_file: Path, sch_file: Path) -> None:
+        analysis = _mixed_drift()
+        analysis.schematic_orphans = ["C1"]
+        analysis.add_footprint_actions = [
+            {"reference": "C1", "footprint": "C_0603", "value": "10nF"}
+        ]
+        build = _make_ctx(sch_file, pcb_file, quiet=False)
+        pipeline = pipeline_cmd.PipelineContext(pcb_file=pcb_file, schematic_file=sch_file)
+        console = Console(width=120, color_system=None)
+        with patch("kicad_tools.sync.reconciler.Reconciler") as mock_cls:
+            mock_cls.return_value.analyze.return_value = analysis
+            with console.capture() as build_output:
+                _run_step_sync(build, console)
+            with console.capture() as pipeline_output:
+                pipeline_cmd._run_step_sync(pipeline, console)
+
+        expected = [
+            "  Reconciling board.kicad_sch <-> board.kicad_pcb...",
+            *(f"    {line}" for line in analysis.summary().splitlines()),
+            "    Value mismatches (2):",
+            "      R1: sch=10k pcb=1k",
+            "      R2: sch=22k pcb=2k",
+            "    Footprint mismatches (1):",
+            "      U1: sch=SOIC-8 pcb=DIP-8",
+            "    Add footprint (1):",
+            "      C1: C_0603 (10nF)",
+            "    Schematic-only (1):",
+            "      C1 - missing from PCB",
+            "    PCB-only (1):",
+            "      MH1 - not in schematic",
+        ]
+        assert build_output.get().splitlines() == expected
+        assert pipeline_output.get().splitlines() == expected
+
+    @pytest.mark.parametrize(
+        ("analysis", "expected"),
+        [
+            (_mixed_drift(), "2 value mismatch(es), 1 footprint mismatch(es), 1 PCB-only ref(s)"),
+            (
+                SyncAnalysis(
+                    pad_net_mismatches=[
+                        {"reference": "R1", "pad": "1", "pcb_net": "GND", "schematic_net": "VCC"}
+                    ]
+                ),
+                "non-blocking issues",
+            ),
+        ],
+        ids=["mixed", "pad-net-only"],
+    )
+    def test_quiet_non_blocking_drift(
+        self, pcb_file: Path, sch_file: Path, analysis: SyncAnalysis, expected: str
+    ) -> None:
+        build = _make_ctx(sch_file, pcb_file, quiet=True)
+        pipeline = pipeline_cmd.PipelineContext(
+            pcb_file=pcb_file, schematic_file=sch_file, quiet=True
+        )
+        console = Console()
+        with (
+            patch("kicad_tools.sync.reconciler.Reconciler") as mock_cls,
+            console.capture() as output,
+        ):
+            mock_cls.return_value.analyze.return_value = analysis
+            build_result = _run_step_sync(build, console)
+            pipeline_result = pipeline_cmd._run_step_sync(pipeline, console)
+
+        assert output.get() == ""
+        assert build_result.success and pipeline_result.success
+        assert pipeline_result.warning
+        assert build_result.message == f"sync: drift detected — {expected}"
+        assert pipeline_result.message == build_result.message
 
 
 class TestSyncStepNoSubprocess:
