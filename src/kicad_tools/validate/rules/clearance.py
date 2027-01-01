@@ -1614,8 +1614,8 @@ def _report_location(elem1: CopperElement, elem2: CopperElement) -> tuple[float,
     * segment-vs-segment: the mean of the four endpoints.
     * segment-vs-pad/via: the pad or via centre.
     * pad/via-vs-pad/via: the midpoint of the two closest points when exact
-      shapely geometry is available for both (what :func:`_polygon_pair_clearance`
-      reported), else the midpoint of the two centres.
+      shapely geometry is available for both (:func:`_polygon_pair_witness`),
+      else the midpoint of the two centres.
     """
     t1, t2 = elem1.element_type, elem2.element_type
 
@@ -1657,7 +1657,7 @@ def _overlap_depth_applies(elem1: CopperElement, elem2: CopperElement) -> bool:
       *replace* a preserved value with a different one (#5881: a hand-computed
       ``-0.01`` became ``-0.02``).
     * **pad/via vs pad/via** -- whenever either element carried a polygon
-      (``_circle_circle_clearance``'s ``_polygon_pair_clearance`` path).  Real
+      (the pre-kernel pad/via dispatch's exact shapely path).  Real
       board pads always do, so this is the branch that keeps the ``SHORT:``
       promotion alive for two overlapping sharp-cornered rectangles, whose
       Minkowski gap saturates at exactly ``0.0``.
@@ -1679,8 +1679,8 @@ def _overlap_depth_applies(elem1: CopperElement, elem2: CopperElement) -> bool:
 def _overlap_depth(elem1: CopperElement, elem2: CopperElement) -> float | None:
     """Negative interpenetration magnitude for overlapping copper, or ``None``.
 
-    This module's long-standing convention (``_polygon_pair_clearance``,
-    ``_segment_polygon_clearance``): approximate the penetration by the largest
+    This module's long-standing convention (also
+    ``_segment_polygon_clearance``'s): approximate the penetration by the largest
     dimension of the intersection's bounding box -- monotonic in overlap and
     always ``< 0``, which is all the DRC gate and the ``SHORT:`` promotion need.
 
@@ -1818,7 +1818,7 @@ def _segment_circle_clearance(
     the post-route DRC over-emission directly to this approximation
     (commit 6ec0344c fixed the analogous bug for pad-to-pad clearance
     but did not visit segment-to-pad).  Use axis-aligned rectangle
-    geometry for rectangular pads, mirroring ``_rect_circle_clearance``.
+    geometry for rectangular pads.
 
     For pads whose true copper outline diverges from that bounding
     box -- ``roundrect`` and ``oval``/``obround`` shapes -- the AABB
@@ -1959,10 +1959,10 @@ def _arc_kernel_shape(arc: CopperElement) -> KShape:
 def _segment_polygon_clearance(seg: CopperElement, circle: CopperElement) -> float | None:
     """Signed segment-to-pad clearance using the pad's true copper polygon.
 
-    Mirrors ``_polygon_pair_clearance``'s overlap/distance approach --
+    Overlap/distance approach (the :func:`_overlap_depth` convention) --
     intersection-area penetration depth when the segment's copper
     (buffered to its trace width) overlaps the pad, otherwise exact
-    edge-to-edge distance -- but for a trace segment against a pad's
+    edge-to-edge distance -- for a trace segment against a pad's
     true outline (roundrect/oval honored, see ``_pad_polygon``) rather
     than the pad's axis-aligned bounding box.  Used so
     ``clearance_pad_segment`` doesn't over-report phantom violations
@@ -1988,10 +1988,9 @@ def _segment_polygon_clearance(seg: CopperElement, circle: CopperElement) -> flo
     if not inter.is_empty and inter.area > 0:
         # Real area overlap: most-negative clearance.  Approximate the
         # penetration depth by the largest dimension of the
-        # intersection's bounding box, matching
-        # ``_polygon_pair_clearance``'s convention -- monotonic in
-        # overlap and always < 0, which is all the DRC gate needs (a
-        # real short).
+        # intersection's bounding box, matching ``_overlap_depth``'s
+        # convention -- monotonic in overlap and always < 0, which is
+        # all the DRC gate needs (a real short).
         minx, miny, maxx, maxy = inter.bounds
         return -float(max(maxx - minx, maxy - miny))
 
@@ -2014,7 +2013,7 @@ def _rect_segment_centerline_distance(
     """Signed centerline distance between an axis-aligned rectangle and a segment.
 
     Returns the minimum distance from the segment's centerline to the
-    rectangle.  The sign convention matches ``_rect_circle_clearance``:
+    rectangle.  Sign convention:
 
     - **Positive** -- segment is entirely outside the rectangle.
     - **Zero**     -- segment touches/crosses the rectangle boundary.
@@ -2173,205 +2172,6 @@ def _build_pad_copper_geom(elem: CopperElement):
     if radius <= 0:
         return None
     return Point(x, y).buffer(radius)
-
-
-def _polygon_pair_clearance(
-    c1: CopperElement, c2: CopperElement
-) -> tuple[float, float, float] | None:
-    """Exact shapely clearance between two pad/via copper shapes.
-
-    Used when at least one element carries a true pad polygon.  Returns
-    ``(clearance_mm, loc_x, loc_y)`` with the standard sign convention
-    (negative when the shapes overlap), or ``None`` if a geometry could
-    not be built (caller falls back to the analytic path).
-
-    .. note::
-       **Retired by Epic #5509 Phase 4d (#5857)** -- no production path calls
-       this any more; :func:`_calculate_clearance` asks the shared clearance
-       kernel instead.  Kept (with its regression tests, which pin what it
-       used to answer) so the epic's Phase 4e hermit pass (#5858) deletes it
-       deliberately rather than by inference.
-    """
-    require_shapely("pad-pad clearance geometry")
-    g1 = _element_to_shapely_geom(c1)
-    g2 = _element_to_shapely_geom(c2)
-    if g1 is None or g2 is None:
-        return None
-
-    inter = g1.intersection(g2)
-    if not inter.is_empty and inter.area > 0:
-        # Real area overlap: most-negative clearance.  Approximate the
-        # penetration depth by the largest dimension of the
-        # intersection's bounding box -- monotonic in overlap and always
-        # < 0, which is all the DRC gate needs (a real short).
-        minx, miny, maxx, maxy = inter.bounds
-        depth = max(maxx - minx, maxy - miny)
-        clearance = -depth
-        loc_x = (minx + maxx) / 2.0
-        loc_y = (miny + maxy) / 2.0
-        return clearance, loc_x, loc_y
-
-    # Disjoint, or merely touching at a point/edge (zero-area
-    # intersection).  ``distance`` is 0 for a touch, which is the correct
-    # edge-to-edge clearance.
-    dist = g1.distance(g2)
-    from shapely.ops import nearest_points
-
-    p1, p2 = nearest_points(g1, g2)
-    loc_x = (p1.x + p2.x) / 2.0
-    loc_y = (p1.y + p2.y) / 2.0
-    return dist, loc_x, loc_y
-
-
-def _circle_circle_clearance(c1: CopperElement, c2: CopperElement) -> tuple[float, float, float]:
-    """Calculate clearance between two pads/vias.
-
-    When either element carries a precomputed pad polygon (roundrect /
-    oval / rect pads), the clearance is computed with exact shapely
-    geometry so rounded corners are not over-approximated as a bounding
-    box (which produced phantom sub-10um pad-pad shorts -- issue #3826).
-    The analytic disc/AABB path below is retained for the common via-via
-    case (pure circles), where it is exact and avoids per-pair shapely
-    overhead.
-
-    For vias (circular), uses circle-to-circle distance.
-    For rectangular pads, uses axis-aligned rectangle-to-rectangle distance.
-    For mixed (rect pad to via), uses rect-to-circle distance.
-
-    .. note::
-       **Retired by Epic #5509 Phase 4d (#5857)** -- no production path calls
-       this any more; :func:`_calculate_clearance` asks the shared clearance
-       kernel instead.  Kept (with its regression tests, which pin what it
-       used to answer) so the epic's Phase 4e hermit pass (#5858) deletes it
-       deliberately rather than by inference.
-    """
-    x1, y1, w1, h1 = c1.geometry
-    x2, y2, w2, h2 = c2.geometry
-
-    # Exact-geometry path: when at least one element is a pad with a true
-    # copper polygon, use shapely so rounded corners are modeled
-    # faithfully.  A circular via (no polygon) is represented as a
-    # buffered point; this keeps pad-via and pad-pad pairs exact.
-    if c1.polygon is not None or c2.polygon is not None:
-        result = _polygon_pair_clearance(c1, c2)
-        if result is not None:
-            return result
-
-    # Check if elements are circular (vias or square pads)
-    is_circular_1 = c1.element_type == "via" or abs(w1 - h1) < 0.001
-    is_circular_2 = c2.element_type == "via" or abs(w2 - h2) < 0.001
-
-    if is_circular_1 and is_circular_2:
-        # Both circular: use circle-to-circle distance
-        r1 = w1 / 2
-        r2 = w2 / 2
-        center_dist = math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
-        clearance = center_dist - r1 - r2
-    elif not is_circular_1 and not is_circular_2:
-        # Both rectangular: use rectangle-to-rectangle distance
-        clearance = _rect_rect_clearance(x1, y1, w1, h1, x2, y2, w2, h2)
-    else:
-        # Mixed: rectangle to circle
-        if is_circular_1:
-            # c1 is circle, c2 is rect
-            clearance = _rect_circle_clearance(x2, y2, w2, h2, x1, y1, w1 / 2)
-        else:
-            # c1 is rect, c2 is circle
-            clearance = _rect_circle_clearance(x1, y1, w1, h1, x2, y2, w2 / 2)
-
-    # Location is midpoint between centers
-    loc_x = (x1 + x2) / 2
-    loc_y = (y1 + y2) / 2
-
-    return clearance, loc_x, loc_y
-
-
-def _rect_rect_clearance(
-    cx1: float,
-    cy1: float,
-    w1: float,
-    h1: float,
-    cx2: float,
-    cy2: float,
-    w2: float,
-    h2: float,
-) -> float:
-    """Calculate clearance between two axis-aligned rectangles.
-
-    Args:
-        cx1, cy1: Center of rectangle 1
-        w1, h1: Width and height of rectangle 1
-        cx2, cy2: Center of rectangle 2
-        w2, h2: Width and height of rectangle 2
-
-    Returns:
-        Edge-to-edge clearance (negative if overlapping)
-
-    .. note::
-       **Retired by Epic #5509 Phase 4d (#5857)** -- no production path calls
-       this any more; :func:`_calculate_clearance` asks the shared clearance
-       kernel instead.  Kept (with its regression tests, which pin what it
-       used to answer) so the epic's Phase 4e hermit pass (#5858) deletes it
-       deliberately rather than by inference.
-    """
-    # Gap in each axis (distance between edges)
-    gap_x = abs(cx2 - cx1) - (w1 + w2) / 2
-    gap_y = abs(cy2 - cy1) - (h1 + h2) / 2
-
-    if gap_x >= 0 and gap_y >= 0:
-        # Rectangles separated in both axes - corner-to-corner distance
-        return math.sqrt(gap_x * gap_x + gap_y * gap_y)
-    elif gap_x >= 0:
-        # Overlap in Y, separated in X - edge-to-edge in X direction
-        return gap_x
-    elif gap_y >= 0:
-        # Overlap in X, separated in Y - edge-to-edge in Y direction
-        return gap_y
-    else:
-        # Overlap in both axes - return least negative (closest to separating)
-        return max(gap_x, gap_y)
-
-
-def _rect_circle_clearance(
-    cx: float,
-    cy: float,
-    w: float,
-    h: float,
-    circle_x: float,
-    circle_y: float,
-    radius: float,
-) -> float:
-    """Calculate clearance between an axis-aligned rectangle and a circle.
-
-    Args:
-        cx, cy: Center of rectangle
-        w, h: Width and height of rectangle
-        circle_x, circle_y: Center of circle
-        radius: Radius of circle
-
-    Returns:
-        Edge-to-edge clearance (negative if overlapping)
-
-    .. note::
-       **Retired by Epic #5509 Phase 4d (#5857)** -- no production path calls
-       this any more; :func:`_calculate_clearance` asks the shared clearance
-       kernel instead.  Kept (with its regression tests, which pin what it
-       used to answer) so the epic's Phase 4e hermit pass (#5858) deletes it
-       deliberately rather than by inference.
-    """
-    # Find the closest point on the rectangle to the circle center
-    half_w = w / 2
-    half_h = h / 2
-
-    # Clamp circle center to rectangle bounds
-    closest_x = max(cx - half_w, min(circle_x, cx + half_w))
-    closest_y = max(cy - half_h, min(circle_y, cy + half_h))
-
-    # Distance from closest point to circle center
-    dist = math.sqrt((circle_x - closest_x) ** 2 + (circle_y - closest_y) ** 2)
-
-    # Clearance is distance minus radius
-    return dist - radius
 
 
 def _layer_min_clearance(design_rules: DesignRules, layer_name: str) -> float:
