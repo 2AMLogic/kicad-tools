@@ -403,6 +403,26 @@ class TestSeeedPnPFormatter:
         assert "Bottom" in layer_values
 
 
+@pytest.mark.parametrize(
+    ("formatter_cls", "expected_u1"),
+    [
+        (JLCPCBPnPFormatter, b"U1,AP2112K-3.3,SOT-23-5,10.0000mm,2.5000mm,270.0,Top\n"),
+        (SeeedPnPFormatter, b"U1,AP2112K-3.3,SOT-23-5,10.0000mm,2.5000mm,0.0,Top\n"),
+    ],
+)
+def test_jlcpcb_and_seeed_cpl_bytes(formatter_cls, expected_u1):
+    """Only JLCPCB applies the catalog rotation for C51118."""
+    placements = [
+        PlacementData("U1", "AP2112K-3.3", "SOT-23-5", 10.0, 2.5, 0.0, "F.Cu", lcsc="C51118"),
+        PlacementData("R1", '10k, "1%"', "0402", 1.23456, -3.5, 22.26, "B.Cu"),
+    ]
+
+    assert formatter_cls().format(placements).encode("utf-8") == (
+        b"Designator,Val,Package,Mid X,Mid Y,Rotation,Layer\n"
+        b'R1,"10k, ""1%""",0402,1.2346mm,-3.5000mm,22.3,Bottom\n' + expected_u1
+    )
+
+
 class TestPnPTransforms:
     """Tests for coordinate transforms."""
 
