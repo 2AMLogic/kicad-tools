@@ -34,6 +34,7 @@ from pathlib import Path
 from kicad_tools.cli.sch_wire_common import (
     _find_symbol_sexp,
     _find_wires_at_point_indexed,
+    resolve_symbol_pins,
 )
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
 from kicad_tools.schema import LibraryManager, Schematic
@@ -90,26 +91,8 @@ def move_component(
     dx = new_position[0] - old_pos[0]
     dy = new_position[1] - old_pos[1]
 
-    # Resolve old pin positions
-    lib_sym = lib_manager.get_symbol(symbol.lib_id)
-    if lib_sym is None and ":" in symbol.lib_id:
-        sym_name = symbol.lib_id.split(":", 1)[1]
-        lib_sym = lib_manager.get_symbol(sym_name)
-
-    old_pin_positions: dict[str, tuple[float, float]] = {}
-    new_pin_positions: dict[str, tuple[float, float]] = {}
-
-    if lib_sym is not None:
-        old_pin_positions = lib_sym.get_all_pin_positions(
-            instance_pos=old_pos,
-            instance_rot=symbol.rotation,
-            mirror=symbol.mirror,
-        )
-        new_pin_positions = lib_sym.get_all_pin_positions(
-            instance_pos=new_position,
-            instance_rot=symbol.rotation,
-            mirror=symbol.mirror,
-        )
+    pins = resolve_symbol_pins(symbol, lib_manager)
+    old_pin_positions = pins.positions if pins is not None else {}
 
     # Step 1: Update symbol (at X Y ROT) node
     at_node = sym_sexp.find("at")
@@ -133,17 +116,8 @@ def move_component(
     adjusted_wire_ids: set[int] = set()
 
     for pin_num, old_pin_pos in old_pin_positions.items():
-        new_pin_pos = new_pin_positions.get(pin_num)
-        if new_pin_pos is None:
-            continue
-
-        # Skip if pin didn't actually move (shouldn't happen with translation, but safe)
-        if (
-            abs(new_pin_pos[0] - old_pin_pos[0]) < 0.001
-            and abs(new_pin_pos[1] - old_pin_pos[1]) < 0.001
-        ):
-            continue
-
+        # Rotation and mirror are unchanged, so each pin moves by the same delta.
+        new_pin_pos = (old_pin_pos[0] + dx, old_pin_pos[1] + dy)
         wire_hits = _find_wires_at_point_indexed(schematic, old_pin_pos)
         for wire_sexp, endpoint_idx in wire_hits:
             wire_id = id(wire_sexp)
@@ -194,24 +168,13 @@ def preview_move_component(
     dx = new_position[0] - old_pos[0]
     dy = new_position[1] - old_pos[1]
 
-    # Resolve pin positions
-    lib_sym = lib_manager.get_symbol(symbol.lib_id)
-    if lib_sym is None and ":" in symbol.lib_id:
-        sym_name = symbol.lib_id.split(":", 1)[1]
-        lib_sym = lib_manager.get_symbol(sym_name)
-
-    old_pin_positions: dict[str, tuple[float, float]] = {}
-    if lib_sym is not None:
-        old_pin_positions = lib_sym.get_all_pin_positions(
-            instance_pos=old_pos,
-            instance_rot=symbol.rotation,
-            mirror=symbol.mirror,
-        )
+    pins = resolve_symbol_pins(symbol, lib_manager)
+    old_pin_positions = pins.positions if pins is not None else {}
 
     # Count wires that would be adjusted
     wires_to_adjust = 0
     seen_wire_ids: set[int] = set()
-    for pin_num, old_pin_pos in old_pin_positions.items():
+    for old_pin_pos in old_pin_positions.values():
         wire_hits = _find_wires_at_point_indexed(schematic, old_pin_pos)
         for wire_sexp, _ in wire_hits:
             wire_id = id(wire_sexp)

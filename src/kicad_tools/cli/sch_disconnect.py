@@ -30,10 +30,9 @@ from kicad_tools.cli.sch_json import add_format_flag, record, run_with_json_summ
 from kicad_tools.cli.sch_wire_common import (
     _build_no_connect_sexp,
     _find_wires_at_point,
+    resolve_pin_position,
 )
 from kicad_tools.schema import LibraryManager, Schematic
-
-POINT_TOLERANCE = 1.27  # mm - standard KiCad grid
 
 
 @dataclass
@@ -43,34 +42,6 @@ class DisconnectResult:
     pin_position: tuple[float, float]
     wires_removed: int
     no_connect_added: bool
-
-
-def resolve_pin_position(
-    schematic: Schematic,
-    lib_manager: LibraryManager,
-    reference: str,
-    pin_number: str,
-) -> tuple[float, float] | None:
-    """Resolve a pin's absolute position using library data."""
-    symbol = schematic.get_symbol(reference)
-    if symbol is None:
-        return None
-
-    lib_sym = lib_manager.get_symbol(symbol.lib_id)
-    if lib_sym is None and ":" in symbol.lib_id:
-        sym_name = symbol.lib_id.split(":", 1)[1]
-        lib_sym = lib_manager.get_symbol(sym_name)
-
-    if lib_sym is None:
-        return None
-
-    pin_positions = lib_sym.get_all_pin_positions(
-        instance_pos=symbol.position,
-        instance_rot=symbol.rotation,
-        mirror=symbol.mirror,
-    )
-
-    return pin_positions.get(pin_number)
 
 
 def disconnect_pin(

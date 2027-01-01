@@ -1,8 +1,8 @@
-"""Pin the endpoint-bucketing semantics of the shared wire helpers (issues #7008, #7009).
+"""Shared pin lookup and endpoint bucketing for schematic edits.
 
 ``remove-wire`` / ``remove-component`` / ``disconnect`` / ``cleanup-wires`` all
 bucket endpoints with :func:`endpoint_bucket` (micron resolution, by rounding),
-so they agree on whether two endpoints coincide.
+so they agree on whether two endpoints coincide (issues #7008, #7009).
 """
 
 from __future__ import annotations
@@ -12,10 +12,17 @@ from kicad_tools.cli.sch_wire_common import (
     _find_wires_at_point_indexed,
     _wire_endpoint_counts,
     endpoint_bucket,
+    resolve_symbol_pins,
     tolerance_units,
 )
 from kicad_tools.operations.symbol_ops import _find_wires_at_point as symbol_ops_find
-from kicad_tools.schema import Schematic
+from kicad_tools.schema import (
+    LibraryManager,
+    LibrarySymbol,
+    Schematic,
+    SymbolInstance,
+    SymbolLibrary,
+)
 from kicad_tools.sexp import SExp, parse_string
 
 _SCH = """\
@@ -33,6 +40,19 @@ _SCH = """\
 
 def _wire(x1: float, y1: float, x2: float, y2: float) -> SExp:
     return SExp.list("wire", SExp.list("pts", SExp.list("xy", x1, y1), SExp.list("xy", x2, y2)))
+
+
+def test_pin_lookup_distinguishes_missing_library_from_pinless_symbol():
+    manager = LibraryManager()
+    symbol = SymbolInstance(lib_id="Old:Logo", uuid="logo")
+    assert resolve_symbol_pins(symbol, manager) is None
+
+    # A renamed library can still supply the symbol by its unqualified name.
+    library = SymbolLibrary(path="New.kicad_sym", symbols={"Logo": LibrarySymbol("Logo")})
+    manager.add_library("New", library)
+    pins = resolve_symbol_pins(symbol, manager)
+    assert pins is not None
+    assert pins.positions == {}
 
 
 class TestEndpointBucket:
