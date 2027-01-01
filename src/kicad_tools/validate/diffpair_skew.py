@@ -53,6 +53,12 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.validate.match_group_skew import (
+    _defect_corrected_figure_mm,
+    _measure_member_copper,
+    _net_has_geometry,
+)
+
 if TYPE_CHECKING:
     from kicad_tools.analysis.trace_length import NetPathMeasurement
     from kicad_tools.router.rules import NetClassRouting
@@ -224,8 +230,8 @@ def derive_skew_limits(
         # Issue #9767: each leg sheds its classified defect copper before
         # the difference is taken (the #9304 ruler, shared with match
         # groups); defect-free legs keep the summed figure byte-for-byte.
-        m_p = _leg_defect_copper(pcb, p_name)
-        m_n = _leg_defect_copper(pcb, n_name)
+        m_p = _measure_member_copper(pcb, p_name)
+        m_n = _measure_member_copper(pcb, n_name)
         for net_name, measurement in ((p_name, m_p), (n_name, m_n)):
             if measurement is not None and measurement.defect_track_mm:
                 logger.warning(
@@ -234,8 +240,8 @@ def derive_skew_limits(
                     net_name,
                     measurement.defect_track_mm,
                 )
-        l_p = _defect_corrected_mm(l_p, m_p)
-        l_n = _defect_corrected_mm(l_n, m_n)
+        l_p = _defect_corrected_figure_mm(l_p, m_p)
+        l_n = _defect_corrected_figure_mm(l_n, m_n)
         skew_mm = abs(l_p - l_n)
         skew_data[(p_name, n_name)] = skew_mm
 
@@ -321,8 +327,8 @@ def derive_pair_skews(
         # the layer the defect copper occupies) and the reported layer
         # lengths all shed the same classified copper.  Via accounting is
         # untouched; an unavailable classification keeps the raw figures.
-        m_p = _leg_defect_copper(pcb, p_name)
-        m_n = _leg_defect_copper(pcb, n_name)
+        m_p = _measure_member_copper(pcb, p_name)
+        m_n = _measure_member_copper(pcb, n_name)
         for net_name, measurement in ((p_name, m_p), (n_name, m_n)):
             if measurement is not None and measurement.defect_track_mm:
                 logger.warning(
@@ -345,8 +351,8 @@ def derive_pair_skews(
                 p_name=p_name,
                 n_name=n_name,
                 skew_mm=abs(
-                    _defect_corrected_mm(parts_p.total, m_p)
-                    - _defect_corrected_mm(parts_n.total, m_n)
+                    _defect_corrected_figure_mm(parts_p.total, m_p)
+                    - _defect_corrected_figure_mm(parts_n.total, m_n)
                 ),
                 skew_ps=skew_ps,
                 limits=limits,
@@ -420,69 +426,11 @@ def _routed_pairs(
     return out
 
 
-def _net_has_geometry(pcb: PCB, net_id: int) -> bool:
-    """Return True if ``net_id`` has at least one segment or via on ``pcb``.
-
-    Used to mirror :meth:`DiffPairLengthTracker.get_all_skews` semantics:
-    pairs where one half is entirely unrouted are omitted from the
-    skew_data dict.  Without this gate, an unrouted pair would emit a
-    spurious ``skew_mm = |L_p - 0| = L_p`` entry that would fire a
-    bogus DRC violation.
-    """
-    for _seg in pcb.segments_in_net(net_id):
-        return True
-    for _via in pcb.vias_in_net(net_id):
-        return True
-    return False
-
-
-def _leg_defect_copper(pcb: PCB, net_name: str) -> NetPathMeasurement | None:
-    """One pair leg's defect-copper classification (Issue #9767).
-
-    The same ruler the match-group producer uses
-    (:func:`~kicad_tools.validate.match_group_skew._measure_member_copper`):
-    one ``measure_net_path`` call with the shared
-    ``OFF_PATH_REPORT_EPSILON_MM`` epsilon.  Returns ``None`` when the
-    path model cannot run on this board (stub PCB without
-    ``get_net_by_name``); the caller then keeps the summed kicad-cli
-    figure byte-for-byte.
-    """
-    if not callable(getattr(pcb, "get_net_by_name", None)):
-        return None
-
-    from kicad_tools.analysis.trace_length import TraceLengthAnalyzer
-    from kicad_tools.validate.match_group_skew import OFF_PATH_REPORT_EPSILON_MM
-
-    return TraceLengthAnalyzer().measure_net_path(
-        pcb,
-        net_name,
-        defect_epsilon_mm=OFF_PATH_REPORT_EPSILON_MM,
-    )
-
-
-def _defect_corrected_mm(summed_mm: float, measurement: NetPathMeasurement | None) -> float:
-    """Apply the #9767 defect-copper correction to one leg's summed figure.
-
-    The ruler is the summed kicad-cli length minus the leg's *defect*
-    copper -- dead-end branches and terminal-rooted loops whose
-    structure exceeds ``OFF_PATH_REPORT_EPSILON_MM``, classified by the
-    same single rule for both legs of every pair (and for match groups,
-    Issue #9304).  Rejoined cycle copper (the tuner's length-matching
-    bumps) and the sub-epsilon pad/via escape residual stay counted, so
-    on defect-free copper the figure is the summed length
-    byte-for-byte, and an unavailable classification keeps the raw
-    figure.
-    """
-    if measurement is None or not measurement.defect_track_mm:
-        return summed_mm
-    return summed_mm - measurement.defect_track_mm
-
-
 def _defect_corrected_by_layer(
     by_layer: dict[str, float],
     measurement: NetPathMeasurement | None,
 ) -> dict[str, float]:
-    """:func:`_defect_corrected_mm` at per-layer granularity (Issue #9767).
+    """Apply the defect-copper correction per layer (Issue #9767).
 
     Each layer sheds only the defect copper the classifier isolated on
     that layer, so a ps figure charges the correction at the delay of
@@ -601,7 +549,7 @@ def derive_chain_skew(
         summed = DiffPairLengthTracker.measure_net_from_pcb(
             pcb, name_to_id[name], board_thickness_mm, num_copper_layers
         )
-        return _defect_corrected_mm(summed, _leg_defect_copper(pcb, name))
+        return _defect_corrected_figure_mm(summed, _measure_member_copper(pcb, name))
 
     chains: list[ChainSkew] = []
     seen: set[int] = set()
