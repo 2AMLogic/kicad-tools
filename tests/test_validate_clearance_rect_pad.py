@@ -3,7 +3,7 @@
 The ``ClearanceRule`` in ``kicad_tools.validate.rules.clearance`` checks
 trace-to-pad clearance during ``kct check``. Prior to this fix
 (commit 6ec0344c had fixed the analogous pad-to-pad case but skipped
-segment-to-pad), ``_segment_circle_clearance`` modelled every pad --
+segment-to-pad), the segment-to-pad measurement modelled every pad --
 including thin rectangular SMD pads (USB-C, QFP, QFN, DDR, DFN) -- as a
 disc of radius ``max(width, height) / 2``.  That inflated the obstacle by
 ``(max - min) / 2`` along the pad's short axis, so a 0.5 x 1.2 mm USB-C
@@ -15,9 +15,12 @@ violations -- 19 false positives on board 03 (USB-C), 2 on board 04
 (QFP-32), 67 of the 105 ``clearance_pad_segment`` reports on board 05,
 and so on.
 
-The fix uses true axis-aligned-rectangle-to-segment geometry for
-rectangular pads (vias and square pads keep the disc model).  The
-function correctly:
+The fix measured rectangular pads as rectangles.  ``kct check`` has since
+moved the measurement to the shared clearance kernel (Epic #5509 Phase
+4d) and the pre-kernel helpers are gone (issue #12039), so these tests
+call ``_calculate_clearance`` -- the function
+``ClearanceRule._check_layer`` calls -- and hold it to the same three
+properties.  It correctly:
 
 1.  **Reduces false positives** along the pad's short axis -- a trace
     that clears the rectangle by 0.4 mm is no longer reported as 0.05 mm
@@ -33,24 +36,70 @@ function correctly:
 
 3.  **Preserves negative-clearance reporting** for traces that route
     through pad metal -- board 05's TO-263 GND-tab violations remain
-    flagged, with a depth indicator that reflects how deep the trace
-    runs inside the rectangle.
+    flagged.  The kernel's gap for a trace inside a ``rect`` pad is
+    minus half the trace width, not a depth; the depth indicator that
+    reflects how deep the trace runs inside the rectangle is the
+    router's ``pad_segment_edge_clearance``, pinned alongside it.
+
+Rectangular fixtures are built with ``CopperElement.from_pad`` so the
+kernel sees the board-file pad.  A bare ``CopperElement`` carries only a
+bounding box and falls back to a disc of diameter ``max(w, h)``; the
+square-pad cases keep that form on purpose, as tests of the fallback.
+
+The rectangle-distance primitive is the router's
+``_rect_segment_centerline_distance`` (``router/grid.py``), the twin of
+the validator-side helper these tests used to import.
 """
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
+from kicad_tools.router.grid import (
+    _rect_segment_centerline_distance,
+    pad_segment_edge_clearance,
+)
+from kicad_tools.router.primitives import Pad as RouterPad
 from kicad_tools.schema.pcb import Footprint, Pad
 from kicad_tools.validate.rules.clearance import (
     CopperElement,
-    _rect_segment_centerline_distance,
-    _segment_circle_clearance,
+    _calculate_clearance,
+    _segment_copper_geom,
 )
 
 
-def _make_pad(cx: float, cy: float, w: float, h: float, *, net: int = 99) -> CopperElement:
-    """Build a ``CopperElement`` for a rectangular SMD pad."""
+def _make_rect_pad(cx: float, cy: float, w: float, h: float, *, net: int = 99) -> CopperElement:
+    """Build a ``rect`` SMD pad element the way ``kct check`` does.
+
+    ``CopperElement.from_pad`` keeps the board-file pad and footprint, so
+    the shared kernel measures the pad's own rectangle.
+    """
+    footprint = Footprint(
+        name="UTEST", reference="UTEST", value="", position=(cx, cy), rotation=0.0, layer="F.Cu"
+    )
+    pad = Pad(
+        number="1",
+        type="smd",
+        shape="rect",
+        position=(0.0, 0.0),
+        size=(w, h),
+        layers=["F.Cu"],
+        net_number=net,
+        net_name="NET_PAD",
+    )
+    return CopperElement.from_pad(pad, footprint)
+
+
+def _make_bare_pad(cx: float, cy: float, w: float, h: float, *, net: int = 99) -> CopperElement:
+    """Build a pad element with no board-file pad and no outline.
+
+    ``CopperElement.kernel_shape`` has only the bounding box to go on for
+    such an element and falls back to the disc of diameter ``max(w, h)``.
+    Only the fallback tests use this; rectangular fixtures use
+    ``_make_rect_pad``.
+    """
     return CopperElement(
         element_type="pad",
         layer="*",
@@ -93,7 +142,7 @@ def _make_seg(
 
 
 class TestRectSegmentCenterlineDistance:
-    """Exercises ``_rect_segment_centerline_distance`` in isolation.
+    """Exercises the router's ``_rect_segment_centerline_distance`` in isolation.
 
     These tests pin the sign convention and the four geometric regimes
     (entirely outside, crossing an edge, entirely inside, parallel to
@@ -163,10 +212,10 @@ class TestUsbPadDoesNotOverFire:
         # clearance is ``0.55 - 0.10 = 0.45 mm`` -- well above the JLCPCB
         # 0.127 mm minimum, but the old disc bound reported ``0.8 - 0.6 -
         # 0.1 = 0.10 mm``, which falsely failed DRC.
-        pad = _make_pad(0.0, 0.0, 0.5, 1.2)
+        pad = _make_rect_pad(0.0, 0.0, 0.5, 1.2)
         seg = _make_seg(0.8, -5.0, 0.8, 5.0, 0.2)
 
-        clearance, loc_x, loc_y = _segment_circle_clearance(seg, pad)
+        clearance, loc_x, loc_y = _calculate_clearance(seg, pad)
 
         assert clearance == pytest.approx(0.45, abs=1e-6)
         assert loc_x == pytest.approx(0.0, abs=1e-9)
@@ -176,10 +225,10 @@ class TestUsbPadDoesNotOverFire:
         # The fix must NOT silently pass traces that genuinely route
         # through pad metal.  A horizontal trace along the pad's centre
         # crosses the rectangle and must report negative clearance.
-        pad = _make_pad(0.0, 0.0, 0.5, 1.2)
+        pad = _make_rect_pad(0.0, 0.0, 0.5, 1.2)
         seg = _make_seg(-5.0, 0.0, 5.0, 0.0, 0.2)
 
-        clearance, _, _ = _segment_circle_clearance(seg, pad)
+        clearance, _, _ = _calculate_clearance(seg, pad)
 
         # Segment centerline is exactly on the long axis -- it crosses
         # the rect's left and right edges, so centerline distance is 0
@@ -203,8 +252,9 @@ class TestPr2767BugStillCaught:
     runs through cross-net pad metal MUST be flagged regardless of how
     the obstacle is geometrically modelled.
 
-    These tests run the geometric primitive directly so they hold under
-    any future refactor of ``validate_routes`` (the post-route DRC).
+    These tests run the ``kct check`` pair calculation directly so they
+    hold under any future refactor of ``validate_routes`` (the post-route
+    DRC).
     """
 
     def test_chamfer_through_gnd_bga_pad_reports_negative_clearance(self) -> None:
@@ -212,15 +262,21 @@ class TestPr2767BugStillCaught:
         # chamfering straight through the pad centre on a signal net.
         # Whether the pad is modelled as a disc or a rectangle, a trace
         # that cuts through the centre must be flagged.
-        pad = _make_pad(0.0, 0.0, 1.0, 1.0, net=1)  # square -- treated as disc
         seg = _make_seg(-2.0, -2.0, 2.0, 2.0, 0.2, net=2)
 
-        clearance, _, _ = _segment_circle_clearance(seg, pad)
-
-        # Square pads are still modelled as discs (``is_circular`` path),
-        # so radius = 0.5 and the segment passes through the centre:
+        # Fallback: a bare element has no board-file pad and no outline,
+        # so the kernel models it as a disc of radius max(w, h) / 2 = 0.5
+        # and the segment passes through the centre:
         # clearance = 0 (center_dist) - 0.5 (radius) - 0.1 (half_width) = -0.6.
+        bare = _make_bare_pad(0.0, 0.0, 1.0, 1.0, net=1)
+        clearance, _, _ = _calculate_clearance(seg, bare)
         assert clearance == pytest.approx(-0.6, abs=1e-6)
+
+        # Board-file pad: the kernel measures the square itself.  The
+        # centreline crosses it, so the gap is minus half the trace width.
+        rect = _make_rect_pad(0.0, 0.0, 1.0, 1.0, net=1)
+        clearance, _, _ = _calculate_clearance(seg, rect)
+        assert clearance == pytest.approx(-0.1, abs=1e-6)
 
     def test_rect_gnd_pad_with_trace_inside_reports_negative_depth(self) -> None:
         # Board 05's TO-263 GND tab is a 3 x 8 mm SMD rect.  Traces
@@ -228,18 +284,27 @@ class TestPr2767BugStillCaught:
         # the fix -- this is the "real bugs the original PR was trying
         # to surface" half of the regression coverage requested in
         # issue #2781.
-        pad = _make_pad(0.0, 0.0, 3.0, 8.0, net=1)
+        pad = _make_rect_pad(0.0, 0.0, 3.0, 8.0, net=1)
         seg = _make_seg(-1.0, 0.0, 1.0, 0.0, 0.2, net=2)
 
-        clearance, _, _ = _segment_circle_clearance(seg, pad)
+        clearance, _, _ = _calculate_clearance(seg, pad)
 
-        # Trace crosses the rectangle along its short axis through the
-        # centre.  The deepest point sits at the rect centre at depth
-        # ``-min(w, h) / 2 = -1.5 mm``; subtract half trace width =>
-        # roughly -1.6 mm.  Allow a small tolerance for the sampled
+        # ``kct check``: the trace lies wholly inside the tab.  The kernel
+        # gap for a centreline inside a sharp-cornered rectangle is minus
+        # half the trace width -- negative, so the short is reported, but
+        # it is not a depth.
+        assert clearance == pytest.approx(-0.1, abs=1e-6)
+
+        # The depth indicator is the router's measurement of the same
+        # geometry.  Trace crosses the rectangle along its short axis
+        # through the centre.  The deepest point sits at the rect centre
+        # at depth ``-min(w, h) / 2 = -1.5 mm``; subtract half trace width
+        # => roughly -1.6 mm.  Allow a small tolerance for the sampled
         # interior-depth search.
-        assert clearance <= -1.4
-        assert clearance >= -1.6
+        router_pad = RouterPad(x=0.0, y=0.0, width=3.0, height=8.0, net=1, net_name="GND")
+        depth = pad_segment_edge_clearance(router_pad, -1.0, 0.0, 1.0, 0.0, 0.1)
+        assert depth <= -1.4
+        assert depth >= -1.6
 
 
 # ---------------------------------------------------------------------------
@@ -248,10 +313,10 @@ class TestPr2767BugStillCaught:
 
 
 class TestViaAndSquarePadStillUseDisc:
-    """Vias are intrinsically circular, and square pads are
-    well-modelled as discs.  These elements MUST take the disc branch
-    so the fix doesn't perturb the existing well-tuned via and BGA
-    clearance budgets.
+    """Vias are intrinsically circular, and a bare square pad element (no
+    board-file pad, no outline) falls back to the disc of radius
+    ``max(w, h) / 2``.  Both MUST measure as discs, so the via and
+    hand-built-fixture clearance budgets stay where they were.
     """
 
     def test_via_uses_disc_geometry(self) -> None:
@@ -259,17 +324,17 @@ class TestViaAndSquarePadStillUseDisc:
         via = _make_via(0.0, 0.0, 0.6)
         seg = _make_seg(0.5, -5.0, 0.5, 5.0, 0.2)
 
-        clearance, _, _ = _segment_circle_clearance(seg, via)
+        clearance, _, _ = _calculate_clearance(seg, via)
 
         # Disc radius = 0.3; clearance = 0.5 - 0.3 - 0.1 = 0.1.
         assert clearance == pytest.approx(0.1, abs=1e-9)
 
     def test_square_pad_uses_disc_geometry(self) -> None:
-        # 1 mm square pad: w == h within the 0.001 tolerance => disc.
-        pad = _make_pad(0.0, 0.0, 1.0, 1.0)
+        # Bare 1 mm square element: no board-file pad => disc fallback.
+        pad = _make_bare_pad(0.0, 0.0, 1.0, 1.0)
         seg = _make_seg(0.7, -5.0, 0.7, 5.0, 0.2)
 
-        clearance, _, _ = _segment_circle_clearance(seg, pad)
+        clearance, _, _ = _calculate_clearance(seg, pad)
 
         # Disc radius = 0.5; clearance = 0.7 - 0.5 - 0.1 = 0.1.
         assert clearance == pytest.approx(0.1, abs=1e-9)
@@ -281,17 +346,15 @@ class TestViaAndSquarePadStillUseDisc:
 
 
 class TestArgumentOrderSymmetry:
-    """The clearance dispatcher in ``ClearanceRule._check_layer`` may call
-    ``_segment_circle_clearance(pad, seg)`` or ``_segment_circle_clearance(
-    seg, pad)`` depending on which element appears first in the layer
+    """``ClearanceRule._check_layer`` may call
+    ``_calculate_clearance(pad, seg)`` or ``_calculate_clearance(seg,
+    pad)`` depending on which element appears first in the layer
     iteration.  The reported clearance must be invariant under swap.
     """
 
     def test_rect_pad_segment_swap_invariant(self) -> None:
-        pad = _make_pad(2.0, 1.0, 0.5, 1.2)
+        pad = _make_rect_pad(2.0, 1.0, 0.5, 1.2)
         seg = _make_seg(2.8, 0.0, 2.8, 2.0, 0.2)
-
-        from kicad_tools.validate.rules.clearance import _calculate_clearance
 
         c1, x1, y1 = _calculate_clearance(seg, pad)
         c2, x2, y2 = _calculate_clearance(pad, seg)
@@ -341,7 +404,7 @@ def _c19_pad_and_footprint() -> tuple[Pad, Footprint]:
 class TestRoundrectPadSegmentClearance:
     """The C19 roundrect fixture from issue #4985.
 
-    Prior to the fix, ``_segment_circle_clearance`` routed every
+    Prior to the fix, the segment-to-pad measurement put every
     non-circular pad through ``_rect_segment_centerline_distance``'s
     AABB rectangle -- including ``roundrect`` pads, whose true copper
     outline cuts back the corners.  For this fixture the AABB
@@ -365,7 +428,7 @@ class TestRoundrectPadSegmentClearance:
             net_name="Net-(D3-A)",
         )
 
-        clearance, loc_x, loc_y = _segment_circle_clearance(seg, pad_elem)
+        clearance, loc_x, loc_y = _calculate_clearance(seg, pad_elem)
 
         # True rounded geometry clears comfortably above the 0.1016 mm
         # board floor -- close to the verified GetEffectivePolygon value
@@ -404,14 +467,14 @@ class TestRoundrectPadSegmentClearance:
             net_name="Net-(D3-A)",
         )
 
-        clearance, _, _ = _segment_circle_clearance(seg, pad_elem)
+        clearance, _, _ = _calculate_clearance(seg, pad_elem)
 
         assert clearance < 0.1016
         assert clearance == pytest.approx(0.0904, abs=5e-3)
 
     def test_rect_pad_shape_keeps_aabb_path_unchanged(self) -> None:
-        """A plain ``rect`` pad (no rounding) must not be routed through
-        the polygon path -- same numeric result as the AABB formula."""
+        """A plain, unrotated ``rect`` pad has no rounding to honour --
+        same numeric result as the AABB formula."""
         footprint = Footprint(
             name="U1", reference="U1", value="", position=(0.0, 0.0), rotation=0.0, layer="F.Cu"
         )
@@ -437,14 +500,14 @@ class TestRoundrectPadSegmentClearance:
             net_name="SIG2",
         )
 
-        clearance, _, _ = _segment_circle_clearance(seg, pad_elem)
+        clearance, _, _ = _calculate_clearance(seg, pad_elem)
         expected = _rect_segment_centerline_distance(0.0, 0.0, 0.5, 1.2, 0.8, -5.0, 0.8, 5.0) - 0.1
 
         assert clearance == pytest.approx(expected, abs=1e-9)
 
     def test_zero_rratio_roundrect_matches_plain_rect(self) -> None:
-        """``roundrect_rratio=0`` degenerates ``_pad_polygon`` to an exact
-        rectangle, so the polygon path must agree with the AABB formula."""
+        """``roundrect_rratio=0`` degenerates the pad to an exact
+        rectangle, so the kernel must agree with the AABB formula."""
         footprint = Footprint(
             name="U3", reference="U3", value="", position=(0.0, 0.0), rotation=0.0, layer="F.Cu"
         )
@@ -470,7 +533,7 @@ class TestRoundrectPadSegmentClearance:
             net_name="SIG2",
         )
 
-        clearance, _, _ = _segment_circle_clearance(seg, pad_elem)
+        clearance, _, _ = _calculate_clearance(seg, pad_elem)
         expected = _rect_segment_centerline_distance(0.0, 0.0, 1.0, 2.0, 0.6, -5.0, 0.6, 5.0) - 0.1
 
         assert clearance == pytest.approx(expected, abs=1e-6)
@@ -505,7 +568,7 @@ class TestRoundrectPadSegmentClearance:
             net_name="SIG2",
         )
 
-        clearance, _, _ = _segment_circle_clearance(seg, pad_elem)
+        clearance, _, _ = _calculate_clearance(seg, pad_elem)
         aabb_clearance = (
             _rect_segment_centerline_distance(0.0, 0.0, 2.0, 0.6, 1.05, 0.28, 1.2, 0.28) - 0.1
         )
@@ -517,8 +580,9 @@ class TestRoundrectPadSegmentClearance:
         assert clearance == pytest.approx(0.0484, abs=5e-3)
 
     def test_arbitrary_rotation_uses_true_polygon_not_just_cardinal(self) -> None:
-        """The polygon path must engage for non-cardinal rotations too --
-        not only the 90/270 degree case exercised by the C19 fixture."""
+        """The true outline must be measured for non-cardinal rotations
+        too -- not only the 90/270 degree case exercised by the C19
+        fixture."""
         footprint = Footprint(
             name="U9",
             reference="U9",
@@ -551,16 +615,32 @@ class TestRoundrectPadSegmentClearance:
             net_name="SIG2",
         )
 
-        clearance, _, _ = _segment_circle_clearance(seg, pad_elem)
+        clearance, _, _ = _calculate_clearance(seg, pad_elem)
 
+        # The kernel measures the exact roundrect: a 1.4 x 0.4 core
+        # (half extents 0.7, 0.2) dilated by the 0.3 mm corner radius.
+        # The trace is vertical and 1.5 mm right of the pad centre, so the
+        # gap is that offset less the pad's extent along X at 30 degrees
+        # and half the trace width.
+        theta = math.radians(30.0)
+        extent_x = 0.7 * math.cos(theta) + 0.2 * math.sin(theta) + 0.3
+        assert clearance == pytest.approx(1.5 - extent_x - 0.1, abs=1e-9)
+
+        # The shapely footprint the overlap refinement uses for this
+        # segment is the centreline buffered by half the trace width.
         from shapely.geometry import LineString
 
-        expected = LineString([(11.5, 4.0), (11.5, 6.0)]).buffer(0.1).distance(pad_elem.polygon)
-        assert clearance == pytest.approx(expected, abs=1e-9)
+        buffered = LineString([(11.5, 4.0), (11.5, 6.0)]).buffer(0.1).distance(pad_elem.polygon)
+        assert _segment_copper_geom(seg).distance(pad_elem.polygon) == pytest.approx(
+            buffered, abs=1e-9
+        )
+        # That polygon pair tessellates the rounded corner, so it tracks
+        # the kernel's circular corner closely without being equal to it.
+        assert buffered == pytest.approx(clearance, abs=1e-3)
 
         # The AABB path would report a meaningfully different (tighter)
-        # clearance for this non-cardinal rotation -- confirms the polygon
-        # path is actually engaged, not silently falling back to the AABB.
+        # clearance for this non-cardinal rotation -- confirms the true
+        # outline is actually measured, not silently replaced by the AABB.
         cx, cy, w, h = pad_elem.geometry
         aabb_clearance = _rect_segment_centerline_distance(cx, cy, w, h, 11.5, 4.0, 11.5, 6.0) - 0.1
         assert abs(clearance - aabb_clearance) > 0.05
@@ -578,8 +658,6 @@ class TestRoundrectPadSegmentClearance:
 @pytest.mark.parametrize("gap", [0.2, 0.05])
 def test_equal_aabb_rounded_pad_clearance(shape, size, rotation, radius, gap):
     """Analytic rounded-corner clearance, independent of polygon buffering."""
-    import math
-
     # A point beyond the upper-right core corner, along its 45-degree normal.
     # Distance to the circular corner is gap + trace radius, by construction.
     trace_radius = 0.05
@@ -609,7 +687,7 @@ def test_equal_aabb_rounded_pad_clearance(shape, size, rotation, radius, gap):
         reference="trace",
         net_name="other",
     )
-    clearance, _, _ = _segment_circle_clearance(seg, elem)
+    clearance, _, _ = _calculate_clearance(seg, elem)
     assert clearance == pytest.approx(gap, abs=0.001)
     assert (clearance < 0.1016) == (gap < 0.1016)
 
@@ -636,7 +714,7 @@ def test_45_degree_roundrect_short_segment_clears():
         reference="trace",
         net_name="other",
     )
-    clearance, _, _ = _segment_circle_clearance(seg, CopperElement.from_pad(pad, fp))
+    clearance, _, _ = _calculate_clearance(seg, CopperElement.from_pad(pad, fp))
     assert clearance == pytest.approx(0.2791, abs=0.001)
     assert clearance > 0.1016
 
@@ -645,11 +723,8 @@ def test_45_degree_roundrect_short_segment_clears():
 @pytest.mark.parametrize("angle", [-45, -30, 30, 45])
 def test_segment_on_physical_pad_and_mirrored_gap(shape, angle):
     """Keep the native-confirmed clockwise physical witness in this integration."""
-    import math
-
     from kicad_tools.schema.pcb import Segment
     from kicad_tools.sexp import parse_string
-    from kicad_tools.validate.rules.clearance import _calculate_clearance
 
     pad = Pad.from_sexp(
         parse_string(

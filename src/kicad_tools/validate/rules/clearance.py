@@ -32,9 +32,6 @@ from kicad_tools.core.geometry import (
 from kicad_tools.core.geometry import (
     segment_to_segment_distance as _segment_to_segment_distance,
 )
-from kicad_tools.core.geometry import (
-    segments_intersect as _segments_intersect,
-)
 from kicad_tools.core.layers import via_spans_layer as _via_spans_layer
 
 from ..clearance_shapes import (
@@ -1649,7 +1646,7 @@ def _overlap_depth_applies(elem1: CopperElement, elem2: CopperElement) -> bool:
     distance everywhere else:
 
     * **segment vs pad** -- only when the pad carried a true outline whose shape
-      diverges from its AABB (``_segment_circle_clearance``'s guard:
+      diverges from its AABB (the retired segment-vs-pad helper's guard:
       ``polygon is not None and pad_shape in _POLYGON_DIVERGENT_SHAPES``).  A
       plain ``rect``/``circle``/square pad went to the analytic branch, whose
       answer for a centreline that crosses the pad boundary is ``-half_width``
@@ -1679,8 +1676,8 @@ def _overlap_depth_applies(elem1: CopperElement, elem2: CopperElement) -> bool:
 def _overlap_depth(elem1: CopperElement, elem2: CopperElement) -> float | None:
     """Negative interpenetration magnitude for overlapping copper, or ``None``.
 
-    This module's long-standing convention (also
-    ``_segment_polygon_clearance``'s): approximate the penetration by the largest
+    This module's long-standing convention (the retired segment-vs-polygon
+    helper used it too): approximate the penetration by the largest
     dimension of the intersection's bounding box -- monotonic in overlap and
     always ``< 0``, which is all the DRC gate and the ``SHORT:`` promotion need.
 
@@ -1765,11 +1762,13 @@ def _segment_segment_clearance(
     """Calculate clearance between two trace segments.
 
     .. note::
-       **Retired by Epic #5509 Phase 4d (#5857)** -- no production path calls
-       this any more; :func:`_calculate_clearance` asks the shared clearance
-       kernel instead.  Kept (with its regression tests, which pin what it
-       used to answer) so the epic's Phase 4e hermit pass (#5858) deletes it
-       deliberately rather than by inference.
+       :func:`_calculate_clearance` stopped calling this in Epic #5509
+       Phase 4d (#5857); it asks the shared clearance kernel instead.  This
+       function is still live: the intra-pair diff-pair rule
+       (``diffpair_clearance_intra.py``) and
+       ``scripts/research/diffpair_bench.py`` measure through it, which is
+       why the removal of the other pre-kernel helpers (#12024, #12039)
+       kept it.
     """
     x1, y1, x2, y2, w1 = seg1.geometry
     x3, y3, x4, y4, w2 = seg2.geometry
@@ -1791,78 +1790,15 @@ def _segment_segment_clearance(
 # the axis-aligned bounding box (``_transform_pad_dimensions``) enough to
 # matter for clearance: ``roundrect`` corners are cut back by
 # ``roundrect_rratio``, and non-square ``oval``/``obround`` pads are a
-# stadium, not a rectangle.  ``rect`` (and any unrecognized shape) keeps
-# the existing analytic AABB path unchanged -- see issue #4985.
+# stadium, not a rectangle (issue #4985).  :func:`_overlap_depth_applies`
+# reads this set: a track overlapping one of these pads reports its
+# interpenetration depth, while ``rect`` (and any unrecognized shape)
+# keeps the kernel's saturated gap.
 # ``custom`` diverges by construction whenever the builder produced its
 # anchor-plus-primitives union: primitives routinely reach past the anchor
 # (SOT-89's tab), so the interpenetration refinement must read the union,
 # not the AABB (Issue #9498).
 _POLYGON_DIVERGENT_SHAPES = frozenset({"roundrect", "oval", "obround", "custom"})
-
-
-def _segment_circle_clearance(
-    seg: CopperElement, circle: CopperElement
-) -> tuple[float, float, float]:
-    """Calculate clearance between a segment and a pad/via.
-
-    For circular obstacles (vias and square pads) the distance is
-    ``centerline_distance - seg_half_width - radius`` which models the
-    obstacle as a disc.
-
-    For rectangular pads, the previous "treat as a disc of radius
-    ``max(w, h) / 2``" approach was overly conservative -- a 0.5 x 1.2 mm
-    USB pad became a 1.2 mm-diameter disc, manufacturing 0.35 mm of
-    phantom inflation along the pad's narrow axis and flagging
-    ``clearance_pad_segment`` violations against traces that actually
-    cleared the rectangle by hundreds of microns.  Issue #2781 traced
-    the post-route DRC over-emission directly to this approximation
-    (commit 6ec0344c fixed the analogous bug for pad-to-pad clearance
-    but did not visit segment-to-pad).  Use axis-aligned rectangle
-    geometry for rectangular pads.
-
-    For pads whose true copper outline diverges from that bounding
-    box -- ``roundrect`` and ``oval``/``obround`` shapes -- the AABB
-    rectangle over-approximates the corners the copper doesn't actually
-    occupy, which reports tighter-than-actual clearance for a rotated
-    roundrect SMD pad (issue #4985, the segment-vs-pad analogue of
-    #3826's pad-vs-pad/pad-vs-zone fix).  When the pad carries a
-    precomputed true-geometry polygon (``CopperElement.polygon``, built
-    by ``_pad_polygon``), route the clearance calculation through that
-    polygon instead of the AABB rectangle.
-
-    .. note::
-       **Retired by Epic #5509 Phase 4d (#5857)** -- no production path calls
-       this any more; :func:`_calculate_clearance` asks the shared clearance
-       kernel instead.  Kept (with its regression tests, which pin what it
-       used to answer) so the epic's Phase 4e hermit pass (#5858) deletes it
-       deliberately rather than by inference.
-    """
-    x1, y1, x2, y2, seg_width = seg.geometry
-    cx, cy, w, h = circle.geometry
-    seg_half = seg_width / 2
-
-    # Shape-aware copper geometry takes precedence over AABB dimensions:
-    # a rotated non-square pad can have a square AABB without being a disc.
-    poly_clearance = None
-    if circle.polygon is not None and circle.pad_shape in _POLYGON_DIVERGENT_SHAPES:
-        poly_clearance = _segment_polygon_clearance(seg, circle)
-
-    if poly_clearance is not None:
-        clearance = poly_clearance
-    elif circle.element_type == "via" or abs(w - h) < 0.001:
-        # Preserve the legacy analytic fallback when no eligible polygon exists.
-        radius = max(w, h) / 2
-        center_dist = _point_to_segment_distance(cx, cy, x1, y1, x2, y2)
-        clearance = center_dist - seg_half - radius
-    else:
-        # Signed centerline distance retains negative clearance on overlap.
-        center_dist = _rect_segment_centerline_distance(cx, cy, w, h, x1, y1, x2, y2)
-        clearance = center_dist - seg_half
-
-    # Location is at the pad/via center (sufficient for repair tooling
-    # and human readability; the previous behaviour also reported the
-    # pad center).
-    return clearance, cx, cy
 
 
 def _segment_copper_geom(seg: CopperElement):
@@ -1954,180 +1890,6 @@ def _arc_kernel_shape(arc: CopperElement) -> KShape:
         rings.append(list(polygon.exterior.coords))
         rings.extend(list(interior.coords) for interior in polygon.interiors)
     return _kernel_zone_shape(rings)
-
-
-def _segment_polygon_clearance(seg: CopperElement, circle: CopperElement) -> float | None:
-    """Signed segment-to-pad clearance using the pad's true copper polygon.
-
-    Overlap/distance approach (the :func:`_overlap_depth` convention) --
-    intersection-area penetration depth when the segment's copper
-    (buffered to its trace width) overlaps the pad, otherwise exact
-    edge-to-edge distance -- for a trace segment against a pad's
-    true outline (roundrect/oval honored, see ``_pad_polygon``) rather
-    than the pad's axis-aligned bounding box.  Used so
-    ``clearance_pad_segment`` doesn't over-report phantom violations
-    against the rounded-off corners of a roundrect pad (issue #4985).
-
-    Returns ``None`` when the pad has no polygon, so the caller falls
-    back to the analytic AABB-rectangle path.
-
-    .. note::
-       **Retired by Epic #5509 Phase 4d (#5857)** -- no production path calls
-       this any more; :func:`_calculate_clearance` asks the shared clearance
-       kernel instead.  Kept (with its regression tests, which pin what it
-       used to answer) so the epic's Phase 4e hermit pass (#5858) deletes it
-       deliberately rather than by inference.
-    """
-    pad_poly = circle.polygon
-    if pad_poly is None:
-        return None
-
-    seg_geom = _segment_copper_geom(seg)
-
-    inter = seg_geom.intersection(pad_poly)
-    if not inter.is_empty and inter.area > 0:
-        # Real area overlap: most-negative clearance.  Approximate the
-        # penetration depth by the largest dimension of the
-        # intersection's bounding box, matching ``_overlap_depth``'s
-        # convention -- monotonic in overlap and always < 0, which is
-        # all the DRC gate needs (a real short).
-        minx, miny, maxx, maxy = inter.bounds
-        return -float(max(maxx - minx, maxy - miny))
-
-    # Disjoint, or merely touching at a point/edge (zero-area
-    # intersection).  ``distance`` is 0 for a touch, which is the
-    # correct edge-to-edge clearance.
-    return float(seg_geom.distance(pad_poly))
-
-
-def _rect_segment_centerline_distance(
-    cx: float,
-    cy: float,
-    w: float,
-    h: float,
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-) -> float:
-    """Signed centerline distance between an axis-aligned rectangle and a segment.
-
-    Returns the minimum distance from the segment's centerline to the
-    rectangle.  Sign convention:
-
-    - **Positive** -- segment is entirely outside the rectangle.
-    - **Zero**     -- segment touches/crosses the rectangle boundary.
-    - **Negative** -- segment centerline lies inside the rectangle; the
-      magnitude is the smallest perpendicular distance from a segment
-      endpoint to the nearest rectangle edge (i.e. how far the segment
-      would need to move to escape the rectangle).
-
-    The negative branch is what allows the DRC checker to flag
-    "trace runs through pad" defects with a meaningful depth indicator
-    (e.g. ``actual_value = -1.355mm`` on board 05's U1.5 TO-263 GND tab
-    -- a real router defect that the old conservative-disc check
-    correctly flagged but with a distorted magnitude).
-
-    Args:
-        cx, cy: Center of rectangle.
-        w, h: Width and height of rectangle.
-        x1, y1: Segment start.
-        x2, y2: Segment end.
-
-    Returns:
-        Signed centerline-to-rectangle distance in millimetres.
-
-    .. note::
-       **Retired by Epic #5509 Phase 4d (#5857)** -- no production path calls
-       this any more; :func:`_calculate_clearance` asks the shared clearance
-       kernel instead.  Kept (with its regression tests, which pin what it
-       used to answer) so the epic's Phase 4e hermit pass (#5858) deletes it
-       deliberately rather than by inference.
-    """
-    half_w = w / 2
-    half_h = h / 2
-    left = cx - half_w
-    right = cx + half_w
-    bot = cy - half_h
-    top = cy + half_h
-
-    def _inside(px: float, py: float) -> bool:
-        return left <= px <= right and bot <= py <= top
-
-    p1_in = _inside(x1, y1)
-    p2_in = _inside(x2, y2)
-
-    if p1_in and p2_in:
-        # Whole centerline inside rect -- return negative depth equal to
-        # the deepest point's signed distance to the nearest rect edge.
-        #
-        # For an axis-aligned rectangle the depth function along a
-        # straight segment is piecewise linear (the min of four linear
-        # functions, one per rect edge), so its maximum is attained at
-        # an endpoint or at one of the kinks where two adjacent edges
-        # tie.  The deepest kinks lie on the rectangle's two interior
-        # diagonals from the centre, which a horizontally or
-        # vertically axis-aligned segment crosses at predictable
-        # parametric ``t`` values.  Rather than enumerate cases, we
-        # sample the segment at 33 uniformly spaced points (including
-        # both endpoints) and return the most negative depth -- well
-        # over-sampled for DRC reporting purposes, and ``O(1)``.
-        def _signed_depth(px: float, py: float) -> float:
-            gap_x = max(px - right, left - px)
-            gap_y = max(py - top, bot - py)
-            # gap_x <= 0 and gap_y <= 0 when (px, py) is inside the rect.
-            return max(gap_x, gap_y)
-
-        # Deepest = most negative signed_depth along the segment.
-        deepest = min(_signed_depth(x1, y1), _signed_depth(x2, y2))
-        steps = 32
-        dx = x2 - x1
-        dy = y2 - y1
-        for i in range(1, steps):
-            t = i / steps
-            d = _signed_depth(x1 + t * dx, y1 + t * dy)
-            if d < deepest:
-                deepest = d
-        return deepest
-
-    if p1_in != p2_in:
-        # Endpoint straddles the boundary -- centerline crosses an edge.
-        return 0.0
-
-    # Both endpoints outside.  Check whether the segment crosses any of
-    # the four rectangle edges; if so the centerline touches the
-    # boundary (distance 0).
-    rect_edges = (
-        (left, bot, right, bot),
-        (right, bot, right, top),
-        (right, top, left, top),
-        (left, top, left, bot),
-    )
-    for ex1, ey1, ex2, ey2 in rect_edges:
-        if _segments_intersect(x1, y1, x2, y2, ex1, ey1, ex2, ey2):
-            return 0.0
-
-    # No crossing -- the closest approach is either an endpoint of the
-    # segment to the rectangle or a corner of the rectangle to the
-    # segment.  Both are non-negative.
-    def _point_to_rect(px: float, py: float) -> float:
-        closest_x = max(left, min(px, right))
-        closest_y = max(bot, min(py, top))
-        return math.sqrt((px - closest_x) ** 2 + (py - closest_y) ** 2)
-
-    candidates = [
-        _point_to_rect(x1, y1),
-        _point_to_rect(x2, y2),
-    ]
-    for corner_x, corner_y in (
-        (left, bot),
-        (right, bot),
-        (right, top),
-        (left, top),
-    ):
-        candidates.append(_point_to_segment_distance(corner_x, corner_y, x1, y1, x2, y2))
-
-    return min(candidates)
 
 
 def _element_to_shapely_geom(elem: CopperElement):
