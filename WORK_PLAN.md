@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2027-01-01T19:47:49Z (snapshot; compare against live labels)_
+_Generated: 2027-01-01T20:32:10Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,13 +24,13 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
-_None._
+- **#12029**: tht_smd_spacing misses a THT-to-SMD error when both pads lack UUIDs and their footprints share a reference
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#12023**: net-status: remove redundant endpoint scans from legacy connectivity analysis
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -42,13 +42,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#12024**: Remove four retired pad and via clearance helpers and test the live calculation
+- **#12023**: net-status: remove redundant endpoint scans from legacy connectivity analysis
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#12025**: refactor(validate): remove four retired pad and via clearance helpers and test the live calculation
+- **#12031**: perf(net-status): drop redundant endpoint scans from the legacy graph
 
 ## Approved (Awaiting Merge)
 
@@ -64,10 +64,14 @@ Issues carrying `loom:curated`.
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
+- **#12029**: tht_smd_spacing misses a THT-to-SMD error when both pads lack UUIDs and their footprints share a reference *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#12027**: Remove the unused Reconciler._apply_action method and stale sync mocks *(hermit)*
+- **#12028**: Remove obsolete radius searches from ClearanceRepairer and test indexed pad lookup *(hermit)*
+- **#12030**: Share the pick-and-place CSV writer between JLCPCB and Seeed *(hermit)*
+- **#12032**: Reuse match-group helpers for routed geometry and defect copper in differential-pair skew *(hermit)*
 
 ## Epics
 
@@ -81,14 +85,14 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 0 |
-| Important | 0 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| Important | 1 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 1 |
 | Held, no other bucket | 8 |
 | PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 4 |
-| Architect / Hermit proposals | 0 |
+| Curated | 5 |
+| Architect / Hermit proposals | 4 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
 

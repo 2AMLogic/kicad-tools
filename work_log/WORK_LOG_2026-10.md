@@ -2,6 +2,28 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-31
+
+- **PR #8175**: chore(release): v0.27.0
+- **PR #8119**: chore(loom): resync installed Loom to v0.19.1236
+- **Issue #4410** (closed): board-05: generator must produce a manufacturable BLDC board unattended (81% route, 7 ISENSE/PWM open, 2 real shorts)
+- **PR #8164**: fix: exempt same-footprint line-to-rect silk joints from silk_overlap
+- **Issue #8159** (closed): silk_overlap: intra-footprint false positives remain for fp_line vs fp_rect (follow-up to #8090)
+- **PR #8167**: fix: key kct route sidecars to the output stem and list unverified sets
+- **Issue #8156** (closed): route writes unsuffixed fab_profile.json / net_class_map.json and leaves *_unverified_* sets beside the board
+- **PR #8150**: perf: raise post-route finishing reserve to 27% of --timeout
+- **Issue #8148** (closed): route: size the post-route reserve so one oracle refill+DRC round fits at --timeout 600 (board 03: oracle stage ~144 s vs 90 s reserve)
+- **PR #8160**: fix: report nearest via-blocker and via-site-aware pin-access advice
+- **Issue #8155** (closed): route --nets: 'blocked by stored-via geometry (blocking net X)' blames a distant net; escape-limited nets fail slowly
+- **PR #8163**: fix: evaluate CSV-merged LCSC numbers in stock preflight and warn when nothing checked
+- **Issue #8154** (closed): export: bom_lcsc_stock reports OK without checking LCSC numbers merged from an existing BOM
+- **PR #8161**: fix: classify RV* references as non-resistors in value parsing
+- **Issue #8157** (closed): bom_lcsc_values: RV (varistor) references classified as resistors, so a correct MOV FAILs as 'different component type'
+- **PR #8165**: fix: check hole_clearance and hole_to_hole in pcb move-via --check
+- **Issue #8153** (closed): pcb move-via --check does not evaluate hole clearance (passes moves kicad-cli rejects)
+- **PR #8139**: refactor(ci): move board04 paid-drill dispatch out of vendored routed-DRC gate
+- **Issue #8134** (closed): install-kct.sh vendors .kct/ci/check_routed_drc.py with board04-specific paid-drill code
+
 ### 2026-10-30
 
 - **PR #8169**: test: mock check_saved_fill in mocked zones fill success tests
