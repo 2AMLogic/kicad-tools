@@ -42,6 +42,12 @@ from kicad_tools.cli.export_cmd import (
     VERIFY_REVIEWED_COPPER_HELP,
 )
 from kicad_tools.cli.format_options import add_format_flag
+from kicad_tools.cli.hv_options import (
+    READINESS_HV_NET_CLASS_HELP,
+    UNIFIED_HV_STANDARD_HELP,
+    add_hv_audit_arguments,
+    add_hv_isolation_arguments,
+)
 from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.cli.parsers.creepage import (
     _add_converter_isolation_parser,
@@ -7601,81 +7607,20 @@ def _add_audit_parser(subparsers) -> None:
             "fire on routed boards (Issue #2684)."
         ),
     )
-    # HV / isolation (creepage) audit flags, mirrored from audit_cmd.main
+    # HV / isolation (creepage) audit flags, shared with audit_cmd.main
     # (Issue #4333). Before issue #5979 they were only reachable through the
     # standalone audit_cmd parser, so `kct audit --hv-standard ...` -- the
     # manufacturing-readiness skill's Gate 4 -- was rejected by `kct`.
-    audit_parser.add_argument(
-        "--hv-net-class",
-        dest="audit_hv_net_class",
-        default="HV",
-        help="Net class treated as the HV group for the isolation audit (default: HV)",
-    )
-    audit_parser.add_argument(
-        "--hv-min",
-        dest="audit_hv_min",
-        type=float,
-        default=None,
-        help=(
+    add_hv_isolation_arguments(
+        audit_parser,
+        dest_prefix="audit_",
+        min_help=(
             "Manual required creepage (surface-path) distance in mm. When "
             "combined with --hv-standard the stricter creepage bound governs."
         ),
+        standard_help=UNIFIED_HV_STANDARD_HELP,
     )
-    audit_parser.add_argument(
-        "--hv-standard",
-        dest="audit_hv_standard",
-        choices=["iec60664", "iec62368"],
-        default=None,
-        help=(
-            "Derive the required creepage AND clearance from an IEC standard "
-            "table instead of --hv-min. Requires --hv-working-voltage and "
-            "--hv-pollution-degree. Engineering aid, NOT a certification."
-        ),
-    )
-    audit_parser.add_argument(
-        "--hv-working-voltage",
-        dest="audit_hv_working_voltage",
-        type=float,
-        default=None,
-        help="RMS working voltage in volts (required with --hv-standard).",
-    )
-    audit_parser.add_argument(
-        "--hv-pollution-degree",
-        dest="audit_hv_pollution_degree",
-        type=int,
-        choices=[1, 2, 3],
-        default=None,
-        help="IEC pollution degree 1/2/3 (required with --hv-standard).",
-    )
-    audit_parser.add_argument(
-        "--hv-material-group",
-        dest="audit_hv_material_group",
-        choices=["I", "II", "IIIa", "IIIb"],
-        default="IIIa",
-        help="Insulation material group by CTI (default: IIIa, conservative for FR-4).",
-    )
-    audit_parser.add_argument(
-        "--hv-overvoltage-category",
-        dest="audit_hv_overvoltage_category",
-        choices=["I", "II", "III", "IV"],
-        default="II",
-        help=(
-            "IEC 60664-1 overvoltage category for the derived clearance "
-            "(Table F.1 rated impulse voltage).  Default II (mains appliance)."
-        ),
-    )
-    audit_parser.add_argument(
-        "--hv-insulation",
-        dest="audit_hv_insulation",
-        choices=["basic", "supplementary", "reinforced"],
-        default="basic",
-        help=(
-            "Insulation type the derived creepage/clearance must provide "
-            "(IEC 60664-1 clause 5.2.5 / 6.2).  Default basic; opt in to "
-            "reinforced for mains-to-SELV barriers (Table F.1 impulse voltage "
-            "one step higher, 2x creepage).  supplementary uses the basic values."
-        ),
-    )
+    add_hv_audit_arguments(audit_parser, dest_prefix="audit_")
 
 
 def _add_suggest_parser(subparsers) -> None:
@@ -8087,57 +8032,16 @@ def _add_readiness_parser(subparsers) -> None:
             "plots and hashes consume it (Issue #9799). Verify never mutates."
         ),
     )
-    rd_parser.add_argument(
-        "--hv-net-class",
-        dest="readiness_hv_net_class",
-        metavar="NAME",
-        default="HV",
-        help="Net-class name identifying high-voltage nets (default: HV)",
-    )
-    rd_parser.add_argument(
-        "--hv-min",
-        dest="readiness_hv_min",
-        metavar="MM",
-        type=float,
-        default=None,
-        help=(
+    add_hv_isolation_arguments(
+        rd_parser,
+        dest_prefix="readiness_",
+        placeholders=True,
+        net_class_help=READINESS_HV_NET_CLASS_HELP,
+        min_help=(
             "Manual required creepage (surface-path) distance in mm (phase-1). "
             "When combined with --hv-standard the stricter bound governs."
         ),
-    )
-    rd_parser.add_argument(
-        "--hv-standard",
-        dest="readiness_hv_standard",
-        choices=["iec60664", "iec62368"],
-        default=None,
-        help=(
-            "Derive the required creepage AND clearance from an IEC standard "
-            "table instead of --hv-min. Requires --hv-working-voltage and "
-            "--hv-pollution-degree. Engineering aid, NOT a certification."
-        ),
-    )
-    rd_parser.add_argument(
-        "--hv-working-voltage",
-        dest="readiness_hv_working_voltage",
-        metavar="V",
-        type=float,
-        default=None,
-        help="RMS working voltage in volts (required with --hv-standard).",
-    )
-    rd_parser.add_argument(
-        "--hv-pollution-degree",
-        dest="readiness_hv_pollution_degree",
-        type=int,
-        choices=[1, 2, 3],
-        default=None,
-        help="IEC pollution degree 1/2/3 (required with --hv-standard).",
-    )
-    rd_parser.add_argument(
-        "--hv-material-group",
-        dest="readiness_hv_material_group",
-        choices=["I", "II", "IIIa", "IIIb"],
-        default="IIIa",
-        help="Insulation material group by CTI (default: IIIa, conservative for FR-4).",
+        standard_help=UNIFIED_HV_STANDARD_HELP,
     )
     add_readiness_voltage_map(rd_parser, dest="readiness_voltage_map")
     rd_parser.add_argument(

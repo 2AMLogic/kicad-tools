@@ -66,6 +66,10 @@ from kicad_tools.analysis.routing_quality import (
     off_axis_layer_warning_count,
 )
 from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
+from kicad_tools.cli.hv_options import (
+    READINESS_HV_NET_CLASS_HELP,
+    add_hv_isolation_arguments,
+)
 from kicad_tools.core.package_publication import (
     PUBLICATION_HOLD_PREFIX,
     PublicationRegion,
@@ -6407,55 +6411,7 @@ def add_readiness_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Skip building output/manufacturing.zip",
     )
-    parser.add_argument(
-        "--hv-net-class",
-        default="HV",
-        help="Net-class name identifying high-voltage nets (default: HV)",
-    )
-    parser.add_argument(
-        "--hv-min",
-        dest="hv_min",
-        type=float,
-        default=None,
-        help=(
-            "Manual required creepage (surface-path) distance in mm (phase-1). "
-            "When combined with --hv-standard the stricter creepage bound governs."
-        ),
-    )
-    parser.add_argument(
-        "--hv-standard",
-        dest="hv_standard",
-        choices=["iec60664", "iec62368"],
-        default=None,
-        help=(
-            "Derive the required creepage AND clearance from an IEC standard "
-            "table (iec60664 / iec62368) instead of --hv-min. Requires "
-            "--hv-working-voltage and --hv-pollution-degree. Engineering aid, "
-            "NOT a certification."
-        ),
-    )
-    parser.add_argument(
-        "--hv-working-voltage",
-        dest="hv_working_voltage",
-        type=float,
-        default=None,
-        help="RMS working voltage in volts (required with --hv-standard).",
-    )
-    parser.add_argument(
-        "--hv-pollution-degree",
-        dest="hv_pollution_degree",
-        type=int,
-        choices=[1, 2, 3],
-        default=None,
-        help="IEC pollution degree 1/2/3 (required with --hv-standard).",
-    )
-    parser.add_argument(
-        "--hv-material-group",
-        dest="hv_material_group",
-        choices=["I", "II", "IIIa", "IIIb"],
-        default="IIIa",
-        help="Insulation material group by CTI (default: IIIa, conservative for FR-4).",
-    )
+    add_hv_isolation_arguments(parser, net_class_help=READINESS_HV_NET_CLASS_HELP)
     add_readiness_voltage_map(parser, dest="voltage_map")
     parser.add_argument(
         "--waive-same-footprint",

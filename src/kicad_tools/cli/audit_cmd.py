@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from kicad_tools.audit import AuditResult, AuditVerdict, ManufacturingAudit
+from kicad_tools.cli.hv_options import add_hv_audit_arguments, add_hv_isolation_arguments
 from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.manufacturers import get_all_manufacturer_names, get_profile
 
@@ -113,79 +114,10 @@ def main(argv: list[str] | None = None) -> int:
     # HV / isolation (creepage) audit flags (Issue #4333, phase 3).  All
     # additive; the isolation section only activates when HV nets resolve AND
     # a threshold source (--hv-min or --hv-standard) is supplied.  HV net
-    # selection reuses the existing --net-class-map sidecar.
-    parser.add_argument(
-        "--hv-net-class",
-        dest="hv_net_class",
-        default="HV",
-        help="Net class treated as the HV group for the isolation audit (default: HV)",
-    )
-    parser.add_argument(
-        "--hv-min",
-        dest="hv_min",
-        type=float,
-        default=None,
-        help=(
-            "Manual required creepage (surface-path) distance in mm (phase-1). "
-            "When combined with --hv-standard the stricter creepage bound governs."
-        ),
-    )
-    parser.add_argument(
-        "--hv-standard",
-        dest="hv_standard",
-        choices=["iec60664", "iec62368"],
-        default=None,
-        help=(
-            "Derive the required creepage AND clearance from an IEC standard "
-            "table (iec60664 / iec62368) instead of --hv-min.  Requires "
-            "--hv-working-voltage and --hv-pollution-degree.  Engineering aid, "
-            "NOT a certification."
-        ),
-    )
-    parser.add_argument(
-        "--hv-working-voltage",
-        dest="hv_working_voltage",
-        type=float,
-        default=None,
-        help="RMS working voltage in volts (required with --hv-standard).",
-    )
-    parser.add_argument(
-        "--hv-pollution-degree",
-        dest="hv_pollution_degree",
-        type=int,
-        choices=[1, 2, 3],
-        default=None,
-        help="IEC pollution degree 1/2/3 (required with --hv-standard).",
-    )
-    parser.add_argument(
-        "--hv-material-group",
-        dest="hv_material_group",
-        choices=["I", "II", "IIIa", "IIIb"],
-        default="IIIa",
-        help="Insulation material group by CTI (default: IIIa, conservative for FR-4).",
-    )
-    parser.add_argument(
-        "--hv-overvoltage-category",
-        dest="hv_overvoltage_category",
-        choices=["I", "II", "III", "IV"],
-        default="II",
-        help=(
-            "IEC 60664-1 overvoltage category for the derived clearance "
-            "(Table F.1 rated impulse voltage).  Default II (mains appliance)."
-        ),
-    )
-    parser.add_argument(
-        "--hv-insulation",
-        dest="hv_insulation",
-        choices=["basic", "supplementary", "reinforced"],
-        default="basic",
-        help=(
-            "Insulation type the derived creepage/clearance must provide "
-            "(IEC 60664-1 clause 5.2.5 / 6.2).  Default basic; opt in to "
-            "reinforced for mains-to-SELV barriers (Table F.1 impulse voltage "
-            "one step higher, 2x creepage).  supplementary uses the basic values."
-        ),
-    )
+    # selection reuses the existing --net-class-map sidecar.  Declared once in
+    # hv_options, for this parser and the unified `kct audit` one (Issue #12065).
+    add_hv_isolation_arguments(parser)
+    add_hv_audit_arguments(parser)
     parser.add_argument(
         "--strict",
         action="store_true",
