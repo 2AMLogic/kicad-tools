@@ -34,12 +34,13 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from kicad_tools.cli.sch_json import add_format_flag, record, run_with_json_summary
-from kicad_tools.cli.sch_wire_common import resolve_placed_pin
+from kicad_tools.cli.sch_wire_common import resolve_placed_pin, resolve_symbol_pins
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
 from kicad_tools.schema import LibraryManager, Schematic
 from kicad_tools.schema.instances import build_instance_path, find_project_name
@@ -53,6 +54,15 @@ class PlannedAction:
 
     kind: str  # "symbol", "power", "wire", "junction", "embed"
     description: str
+
+
+@dataclass(frozen=True)
+class PinSite:
+    """A placed pin and where it sits on the sheet."""
+
+    reference: str
+    number: str
+    position: tuple[float, float]
 
 
 def _cross(o: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -177,6 +187,53 @@ def _check_wire_path_crossings(
     return warnings
 
 
+def _other_pin_sites(
+    sch: Schematic,
+    lib_manager: LibraryManager,
+    target_pos: tuple[float, float],
+) -> list[PinSite]:
+    """Return every placed pin that does not sit on *target_pos*.
+
+    Each placed unit contributes its own pins and the pins shared by all units.
+    A pin stacked on the requested pin is already connected to it, so it is
+    left out along with the requested pin. Symbols without a library
+    definition have no known pin positions and are skipped.
+    """
+    sites: list[PinSite] = []
+    for symbol in sch.symbols:
+        pins = resolve_symbol_pins(symbol, lib_manager)
+        if pins is None:
+            continue
+        for number, position in pins.positions.items():
+            if not _pt_eq(position, target_pos):
+                sites.append(PinSite(symbol.reference, number, position))
+    return sites
+
+
+def _check_pin_contacts(
+    pin_sites: Sequence[PinSite],
+    wire_start: tuple[float, float],
+    wire_end: tuple[float, float],
+) -> list[str]:
+    """Check if a planned wire segment touches any of *pin_sites*.
+
+    Both ends of the segment count. KiCad joins a pin to a wire that ends on
+    it. A wire drawn across a pin is left open in the exported netlist, and
+    ``sch check-connections`` warns about it (Issue #9833).
+
+    Returns a list of warning strings, one per pin touched.
+    """
+    path_wire = Wire(start=wire_start, end=wire_end)
+    return [
+        f"Wire path ({wire_start[0]:.2f},{wire_start[1]:.2f})->"
+        f"({wire_end[0]:.2f},{wire_end[1]:.2f}) touches pin "
+        f"{site.reference}.{site.number} at "
+        f"({site.position[0]:.2f},{site.position[1]:.2f})"
+        for site in pin_sites
+        if path_wire.contains_point(site.position, tolerance=0.1)
+    ]
+
+
 def _find_clear_offset(
     sch: Schematic,
     pin_pos: tuple[float, float],
@@ -185,8 +242,13 @@ def _find_clear_offset(
     wire_end_y: float,
     grid: float = 1.27,
     max_steps: int = 4,
+    pin_sites: Sequence[PinSite] = (),
 ) -> float | None:
-    """Find a horizontal X offset that avoids wire crossings.
+    """Find a horizontal X offset for an L-shaped route that shorts nothing.
+
+    The route runs level from *pin_pos* to the column, then along the column
+    to *wire_end_y*. A column is clear when its vertical leg crosses no wire
+    or label and neither leg, the bend included, touches one of *pin_sites*.
 
     Tries offsets away from *ic_center_x* first, then toward it.
     Returns the snapped X coordinate of a clear column, or ``None``
@@ -205,9 +267,13 @@ def _find_clear_offset(
             # Check vertical segment at candidate_x
             seg_start = (candidate_x, wire_start_y)
             seg_end = (candidate_x, wire_end_y)
-            crossings = _check_wire_path_crossings(sch, seg_start, seg_end)
-            if not crossings:
-                return candidate_x
+            if _check_wire_path_crossings(sch, seg_start, seg_end):
+                continue
+            if _check_pin_contacts(pin_sites, (pin_x, wire_start_y), seg_start):
+                continue
+            if _check_pin_contacts(pin_sites, seg_start, seg_end):
+                continue
+            return candidate_x
 
     return None
 
@@ -451,8 +517,10 @@ def run_add_pull_resistor(args) -> int:
     wire_segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
     rerouted = False
 
-    # Check the IC-side wire for crossings
+    # Check the IC-side wire for crossings and for contact with other pins
+    other_pins = _other_pin_sites(sch, lib_manager, pin_pos)
     ic_wire_crossings = _check_wire_path_crossings(sch, ic_pin_snapped, ic_side_snapped)
+    ic_wire_crossings += _check_pin_contacts(other_pins, ic_pin_snapped, ic_side_snapped)
 
     if ic_wire_crossings and not force:
         # Try L-shaped reroute: find a clear vertical column, then route
@@ -463,6 +531,7 @@ def run_add_pull_resistor(args) -> int:
             ic_symbol.position[0],
             wire_start_y=ic_pin_snapped[1],
             wire_end_y=ic_side_snapped[1],
+            pin_sites=other_pins,
         )
 
         if clear_x is not None:
@@ -507,7 +576,7 @@ def run_add_pull_resistor(args) -> int:
 
             print(
                 f"Note: Rerouted wire via L-shape at x={clear_x:.2f} "
-                f"to avoid crossing existing wires",
+                f"to avoid existing wires and pins",
                 file=sys.stderr,
             )
         else:
@@ -670,7 +739,7 @@ def run_add_pull_resistor(args) -> int:
     print(f"  Position: ({res_x:.2f}, {res_y:.2f})")
     print(f"  Power net: {power_net}")
     if rerouted:
-        print("  Route: L-shaped (rerouted to avoid wire crossings)")
+        print("  Route: L-shaped (rerouted to avoid existing wires and pins)")
     return 0
 
 

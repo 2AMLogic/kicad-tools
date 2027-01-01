@@ -15,6 +15,7 @@ from kicad_tools.cli import (
     sch_reconnect_pin,
     sch_remove_component,
 )
+from kicad_tools.operations.netlist import build_netlist_from_schematic
 from kicad_tools.schema import Schematic
 
 # U1A and U1B have outputs at the same local offset, wired to different nets.
@@ -86,10 +87,19 @@ def test_pull_resistor_connects_to_second_input(sheet):
     assert (96.52, 50.8) in {w.start for w in Schematic.load(sheet).wires}
 
 
-@pytest.mark.parametrize("swap_units", [False, True], ids=["unit1_first", "unit2_first"])
-def test_pull_resistor_reroutes_away_from_the_unit_that_owns_the_pin(sheet, swap_units):
-    # INB now sits at (99.06, 55.88), left of its unit's center, and a wire blocks
-    # the straight path down. Turning towards the center would land on shared pin 8.
+PULL_DOWN_INB = ["--ref", "U1", "--pin", "5", "--direction", "down", "--value", "10k"]
+BOTH_ORDERS = pytest.mark.parametrize(
+    "swap_units", [False, True], ids=["unit1_first", "unit2_first"]
+)
+
+
+def _block_straight_path_from_inb(sheet, swap_units, blocker_left_x, *extra_wires):
+    """Move INB beside shared pin 8 and block its straight path down.
+
+    INB lands at (99.06, 55.88), left of its unit's center, with pin 8 on the
+    same row at (101.6, 55.88). The blocker runs from *blocker_left_x* to
+    100.33 at y=57.15. Returns the wires on the saved sheet.
+    """
     text = MULTI_UNIT.replace(
         '(at -5.08 0 0) (length 2.54) (name "INB")',
         '(at -2.54 -5.08 90) (length 2.54) (name "INB")',
@@ -102,15 +112,82 @@ def test_pull_resistor_reroutes_away_from_the_unit_that_owns_the_pin(sheet, swap
     sheet.write_text(text)
     sch = Schematic.load(sheet)
     assert [sym.unit for sym in sch.symbols] == ([2, 1] if swap_units else [1, 2])
-    sch.add_wire((97.79, 57.15), (100.33, 57.15))
+    sch.add_wire((blocker_left_x, 57.15), (100.33, 57.15))
+    for wire_start, wire_end in extra_wires:
+        sch.add_wire(wire_start, wire_end)
     sch.save()
-    before = {(w.start, w.end) for w in sch.wires}
+    return {(w.start, w.end) for w in sch.wires}
 
-    args = [str(sheet), "--ref", "U1", "--pin", "5", "--direction", "down"]
-    assert sch_add_pull_resistor.main([*args, "--value", "10k", "--offset", "7.62"]) == 0
+
+def _net_of(sheet, pin):
+    """Every pin, power symbols included, on the saved sheet's net that holds *pin*.
+
+    kicad-cli 10.0.9 lists the same pins on the nets checked here.
+    """
+    netlist = build_netlist_from_schematic(sheet, include_symbol_pins=True)
+    nets = [sorted(f"{node.reference}.{node.pin}" for node in net.nodes) for net in netlist.nets]
+    (nodes,) = [net for net in nets if pin in net]
+    return nodes
+
+
+@BOTH_ORDERS
+def test_pull_resistor_reroutes_away_from_the_unit_that_owns_the_pin(sheet, swap_units):
+    # Turning towards the unit's center would land on shared pin 8.
+    before = _block_straight_path_from_inb(sheet, swap_units, 97.79)
+
+    assert sch_add_pull_resistor.main([str(sheet), *PULL_DOWN_INB, "--offset", "7.62"]) == 0
     added = [w for w in Schematic.load(sheet).wires if (w.start, w.end) not in before]
     assert ((99.06, 55.88), (96.52, 55.88)) in {(w.start, w.end) for w in added}
     assert not any(w.contains_point((101.6, 55.88)) for w in added)
+    assert _net_of(sheet, "R1.1") == ["R1.1", "U1.5"]
+
+
+@BOTH_ORDERS
+def test_pull_resistor_reroute_does_not_bend_on_a_shared_pin(sheet, swap_units):
+    # The longer blocker crosses the columns on the left out to 95.25. The
+    # nearest column with a clear vertical leg is 101.6, where the bend would
+    # sit on shared pin 8 and join it to the signal (#12070).
+    before = _block_straight_path_from_inb(sheet, swap_units, 95.25)
+
+    assert sch_add_pull_resistor.main([str(sheet), *PULL_DOWN_INB, "--offset", "7.62"]) == 0
+    added = [w for w in Schematic.load(sheet).wires if (w.start, w.end) not in before]
+    assert not any(w.contains_point((101.6, 55.88)) for w in added)
+    assert _net_of(sheet, "R1.1") == ["R1.1", "U1.5"]
+
+
+@BOTH_ORDERS
+@pytest.mark.parametrize(
+    "extra_wire",
+    [
+        ((92.71, 58.42), (105.41, 58.42)),  # crosses every candidate column
+        ((92.71, 58.42), (95.25, 58.42)),  # the columns left open bend on or run across pin 8
+    ],
+    ids=["every_column_crossed", "open_columns_reach_pin_8"],
+)
+def test_pull_resistor_without_a_safe_route_leaves_the_sheet_unchanged(
+    sheet, swap_units, extra_wire, capsys
+):
+    _block_straight_path_from_inb(sheet, swap_units, 95.25, extra_wire)
+    before = sheet.read_bytes()
+
+    assert sch_add_pull_resistor.main([str(sheet), *PULL_DOWN_INB, "--offset", "7.62"]) == 1
+    assert "Cannot find a clear wire path" in capsys.readouterr().err
+    assert sheet.read_bytes() == before
+
+
+def test_pull_resistor_does_not_end_its_straight_wire_on_another_pin(sheet):
+    # A ground symbol sits where the straight wire down from INA would end.
+    ground = """\
+  (symbol (lib_id "power:GND") (at 45.72 52.07 0) (unit 1)
+    (uuid "00000000-0000-4000-8000-000000000004")
+    (property "Reference" "#PWR01" (at 45.72 52.07 0))
+    (property "Value" "GND" (at 45.72 52.07 0)))
+"""
+    sheet.write_text(MULTI_UNIT.replace("  (wire (pts", ground + "  (wire (pts", 1))
+
+    args = [str(sheet), "--ref", "U1", "--pin", "2", "--direction", "down", "--value", "10k"]
+    assert sch_add_pull_resistor.main(args) == 0
+    assert _net_of(sheet, "R1.1") == ["R1.1", "U1.2"]
 
 
 def test_explicit_no_connect_marks_second_input(sheet):
