@@ -2,30 +2,35 @@
 
 ``router/acute_foldback.py`` repairs fold-backs that ``kct check``'s
 ``sharp_trace_corner`` rule would flag, so its detector is specified to match
-the rule.  The two are separate implementations -- ``wedge_is_open`` and
-``_is_buried`` are each written twice, and the angle computation three times
-(``AcidTrapCheck._calculate_angle`` vs ``acute_foldback._angle_at``) -- so
-nothing but this module stops them drifting.
+the rule.  The angle computation and the burial test are still separate
+implementations (``AcidTrapCheck._calculate_angle`` vs
+``acute_foldback._angle_at``, and ``_is_buried`` written twice), so nothing
+but this module stops them drifting.  The open-wedge test is no longer one of
+them: both detectors call ``kicad_tools.geometry.acute_wedge.wedge_is_open``
+(Issue #12036), so its tests here check that one function over both segment
+representations, its argument symmetry and its documented boundary outcomes.
 
 One table of geometries (``CASES``) feeds **both** sides at two levels:
 
-* *predicate level* -- the three duplicated surfaces called directly on the
-  same legs: the angle computation, the open-wedge test and the pad/via burial
-  test.  The rule's side reads segments and copper out of a PCB that really
-  went through ``PCB.load``; the router's side reads ``Segment`` /
-  ``CopperDisc`` built from the same numbers.
+* *predicate level* -- the surfaces called directly on the same legs: the
+  angle computation, the open-wedge test and the pad/via burial test.  The
+  rule's side reads segments and copper out of a PCB that really went through
+  ``PCB.load``; the router's side reads ``Segment`` / ``CopperDisc`` built from
+  the same numbers.
 * *board level* -- the rule's ``check()`` against the router's
   ``gating_corner_keys``, which must flag exactly the same vertex keys.  This
   is what catches drift in candidate discovery (junction matching, degree-3
   junctions, zero-length stubs) that the predicates alone cannot.
 
-Every assertion is an equality between the two implementations.  No case
-carries a hand-written expected verdict, so there is no second expectation
-table to keep in sync -- ``TestTableIsNotVacuous`` only checks that the table
-exercises both outcomes.  The mutation check that proves the test has teeth
-is recorded in the PR description for Issue #8930.
+The parity assertions are equalities between the two implementations.  A
+hand-written verdict appears only where parity cannot see: the angle window's
+edges, which every engine drifts through together, and the wedge predicate's
+own boundaries, now that it has no second copy to be compared with.
+``TestTableIsNotVacuous`` checks that the table exercises both outcomes.  The
+mutation check that proves the parity has teeth is recorded in the PR
+description for Issue #8930.
 
-The one exception is the angle window's edges (Issues #10677, #10690).  Every
+The parity-blind exception is the angle window's edges (Issues #10677, #10690).  Every
 engine applies the same window, so a shared drift at the 1 deg and 89 deg
 bounds is invisible to parity, and those controls carry the documented
 decision as their expected verdict: a nominal 1 deg corner is flagged, a
@@ -51,6 +56,10 @@ from kicad_tools.explain.checks.acid_trap import (  # noqa: E402
     AcidTrapCheck,
     is_acute_corner_angle,
 )
+from kicad_tools.geometry import acute_wedge  # noqa: E402
+from kicad_tools.geometry.acute_wedge import JUNCTION_TOL as SHARED_JUNCTION_TOL  # noqa: E402
+from kicad_tools.geometry.acute_wedge import far_end, point_segment_dist, wedge_is_open  # noqa: E402
+from kicad_tools.geometry.copper import point_segment_distance  # noqa: E402
 from kicad_tools.router import acute_foldback as router_side  # noqa: E402
 from kicad_tools.router.acute_foldback import (  # noqa: E402
     CopperDisc,
@@ -60,6 +69,7 @@ from kicad_tools.router.acute_foldback import (  # noqa: E402
 from kicad_tools.router.layers import Layer  # noqa: E402
 from kicad_tools.router.primitives import Segment  # noqa: E402
 from kicad_tools.schema.pcb import PCB  # noqa: E402
+from kicad_tools.schema.pcb import Segment as BoardSegment  # noqa: E402
 from kicad_tools.validate.rules import sharp_trace_corner as rule_side  # noqa: E402
 from kicad_tools.validate.rules.sharp_trace_corner import SharpTraceCornerRule  # noqa: E402
 
@@ -214,6 +224,25 @@ CASES: tuple[Case, ...] = (
         note="0.25 sin(80 deg) = 0.2462 > margin 0.225: notch is open again",
     ),
     Case("equal_width_legs_margin_zero", (leg(0, 2.0, 0.3), leg(60, 2.0, 0.3))),
+    # -- the thin leg's far end exactly on the wide leg's margin: distance rounding --
+    Case(
+        "thin_leg_on_the_wide_leg_margin",
+        (
+            ((10.0, 10.0), (10.6, 10.8), 0.5),
+            ((10.0, 10.0), (9.844, 10.167), 0.05),
+        ),
+        note="the thin leg's far end is exactly (0.50 - 0.05) / 2 = 0.225 mm off the wide "
+        "leg's centreline; the predicate's projection-form distance reads it inside the "
+        "margin, a rebased form reads it outside (Issue #12036)",
+    ),
+    Case(
+        "thin_leg_just_outside_the_wide_leg_margin",
+        (
+            ((10.0, 10.0), (10.6, 10.8), 0.5),
+            ((10.0, 10.0), (9.844, 10.168), 0.05),
+        ),
+        note="1 um further across: 0.2256 mm off the centreline, the notch is open again",
+    ),
     # -- burial under same-net pad/via copper ------------------------------
     Case("via_buried", (leg(0, 5.0), leg(45, 3.0)), discs=(Disc("via", *J, (0.65, 0.65)),)),
     Case(
@@ -463,7 +492,14 @@ class TestPredicateParity:
 
     @pytest.mark.parametrize("case", JUNCTION_CASES, ids=_JIDS)
     def test_open_wedge_agrees(self, case, tmp_path):
-        """``_wedge_is_open`` (rule) vs ``wedge_is_open`` (router), same legs, same angle."""
+        """The shared open-wedge predicate over both segment representations.
+
+        ``_wedge_is_open`` (rule, on ``kicad_tools.schema.pcb.Segment`` read
+        from a loaded board) and ``wedge_is_open`` (router, on
+        ``kicad_tools.router.primitives.Segment``) are one function since
+        Issue #12036; what this pins is that reading ``.start`` / ``.end`` /
+        ``.width`` off either type gives the same verdict on the same legs.
+        """
         pcb = load_pcb(case, tmp_path)
         junction = case.junction
         check = AcidTrapCheck()
@@ -495,7 +531,16 @@ class TestPredicateParity:
 # --------------------------------------------------------------------------
 
 _ANGLES = (0.0, 0.5, 1.0, 10.0, 30.0, 45.0, 60.0, 80.0, 88.9, 89.0, 90.0, 135.0, 180.0)
-_WIDTHS = ((0.2, 0.2), (0.15, 0.3), (0.3, 0.15), (0.05, 0.5), (0.25, 0.25))
+# Both orders of the thin/wide pair: with the long leg wide, the 0.22 / 0.25 mm
+# short legs straddle the thin-inside-wide boundary at 80 deg (margin 0.225).
+_WIDTHS = (
+    (0.2, 0.2),
+    (0.15, 0.3),
+    (0.3, 0.15),
+    (0.05, 0.5),
+    (0.5, 0.05),
+    (0.25, 0.25),
+)
 _LONG_LEG = 3.0
 
 
@@ -509,43 +554,132 @@ def _sweep_params():
                 yield angle, w1, w2, short
 
 
+def _sweep_outcome(angle: float, w1: float, w2: float, short_end: Point) -> bool:
+    """The documented verdict for the sweep's geometry, derived by hand.
+
+    The long leg runs ``J -> J + (3, 0)`` at ``w1``; the short leg runs
+    ``J -> short_end`` at ``w2``.  The predicate's three tests, in its order:
+
+    * ``sin(angle / 2) <= 0`` -- collinear doubling-back, no wedge to be open;
+    * width-filled -- the shorter leg, measured from its stored endpoints, is
+      ``<= s0``.  The predicate never sees a nominal length: a leg built to
+      ``s0`` exactly measures a few ulps to either side of it depending on
+      the angle, so the oracle measures the same stored point;
+    * a thin leg lying inside a wide one -- both its endpoints within
+      ``(w_wide - w_thin) / 2`` of the wide leg's centreline.  ``J`` is an
+      endpoint of both legs, so only the thin leg's far end can be outside.
+    """
+    sin_half = math.sin(math.radians(angle) / 2)
+    if sin_half <= 0.0:
+        return False
+    dx, dy = short_end[0] - J[0], short_end[1] - J[1]
+    stored = math.dist(J, short_end)
+    if min(_LONG_LEG, stored) <= (w1 + w2) / (4 * sin_half):
+        return False
+    theta = math.radians(angle)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    if w1 >= w2:
+        # Thin short leg across the wide long leg (+x): its far end's offset
+        # when the projection lands on the leg, otherwise its distance back to J.
+        across = abs(dy) if 0.0 <= dx <= _LONG_LEG else math.hypot(dx, dy)
+        if across <= (w1 - w2) / 2:
+            return False
+    else:
+        # Thin long leg across the wide short leg: its far end (3, 0) as seen
+        # from the short leg's ray.
+        along = _LONG_LEG * cos_t
+        if along <= 0.0:
+            across = _LONG_LEG
+        elif along <= stored:
+            across = _LONG_LEG * sin_t
+        else:
+            across = math.hypot(_LONG_LEG - dx, dy)
+        if across <= (w2 - w1) / 2:
+            return False
+    return True
+
+
+def _board_leg(start: Point, end: Point, width: float) -> BoardSegment:
+    """The same leg as the rule sees it: a ``kicad_tools.schema.pcb.Segment``."""
+    return BoardSegment(start=start, end=end, width=width, layer="F.Cu", net_number=1)
+
+
 @pytest.mark.parametrize("angle,w1,w2,short", list(_sweep_params()))
 def test_wedge_predicate_sweep(angle, w1, w2, short):
-    """Both ``wedge_is_open`` copies agree across angle x width x leg-length.
+    """The shared predicate across angle x width x leg-length: symmetry and boundary verdicts.
 
-    The ``Segment`` objects are shared: the rule's predicate reads
-    ``.start/.end/.width``, which the router's ``Segment`` also exposes.
+    One function serves both detectors (Issue #12036), so there is no second
+    copy to compare it with.  Every point checks instead that the verdict does
+    not depend on the argument order, that the rule's
+    ``kicad_tools.schema.pcb.Segment`` and the router's ``Segment`` read the
+    same, and that it is the documented outcome: ``False`` at angle 0 and at
+    or below ``s0``, open above that unless a thin leg lies inside a wide one.
     """
+    theta = math.radians(angle)
+    long_end = (J[0] + _LONG_LEG, J[1])
+    short_end = (J[0] + short * math.cos(theta), J[1] + short * math.sin(theta))
     long_leg = Segment(
-        x1=J[0], y1=J[1], x2=J[0] + _LONG_LEG, y2=J[1], width=w1, layer=Layer.F_CU, net=SIG_NET
+        x1=J[0], y1=J[1], x2=long_end[0], y2=long_end[1], width=w1, layer=Layer.F_CU, net=SIG_NET
     )
     short_leg = Segment(
-        x1=J[0],
-        y1=J[1],
-        x2=J[0] + short * math.cos(math.radians(angle)),
-        y2=J[1] + short * math.sin(math.radians(angle)),
-        width=w2,
-        layer=Layer.F_CU,
-        net=SIG_NET,
+        x1=J[0], y1=J[1], x2=short_end[0], y2=short_end[1], width=w2, layer=Layer.F_CU, net=SIG_NET
     )
-    assert router_side.wedge_is_open(long_leg, short_leg, J, angle) == (
-        rule_side._wedge_is_open(long_leg, short_leg, J, angle)
+    expected = _sweep_outcome(angle, w1, w2, short_end)
+    assert wedge_is_open(long_leg, short_leg, J, angle) is expected
+    # ... and in the other argument order, which pairs each leg as thin then wide.
+    assert wedge_is_open(short_leg, long_leg, J, angle) is expected
+    # ... and through both entry points, over the rule's segment type as well.
+    assert router_side.wedge_is_open(long_leg, short_leg, J, angle) is expected
+    assert (
+        rule_side._wedge_is_open(
+            _board_leg(J, long_end, w1), _board_leg(J, short_end, w2), J, angle
+        )
+        is expected
     )
-    # ... and in the other argument order, which selects the other thin/wide pairing.
-    assert router_side.wedge_is_open(short_leg, long_leg, J, angle) == (
-        rule_side._wedge_is_open(short_leg, long_leg, J, angle)
-    )
+
+
+class TestSharedPredicate:
+    """Both detectors call one open-wedge predicate (Issue #12036).
+
+    The parity that used to live in the sweep above is now an identity: a
+    re-forked copy in either module would be a different object.
+    """
+
+    def test_both_entry_points_are_the_shared_function(self):
+        assert router_side.wedge_is_open is wedge_is_open
+        assert rule_side._wedge_is_open is wedge_is_open
+
+    def test_router_helpers_are_the_shared_ones(self):
+        assert router_side._far_end is far_end
+        assert router_side._point_segment_dist is point_segment_dist
+
+    def test_far_end_tolerance_is_the_one_both_detectors_use(self):
+        assert SHARED_JUNCTION_TOL == router_side.JUNCTION_TOL == rule_side._JUNCTION_TOL == 0.01
+
+    def test_far_end_picks_the_endpoint_away_from_the_junction(self):
+        """Up to the tolerance an endpoint may sit from the junction and still be *at* it."""
+        seg = _board_leg((J[0] + 0.009, J[1] - 0.009), (J[0] + 1.0, J[1]), 0.2)
+        assert far_end(seg, J) == (J[0] + 1.0, J[1])
+        assert far_end(_board_leg((J[0] + 1.0, J[1]), (J[0] + 0.009, J[1] - 0.009), 0.2), J) == (
+            J[0] + 1.0,
+            J[1],
+        )
+        # Just past it the endpoint is no longer the junction, so it is the far end.
+        assert far_end(_board_leg((J[0] + 0.011, J[1]), (J[0] + 1.0, J[1]), 0.2), J) == (
+            J[0] + 0.011,
+            J[1],
+        )
 
 
 def test_collinear_doubling_back_does_not_raise_on_the_rule_side():
     """The ``angle_deg == 0`` divergence recorded on Issue #8930, resolved.
 
-    The router copy guards ``sin(theta/2) <= 0`` and returns ``False``; the
+    The router copy guarded ``sin(theta/2) <= 0`` and returned ``False``; the
     rule copy used to divide by it and raise ``ZeroDivisionError``.  Neither
     production call site reaches angle 0 (both gate on the angle window's
     lower edge), but the shared geometry set includes collinear
-    doubling-back, so the rule copy now carries the same guard and the two
-    agree.
+    doubling-back, so the one predicate carries the guard and both entry
+    points answer ``False``.
     """
     a = Segment(x1=J[0], y1=J[1], x2=J[0] + 2, y2=J[1], width=0.2, layer=Layer.F_CU, net=SIG_NET)
     b = Segment(x1=J[0], y1=J[1], x2=J[0] + 1, y2=J[1], width=0.2, layer=Layer.F_CU, net=SIG_NET)
@@ -577,6 +711,7 @@ class TestTableIsNotVacuous:
         [
             ("hairpin_just_inside_s0", "hairpin_just_outside_s0"),
             ("thin_leg_inside_wide_leg", "thin_leg_just_outside_wide_leg"),
+            ("thin_leg_on_the_wide_leg_margin", "thin_leg_just_outside_the_wide_leg_margin"),
             ("via_buried", "via_beside_vertex_not_buried"),
             ("smd_pad_buried", "other_net_pad_does_not_bury"),
             ("inner_layer_through_via_buries", "inner_layer_open_wedge"),
@@ -664,6 +799,61 @@ def _nothing_flagged(flagged: dict[str, set[Point]]) -> dict[str, set[Point]]:
     """The engines that flagged something: empty when every engine is clear."""
     assert set(flagged) == set(_ENGINES)
     return {engine: keys for engine, keys in flagged.items() if keys}
+
+
+class TestDistanceArithmeticBoundary:
+    """A thin leg's far end can sit on the wide leg's margin to the last bit.
+
+    Both tracks start at ``(10, 10)`` mm: the 0.50 mm track ends at
+    ``(10.6, 10.8)`` and the 0.05 mm track at ``(9.844, 10.167)``, exactly
+    ``(0.50 - 0.05) / 2 = 0.225`` mm off the wide track's centreline.  Whether
+    that junction counts as filled therefore depends on which way one distance
+    rounds.  The predicate's projection-form ``point_segment_dist`` returns
+    ``0.22499999999999964`` and both detectors return no finding; the
+    rebased-difference form behind
+    :func:`kicad_tools.geometry.copper.point_segment_distance` returns
+    ``0.22500000000000034`` and both flag it (Issue #12036).  The original
+    result is the pinned one, and the shared module keeps that arithmetic.
+    """
+
+    def test_both_detectors_return_no_finding(self, tmp_path):
+        case = _BY_NAME["thin_leg_on_the_wide_leg_margin"]
+        assert rule_keys(case, tmp_path) == set()
+        assert router_keys(case) == set()
+        assert find_foldbacks(router_segments(case), router_discs(case)) == []
+
+    def test_just_outside_the_margin_is_flagged_by_both(self, tmp_path):
+        case = _BY_NAME["thin_leg_just_outside_the_wide_leg_margin"]
+        assert rule_keys(case, tmp_path) == {_key(J)}
+        assert router_keys(case) == {_key(J)}
+
+    def test_only_the_nesting_test_exempts_it(self):
+        """The angle is inside the window and both legs clear ``s0``.
+
+        So the thin-leg-inside-wide-leg test is the only one that can return
+        "filled" here, which is what makes the distance rounding decisive.
+        """
+        case = _BY_NAME["thin_leg_on_the_wide_leg_margin"]
+        wide, thin = (
+            BoardSegment(start=a, end=b, width=w, layer="F.Cu", net_number=1)
+            for a, b, w in case.segments
+        )
+        angle = AcidTrapCheck()._calculate_angle(wide, thin, J)
+        assert angle is not None and is_acute_corner_angle(angle)
+        s0 = (wide.width + thin.width) / (4 * math.sin(math.radians(angle) / 2))
+        assert min(math.dist(a, b) for a, b, _ in case.segments) > s0
+        assert point_segment_dist(thin.end, wide.start, wide.end) <= (wide.width - thin.width) / 2
+
+    def test_the_rebased_distance_form_would_flag_it(self, tmp_path, monkeypatch):
+        """The pin has teeth: with the rebased distance, both detectors flag the junction.
+
+        Swapping the helper in the shared module flips the router's entry
+        point and the rule's together, which is the point of sharing it.
+        """
+        monkeypatch.setattr(acute_wedge, "point_segment_dist", point_segment_distance)
+        case = _BY_NAME["thin_leg_on_the_wide_leg_margin"]
+        assert rule_keys(case, tmp_path) == {_key(J)}
+        assert router_keys(case) == {_key(J)}
 
 
 class TestUpperEdgeBoundary:

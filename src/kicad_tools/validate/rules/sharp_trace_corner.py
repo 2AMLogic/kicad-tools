@@ -63,6 +63,7 @@ from itertools import combinations
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
+from ...geometry.acute_wedge import wedge_is_open as _wedge_is_open
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
 
@@ -147,56 +148,6 @@ def _is_buried(discs, net_name: str, layer: str, point: tuple[float, float]) -> 
 
 
 _JUNCTION_TOL = 0.01  # mm, matches AcidTrapCheck._find_junction
-
-
-def _far_end(seg, junction: tuple[float, float]) -> tuple[float, float]:
-    if (
-        abs(seg.start[0] - junction[0]) < _JUNCTION_TOL
-        and abs(seg.start[1] - junction[1]) < _JUNCTION_TOL
-    ):
-        return (float(seg.end[0]), float(seg.end[1]))
-    return (float(seg.start[0]), float(seg.start[1]))
-
-
-def _point_segment_dist(p, a, b) -> float:
-    ax, ay = a
-    dx, dy = b[0] - ax, b[1] - ay
-    len2 = dx * dx + dy * dy
-    if len2 == 0:
-        return math.dist(p, a)
-    t = max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / len2))
-    return math.dist(p, (ax + t * dx, ay + t * dy))
-
-
-def _wedge_is_open(seg1, seg2, junction: tuple[float, float], angle_deg: float) -> bool:
-    """Whether copper outlines of the two legs leave an unfilled acute notch.
-
-    Judged from the copper outline, not the centrelines: the facing edges of
-    the legs only separate at ``s0 = (w1 + w2) / (4 sin(theta / 2))`` along the
-    legs, so a leg shorter than that (a width-filled hairpin) leaves solid
-    copper, and a thin leg lying entirely inside a wider one adds no notch.
-
-    The router's ``acute_foldback.wedge_is_open`` is a second copy of this
-    predicate; ``tests/router/test_acute_foldback_parity_8930.py`` drives both
-    over one shared geometry table, so a change to either exemption fails there.
-    """
-    half = math.radians(angle_deg) / 2
-    sin_half = math.sin(half)
-    if sin_half <= 0.0:
-        # Collinear doubling-back: no wedge to be open.  Matches
-        # ``acute_foldback.wedge_is_open`` (Issue #8930).
-        return False
-    s0 = (seg1.width + seg2.width) / (4 * sin_half)
-    p1, p2 = _far_end(seg1, junction), _far_end(seg2, junction)
-    if min(math.dist(junction, p1), math.dist(junction, p2)) <= s0:
-        return False
-    for thin, wide in ((seg1, seg2), (seg2, seg1)):
-        margin = wide.width / 2 - thin.width / 2
-        if margin >= 0 and all(
-            _point_segment_dist(pt, wide.start, wide.end) <= margin for pt in (thin.start, thin.end)
-        ):
-            return False
-    return True
 
 
 def _nearby_pairs(segments: list[Segment]) -> Iterator[tuple[int, int]]:

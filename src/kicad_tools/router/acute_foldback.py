@@ -39,7 +39,8 @@ repair copper the gate never flags, nor leave copper it does:
   pad's full outline, see ``tests/router/test_acute_foldback_parity_8930.py``);
 * the wedge is **open** -- ``min(|VA|, |VB|) > s0`` with
   ``s0 = (w1 + w2) / (4 sin(theta / 2))`` -- plus the thin-leg-inside-wide-leg
-  exemption (:func:`wedge_is_open`).
+  exemption.  :func:`wedge_is_open` is the rule's own predicate, imported from
+  :mod:`kicad_tools.geometry.acute_wedge` rather than mirrored (Issue #12036).
 
 Repair
 ------
@@ -82,8 +83,8 @@ Every candidate must, before it is applied:
 
 The module is pure geometry over :class:`~kicad_tools.router.primitives.Segment`
 with the collision model and the pad/via discs **injected**, which is what keeps
-the regression suite cheap and lets ``kct check``'s rule share the predicate
-later.
+the regression suite cheap and is what lets ``kct check``'s rule share the
+wedge predicate (:mod:`kicad_tools.geometry.acute_wedge`).
 """
 
 from __future__ import annotations
@@ -98,6 +99,9 @@ from ..explain.checks.acid_trap import (
     MIN_TRACE_ANGLE_DEG,
     is_acute_corner_angle,
 )
+from ..geometry.acute_wedge import far_end as _far_end
+from ..geometry.acute_wedge import point_segment_dist as _point_segment_dist
+from ..geometry.acute_wedge import wedge_is_open
 from .primitives import Layer, Segment
 from .quantize import is_45_aligned
 
@@ -265,27 +269,6 @@ class FoldBackResult:
 # ---------------------------------------------------------------------------
 
 
-def _far_end(seg: Segment, junction: tuple[float, float]) -> tuple[float, float]:
-    """The endpoint of *seg* that is not *junction*."""
-    if abs(seg.x1 - junction[0]) < JUNCTION_TOL and abs(seg.y1 - junction[1]) < JUNCTION_TOL:
-        return (seg.x2, seg.y2)
-    return (seg.x1, seg.y1)
-
-
-def _point_segment_dist(
-    p: tuple[float, float],
-    a: tuple[float, float],
-    b: tuple[float, float],
-) -> float:
-    """Distance from *p* to the segment ``a``--``b``."""
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    len2 = dx * dx + dy * dy
-    if len2 == 0.0:
-        return math.dist(p, a)
-    t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2))
-    return math.dist(p, (a[0] + t * dx, a[1] + t * dy))
-
-
 def _angle_at(
     seg1: Segment,
     seg2: Segment,
@@ -301,40 +284,6 @@ def _angle_at(
         return None
     cos_a = (v1[0] * v2[0] + v1[1] * v2[1]) / (m1 * m2)
     return math.degrees(math.acos(max(-1.0, min(1.0, cos_a))))
-
-
-def wedge_is_open(
-    seg1: Segment,
-    seg2: Segment,
-    junction: tuple[float, float],
-    angle_deg: float,
-) -> bool:
-    """Whether the legs' copper outlines leave an unfilled acute notch.
-
-    Judged from the copper outline rather than the centrelines: the facing
-    edges of the two legs only separate at
-    ``s0 = (w1 + w2) / (4 sin(theta / 2))`` along the legs, so a leg shorter
-    than that (a width-filled hairpin) leaves solid copper, and a thin leg
-    lying entirely inside a wider one adds no notch.  Mirrors
-    ``sharp_trace_corner``'s ``_wedge_is_open``; that equivalence is enforced by
-    ``tests/router/test_acute_foldback_parity_8930.py``, which drives both over
-    one shared geometry table (Issue #8930).
-    """
-    half = math.radians(angle_deg) / 2
-    sin_half = math.sin(half)
-    if sin_half <= 0.0:
-        return False
-    s0 = (seg1.width + seg2.width) / (4 * sin_half)
-    p1, p2 = _far_end(seg1, junction), _far_end(seg2, junction)
-    if min(math.dist(junction, p1), math.dist(junction, p2)) <= s0:
-        return False
-    for thin, wide in ((seg1, seg2), (seg2, seg1)):
-        margin = wide.width / 2 - thin.width / 2
-        if margin >= 0 and all(
-            _point_segment_dist(pt, wide.start, wide.end) <= margin for pt in (thin.start, thin.end)
-        ):
-            return False
-    return True
 
 
 def _is_buried(
