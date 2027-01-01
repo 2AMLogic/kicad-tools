@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from kicad_tools.validate.sch_wire_stub import (
     DEFAULT_GRID_MM,
     WireStubFinding,
@@ -205,6 +207,27 @@ class TestWireStubDetection:
 
         assert findings == []
 
+    @pytest.mark.parametrize(
+        "x, y, connected",
+        [
+            (0.009, 0.009, True),  # Two cells away on the pin-type index's finer grid.
+            (-0.01, 0.01, True),
+            (0.0101, 0.0, False),
+            (0.0, -0.0101, False),
+        ],
+    )
+    def test_anchor_tolerance_is_inclusive_per_axis(self, x, y, connected):
+        sheet = _sheet(
+            symbols=[_symbol("U1", "Test")],
+            wires=[_wire(0, 0, 0, 5)],
+            hierarchical_labels=[_label_at(x, y)],
+        )
+        lib = _FakeLibSymbol({"1": (2.54, 0)})
+
+        findings = find_wire_stubs([("test.kicad_sch", sheet)], {"Test": lib})
+
+        assert [f.endpoint_index for f in findings] == ([] if connected else [0])
+
     def test_sub_grid_offset_not_flagged(self):
         """An endpoint less than one grid step from a pin is NOT flagged.
 
@@ -334,6 +357,35 @@ class TestWireStubSharedCorners:
     as a wire stub for both endpoints of both wires.  The fix tracks
     owning-wire identity by index instead of by position.
     """
+
+    def test_wire_owners_match_direct_scan(self):
+        # Every free end is within four 1 mm steps of a pin on its row.
+        lib = _FakeLibSymbol({"1": (0, 0), "2": (0, 1)})
+        wires = [
+            _wire(1, 0, 2, 0),
+            _wire(2, 0, 2, 1),  # shared corner
+            _wire(2.009, 1.009, 3, 1),  # near the preceding end
+            _wire(3, 0, 4, 0),
+            _wire(3, 0, 4, 0),  # duplicate
+            _wire(-1, 0, -1, 0),  # zero length, both ends free
+            _wire(-2, 0, -3, 0),  # isolated
+        ]
+        expected = []
+        for i, wire in enumerate(wires):
+            wire.uuid = f"wire-{i}"
+            for end, (x, y) in enumerate((wire.start, wire.end)):
+                if not any(
+                    abs(px - x) <= 0.01 and abs(py - y) <= 0.01
+                    for j, other in enumerate(wires)
+                    if i != j
+                    for px, py in (other.start, other.end)
+                ):
+                    expected.append((wire.uuid, end, (x, y)))
+
+        sheet = _sheet(symbols=[_symbol("U1", "Test")], wires=wires)
+        findings = find_wire_stubs([("test.kicad_sch", sheet)], {"Test": lib}, grid_mm=1.0)
+
+        assert [(f.wire_uuid, f.endpoint_index, f.dangling_endpoint) for f in findings] == expected
 
     def test_l_shaped_path_to_pin_not_flagged(self):
         """Two wires forming a corner: horizontal segment reaches the
