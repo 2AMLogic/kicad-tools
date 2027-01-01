@@ -25,10 +25,12 @@ Examples:
 """
 
 import argparse
+import functools
 import json
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,7 +42,7 @@ from kicad_tools.erc.cross_sheet import (
     reattribute_wire_dangling_violations,
 )
 from kicad_tools.schema import Schematic
-from kicad_tools.schema.hierarchy import build_hierarchy
+from kicad_tools.schema.hierarchy import HierarchyNode, build_hierarchy
 from kicad_tools.schematic.blocks.interface.debug import DebugHeader
 
 
@@ -92,6 +94,36 @@ class ValidationResult:
         # A check that did not run did not check anything: INCOMPLETE is not
         # a pass (mirrors ``kct check``'s NOT RUN convention, Issue #7094).
         return self.error_count == 0 and not self.checks_not_run
+
+
+# Loads one sheet file for a pin-map rule: ``path -> (schematic, pin map)``.
+_SheetLoader = Callable[[str], tuple[Schematic, dict[str, dict]]]
+
+
+def _load_sheet_pin_map(path: str) -> tuple[Schematic, dict[str, dict]]:
+    """Load one sheet file and resolve its unfiltered pin map.
+
+    The ten pin-map rules read their sheets through a ``load_sheet`` argument
+    that defaults to this, so a rule called on its own resolves every
+    placement afresh.  ``validate_schematic`` passes a per-run cached wrapper
+    instead, and the rules then share one resolution per sheet file
+    (Issue #12060).  A shared result must be treated as read-only.
+    """
+    from kicad_tools.cli.sch_pin_map import resolve_pin_map
+
+    sch = Schematic.load(path)
+    return sch, resolve_pin_map(sch)
+
+
+def _skipped_sheet(category: str, node: HierarchyNode, exc: Exception) -> ValidationIssue:
+    """The info finding a pin-map rule reports for a placement it could not read."""
+    location = node.get_path_string()
+    return ValidationIssue(
+        severity="info",
+        category=category,
+        message=f"Skipped sheet {location}: {exc}",
+        location=location,
+    )
 
 
 # Violation types whose messages benefit from label/net name enrichment.
@@ -667,7 +699,9 @@ def _match_interface(signal_set: set[str], pin_count: int) -> dict | None:
     return None
 
 
-def check_connector_pinout(schematic_path: str) -> list[ValidationIssue]:
+def check_connector_pinout(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Verify connector pinouts against known interface standards.
 
     For each generic connector symbol, builds a pin-to-net map using
@@ -680,14 +714,11 @@ def check_connector_pinout(schematic_path: str) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import resolve_pin_map
-
         hierarchy = build_hierarchy(schematic_path)
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                _, pin_map = load_sheet(node.path)
 
                 for ref, entry in pin_map.items():
                     lib_id: str = entry.get("lib_id", "")
@@ -759,14 +790,7 @@ def check_connector_pinout(schematic_path: str) -> list[ValidationIssue]:
                             )
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="connector_pinout",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("connector_pinout", node, e))
 
     except Exception as e:
         issues.append(
@@ -1332,7 +1356,9 @@ def _is_i2c_net(net_name: str) -> bool:
     return bool(stripped_tokens & i2c_keywords)
 
 
-def check_i2c_pullups(schematic_path: str) -> list[ValidationIssue]:
+def check_i2c_pullups(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Warn when I2C nets (SCL / SDA) lack pull-up resistors.
 
     I2C is an open-drain bus -- without pull-up resistors the bus cannot
@@ -1348,8 +1374,6 @@ def check_i2c_pullups(schematic_path: str) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import resolve_pin_map
-
         hierarchy = build_hierarchy(schematic_path)
 
         # Global maps accumulated across all sheets:
@@ -1363,8 +1387,7 @@ def check_i2c_pullups(schematic_path: str) -> list[ValidationIssue]:
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                _, pin_map = load_sheet(node.path)
                 sheet_path = node.get_path_string()
 
                 for ref, entry in pin_map.items():
@@ -1399,14 +1422,7 @@ def check_i2c_pullups(schematic_path: str) -> list[ValidationIssue]:
                             resistor_pin_nets[ref].extend(nets_for_ref)
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="i2c_pullups",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("i2c_pullups", node, e))
 
         # Determine which I2C nets have a valid pull-up resistor.
         # A valid pull-up: resistor has one pin on the I2C net AND another
@@ -1513,7 +1529,9 @@ def _is_switch_or_button(lib_id: str) -> bool:
     return any(part == prefix or part.startswith(prefix + "_") for prefix in switch_prefixes)
 
 
-def check_boot0_pulldown(schematic_path: str) -> list[ValidationIssue]:
+def check_boot0_pulldown(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Detect missing BOOT0 pull-down resistors on STM32 MCUs.
 
     STM32 microcontrollers require the BOOT0 pin to be pulled low via a
@@ -1534,8 +1552,6 @@ def check_boot0_pulldown(schematic_path: str) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import resolve_pin_map
-
         hierarchy = build_hierarchy(schematic_path)
 
         # Accumulated state across all sheets
@@ -1548,8 +1564,7 @@ def check_boot0_pulldown(schematic_path: str) -> list[ValidationIssue]:
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                _, pin_map = load_sheet(node.path)
                 sheet_path = node.get_path_string()
 
                 for ref, entry in pin_map.items():
@@ -1586,14 +1601,7 @@ def check_boot0_pulldown(schematic_path: str) -> list[ValidationIssue]:
                             resistor_pin_nets[ref].extend(nets_for_ref)
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="boot0_pulldown",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("boot0_pulldown", node, e))
 
         # Check 1: Verify pull-down resistor to GND exists for each BOOT0 net
         boot0_nets_with_pulldown: set[str] = set()
@@ -1677,7 +1685,9 @@ def check_boot0_pulldown(schematic_path: str) -> list[ValidationIssue]:
     return issues
 
 
-def check_pin_net_semantic_mismatch(schematic_path: str) -> list[ValidationIssue]:
+def check_pin_net_semantic_mismatch(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Flag pins where the connected net name has no semantic overlap with the pin name.
 
     For each non-power, non-passive symbol, resolves pin-to-net assignments
@@ -1687,14 +1697,11 @@ def check_pin_net_semantic_mismatch(schematic_path: str) -> list[ValidationIssue
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import resolve_pin_map
-
         hierarchy = build_hierarchy(schematic_path)
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                _, pin_map = load_sheet(node.path)
 
                 for ref, entry in pin_map.items():
                     lib_id: str = entry.get("lib_id", "")
@@ -1806,14 +1813,7 @@ def check_pin_net_semantic_mismatch(schematic_path: str) -> list[ValidationIssue
                             )
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="pin_assignment",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("pin_assignment", node, e))
 
     except Exception as e:
         issues.append(
@@ -1965,7 +1965,9 @@ def _swd_override_present(net_name: str) -> bool:
     return any(t.startswith("GPIO") for t in tokens)
 
 
-def check_swd_pin_routing(schematic_path: str) -> list[ValidationIssue]:
+def check_swd_pin_routing(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Check that SWD debug pins on STM32 MCUs are routed to SWD nets.
 
     For each STM32 MCU symbol (identified by ``lib_id``), resolves pin-to-net
@@ -1982,14 +1984,11 @@ def check_swd_pin_routing(schematic_path: str) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import resolve_pin_map
-
         hierarchy = build_hierarchy(schematic_path)
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                _, pin_map = load_sheet(node.path)
                 sheet_path = node.get_path_string()
 
                 for ref, entry in pin_map.items():
@@ -2057,14 +2056,7 @@ def check_swd_pin_routing(schematic_path: str) -> list[ValidationIssue]:
                             )
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="swd_routing",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("swd_routing", node, e))
 
     except Exception as e:
         issues.append(
@@ -2083,7 +2075,9 @@ def check_swd_pin_routing(schematic_path: str) -> list[ValidationIssue]:
 # ---------------------------------------------------------------------------
 
 
-def check_power_net_shorts(schematic_path: str) -> list[ValidationIssue]:
+def check_power_net_shorts(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Detect nets that connect both VCC-type and GND-type power pins.
 
     Builds a net-to-pin-types map from ``resolve_pin_map()`` across all
@@ -2093,8 +2087,6 @@ def check_power_net_shorts(schematic_path: str) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import resolve_pin_map
-
         hierarchy = build_hierarchy(schematic_path)
 
         # net_name -> {"positive_pins": [...], "negative_pins": [...], "sheets": set}
@@ -2102,8 +2094,7 @@ def check_power_net_shorts(schematic_path: str) -> list[ValidationIssue]:
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                _, pin_map = load_sheet(node.path)
                 sheet_path = node.get_path_string()
 
                 for ref, entry in pin_map.items():
@@ -2144,14 +2135,7 @@ def check_power_net_shorts(schematic_path: str) -> list[ValidationIssue]:
                         entry_data["sheets"].add(sheet_path)
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="power_short",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("power_short", node, e))
 
         # Check for nets with both positive and negative power pins
         for net_name, data in sorted(net_power_map.items()):
@@ -2226,7 +2210,9 @@ def _is_power_negative_net(net_name: str) -> bool:
     return False
 
 
-def check_power_pin_polarity(schematic_path: str) -> list[ValidationIssue]:
+def check_power_pin_polarity(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Detect power pins connected to nets of opposite polarity.
 
     For example, a VDD pin connected to a GND net, or a GND pin connected
@@ -2240,14 +2226,11 @@ def check_power_pin_polarity(schematic_path: str) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import resolve_pin_map
-
         hierarchy = build_hierarchy(schematic_path)
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                _, pin_map = load_sheet(node.path)
                 sheet_path = node.get_path_string()
 
                 for ref, entry in pin_map.items():
@@ -2336,14 +2319,7 @@ def check_power_pin_polarity(schematic_path: str) -> list[ValidationIssue]:
                             )
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="power_polarity",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("power_polarity", node, e))
 
     except Exception as e:
         issues.append(
@@ -2357,7 +2333,9 @@ def check_power_pin_polarity(schematic_path: str) -> list[ValidationIssue]:
     return issues
 
 
-def check_fully_unconnected_components(schematic_path: str) -> list[ValidationIssue]:
+def check_fully_unconnected_components(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Detect components where every pin is floating (no wire, label, or no-connect).
 
     A fully unconnected component is one where ``resolve_pin_map()`` reports
@@ -2374,18 +2352,13 @@ def check_fully_unconnected_components(schematic_path: str) -> list[ValidationIs
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import (
-            _snap_coord,
-            _to_coord,
-            resolve_pin_map,
-        )
+        from kicad_tools.cli.sch_pin_map import _snap_coord, _to_coord
 
         hierarchy = build_hierarchy(schematic_path)
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                sch, pin_map = load_sheet(node.path)
                 sheet_path = node.get_path_string()
 
                 # Collect wire endpoints (plus junctions and label positions)
@@ -2532,14 +2505,7 @@ def check_fully_unconnected_components(schematic_path: str) -> list[ValidationIs
                     )
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="unconnected_component",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("unconnected_component", node, e))
 
     except Exception as e:
         issues.append(
@@ -2553,7 +2519,9 @@ def check_fully_unconnected_components(schematic_path: str) -> list[ValidationIs
     return issues
 
 
-def check_nrst_filter_cap(schematic_path: str) -> list[ValidationIssue]:
+def check_nrst_filter_cap(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Warn when an STM32 MCU's NRST pin lacks a filter capacitor to GND.
 
     ST hardware design guidelines (AN2586, AN4488) require a 100 nF capacitor
@@ -2568,8 +2536,6 @@ def check_nrst_filter_cap(schematic_path: str) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import resolve_pin_map
-
         hierarchy = build_hierarchy(schematic_path)
 
         # Accumulated across all sheets:
@@ -2582,8 +2548,7 @@ def check_nrst_filter_cap(schematic_path: str) -> list[ValidationIssue]:
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                sch, pin_map = load_sheet(node.path)
                 sheet_path = node.get_path_string()
 
                 # Build a map of ref -> value from schematic symbols for
@@ -2622,14 +2587,7 @@ def check_nrst_filter_cap(schematic_path: str) -> list[ValidationIssue]:
                             cap_values[ref] = ref_to_value.get(ref, "")
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="nrst_filter",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("nrst_filter", node, e))
 
         # Check each NRST net for a capacitor to GND.
         for net_name, (mcu_ref, sheet_path) in nrst_nets.items():
@@ -3092,7 +3050,9 @@ def _build_filter_signature(
     return sig
 
 
-def check_matched_channel_symmetry(schematic_path: str) -> list[ValidationIssue]:
+def check_matched_channel_symmetry(
+    schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
+) -> list[ValidationIssue]:
     """Detect asymmetric filtering across matched output channels.
 
     Identifies matched net pairs (e.g. AUDIO_L/AUDIO_R, USB_D_P/USB_D_N)
@@ -3107,8 +3067,6 @@ def check_matched_channel_symmetry(schematic_path: str) -> list[ValidationIssue]
     issues: list[ValidationIssue] = []
 
     try:
-        from kicad_tools.cli.sch_pin_map import resolve_pin_map
-
         hierarchy = build_hierarchy(schematic_path)
 
         # Accumulate a combined pin_map and net name set across all sheets.
@@ -3117,13 +3075,15 @@ def check_matched_channel_symmetry(schematic_path: str) -> list[ValidationIssue]
 
         for node in hierarchy.all_nodes():
             try:
-                sch = Schematic.load(node.path)
-                pin_map = resolve_pin_map(sch)
+                _, pin_map = load_sheet(node.path)
 
                 for ref, entry in pin_map.items():
-                    # Merge (first occurrence wins for multi-sheet)
+                    # Merge (first occurrence wins for multi-sheet).  Copy
+                    # the entry and its pins dict first: ``pin_map`` may be
+                    # shared with other placements and rules (Issue #12060),
+                    # and the update below must not write into it.
                     if ref not in combined_pin_map:
-                        combined_pin_map[ref] = entry
+                        combined_pin_map[ref] = {**entry, "pins": dict(entry.get("pins", {}))}
                     else:
                         combined_pin_map[ref]["pins"].update(entry.get("pins", {}))
 
@@ -3133,14 +3093,7 @@ def check_matched_channel_symmetry(schematic_path: str) -> list[ValidationIssue]
                             all_net_names.add(net)
 
             except Exception as e:
-                issues.append(
-                    ValidationIssue(
-                        severity="info",
-                        category="matched_channel_symmetry",
-                        message=f"Skipped sheet {node.get_path_string()}: {e}",
-                        location=node.get_path_string(),
-                    )
-                )
+                issues.append(_skipped_sheet("matched_channel_symmetry", node, e))
 
         # Find matched pairs
         pairs = _find_matched_pairs(all_net_names)
@@ -3628,12 +3581,20 @@ def validate_schematic(
 
     lib_manager = build_lib_manager(lib_paths)
 
-    def _run(category: str, fn, *, with_libs: bool = False):
+    # One (schematic, pin map) per sheet file, shared by the pin-map rules for
+    # this run only (Issue #12060).  Keyed by ``HierarchyNode.path``, which is
+    # absolute and resolved; a load that raises is not cached, so each rule
+    # still retries and reports its own skipped sheet.
+    load_sheet = functools.cache(_load_sheet_pin_map)
+
+    def _run(category: str, fn, *, with_libs: bool = False, pin_maps: bool = False):
         if category in _skip:
             return
         try:
             if with_libs and lib_manager is not None:
                 issues = fn(schematic_path, lib_manager)
+            elif pin_maps:
+                issues = fn(schematic_path, load_sheet)
             else:
                 issues = fn(schematic_path)
         except CheckNotRun as e:
@@ -3668,7 +3629,7 @@ def validate_schematic(
     _run("global_label_directions", check_global_label_directions)
 
     # Connector pinout verification
-    _run("connector_pinout", check_connector_pinout)
+    _run("connector_pinout", check_connector_pinout, pin_maps=True)
 
     # Missing project instances
     _run("project_instances", check_missing_project_instances)
@@ -3677,28 +3638,28 @@ def validate_schematic(
     _run("duplicate_references", check_duplicate_references)
 
     # Pin-net semantic mismatch (pin assignment audit)
-    _run("pin_assignment", check_pin_net_semantic_mismatch)
+    _run("pin_assignment", check_pin_net_semantic_mismatch, pin_maps=True)
 
     # SWD debug pin routing verification
-    _run("swd_routing", check_swd_pin_routing)
+    _run("swd_routing", check_swd_pin_routing, pin_maps=True)
 
     # Power net short detection (VCC-to-GND)
-    _run("power_short", check_power_net_shorts)
+    _run("power_short", check_power_net_shorts, pin_maps=True)
 
     # Power pin polarity error detection (VDD on GND net, etc.)
-    _run("power_polarity", check_power_pin_polarity)
+    _run("power_polarity", check_power_pin_polarity, pin_maps=True)
 
     # I2C pull-up resistor detection
-    _run("i2c_pullups", check_i2c_pullups)
+    _run("i2c_pullups", check_i2c_pullups, pin_maps=True)
 
     # BOOT0 pull-down resistor detection (STM32 MCUs)
-    _run("boot0_pulldown", check_boot0_pulldown)
+    _run("boot0_pulldown", check_boot0_pulldown, pin_maps=True)
 
     # Fully unconnected component detection
-    _run("unconnected_component", check_fully_unconnected_components)
+    _run("unconnected_component", check_fully_unconnected_components, pin_maps=True)
 
     # STM32 NRST filter capacitor detection
-    _run("nrst_filter", check_nrst_filter_cap)
+    _run("nrst_filter", check_nrst_filter_cap, pin_maps=True)
 
     # Symbol-to-footprint pin/pad count mismatch
     _run("symbol_footprint_pin_count", check_symbol_footprint_pin_mismatch, with_libs=True)
@@ -3707,7 +3668,7 @@ def validate_schematic(
     _run("lib_symbols_mismatch", check_lib_symbols_mismatch, with_libs=True)
 
     # Matched channel symmetry detection
-    _run("matched_channel_symmetry", check_matched_channel_symmetry)
+    _run("matched_channel_symmetry", check_matched_channel_symmetry, pin_maps=True)
 
     # Orphan-label detection (label asserts named signal but only
     # reaches one pin in the design -- issue #2613).
