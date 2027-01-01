@@ -195,11 +195,11 @@ def check_tht_smd_spacing(
     ox, oy = getattr(pcb, "board_origin", (0.0, 0.0))
 
     # (layer, identity, label, geometry, net, footprint) / (layers, identity, label, geometry, net, footprint)
-    smd: list[tuple[str, str, str, Any, str, int | None]] = []
+    smd: list[tuple[str, str, str, Any, str, int]] = []
     tht: list[tuple[set[str], str, str, Any, str, int | None]] = []
     # shape -> identities of pads this rule cannot measure (Issue #8914).
     unmeasured: dict[str, list[str]] = {}
-    for fp in pcb.footprints:
+    for owner, fp in enumerate(pcb.footprints):
         for index, pad in enumerate(fp.pads):
             if pad.type not in {"smd", "thru_hole"}:
                 continue
@@ -227,7 +227,6 @@ def check_tht_smd_spacing(
             if geom is None or geom.is_empty:
                 continue
             net = str(pad.net_number)
-            owner = id(fp)
             if pad.type == "smd":
                 for layer in layers:
                     if _pad_on_layer(pad, layer):
@@ -330,11 +329,17 @@ def check_tht_smd_spacing(
                 continue
             for raw in tree.query(geom, predicate="dwithin", distance=warning_mm):
                 _, smd_id, smd_label, smd_geom, smd_net, smd_owner = pads[int(raw)]
-                if smd_id == identity or (tht_owner is not None and tht_owner == smd_owner):
+                if tht_owner == smd_owner:
                     continue
+                # Different footprints can share a reference and pad fallback ID
+                # (#12029). Qualify only that pair to preserve existing waiver keys.
+                tht_id = identity
+                if tht_id == smd_id:
+                    tht_id = f"{tht_id}:fp:{tht_owner}"
+                    smd_id = f"{smd_id}:fp:{smd_owner}"
                 report(
                     layer,
-                    identity,
+                    tht_id,
                     label,
                     geom,
                     net,

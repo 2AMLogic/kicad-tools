@@ -1,7 +1,9 @@
 """THT / via to SMD-pad spacing (Issue #8843): error / warning / clean bands."""
 
+import json
 import math
 import re
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +12,8 @@ from kicad_tools.sexp import parse_string
 from kicad_tools.validate.checker import DRCChecker
 from kicad_tools.validate.copper_refs import via_ref
 from kicad_tools.validate.rules.tht_smd_spacing import check_tht_smd_spacing
+
+PARITY_BOARD = Path(__file__).parent / "fixtures" / "fab_dfm_parity" / "tht_to_smd.kicad_pcb"
 
 
 def board(*items):
@@ -414,6 +418,68 @@ def test_same_footprint_pads_are_not_compared():
     assert check_tht_smd_spacing(board(tht(), smd(1.5))).violations
 
 
+def test_cli_reports_tht_to_smd_parity_gap(capsys):
+    """Issue #12029: both footprints have a blank reference and no pad UUID."""
+    from kicad_tools.cli.check_cmd import main
+
+    main([str(PARITY_BOARD), "--mfr", "jlcpcb", "--format", "json"])
+    report = json.loads(capsys.readouterr().out)
+    # The fixture also has unrelated single_pad_net errors.
+    (v,) = [v for v in report["violations"] if v["rule_id"] == "tht_smd_spacing"]
+    assert v["severity"] == "error"
+    assert v["layer"] == "F.Cu"
+    assert v["actual_value"] == pytest.approx(0.200)
+    assert v["required_value"] == 2.032
+    assert len(set(v["items"])) == 2
+
+
+@pytest.mark.parametrize(
+    ("smd_ref", "tht_ref", "smd_uuid", "tht_uuid", "items"),
+    [
+        ("REF**", "REF**", "", "", ("REF**:1:pad:0:fp:0", "REF**:1:pad:0:fp:1")),
+        ("", "", "", "tht", (":1:pad:0", "tht")),
+        ("", "", "smd", "tht", ("smd", "tht")),
+        ("R1", "J1", "", "", ("J1:1:pad:0", "R1:1:pad:0")),
+    ],
+)
+def test_spacing_across_footprints_preserves_pad_keys(smd_ref, tht_ref, smd_uuid, tht_uuid, items):
+    pcb = PCB.load(PARITY_BOARD)
+    smd_fp, tht_fp = pcb.footprints
+    smd_fp.reference, tht_fp.reference = smd_ref, tht_ref
+    smd_fp.pads[0].uuid, tht_fp.pads[0].uuid = smd_uuid, tht_uuid
+
+    (v,) = check_tht_smd_spacing(pcb).violations
+    assert (v.rule_id, v.severity, v.layer) == ("tht_smd_spacing", "error", "F.Cu")
+    assert v.actual_value == pytest.approx(0.200)
+    assert v.required_value == 2.032
+    assert v.items == items
+    assert v.key == f"tht_smd_spacing|{','.join(items)}|1,2|F.Cu"
+
+
+def test_colliding_pair_does_not_rekey_other_findings_for_the_same_pad():
+    pcb = board(tht(), smd(0.2), smd(2.3))
+    for fp in pcb.footprints:
+        fp.pads[0].uuid = ""
+    pcb.footprints[1].reference = "J1"
+
+    assert {v.key for v in check_tht_smd_spacing(pcb).violations} == {
+        "tht_smd_spacing|J1:1:pad:0:fp:0,J1:1:pad:0:fp:1|1,2|F.Cu",
+        "tht_smd_spacing|J1:1:pad:0,R1:1:pad:0|1,2|F.Cu",
+    }
+
+
+@pytest.mark.parametrize("with_uuids", [False, True])
+def test_parity_gap_inside_one_footprint_is_exempt(with_uuids):
+    pcb = PCB.load(PARITY_BOARD)
+    smd_fp, tht_fp = pcb.footprints
+    pad = tht_fp.pads.pop()
+    pad.position = (1.5, 0.0)  # Same copper gap in the SMD footprint's local coordinates.
+    smd_fp.pads.append(pad)
+    if with_uuids:
+        smd_fp.pads[0].uuid, pad.uuid = "smd", "tht"
+    assert not check_tht_smd_spacing(pcb).violations
+
+
 def test_non_plated_hole_ignored():
     npth = """(footprint "N" (layer "F.Cu") (at 0 0) (property "Reference" "H1")
       (pad "" np_thru_hole circle (at 0 0) (size 1.6 1.6) (drill 1.6) (layers "*.Cu")))"""
@@ -469,8 +535,6 @@ def test_cli_reports_named_pads_bands_and_stable_items(
     tmp_path, capsys, gap, layer, expected_severity
 ):
     """Issue #10172: CLI JSON output preserves stable UUID items and names both pads."""
-    import json
-
     from kicad_tools.cli.check_cmd import main
 
     pcb_path = tmp_path / f"tht_smd_{gap}_{layer}.kicad_pcb"
