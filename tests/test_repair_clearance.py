@@ -9,6 +9,7 @@ from kicad_tools.cli.repair_clearance_cmd import main
 from kicad_tools.drc.repair_clearance import ClearanceRepairer, FootprintNudgeResult, RepairResult
 from kicad_tools.drc.report import DRCReport, parse_text_report
 from kicad_tools.drc.violation import DRCViolation, Location, Severity, ViolationType
+from kicad_tools.router.clearance_kernel import KPad
 
 # PCB with two traces that are too close together.  The geometry matches the
 # report below exactly (Issue #6434: the repairer re-measures every pair, so a
@@ -321,7 +322,7 @@ class TestSegmentViaClearanceRepair:
         assert not repairer.modified
 
     def test_no_net_via_found(self, tmp_path: Path):
-        """Via with net 0 (no net) should still be found by _find_vias_near."""
+        """Repair should find a net-zero via even when the report lists only GND."""
         pcb_file = tmp_path / "no_net.kicad_pcb"
         pcb_file.write_text(PCB_WITH_NO_NET_VIA)
 
@@ -1914,7 +1915,7 @@ class TestPadClearanceRepair:
         repairer = ClearanceRepairer(pcb_file)
 
         # Pad "1" at footprint (105, 100) rotated 90deg with local offset (0.5, 0)
-        # -> absolute (105, 100.5).  Via at (105, 100.35).
+        # -> absolute (105, 99.5).  Via at (105, 100.15).
         report = DRCReport(
             source_file="test",
             created_at=None,
@@ -1986,37 +1987,30 @@ class TestPadClearanceRepair:
         assert result.repaired == 0
         assert result.skipped_infeasible == 1
 
-    def test_find_pads_near(self, tmp_path: Path):
-        """_find_pads_near should locate pads with correct board coordinates."""
+    @pytest.mark.parametrize(
+        ("board", "x", "y"),
+        [
+            (PCB_WITH_PAD_SEGMENT_VIOLATION, 105.0, 100.0),
+            # KiCad rotates the local offset (0.5, 0) to (0, -0.5) at +90 degrees.
+            (PCB_WITH_ROTATED_PAD_VIA_VIOLATION, 105.0, 99.5),
+        ],
+        ids=["unrotated", "rotated-90"],
+    )
+    def test_nearest_pad_anchor(self, tmp_path: Path, board: str, x: float, y: float):
+        """The location fallback should find the GND pad at its board coordinates."""
         pcb_file = tmp_path / "pad_near.kicad_pcb"
-        pcb_file.write_text(PCB_WITH_PAD_SEGMENT_VIOLATION)
-
+        pcb_file.write_text(board)
         repairer = ClearanceRepairer(pcb_file)
 
-        # Footprint at (105, 100), pad "1" at local (0, 0) -> board (105, 100)
-        pads = repairer._find_pads_near(105.0, 100.0, 0.5, "F.Cu", ["GND"])
-        assert len(pads) >= 1
-        pad_info = pads[0]
-        assert pad_info[1] == "pad"
-        assert abs(pad_info[2] - 105.0) < 0.01
-        assert abs(pad_info[3] - 100.0) < 0.01
-
-    def test_find_pads_near_rotated_footprint(self, tmp_path: Path):
-        """_find_pads_near should account for footprint rotation."""
-        pcb_file = tmp_path / "pad_rot.kicad_pcb"
-        pcb_file.write_text(PCB_WITH_ROTATED_PAD_VIA_VIOLATION)
-
-        repairer = ClearanceRepairer(pcb_file)
-
-        # Footprint at (105, 100) rotated 90deg, pad local (0.5, 0).
-        # KiCad pcbnew negated-angle convention: +90 deg maps (0.5, 0) to
-        # (0, -0.5), so abs = (105, 99.5) (verified against pcbnew).
-        pads = repairer._find_pads_near(105.0, 99.5, 0.5, "F.Cu", ["GND"])
-        assert len(pads) >= 1
-        pad_info = pads[0]
-        assert pad_info[1] == "pad"
-        assert abs(pad_info[2] - 105.0) < 0.01
-        assert abs(pad_info[3] - 99.5) < 0.01
+        loc = Location(x_mm=x, y_mm=y, layer="F.Cu")
+        pad = repairer._nearest_any(loc, nets=["GND"], exclude=None)
+        assert pad is not None
+        assert pad.kind == "pad"
+        assert pad.net == "GND"
+        shape = repairer._shape_of(pad)
+        assert isinstance(shape, KPad)
+        assert abs(shape.cx - x) < 0.01
+        assert abs(shape.cy - y) < 0.01
 
     def test_choose_target_never_moves_pad(self, tmp_path: Path):
         """_choose_target should always return the non-pad object."""
