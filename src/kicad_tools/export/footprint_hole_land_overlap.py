@@ -114,7 +114,7 @@ Record
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import reduce
 from operator import or_
@@ -139,18 +139,13 @@ from .via_land_overlap import (
     _disposition_name,
     _drill_members,
     _Drilled,
-    _face_openings,
     _filled_capped_process,
-    _identify_plots,
     _Land,
-    _lands,
-    _member_texts,
     _natural,
     _Opening,
     _origin_name,
     _pad_has_property,
-    _plot_shift,
-    _registered,
+    _Preparation,
 )
 
 if TYPE_CHECKING:
@@ -534,7 +529,7 @@ def _observe_hole(
     *,
     mask: _Opening,
     paste: _Opening,
-    lands: list[_Land],
+    lands: Sequence[_Land],
     tree: Any,
     shift: tuple[float, float],
     process: Any | None,
@@ -601,6 +596,7 @@ def measure_footprint_hole_land_overlap(
     pin_in_paste_pads: Iterable[PinInPastePad] | None = None,
     archive_name: str | None = None,
     archive_sha256: str | None = None,
+    prepared: _Preparation | None = None,
 ) -> PreflightResult:
     """Measure the shipped archive's plated footprint holes against same-face SMD lands.
 
@@ -618,17 +614,21 @@ def measure_footprint_hole_land_overlap(
             ``pin_in_paste``; ``None`` declares nothing.
         archive_name: Bundle-relative archive name for the record.
         archive_sha256: SHA-256 of the archive for the record.
+        prepared: The plot and land geometry another land-overlap measurement
+            of the same ``board``, ``archive`` and ``use_aux_origin`` prepared
+            (Issue #12055), reused instead of being rebuilt. The result is the
+            same with or without it, and one prepared for other inputs is
+            ignored.
 
     Returns:
         The ``footprint_hole_land_overlap`` result to append to ``preflight_results``.
     """
-    from shapely import STRtree  # type: ignore[import-untyped]
-
     from kicad_tools._shapely import require_shapely
 
     require_shapely("footprint hole land overlap measurement")
+    prepared = _Preparation.of(prepared, board, archive, use_aux_origin)
     try:
-        texts = _member_texts(archive)
+        texts = prepared.texts
     except (BadZipFile, OSError):
         return unmeasured_footprint_hole_land_overlap(
             ["archive_unreadable"],
@@ -654,32 +654,26 @@ def measure_footprint_hole_land_overlap(
     observed: dict[str, set[int]] = {}
     overlapped: dict[str, set[int]] = {}
     if reached:
-        claims = _identify_plots(texts)
         process = _filled_capped_process(fabrication_process)
         pin_in_paste = _pin_in_paste(pin_in_paste_pads)
-        shift = _plot_shift(board, use_aux_origin)
         for face in (name for name in FACE_LAYERS if name in reached):
-            openings, unreadable = _face_openings(face, texts, claims, shift)
+            ready = prepared.face(face)
+            unreadable = ready.unreadable
             face_rows: list[dict[str, Any]] = []
             seen: set[int] = set()
             overlapped_face: set[int] = set()
             ambiguous = False
-            lands = [] if unreadable else _lands(board, face)
-            if lands and _registered(lands, openings[0]) is False:
-                unreadable = [f"{layer}:unregistered" for layer in FACE_LAYERS[face][1:]]
-                lands = []
-            if lands:
-                mask, paste = openings
-                tree = STRtree([land.geometry for land in lands])
+            if ready.tree is not None:
+                mask, paste = ready.openings
                 for index in reached[face]:
                     found, unsure = _observe_hole(
                         drills.matches[index],
                         face,
                         mask=mask,
                         paste=paste,
-                        lands=lands,
-                        tree=tree,
-                        shift=shift,
+                        lands=ready.lands,
+                        tree=ready.tree,
+                        shift=prepared.shift,
                         process=process,
                         pin_in_paste=pin_in_paste,
                     )

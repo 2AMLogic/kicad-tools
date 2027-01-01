@@ -100,9 +100,9 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import reduce
+from functools import cached_property, reduce
 from operator import or_
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from zipfile import BadZipFile, ZipFile
@@ -504,6 +504,109 @@ def _plot_shift(board: PCB, use_aux_origin: bool | None) -> tuple[float, float]:
     return (ox - bx, oy - by)
 
 
+@dataclass(frozen=True)
+class _Face:
+    """One outer face as a land-overlap measurement finds it.
+
+    ``unreadable`` names the layers that keep the face unmeasured; while it is
+    empty ``openings`` is the mask opening and then the stencil opening.
+    ``lands`` is empty and ``tree`` is ``None`` on an unmeasured face and on a
+    face with no SMD land, so ``tree`` alone says whether there is anything to
+    observe.
+    """
+
+    openings: tuple[_Opening, ...]
+    unreadable: tuple[str, ...]
+    lands: tuple[_Land, ...]
+    tree: Any | None
+
+
+class _Preparation:
+    """The plot and land geometry of one board and archive, built on first use.
+
+    Issue #12055. The routed-via measurement and the footprint-hole one
+    (:mod:`~kicad_tools.export.footprint_hole_land_overlap`) read the same plot
+    texts, identify the same layers and, on every face both reach, reconstruct
+    the same openings, check the same registration, collect the same SMD lands
+    and index them alike. One export hands both the same instance, so each of
+    those is done once; a measurement called on its own builds its own.
+
+    This is also the one place that decides whether a face is safe to measure.
+    Nothing is built before a measurement asks for it -- a face only one of
+    them reaches is prepared for that one alone -- and nothing is kept from a
+    step that raised: the next measurement repeats the step and reports its
+    own failure.
+    """
+
+    def __init__(
+        self, board: PCB, archive: Mapping[str, str] | ZipFile, use_aux_origin: bool | None
+    ) -> None:
+        self.board = board
+        self.archive = archive
+        self.use_aux_origin = use_aux_origin
+        self._faces: dict[str, _Face] = {}
+
+    @classmethod
+    def of(
+        cls,
+        prepared: _Preparation | None,
+        board: PCB,
+        archive: Mapping[str, str] | ZipFile,
+        use_aux_origin: bool | None,
+    ) -> _Preparation:
+        """``prepared`` when it was built for these very inputs, a new one otherwise.
+
+        Geometry prepared for another board, archive or plot origin is never
+        measured against.
+        """
+        if (
+            prepared is not None
+            and prepared.board is board
+            and prepared.archive is archive
+            and prepared.use_aux_origin == use_aux_origin
+        ):
+            return prepared
+        return cls(board, archive, use_aux_origin)
+
+    @cached_property
+    def texts(self) -> dict[str, str]:
+        """Text of every drill and Gerber member of the archive."""
+        return _member_texts(self.archive)
+
+    @cached_property
+    def claims(self) -> dict[str, list[tuple[str, str | None]]]:
+        """The ``(member, polarity)`` claims on each mask and paste layer."""
+        return _identify_plots(self.texts)
+
+    @cached_property
+    def shift(self) -> tuple[float, float]:
+        """Translation from the plot frame to the board-relative frame."""
+        return _plot_shift(self.board, self.use_aux_origin)
+
+    def face(self, face: str) -> _Face:
+        """The face's openings, registration verdict, SMD lands and land index.
+
+        A face whose mask or paste plot is missing, duplicated or unsupported
+        is left unmeasured, and so is one whose mask plot does not line up
+        with the board's lands (``<Layer>:unregistered``).
+        """
+        ready = self._faces.get(face)
+        if ready is None:
+            ready = self._faces[face] = self._prepare(face)
+        return ready
+
+    def _prepare(self, face: str) -> _Face:
+        from shapely import STRtree  # type: ignore[import-untyped]
+
+        openings, unreadable = _face_openings(face, self.texts, self.claims, self.shift)
+        lands = [] if unreadable else _lands(self.board, face)
+        if lands and _registered(lands, openings[0]) is False:
+            unreadable = [f"{layer}:unregistered" for layer in FACE_LAYERS[face][1:]]
+            lands = []
+        tree = STRtree([land.geometry for land in lands]) if lands else None
+        return _Face(tuple(openings), tuple(unreadable), tuple(lands), tree)
+
+
 def _filled_capped_process(fabrication_process: Mapping[str, Any] | None) -> Any | None:
     """The bundle's declared process, when it requires filled and capped vias."""
     from ..manufacturers.fabrication_process import get_fabrication_process
@@ -545,8 +648,8 @@ def _observe_hole(
     match: ViaMatch,
     face: str,
     *,
-    openings: list[_Opening],
-    lands: list[_Land],
+    openings: Sequence[_Opening],
+    lands: Sequence[_Land],
     tree: Any,
     shift: tuple[float, float],
     process: Any | None,
@@ -608,6 +711,7 @@ def measure_via_land_overlap(
     fabrication_process: Mapping[str, Any] | None = None,
     archive_name: str | None = None,
     archive_sha256: str | None = None,
+    prepared: _Preparation | None = None,
 ) -> PreflightResult:
     """Measure the shipped archive's plated via drills against same-face SMD lands.
 
@@ -621,17 +725,21 @@ def measure_via_land_overlap(
             same export, the bundle's declared via-in-pad process.
         archive_name: Bundle-relative archive name for the record.
         archive_sha256: SHA-256 of the archive for the record.
+        prepared: The plot and land geometry another land-overlap measurement
+            of the same ``board``, ``archive`` and ``use_aux_origin`` prepared
+            (Issue #12055), reused instead of being rebuilt. The result is the
+            same with or without it, and one prepared for other inputs is
+            ignored.
 
     Returns:
         The ``via_land_overlap`` result to append to ``preflight_results``.
     """
-    from shapely import STRtree  # type: ignore[import-untyped]
-
     from kicad_tools._shapely import require_shapely
 
     require_shapely("via land overlap measurement")
+    prepared = _Preparation.of(prepared, board, archive, use_aux_origin)
     try:
-        texts = _member_texts(archive)
+        texts = prepared.texts
     except (BadZipFile, OSError):
         return unmeasured_via_land_overlap(
             ["archive_unreadable"],
@@ -657,28 +765,22 @@ def measure_via_land_overlap(
     rows: list[dict[str, Any]] = []
     observed: dict[str, set[int]] = {}
     if reached:
-        claims = _identify_plots(texts)
         process = _filled_capped_process(fabrication_process)
-        shift = _plot_shift(board, use_aux_origin)
         for face in (name for name in FACE_LAYERS if name in reached):
-            openings, unreadable = _face_openings(face, texts, claims, shift)
+            ready = prepared.face(face)
+            unreadable = ready.unreadable
             face_rows: list[dict[str, Any]] = []
             seen: set[int] = set()
             ambiguous = False
-            lands = [] if unreadable else _lands(board, face)
-            if lands and _registered(lands, openings[0]) is False:
-                unreadable = [f"{layer}:unregistered" for layer in FACE_LAYERS[face][1:]]
-                lands = []
-            if lands:
-                tree = STRtree([land.geometry for land in lands])
+            if ready.tree is not None:
                 for index in reached[face]:
                     found, unsure = _observe_hole(
                         drills.matches[index],
                         face,
-                        openings=openings,
-                        lands=lands,
-                        tree=tree,
-                        shift=shift,
+                        openings=ready.openings,
+                        lands=ready.lands,
+                        tree=ready.tree,
+                        shift=prepared.shift,
                         process=process,
                     )
                     ambiguous |= unsure
