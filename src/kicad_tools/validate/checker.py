@@ -1090,28 +1090,13 @@ class DRCChecker:
             )
         if not self.fab_view:
             return DRCResults()
-        results = DRCResults()
-        if self.fab_view_gap_policy is None:
-            results.add(
-                DRCViolation(
-                    "physical_copper_gap_incomplete",
-                    # Info, mirroring the mask-bridge fail-closed shape: a
-                    # stackup with no DFM entry already drives the verdict to
-                    # incomplete upstream (_apply_dfm_table), so this must not
-                    # invent a blocking finding from an unknown band.
-                    "info",
-                    "Fab-view copper gap check incomplete: no DFM threshold "
-                    "entry for this stackup (gap severity bands unknown)",
-                )
+        # Issue #12043: the slit scan and the 2 oz mask-bridge check share
+        # one collection of the board's copper.
+        return self._absolutize(
+            physical_gap.check_fab_view_copper_gaps(
+                self.pcb, self.fab_view_gap_policy, self.fab_view_copper_oz
             )
-        else:
-            results.merge(
-                physical_gap.check_physical_copper_gap_fab_view(self.pcb, self.fab_view_gap_policy)
-            )
-        # Issue #8843: plus the 2 oz pad mask-bridge check (fails closed on
-        # unknown weight), independent of the gap bands.
-        results.merge(physical_gap.check_pad_mask_bridge(self.pcb, self.fab_view_copper_oz))
-        return self._absolutize(results)
+        )
 
     def check_tht_smd_spacing(self, via_drill_mm: float | None = None) -> DRCResults:
         """THT pad / anchor via to SMD pad spacing (Issue #8843); fab-view (jlcpcb) only.
