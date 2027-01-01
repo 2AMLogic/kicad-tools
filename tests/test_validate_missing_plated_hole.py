@@ -1,5 +1,7 @@
 """Tests for the ``missing_plated_hole`` rule (#8840)."""
 
+import math
+
 import pytest
 
 from kicad_tools.schema.pcb import PCB
@@ -133,3 +135,42 @@ def test_non_plated_hole_does_not_join_the_pads(tmp_path):
         _fp("H1", 10, 10, npth),
     )
     assert len(v) == 1
+
+
+def test_only_same_net_pads_are_measured_and_warnings_keep_board_order(tmp_path, monkeypatch):
+    # Nets 1, 0, 1 in that order on each face, all on one centre, with a via
+    # on net 2 that joins none of them.  A front pad is measured against its
+    # own net's back pads only -- 2 + 1 + 2 distances, not 3 x 3 -- and the
+    # warnings keep board order with the nets interleaved (#12066).
+    nets = ((1, "A"), (0, ""), (1, "A"))
+    fps = [
+        _fp(f"{side}{i}", 10, 10, _smd_net(layer, net, name))
+        for side, layer in (("T", "F.Cu"), ("B", "B.Cu"))
+        for i, (net, name) in enumerate(nets, start=1)
+    ]
+    via = '(via (at 10 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2))'
+    _, pcb, _ = _violations(tmp_path, *fps, via)
+
+    measured = []
+    real_dist = math.dist
+
+    def counting_dist(p, q):
+        measured.append((p, q))
+        return real_dist(p, q)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(math, "dist", counting_dist)
+        results = MissingPlatedHoleRule().check(pcb, None)
+
+    assert [v.items for v in results.violations] == [
+        ("T1.1", "B1.1"),
+        ("T1.1", "B3.1"),
+        ("T2.1", "B2.1"),
+        ("T3.1", "B1.1"),
+        ("T3.1", "B3.1"),
+    ]
+    assert {(v.rule_id, v.severity) for v in results.violations} == {
+        ("missing_plated_hole", "warning")
+    }
+    assert results.rules_checked == 1
+    assert len(measured) == 5
