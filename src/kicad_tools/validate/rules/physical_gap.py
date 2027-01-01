@@ -28,8 +28,9 @@ though it never calls the kernel module directly.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 from ...schema.pcb import _fill_token_is_filled
@@ -99,6 +100,26 @@ class CopperGap:
     b: Any
     layer: str
     witnesses: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SlitGrade:
+    """How one checker grades a measured slit (Issue #12043).
+
+    ``headline`` names the gap and its limit; the finding's message is the
+    headline, the closest boundaries and ``suffix``, in that order.
+    """
+
+    severity: str
+    headline: str
+    required_value: float | None = None
+    fab_band: str | None = None
+    suffix: str = ""
+
+
+# The board's copper, on demand: ``_collect(pcb)`` or a wrapper that answers
+# it once for several judgments over the same board.
+CollectCopper = Callable[[], tuple[list[CopperSource], list[str]]]
 
 
 @dataclass(frozen=True)
@@ -826,23 +847,47 @@ def _layer_slit_candidates(local, minimum_mm):
             yield distance, owner_indices, a, b
 
 
-def _scan_copper_gaps(pcb, minimum_mm: float, make_finding) -> DRCResults:
-    """Shared slit scan; *make_finding* severity-classifies one measured gap.
+def _slit_finding(gap: CopperGap, grade: SlitGrade, ox: float, oy: float) -> DRCViolation:
+    """The one place a measured slit's fields become a ``physical_copper_gap`` finding."""
+    a, b = gap.a, gap.b
+    return DRCViolation(
+        "physical_copper_gap",
+        grade.severity,
+        f"{grade.headline}; closest boundaries ({a.x + ox:.6f}, {a.y + oy:.6f}) and "
+        f"({b.x + ox:.6f}, {b.y + oy:.6f}){grade.suffix}",
+        location=((a.x + b.x) / 2, (a.y + b.y) / 2),
+        layer=gap.layer,
+        actual_value=gap.distance,
+        required_value=grade.required_value,
+        items=gap.ids,
+        witnesses=gap.witnesses,
+        nets=gap.nets,
+        closest_locations=((a.x, a.y), (b.x, b.y)),
+        same_net=len(gap.nets) == 1,
+        fab_band=grade.fab_band,
+    )
 
-    Called with keyword arguments ``distance`` (mm), ``nets`` / ``ids`` (the
-    owners' net names / identities), ``kinds`` (the owners' source kinds),
-    ``a`` / ``b`` (the closest boundary points), ``layer``, and the sheet-frame
-    origin ``ox`` / ``oy`` for message coordinates.  Returning ``None`` skips
-    the finding (e.g. a gap the fab does not judge); a returned violation
-    replaces any earlier one for the same copper pair when it measures closer.
+
+def _scan_copper_gaps(
+    collect: CollectCopper,
+    minimum_mm: float,
+    grade: Callable[[CopperGap], SlitGrade | None],
+    ox: float,
+    oy: float,
+) -> DRCResults:
+    """Shared slit scan over the copper ``collect()`` returns; *grade* classifies one slit.
+
+    *grade* receives each measured :class:`CopperGap` and returns its
+    :class:`SlitGrade`, or ``None`` for a gap the checker does not judge
+    (e.g. one the fab does not flag). A graded gap replaces any earlier one
+    for the same copper pair when it measures closer.
     """
     if not math.isfinite(minimum_mm) or minimum_mm <= 0:
         raise ValueError("Physical copper gap must be finite and positive")
-    sources, unsupported = _collect(pcb)
+    sources, unsupported = collect()
     # Measure in the board-relative frame; report coordinates in the message
     # in sheet frame like every other finding (violation fields are shifted
     # by DRCChecker._absolutize).
-    ox, oy = getattr(pcb, "board_origin", (0.0, 0.0))
     results = DRCResults(rules_checked=1)
     for detail in sorted(set(unsupported)):
         results.add(
@@ -857,20 +902,9 @@ def _scan_copper_gaps(pcb, minimum_mm: float, make_finding) -> DRCResults:
         key = gap.layer, gap.ids, gap.nets
         if key in findings and (findings[key].actual_value or 0) <= gap.distance:
             continue
-        violation = make_finding(
-            distance=gap.distance,
-            nets=gap.nets,
-            ids=gap.ids,
-            witnesses=gap.witnesses,
-            kinds=gap.kinds,
-            a=gap.a,
-            b=gap.b,
-            layer=gap.layer,
-            ox=ox,
-            oy=oy,
-        )
-        if violation is not None:
-            findings[key] = violation
+        graded = grade(gap)
+        if graded is not None:
+            findings[key] = _slit_finding(gap, graded, ox, oy)
     for key in sorted(findings):
         results.add(findings[key])
     return results
@@ -912,27 +946,30 @@ def check_physical_copper_gap(
     Facing-edge screening excludes local corners. This is a slit detector,
     not a guarantee about acute notches, etching chemistry or stale zone fills.
     """
+    ox, oy = getattr(pcb, "board_origin", (0.0, 0.0))
+    return _scan_copper_gaps(
+        lambda: _collect(pcb),
+        minimum_mm,
+        _explicit_slit_grade(minimum_mm, error_below_mm),
+        ox,
+        oy,
+    )
 
-    def make_finding(*, distance, nets, ids, witnesses, kinds, a, b, layer, ox, oy):
-        tiered_warning = error_below_mm is not None and distance >= error_below_mm
-        return DRCViolation(
-            "physical_copper_gap",
+
+def _explicit_slit_grade(
+    minimum_mm: float, error_below_mm: float | None
+) -> Callable[[CopperGap], SlitGrade]:
+    """Grade every slit against one explicit threshold (the Issue #8843 tiers are optional)."""
+
+    def grade(gap: CopperGap) -> SlitGrade:
+        tiered_warning = error_below_mm is not None and gap.distance >= error_below_mm
+        return SlitGrade(
             "warning" if tiered_warning else "error",
-            f"Physical copper gap {distance:.4f}mm < {minimum_mm:.4f}mm; "
-            f"closest boundaries ({a.x + ox:.6f}, {a.y + oy:.6f}) and "
-            f"({b.x + ox:.6f}, {b.y + oy:.6f})",
-            location=((a.x + b.x) / 2, (a.y + b.y) / 2),
-            layer=layer,
-            actual_value=distance,
+            f"Physical copper gap {gap.distance:.4f}mm < {minimum_mm:.4f}mm",
             required_value=minimum_mm,
-            items=ids,
-            witnesses=witnesses,
-            nets=nets,
-            closest_locations=((a.x, a.y), (b.x, b.y)),
-            same_net=len(nets) == 1,
         )
 
-    return _scan_copper_gaps(pcb, minimum_mm, make_finding)
+    return grade
 
 
 def check_physical_copper_gap_fab_view(pcb, policy: FabGapPolicy) -> DRCResults:
@@ -953,51 +990,38 @@ def check_physical_copper_gap_fab_view(pcb, policy: FabGapPolicy) -> DRCResults:
     not exist, and gaps the fab does not judge must not be severity-graded
     from guessed edges.
     """
+    ox, oy = getattr(pcb, "board_origin", (0.0, 0.0))
+    return _scan_copper_gaps(
+        lambda: _collect(pcb), policy.detection_edge_mm, _fab_view_slit_grade(policy), ox, oy
+    )
 
-    def make_finding(*, distance, nets, ids, witnesses, kinds, a, b, layer, ox, oy):
-        if "zone" in kinds:
-            return DRCViolation(
-                "physical_copper_gap",
+
+def _fab_view_slit_grade(policy: FabGapPolicy) -> Callable[[CopperGap], SlitGrade | None]:
+    """Grade a slit by the fab's recorded bands, or ``None`` where the fab has no verdict."""
+
+    def grade(gap: CopperGap) -> SlitGrade | None:
+        if "zone" in gap.kinds:
+            return SlitGrade(
                 "info",
-                f"Zone-fill clearance gap {distance:.4f}mm; closest boundaries "
-                f"({a.x + ox:.6f}, {a.y + oy:.6f}) and ({b.x + ox:.6f}, {b.y + oy:.6f}); "
-                "zone-fill (pour) copper is not judged by JLCDFM (issue #8938)",
-                location=((a.x + b.x) / 2, (a.y + b.y) / 2),
-                layer=layer,
-                actual_value=distance,
-                items=ids,
-                witnesses=witnesses,
-                nets=nets,
-                closest_locations=((a.x, a.y), (b.x, b.y)),
-                same_net=len(nets) == 1,
+                f"Zone-fill clearance gap {gap.distance:.4f}mm",
+                suffix="; zone-fill (pour) copper is not judged by JLCDFM (issue #8938)",
             )
-        band_name, band = policy.band_for(layer, kinds)
-        severity = band.severity_for(distance)
+        band_name, band = policy.band_for(gap.layer, gap.kinds)
+        severity = band.severity_for(gap.distance)
         if severity is None:
             return None
         edge = band.error_edge_mm if severity == "error" else band.detection_edge_mm
-        return DRCViolation(
-            "physical_copper_gap",
+        return SlitGrade(
             severity,
-            f"Physical copper gap {distance:.4f}mm < {edge:.4f}mm; "
-            f"closest boundaries ({a.x + ox:.6f}, {a.y + oy:.6f}) and "
-            f"({b.x + ox:.6f}, {b.y + oy:.6f})",
-            location=((a.x + b.x) / 2, (a.y + b.y) / 2),
-            layer=layer,
-            actual_value=distance,
+            f"Physical copper gap {gap.distance:.4f}mm < {edge:.4f}mm",
             required_value=edge,
-            items=ids,
-            witnesses=witnesses,
-            nets=nets,
-            closest_locations=((a.x, a.y), (b.x, b.y)),
-            same_net=len(nets) == 1,
             # Issue #8972: the population this gap was graded against, so
             # parity attribution can file it under the matching fab category
             # without splitting the user-visible rule id.
             fab_band=band_name,
         )
 
-    return _scan_copper_gaps(pcb, policy.detection_edge_mm, make_finding)
+    return grade
 
 
 class StaircaseSlitOracle:
@@ -1148,6 +1172,17 @@ def check_pad_mask_bridge(pcb, copper_oz: float | None) -> DRCResults:
     ``--copper``) reports a ``physical_copper_gap_incomplete`` *info* finding instead
     of assuming 1 oz (listed, never blocking).
     """
+    ox, oy = getattr(pcb, "board_origin", (0.0, 0.0))
+    return _pad_mask_bridge(copper_oz, lambda: _collect(pcb), ox, oy)
+
+
+def _pad_mask_bridge(
+    copper_oz: float | None, collect: CollectCopper, ox: float, oy: float
+) -> DRCResults:
+    """:func:`check_pad_mask_bridge` over the copper ``collect()`` returns.
+
+    Nothing is collected unless the weight is the one this check judges.
+    """
     from shapely import STRtree
 
     results = DRCResults(rules_checked=1)
@@ -1168,11 +1203,10 @@ def check_pad_mask_bridge(pcb, copper_oz: float | None) -> DRCResults:
     if abs(copper_oz - FAB_VIEW_MASK_BRIDGE_OZ) > 1e-6:
         return results
     limit = FAB_VIEW_MASK_BRIDGE_2OZ_MM
-    sources, unsupported = _collect(pcb)
+    sources, unsupported = collect()
     if unsupported:
         # The gap pass already reports incomplete geometry; stay quiet here.
         return results
-    ox, oy = getattr(pcb, "board_origin", (0.0, 0.0))
     for layer in sorted({s.layer for s in sources} & set(_EXTERNAL_LAYERS)):
         pads = [
             s for s in sources if s.layer == layer and s.kind == "pad" and not s.geometry.is_empty
@@ -1229,4 +1263,51 @@ def check_pad_mask_bridge(pcb, copper_oz: float | None) -> DRCResults:
                         fab_band="pad",
                     )
                 )
+    return results
+
+
+def check_fab_view_copper_gaps(
+    pcb, policy: FabGapPolicy | None, copper_oz: float | None
+) -> DRCResults:
+    """The fab view of this rule: slit bands and 2 oz mask bridges over one collection.
+
+    Both judgments read the same board copper, so it is collected once per
+    call and dropped with the results -- the next call sees the next board
+    edit (Issue #12043). ``DRCChecker.check_physical_copper_gap`` calls this
+    under ``fab_view``.
+
+    A resolved ``policy`` grades the slits (:func:`check_physical_copper_gap_fab_view`).
+    Without one there is no slit scan and an ``info``
+    ``physical_copper_gap_incomplete`` finding stands in for it: the bands
+    are unknown and must not be guessed (issue #8938). The pad mask bridge
+    runs either way (:func:`check_pad_mask_bridge`), and still fails closed
+    on an unknown weight.
+    """
+    results = DRCResults()
+    if policy is None:
+        results.add(
+            DRCViolation(
+                "physical_copper_gap_incomplete",
+                # Info, mirroring the mask-bridge fail-closed shape: a
+                # stackup with no DFM entry already drives the verdict to
+                # incomplete upstream (_apply_dfm_table), so this must not
+                # invent a blocking finding from an unknown band.
+                "info",
+                "Fab-view copper gap check incomplete: no DFM threshold "
+                "entry for this stackup (gap severity bands unknown)",
+            )
+        )
+
+    @cache
+    def collect():
+        return _collect(pcb)
+
+    ox, oy = getattr(pcb, "board_origin", (0.0, 0.0))
+    if policy is not None:
+        results.merge(
+            _scan_copper_gaps(
+                collect, policy.detection_edge_mm, _fab_view_slit_grade(policy), ox, oy
+            )
+        )
+    results.merge(_pad_mask_bridge(copper_oz, collect, ox, oy))
     return results
