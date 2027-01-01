@@ -27,7 +27,10 @@ import json
 import sys
 from pathlib import Path
 
-from kicad_tools.project import Project
+from kicad_tools.cli._schematic_pcb_inputs import (
+    add_schematic_pcb_arguments,
+    resolve_schematic_and_pcb,
+)
 from kicad_tools.validate.consistency import (
     LVSMatch,
     LVSResult,
@@ -43,21 +46,7 @@ def main(argv: list[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument(
-        "project",
-        nargs="?",
-        help="Path to .kicad_pro file (auto-finds schematic and PCB)",
-    )
-    parser.add_argument(
-        "--schematic",
-        "-s",
-        help="Path to .kicad_sch file (required if no project file)",
-    )
-    parser.add_argument(
-        "--pcb",
-        "-p",
-        help="Path to .kicad_pcb file (required if no project file)",
-    )
+    add_schematic_pcb_arguments(parser)
     parser.add_argument(
         "--format",
         choices=["table", "json", "summary"],
@@ -92,52 +81,10 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
-    # Determine schematic and PCB paths
-    schematic_path: Path | None = None
-    pcb_path: Path | None = None
-
-    if args.project:
-        project_path = Path(args.project)
-        if not project_path.exists():
-            print(f"Error: Project file not found: {project_path}", file=sys.stderr)
-            return 1
-
-        try:
-            project = Project.load(project_path)
-            if project._schematic_path:
-                schematic_path = project._schematic_path
-            if project._pcb_path:
-                pcb_path = project._pcb_path
-        except Exception as e:
-            print(f"Error loading project: {e}", file=sys.stderr)
-            return 1
-
-    # Allow overrides
-    if args.schematic:
-        schematic_path = Path(args.schematic)
-    if args.pcb:
-        pcb_path = Path(args.pcb)
-
-    # Validate we have both files
-    if not schematic_path or not pcb_path:
-        if not args.project:
-            print(
-                "Error: Must provide either project file or both --schematic and --pcb",
-                file=sys.stderr,
-            )
-        else:
-            if not schematic_path:
-                print("Error: Could not find schematic file in project", file=sys.stderr)
-            if not pcb_path:
-                print("Error: Could not find PCB file in project", file=sys.stderr)
+    paths = resolve_schematic_and_pcb(args)
+    if paths is None:
         return 1
-
-    if not schematic_path.exists():
-        print(f"Error: Schematic not found: {schematic_path}", file=sys.stderr)
-        return 1
-    if not pcb_path.exists():
-        print(f"Error: PCB not found: {pcb_path}", file=sys.stderr)
-        return 1
+    schematic_path, pcb_path = paths
 
     # Run LVS check
     try:
