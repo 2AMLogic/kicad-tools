@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from ..grid import is_on_grid, snap_to_grid
 from ..logging import _log_debug, _log_info, _log_warning
 from .elements import WireCollision
-from .netlist_mixin import _component_root
+from .netlist_mixin import _component_root, _instance_owns_pin
 from .wire_geometry import wire_segments_connect
 
 if TYPE_CHECKING:
@@ -280,6 +280,35 @@ class SchematicValidationMixin:
             return min(x1, x2) < px < max(x1, x2)
         return False
 
+    def _label_connection_points(self) -> set[tuple[float, float]]:
+        """Return the label positions that connect a pin placed on them.
+
+        A label on a pin puts the pin on the label's net without any wire.
+        That reaches something only if the name is also used at another
+        point, by a label, a power symbol or a hidden power-input pin. A name
+        used once on the sheet leaves the pin alone on its net. Hierarchical
+        labels always count, because their other end is on the parent sheet.
+        """
+        points_by_name: dict[str, set[tuple[float, float]]] = {}
+
+        def add(name: str, x: float, y: float) -> None:
+            points_by_name.setdefault(name, set()).add((round(x, 2), round(y, 2)))
+
+        labels = [*self.labels, *self.global_labels]  # type: ignore[attr-defined]
+        hier_labels = self.hier_labels  # type: ignore[attr-defined]
+        for label in [*labels, *hier_labels]:
+            add(label.text, label.x, label.y)
+        for pwr in self.power_symbols:  # type: ignore[attr-defined]
+            if pwr.net_name is not None:
+                add(pwr.net_name, pwr.x, pwr.y)
+        for sym in self.symbols:  # type: ignore[attr-defined]
+            for pin in sym.symbol_def.pins:
+                if pin.hidden and pin.pin_type == "power_in" and _instance_owns_pin(sym, pin):
+                    add(pin.name, *sym.pin_position(pin.number))
+
+        connecting = [label for label in labels if len(points_by_name[label.text]) > 1]
+        return {(round(label.x, 2), round(label.y, 2)) for label in [*connecting, *hier_labels]}
+
     def _check_unconnected_pins(self) -> list[dict]:
         """Check for unconnected pins on all symbols.
 
@@ -288,6 +317,7 @@ class SchematicValidationMixin:
         - A wire endpoint
         - A junction
         - A power symbol
+        - A label whose name is used elsewhere, or a hierarchical label
         - A no_connect marker
 
         A wire that passes over a pin without ending on it does not connect
@@ -313,6 +343,9 @@ class SchematicValidationMixin:
         # Power symbols (they connect at their position)
         for pwr in self.power_symbols:
             connected_points.add((round(pwr.x, 2), round(pwr.y, 2)))
+
+        # Labels anchored on a pin connect it by name, with no wire end there
+        connected_points |= self._label_connection_points()
 
         # No-connect markers (pins with these are intentionally unconnected)
         no_connect_points = set()
@@ -370,7 +403,7 @@ class SchematicValidationMixin:
                 if pos_rounded in no_connect_points:
                     continue
 
-                # Check if connected to a wire endpoint or junction
+                # Check if connected at this point
                 if pos_rounded in connected_points:
                     continue
 

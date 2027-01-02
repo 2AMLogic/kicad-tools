@@ -16,7 +16,14 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.schematic.models import Schematic
-from kicad_tools.schematic.models.elements import Junction, Label, PowerSymbol, Wire
+from kicad_tools.schematic.models.elements import (
+    GlobalLabel,
+    HierarchicalLabel,
+    Junction,
+    Label,
+    PowerSymbol,
+    Wire,
+)
 from kicad_tools.schematic.models.pin import Pin
 from kicad_tools.schematic.models.symbol import SymbolDef, SymbolInstance
 
@@ -102,6 +109,67 @@ def test_wire_crossing_a_signal_pin_is_an_unconnected_pin():
     (finding,) = _unconnected(sch)
     assert finding["type"] == "unconnected_pin"
     assert finding["severity"] == "error"
+
+
+def _add_label(sch: Schematic, kind: type, name: str, x: float, y: float) -> None:
+    labels = {
+        Label: sch.labels,
+        GlobalLabel: sch.global_labels,
+        HierarchicalLabel: sch.hier_labels,
+    }[kind]
+    labels.append(kind(name, x, y))
+
+
+@pytest.mark.parametrize("kind", [Label, GlobalLabel, HierarchicalLabel])
+def test_matching_label_on_a_crossed_pin_connects_it(kind):
+    """The label joins the pin to the rail by name; the crossing wire does not."""
+    sch = _output_at_rail("crossing")
+    _add_label(sch, kind, RAIL, 100, 100)
+
+    assert sch.get_net_for_pin("U1", "1") == RAIL
+    assert _power_findings(sch) == []
+    assert _unconnected(sch) == []
+
+
+@pytest.mark.parametrize("kind", [Label, GlobalLabel])
+def test_label_used_nowhere_else_does_not_connect_a_crossed_pin(kind):
+    """Two labels at one point are still one place, so the pin reaches nothing."""
+    sch = _output_at_rail("crossing")
+    _add_label(sch, kind, "OTHER", 100, 100)
+    _add_label(sch, kind, "OTHER", 100, 100)
+
+    (finding,) = _unconnected(sch)
+    assert finding["type"] == "unconnected_power_pin"
+    assert finding["location"] == (100, 100)
+
+
+def test_hierarchical_label_on_a_crossed_pin_connects_it_to_the_parent_sheet():
+    sch = _output_at_rail("crossing")
+    _add_label(sch, HierarchicalLabel, "OTHER", 100, 100)
+
+    assert _unconnected(sch) == []
+
+
+@pytest.mark.parametrize("kind", [Label, GlobalLabel])
+def test_labels_placed_on_two_pins_connect_them_without_wires(kind):
+    sch = Schematic("Labels on pins")
+    for ref, x, pin_type in (("U1", 100, "power_out"), ("U2", 150, "power_in")):
+        _place(sch, ref, x, 100, "VDD", pin_type)
+        _add_label(sch, kind, "OTHER", x, 100)
+
+    assert sch.get_net_for_pin("U1", "1") == sch.get_net_for_pin("U2", "1") == "OTHER"
+    assert _unconnected(sch) == []
+
+
+def test_label_naming_a_hidden_power_pin_connects_the_pin_under_it():
+    """A hidden power input is a global net named after the pin."""
+    sch = _output_at_rail("crossing")
+    _add_label(sch, GlobalLabel, "VCC", 100, 100)
+    assert len(_unconnected(sch)) == 1
+
+    _place(sch, "U2", 150, 100, "VCC", "power_in")
+    sch.symbols[-1].symbol_def.pins[0].hidden = True
+    assert [f["location"] for f in _unconnected(sch)] == [(150, 100)]
 
 
 def _labelled_supply_pin(sch: Schematic) -> None:
