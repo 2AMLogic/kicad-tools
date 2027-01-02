@@ -100,7 +100,7 @@ class HvKeepoutPlan:
 
 
 def copper_layer_names(pcb: PCB) -> list[str]:
-    """Names of every copper (signal/power) layer, in stack order."""
+    """Names of every copper layer, in stack order."""
     return [layer.name for layer in pcb.copper_layers]
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any
 
+from ..core.layers import COPPER_LAYER_TYPES
 from .types import (
     Action,
     BlockingElement,
@@ -749,7 +750,7 @@ class StrategyGenerator:
         """Get list of copper layer names."""
         layers = []
         for layer in pcb.layers.values():
-            if layer.type in ("signal", "power") and "Cu" in layer.name:
+            if layer.type in COPPER_LAYER_TYPES and "Cu" in layer.name:
                 layers.append(layer.name)
         return layers if layers else ["F.Cu", "B.Cu"]
 

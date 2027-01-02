@@ -792,6 +792,12 @@ def test_development_any_malformed_contributing_geometry_is_unknown(development_
     "layers,expected",
     [
         ('(layers (0 "F.Cu" signal) (31 "B.Cu" signal))', 2),
+        # Issue #12155: mixed and jumper layers are copper, and count.
+        (
+            '(layers (0 "F.Cu" signal) (1 "In1.Cu" mixed) (2 "In2.Cu" jumper)'
+            ' (31 "B.Cu" power) (44 "Edge.Cuts" user))',
+            4,
+        ),
         ("", None),
         ('(layers (bad "F.Cu" signal) (31 "B.Cu" signal))', None),
         ('(layers (0 "F.Cu" signal) (0 "B.Cu" signal))', None),

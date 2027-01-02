@@ -552,17 +552,8 @@ class TestStandardSessionMerge:
         (skip,) = imp.skipped
         assert skip.kind == "via" and "Via[0-1]" in skip.reason
 
-    @pytest.mark.parametrize("kind", ["ten_layer", "mixed_inner"])
-    def test_via_fallback_never_buried_when_dsn_drops_layers(self, tmp_path, kind):
-        """Round trip: the exporter's Via[0-n] name must not come back blind/buried."""
-        from kicad_tools.export.dsn import KiCadToDSNExporter
-
-        if kind == "ten_layer":
-            names = ["F.Cu", *(f"In{i}.Cu" for i in range(1, 9)), "B.Cu"]
-            types = ["signal"] * 10
-        else:
-            names = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
-            types = ["signal", "signal", "mixed", "signal"]
+    @staticmethod
+    def _typed_board(tmp_path, names, types):
         decl = "\n".join(
             f'    ({31 if n == "B.Cu" else i} "{n}" {t})'
             for i, (n, t) in enumerate(zip(names, types, strict=True))
@@ -572,7 +563,14 @@ class TestStandardSessionMerge:
             f'{decl}\n    (44 "Edge.Cuts" user)\n  )\n'
             '  (net 0 "")\n  (net 1 "GND")\n)\n'
         )
-        pcb = _write(tmp_path, pcb_text, "board.kicad_pcb")
+        return _write(tmp_path, pcb_text, "board.kicad_pcb")
+
+    def test_via_fallback_never_buried_when_dsn_drops_layers(self, tmp_path):
+        """Round trip: the exporter's Via[0-n] name must not come back blind/buried."""
+        from kicad_tools.export.dsn import KiCadToDSNExporter
+
+        names = ["F.Cu", *(f"In{i}.Cu" for i in range(1, 9)), "B.Cu"]
+        pcb = self._typed_board(tmp_path, names, ["signal"] * 10)
         exporter = KiCadToDSNExporter(pcb)
         exporter._load()
         exporter._extract_layers()
@@ -590,6 +588,45 @@ class TestStandardSessionMerge:
         else:
             (skip,) = imp.skipped
             assert skip.kind == "via" and via_name in skip.reason
+
+    _MIXED_INNER = (["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], ["signal", "signal", "mixed", "signal"])
+
+    def test_mixed_inner_layer_round_trips_a_through_via(self, tmp_path):
+        """Issue #12155: the exporter keeps a ``mixed`` layer, so ``Via[0-3]`` comes back."""
+        from kicad_tools.export.dsn import KiCadToDSNExporter
+
+        names, types = self._MIXED_INNER
+        pcb = self._typed_board(tmp_path, names, types)
+        exporter = KiCadToDSNExporter(pcb)
+        exporter._load()
+        exporter._extract_layers()
+        assert exporter._layers == names
+        via_name = exporter._via_padstack_name_for(0.6)
+        assert via_name == "Via[0-3]_Pad600_um"
+
+        body = f'    (network_out (net GND (via "{via_name}" 100000 100000)))'
+        imp = SESToKiCadImporter(_write(tmp_path, _session(body)))
+        out = imp.merge_into(pcb, tmp_path / "o.kicad_pcb")
+        (via,) = _vias(out)
+        assert '(layers "F.Cu" "B.Cu")' in via
+        assert not via.lstrip().startswith(("(via blind", "(via buried"))
+        assert imp.skipped == []
+
+    def test_short_range_from_an_older_export_is_still_skipped(self, tmp_path):
+        """``Via[0-2]`` is what the exporter wrote for this board before #12155.
+
+        With no ``library_out`` entry it is ambiguous against four copper
+        layers, so it is skipped rather than guessed (#6602).
+        """
+        names, types = self._MIXED_INNER
+        pcb = self._typed_board(tmp_path, names, types)
+        body = '    (network_out (net GND (via "Via[0-2]_Pad600_um" 100000 100000)))'
+        imp = SESToKiCadImporter(_write(tmp_path, _session(body)))
+        out = imp.merge_into(pcb, tmp_path / "o.kicad_pcb")
+
+        assert _vias(out) == []
+        (skip,) = imp.skipped
+        assert skip.kind == "via" and "Via[0-2]" in skip.reason
 
     def test_unknown_padstack_is_skipped_not_defaulted(self, tmp_path):
         pcb = _write(tmp_path, FOUR_LAYER_PCB, "four.kicad_pcb")
