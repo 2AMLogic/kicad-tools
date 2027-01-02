@@ -402,45 +402,6 @@ class ViaConflictManager:
         conflicts.sort(key=lambda c: c.distance)
         return conflicts
 
-    def find_all_via_conflicts(
-        self,
-        failed_nets: dict[int, list[Pad]],
-        net_names: dict[int, str] | None = None,
-    ) -> dict[int, list[ViaConflict]]:
-        """Find via conflicts for all nets that failed to route.
-
-        Args:
-            failed_nets: Mapping of net ID to list of pads that failed to route.
-            net_names: Optional mapping of net ID to net name.
-
-        Returns:
-            Mapping of net ID to list of ViaConflict objects.
-        """
-        all_conflicts: dict[int, list[ViaConflict]] = {}
-
-        for net_id, pads in failed_nets.items():
-            net_conflicts: list[ViaConflict] = []
-            for pad in pads:
-                conflicts = self.find_blocking_vias(
-                    pad=pad,
-                    pad_net=net_id,
-                    net_names=net_names,
-                )
-                net_conflicts.extend(conflicts)
-
-            if net_conflicts:
-                # Deduplicate by via position
-                seen: set[tuple[float, float]] = set()
-                unique_conflicts: list[ViaConflict] = []
-                for conflict in net_conflicts:
-                    key = (round(conflict.via.x, 4), round(conflict.via.y, 4))
-                    if key not in seen:
-                        seen.add(key)
-                        unique_conflicts.append(conflict)
-                all_conflicts[net_id] = unique_conflicts
-
-        return all_conflicts
-
     def find_blocking_traces(
         self,
         pad: Pad,
