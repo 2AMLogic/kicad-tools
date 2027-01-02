@@ -1030,11 +1030,12 @@ def test_committed_pcb_drc_state() -> None:
         "--mfr",
         "jlcpcb-tier1",
     ]
+    # No subprocess timeout: ``@board03_check_timeout`` bounds this check.  An
+    # inner ``timeout=120`` used to fire first on a slow runner (Issue #12432).
     proc = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
-        timeout=120,
         check=False,
     )
     stdout = proc.stdout

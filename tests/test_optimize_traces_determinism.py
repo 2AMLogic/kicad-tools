@@ -25,6 +25,11 @@ BOARD = (
     / "output"
     / "diffpair_test_routed.kicad_pcb"
 )
+# Each test runs two full ``kct optimize-traces`` processes.  Extended-tier runs
+# of one unchanged commit took 23-34 s and then 60 s, the global limit, on a
+# slower runner (Issue #12432).  180 s is 3x that slow run.
+pytestmark = pytest.mark.timeout(180)
+
 _UUID = re.compile(r'\(uuid "?([0-9a-fA-F-]+)"?\)')
 
 
