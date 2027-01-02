@@ -1455,25 +1455,16 @@ class ClearanceRepairer:
             )
             return "not_cleared"
 
-        # ``prefer`` picks the first item to try; the other movable item is
-        # the fallback.  Pads and locked tracks/vias never move.
+        # Try the preferred kind first, keeping the other item as a fallback.
+        # A stable sort preserves report order for ties and unknown preferences.
         movable = [c for c in (a, b) if c.movable]
-        primary = self._choose_target(
-            self._legacy_tuple(a) if a.movable else None,
-            self._legacy_tuple(b) if b.movable else None,
-            prefer,
-        )
-        order: list[tuple[_Copper, _Copper]] = []
-        if primary is not None:
-            first = a if primary[0] is a.node else b
-            order.append((first, b if first is a else a))
-            second = order[0][1]
-            if second in movable:
-                order.append((second, first))
+        preferred_kind = {"move-trace": "segment", "move-via": "via"}.get(prefer)
+        movable.sort(key=lambda c: c.kind != preferred_kind)
 
         reasons: list[str] = []
         exceeded = False
-        for target, other in order:
+        for target in movable:
+            other = b if target is a else a
             outcome = self._try_nudge(
                 violation, target, other, required, margin, max_displacement, dry_run, result
             )
@@ -1487,7 +1478,7 @@ class ClearanceRepairer:
                 exceeded = True
             reasons.append(f"moving the {target.kind}: {outcome}")
 
-        if not order:
+        if not movable:
             result.skipped_infeasible += 1
             self._note_unrepaired(
                 result, violation, before, "neither item can move (pads or locked copper)"
@@ -1514,20 +1505,6 @@ class ClearanceRepairer:
         if not dry_run:
             self._failed_pairs.append((violation, a, b, required, "not_cleared"))
         return "not_cleared"
-
-    def _legacy_tuple(self, copper: _Copper) -> tuple[SExp, str, float, float, str, str]:
-        """``(node, type, x, y, layer, net)`` -- the shape older helpers take."""
-        shape = self._shape_of(copper)
-        box = _bbox_of(shape)
-        layer = self._segment_layer(copper.node) if copper.kind == "segment" else ""
-        return (
-            copper.node,
-            copper.kind,
-            (box[0] + box[2]) / 2,
-            (box[1] + box[3]) / 2,
-            layer,
-            copper.net,
-        )
 
     def _pin_state(self, node: SExp, via_points: list[tuple[float, float]]) -> tuple[bool, bool]:
         """Whether each end of a segment is anchored (and so stays put).
@@ -2019,57 +1996,6 @@ class ClearanceRepairer:
                     "cleared, then a later repair moved copper back into violation",
                 )
         self._repaired_pairs = []
-
-    def _choose_target(
-        self,
-        obj1: tuple[SExp, str, float, float, str, str] | None,
-        obj2: tuple[SExp, str, float, float, str, str] | None,
-        prefer: str,
-    ) -> tuple[SExp, str, float, float, str, str] | None:
-        """Choose which object to nudge.
-
-        Args:
-            obj1: First object (node, type, x, y, layer, net)
-            obj2: Second object (node, type, x, y, layer, net)
-            prefer: "move-trace" or "move-via"
-
-        Returns:
-            The chosen object to move, or None if neither is movable
-        """
-        if obj1 is None and obj2 is None:
-            return None
-        if obj1 is None:
-            return obj2
-        if obj2 is None:
-            return obj1
-
-        _, type1, _, _, _, _ = obj1
-        _, type2, _, _, _, _ = obj2
-
-        # Pads are immovable -- always move the other object.
-        # If both are pads, neither can be moved.
-        if type1 == "pad" and type2 == "pad":
-            return None
-        if type1 == "pad":
-            return obj2
-        if type2 == "pad":
-            return obj1
-
-        if prefer == "move-trace":
-            if type1 == "segment":
-                return obj1
-            if type2 == "segment":
-                return obj2
-            # Both are vias or other types, move the first one
-            return obj1
-        elif prefer == "move-via":
-            if type1 == "via":
-                return obj1
-            if type2 == "via":
-                return obj2
-            return obj1
-        else:
-            return obj1
 
     @staticmethod
     def _get_node_width(node: SExp) -> float:

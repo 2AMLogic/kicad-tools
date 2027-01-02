@@ -166,8 +166,8 @@ class TestClearanceRepairer:
         # Original should be unchanged
         assert pcb_file.read_text() == PCB_WITH_CLEARANCE_VIOLATION
 
-    def test_prefer_move_via(self, pcb_file: Path, drc_report: DRCReport):
-        """Should prefer moving vias when prefer=move-via."""
+    def test_same_kind_pairs_keep_report_order(self, pcb_file: Path, drc_report: DRCReport):
+        """Both the track pair and the via pair should move their first item."""
         repairer = ClearanceRepairer(pcb_file)
 
         result = repairer.repair_from_report(
@@ -177,10 +177,7 @@ class TestClearanceRepairer:
             dry_run=True,
         )
 
-        # At least some nudges should target vias
-        via_nudges = [n for n in result.nudges if n.object_type == "via"]
-        # We expect the via violation to be handled with a via nudge
-        assert len(via_nudges) >= 0  # May still move traces if vias aren't found
+        assert [n.uuid for n in result.nudges] == ["seg-1", "via-1"]
 
     def test_repair_result_summary(self):
         """RepairResult summary should be readable."""
@@ -2012,39 +2009,6 @@ class TestPadClearanceRepair:
         assert abs(shape.cx - x) < 0.01
         assert abs(shape.cy - y) < 0.01
 
-    def test_choose_target_never_moves_pad(self, tmp_path: Path):
-        """_choose_target should always return the non-pad object."""
-        pcb_file = tmp_path / "choose.kicad_pcb"
-        pcb_file.write_text(PCB_WITH_PAD_SEGMENT_VIOLATION)
-
-        repairer = ClearanceRepairer(pcb_file)
-
-        from kicad_tools.sexp import SExp
-
-        # Create mock objects
-        mock_pad = (SExp("pad"), "pad", 105.0, 100.0, "F.Cu", "GND")
-        mock_seg = (SExp("segment"), "segment", 105.0, 100.12, "F.Cu", "+3.3V")
-        mock_via = (SExp("via"), "via", 105.0, 100.35, "F.Cu", "+3.3V")
-
-        # Pad + segment -> always returns segment
-        target = repairer._choose_target(mock_pad, mock_seg, "move-trace")
-        assert target[1] == "segment"
-
-        target = repairer._choose_target(mock_seg, mock_pad, "move-trace")
-        assert target[1] == "segment"
-
-        # Pad + via -> always returns via
-        target = repairer._choose_target(mock_pad, mock_via, "move-via")
-        assert target[1] == "via"
-
-        target = repairer._choose_target(mock_via, mock_pad, "move-via")
-        assert target[1] == "via"
-
-        # Pad + pad -> returns None (neither movable)
-        mock_pad2 = (SExp("pad"), "pad", 105.5, 100.0, "F.Cu", "+3.3V")
-        target = repairer._choose_target(mock_pad, mock_pad2, "move-trace")
-        assert target is None
-
     def test_pad_segment_included_in_fix_drc_count(self, tmp_path: Path):
         """fix-drc should count pad-segment and pad-via violations."""
         pcb_file = tmp_path / "pad_seg_drc.kicad_pcb"
@@ -3112,6 +3076,22 @@ class TestHonestRepair6434:
         assert result.nudges[0].displacement_y > 0
         repairer.save()
         assert _measure_pair(pcb, "trk-a", "via-a") >= 0.175
+
+    @pytest.mark.parametrize(
+        ("items", "prefer", "expected_uuid"),
+        [
+            (_TRACK_VIA_ITEMS[::-1], "move-trace", "trk-a"),
+            (_TRACK_VIA_ITEMS[::-1], "unknown", "via-a"),
+            (_TRACK_VIA_ITEMS, "unknown", "trk-a"),
+        ],
+    )
+    def test_target_order(self, tmp_path: Path, items: list[dict], prefer: str, expected_uuid: str):
+        """A known preference takes priority, otherwise the first reported item moves."""
+        pcb = _write_honest_board(tmp_path, _TRACK_VIA_COPPER)
+        result = ClearanceRepairer(pcb).repair_from_report(self._report(items), prefer=prefer)
+
+        (nudge,) = result.nudges
+        assert nudge.uuid == expected_uuid
 
     def test_unclearable_pair_is_reported_and_board_unchanged(self, tmp_path: Path):
         """Both track ends on vias and the foreign via locked: nothing can move."""
