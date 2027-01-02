@@ -22,6 +22,7 @@ from kicad_tools.constraints import (
     ConstraintConflictDetector,
 )
 from kicad_tools.constraints.locks import RegionConstraint
+from kicad_tools.optim import load_constraints_from_yaml
 from kicad_tools.optim.constraints import GroupingConstraint
 from kicad_tools.optim.keepout import (
     KeepoutZone,
@@ -121,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Error: Constraints file not found: {constraints_path}", file=sys.stderr)
             return 1
         try:
-            grouping_constraints.extend(_load_grouping_constraints(constraints_path))
+            grouping_constraints.extend(load_constraints_from_yaml(constraints_path))
         except Exception as e:
             print(f"Error loading constraints: {e}", file=sys.stderr)
             return 1
@@ -144,46 +145,6 @@ def main(argv: list[str] | None = None) -> int:
         output_table(conflicts, pcb_path, args.verbose)
 
     return 1 if conflicts else 0
-
-
-def _load_grouping_constraints(path: Path) -> list[GroupingConstraint]:
-    """Load grouping constraints from YAML file."""
-    import yaml
-
-    with open(path) as f:
-        data = yaml.safe_load(f)
-
-    constraints = []
-    for group_data in data.get("groups", []):
-        from kicad_tools.optim.constraints import SpatialConstraint
-
-        spatial_constraints = []
-        for c in group_data.get("constraints", []):
-            ctype = c.get("type")
-            if ctype == "max_distance":
-                spatial_constraints.append(
-                    SpatialConstraint.max_distance(
-                        anchor=c.get("anchor", ""),
-                        radius_mm=c.get("radius_mm", 10.0),
-                    )
-                )
-            elif ctype == "alignment":
-                spatial_constraints.append(
-                    SpatialConstraint.alignment(
-                        axis=c.get("axis", "horizontal"),
-                        tolerance_mm=c.get("tolerance_mm", 0.5),
-                    )
-                )
-
-        constraints.append(
-            GroupingConstraint(
-                name=group_data.get("name", ""),
-                members=group_data.get("members", []),
-                constraints=spatial_constraints,
-            )
-        )
-
-    return constraints
 
 
 def output_table(
