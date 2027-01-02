@@ -480,6 +480,67 @@ def is_power_rail_name(net_name: str) -> bool:
     return any(rx.search(base) for rx in _POWER_RAIL_NAME_RES)
 
 
+# --- Voltage stated by a rail name (issue #12137) ---------------------------
+#
+# ``kct analyze electrical-rating`` and the ``kct check`` LED rule each had a
+# parser for this and disagreed (``EN_12V``, ``1P8V``, ``V3P3``, ``0V``,
+# ``+5VA``).  The one parser follows the rules above: the voltage token leads
+# the name, alone or behind a single supply word, and a signal qualifier
+# means the name states no voltage.
+
+_VBUS_NAME_RE = re.compile(r"^\+?VBUS$", re.IGNORECASE)
+
+#: Words that may precede the voltage without being rail names themselves:
+#: the ``P``/``V`` prefix (``P3V3``, ``V5V0``), ``RAIL_5V``, and a regulator
+#: compensation net (``VREG_1V2``), which is no supply rail but does sit at
+#: the voltage it names.
+_VOLTAGE_PREFIX_WORDS: frozenset[str] = frozenset({"P", "V", "RAIL", "VREG"})
+
+_RAIL_VOLTAGE_RE = re.compile(
+    r"^(?:(?P<word>\+?[A-Z]+?)_?)?(?P<sign>[+-]?)(?:"
+    r"(?P<decimal>\d+(?:\.\d+)?)V"  # 5V, 3.3V
+    r"|(?P<euro>\d+V\d+)"  # 3V3, 12V0
+    r"|V(?P<vp>\d+[PV]\d+)"  # V3P3, V5V0
+    r"|(?P<pv>\d+P\d+)V"  # 1P8V
+    rf")[ADPS]?{_QUALIFIERS}$",
+    re.IGNORECASE,
+)
+
+
+def rail_voltage_from_name(net_name: str | None) -> float | None:
+    """Signed voltage (V) that a supply-rail *name* states, or ``None``.
+
+    ``+3V3``, ``3.3V``, ``/+3V3`` -> 3.3; ``-12V`` -> -12.0; ``1P8V``,
+    ``V1P8`` -> 1.8; ``+5VA``, ``+5V_OUT``, ``P5V``, ``VDD_5V``, ``VIN_5V``
+    -> 5.0; ``VBUS`` -> 5.0 (USB convention).
+
+    ``None`` means the name states no voltage -- the caller must not guess:
+
+    * no voltage in the name: ``VCC``, ``VBAT``, ``+VIN``, ``GND``;
+    * ``0V``, which names a ground rather than a supply;
+    * a signal derived from a rail (``3V3_EN``, ``+12V_SENSE``).  Unlike
+      :func:`is_power_rail_name` a leading ``+`` is no exemption: an enable
+      or sense net named after a rail need not sit at the rail's voltage;
+    * a voltage behind a word that is not a supply rail (``EN_12V``,
+      ``USB_5V``, ``REF_1V65``);
+    * KiCad's auto-generated names.
+    """
+    base = _rail_base_name(net_name or "")
+    if base is None or _has_signal_qualifier(base):
+        return None
+    if _VBUS_NAME_RE.match(base):
+        return 5.0
+    match = _RAIL_VOLTAGE_RE.match(base)
+    if match is None:
+        return None
+    word = match["word"]
+    if word and word.upper() not in _VOLTAGE_PREFIX_WORDS and not is_power_rail_name(word):
+        return None
+    digits = next(match[g] for g in ("decimal", "euro", "vp", "pv") if match[g])
+    volts = float(match["sign"] + digits.upper().replace("V", ".").replace("P", "."))
+    return volts or None
+
+
 # =============================================================================
 # CLASSIFICATION FUNCTIONS
 # =============================================================================

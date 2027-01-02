@@ -32,6 +32,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from ...router.net_class import rail_voltage_from_name
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
 
@@ -103,17 +104,6 @@ _GROUND_NET_RE = re.compile(
     r"^(?:(?:[ADP]?(?:GND|VSS)|(?:GND|VSS)_?[ADP])(?:_?[0-9]+)?|0V|GROUND)$",
     re.IGNORECASE,
 )
-
-_RAIL_NAME_RE = re.compile(
-    r"(?:(?:VDDIO|VCCIO|VDD|VCC|VBAT|VIN|PWR|RAIL|P)_?)?"
-    r"(?P<sign>[+-]?)(?:(?P<decimal>\d+(?:\.\d+)?)V|"
-    r"(?P<euro>\d+V\d+)|V(?P<vp>\d+P\d+)|(?P<pv>\d+P\d+)V)",
-    re.IGNORECASE,
-)
-_NAMED_RAIL_VOLTAGES: dict[str, float] = {
-    "VBUS": 5.0,
-    "+VBUS": 5.0,
-}
 
 _IO_SUPPLY_PIN_RE = re.compile(
     r"^(?:VDDIO|VCCIO|VIO|OVDD|IOVDD|VCCO|VDD_IO|VCC_IO)[0-9_A-Z]*$",
@@ -427,28 +417,6 @@ def parse_current_ma(raw: str | None) -> float | None:
     return val if math.isfinite(val) and val > 0 else None
 
 
-def infer_rail_voltage(net_name: str | None) -> float | None:
-    """Infer a power net's signed voltage (V) from its name, or ``None`` if unknown."""
-    if not net_name:
-        return None
-    stripped = net_name.strip().lstrip("/")
-    if not stripped:
-        return None
-    leaf = stripped.rsplit("/", 1)[-1]
-    if _is_ground_net(leaf):
-        return None
-
-    upper = leaf.upper()
-    if upper in _NAMED_RAIL_VOLTAGES:
-        return _NAMED_RAIL_VOLTAGES[upper]
-
-    match = _RAIL_NAME_RE.fullmatch(upper)
-    if match is None:
-        return None
-    digits = next(match[name] for name in ("decimal", "euro", "vp", "pv") if match[name])
-    return float(match["sign"] + digits.replace("V", ".").replace("P", "."))
-
-
 def nearest_e24(ohms: float) -> float:
     """Return the nearest standard E24 resistance value (ohms) by relative distance."""
     if not math.isfinite(ohms) or ohms <= 0:
@@ -566,7 +534,7 @@ def _resolve_net_voltage(
         return mapped, f"voltage map ('{net_name}')"
     if _is_ground_net(net_name):
         return 0.0, f"ground ('{net_name}')"
-    inferred = infer_rail_voltage(net_name)
+    inferred = rail_voltage_from_name(net_name)
     if inferred is not None:
         return inferred, f"net '{net_name}'"
     return None, None
@@ -820,7 +788,7 @@ def _evaluate_single_led_at(
     ambiguity_reasons: list[str] = []
 
     for net_name in led_nets:
-        if _is_ground_net(net_name) or infer_rail_voltage(net_name) is not None:
+        if _is_ground_net(net_name) or rail_voltage_from_name(net_name) is not None:
             continue
         mapped = net_name in config.net_voltages or net_name in config.net_voltage_ranges
         # A two-pad mapped endpoint can look identical to a measured junction

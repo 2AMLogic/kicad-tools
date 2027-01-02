@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli import check_cmd
+from kicad_tools.router.net_class import rail_voltage_from_name
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate import DRCChecker
 from kicad_tools.validate.known_warnings import NON_GATING_RULE_PREFIXES
@@ -34,7 +35,6 @@ from kicad_tools.validate.rules.led_drive_current import (
     LedDriveCurrentRule,
     LedOverride,
     evaluate_led_drive_currents,
-    infer_rail_voltage,
     nearest_e24,
     parse_current_ma,
     parse_resistance_ohms,
@@ -1824,7 +1824,7 @@ class TestAdditionalTopologiesAndConfigValidation:
     ],
 )
 def test_rail_names(net, expected):
-    assert infer_rail_voltage(net) == expected
+    assert rail_voltage_from_name(net) == expected
 
 
 def _branch(nets, resistor_end, led_end, mid_terminal, *, resistance="1k3"):

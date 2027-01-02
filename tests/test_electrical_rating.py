@@ -136,6 +136,40 @@ def test_cap_skip_unparseable_rating():
     assert "Voltage_Rating" in (c4.reason or "")
 
 
+def test_cap_on_a_signal_named_after_a_rail_is_skipped(tmp_path, capsys):
+    # Issue #12137: EN_12V is an enable signal, not a 12 V rail. C2 (rated
+    # 10 V) used to FAIL against "need>=14.40V" and the command exited 1.
+    import json
+
+    sch = tmp_path / "en12v.kicad_sch"
+    sch.write_text(CAPS.read_text().replace('(label "+12V"', '(label "EN_12V"'))
+
+    rc = analyze_main(["electrical-rating", str(sch), "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    rows = {row["reference"]: row for row in payload["census"]}
+    for ref in ("C1", "C2"):
+        assert rows[ref]["status"] == "SKIP"
+        assert rows[ref]["reason"] == "unknown rail voltage"
+    assert payload["summary"]["fail"] == 0
+    assert payload["summary"]["checked"] == 0
+
+
+def test_cap_on_unknown_rail_is_skipped_when_ground_is_named_0v(tmp_path):
+    # Issue #12137: "0V" names a ground. Read as a 0 V supply it gave C3, which
+    # sits on VCC, a rail to PASS against ("need>=0.00V").
+    sch = tmp_path / "zero_volt_ground.kicad_sch"
+    sch.write_text(CAPS.read_text().replace('(label "GND"', '(label "0V"'))
+
+    results = _by_ref(ElectricalRatingAnalyzer().analyze(sch))
+    assert results["C3"].status == "SKIP"
+    assert results["C3"].reason == "unknown rail voltage"
+    # The +12V capacitors are judged as before.
+    assert results["C1"].status == "PASS"
+    assert results["C2"].status == "FAIL"
+    assert results["C2"].rail_net == "+12V"
+
+
 def test_cap_derate_margin_parameter():
     # A tighter margin makes the 16V cap on the 12V rail insufficient:
     # need >= 12 * (1 + 0.4) = 16.8 > 16 -> FAIL.
