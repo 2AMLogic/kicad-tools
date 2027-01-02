@@ -105,6 +105,24 @@ class TestIdentifyDecouplingGroups:
         ]
         assert identify_decoupling_groups(nets) == []
 
+    @pytest.mark.parametrize("ic", ["IC1", "ic12", "U3"])
+    def test_ic_prefixed_reference_is_an_ic(self, ic):
+        # Issue #12128: ``IC1`` has supply pins to decouple, like ``U1``.
+        nets = [
+            Net("+3V3", [(ic, "1"), ("C1", "1")]),
+            Net("GND", [(ic, "2"), ("C1", "2")]),
+        ]
+        [group] = identify_decoupling_groups(nets)
+        assert group.pins == (SupplyPin(ic, "1"),)
+
+    @pytest.mark.parametrize("ref", ["I1", "ICSP1", "USB1", "Q1", ""])
+    def test_other_references_are_not_ics(self, ref):
+        nets = [
+            Net("+3V3", [(ref, "1"), ("C1", "1")]),
+            Net("GND", [(ref, "2"), ("C1", "2")]),
+        ]
+        assert identify_decoupling_groups(nets) == []
+
 
 # ---------------------------------------------------------------------------
 # Assignment
@@ -553,6 +571,43 @@ class TestOptimizePlacementWiring:
 
 
 class TestPhysicsClusterSprings:
+    @pytest.mark.parametrize("rail", ["+3.3V", "MCU_SUPPLY"])
+    def test_cluster_springs_use_pcb_pin_types(self, decap_pcb, rail):
+        from kicad_tools.optim import PlacementOptimizer
+        from kicad_tools.optim.bottom_up_placement import place_hierarchical_from_pcb
+        from kicad_tools.schema.pcb import PCB
+
+        # C1 is nearer EN (U1.3) than VDD (U1.1). Only VDD is a supply pin.
+        decap_pcb.write_text(
+            _DECAP_PCB.replace("+3V3", rail).replace("(at 26.0 26.0 0)", "(at 16 20 0)")
+        )
+        pcb = PCB.load(str(decap_pcb))
+        optimizer = PlacementOptimizer.from_pcb(pcb, enable_clustering=True)
+        springs = [
+            (s.comp2_ref, s.comp1_ref, s.pin1_num)
+            for s in optimizer.springs
+            if s.net_name == "_cluster_power"
+        ]
+        assert springs == [("C1", "U1", "1")]
+
+        [layout] = place_hierarchical_from_pcb(pcb).clusters
+        assert layout.cluster.anchor == "U1"
+        assert layout.cluster.member_pins == {"C1": "1"}
+
+    def test_switch_node_pin_function_does_not_establish_a_supply(self, decap_pcb):
+        from kicad_tools.optim import PlacementOptimizer
+        from kicad_tools.schema.pcb import PCB
+
+        # A regulator's SW pin can be typed power_out without being a supply.
+        decap_pcb.write_text(
+            _DECAP_PCB.replace("+3V3", "BUCK_NODE").replace(
+                '(pinfunction "VDD") (pintype "power_in")',
+                '(pinfunction "SW") (pintype "power_out")',
+            )
+        )
+        optimizer = PlacementOptimizer.from_pcb(PCB.load(str(decap_pcb)), enable_clustering=True)
+        assert not any(s.net_name == "_cluster_power" for s in optimizer.springs)
+
     def test_power_cluster_springs_spread_caps_over_supply_pins(self):
         from kicad_tools.optim.components import (
             ClusterType,
@@ -597,6 +652,66 @@ class TestPhysicsClusterSprings:
         # Supply pad (1) of each cap to a distinct U1 supply pin; the nearer
         # cap (C2) keeps pin 1, so C1 goes to pin 2 rather than crowding it.
         assert springs == {"C2": ("1", "1"), "C1": ("2", "1")}
+
+    @pytest.mark.parametrize(
+        "member_pins, expected",
+        [
+            # Both caps are recorded against pin 2, so neither is re-paired.
+            ({"C1": "2", "C2": "2"}, {"C1": ("2", "1"), "C2": ("2", "1")}),
+            # C2 has its pin; C1 has none recorded and takes the free pin.
+            ({"C2": "2"}, {"C1": ("1", "1"), "C2": ("2", "1")}),
+            # Pin 3 is U1's ground pin: not a pin on the cap's rail, so ignored.
+            ({"C2": "3"}, {"C1": ("2", "1"), "C2": ("1", "1")}),
+        ],
+    )
+    def test_power_cluster_springs_follow_member_pins(self, member_pins, expected):
+        """Issue #12128: a cap goes to the pin the cluster records for it."""
+        from kicad_tools.optim.components import (
+            ClusterType,
+            Component,
+            FunctionalCluster,
+            Pin,
+        )
+        from kicad_tools.optim.geometry import Polygon
+        from kicad_tools.optim.placement import PlacementOptimizer
+
+        optimizer = PlacementOptimizer(Polygon.rectangle(50, 50, 100, 100))
+        optimizer.add_component(
+            Component(
+                ref="U1",
+                x=50,
+                y=50,
+                pins=[
+                    Pin(number="1", x=45, y=50, net=1, net_name="+3V3"),
+                    Pin(number="2", x=55, y=50, net=1, net_name="+3V3"),
+                    Pin(number="3", x=50, y=45, net=2, net_name="GND"),
+                ],
+            )
+        )
+        # Both caps start nearest pin 1, as in the test above.
+        for ref, x in (("C1", 40.0), ("C2", 42.0)):
+            optimizer.add_component(
+                Component(
+                    ref=ref,
+                    x=x,
+                    y=50,
+                    pins=[
+                        Pin(number="1", x=x - 1, y=50, net=1, net_name="+3V3"),
+                        Pin(number="2", x=x + 1, y=50, net=2, net_name="GND"),
+                    ],
+                )
+            )
+
+        optimizer.add_cluster(
+            FunctionalCluster(
+                cluster_type=ClusterType.POWER,
+                anchor="U1",
+                members=["C1", "C2"],
+                member_pins=member_pins,
+            )
+        )
+        springs = {s.comp2_ref: (s.pin1_num, s.pin2_num) for s in optimizer.springs if s.net == -1}
+        assert springs == expected
 
 
 class TestBackSideCaptureSide:

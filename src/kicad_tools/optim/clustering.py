@@ -8,53 +8,22 @@ that should be placed near each other during optimization.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
-from kicad_tools.optim.components import ClusterType, Component, FunctionalCluster
+from kicad_tools.optim.components import (
+    ClusterType,
+    Component,
+    FunctionalCluster,
+    PinNetResolver,
+)
+from kicad_tools.router.net_class import is_ground_rail_name, is_power_rail_name, is_power_rail_pin
+
+if TYPE_CHECKING:
+    from kicad_tools.placement.decoupling import SupplyPin
 
 __all__ = ["detect_functional_clusters", "ClusterDetector"]
 
-
-# Common bypass/decoupling capacitor values (in Farads, scientific notation)
-BYPASS_CAP_VALUES = {
-    "100nF",
-    "100n",
-    "0.1uF",
-    "0.1u",
-    "10nF",
-    "10n",
-    "1uF",
-    "1u",
-    "4.7uF",
-    "4.7u",
-    "10uF",
-    "10u",
-    "22uF",
-    "22u",
-    "100pF",
-    "100p",
-}
-
-# Power pin name patterns (case-insensitive)
-POWER_PIN_PATTERNS = [
-    r"^V(CC|DD|SS|EE)",  # VCC, VDD, VSS, VEE
-    r"^V(BAT|IN|OUT)",  # VBAT, VIN, VOUT
-    r"^(AV|DV)(CC|DD)",  # AVCC, AVDD, DVCC, DVDD
-    r"^V\d+V\d*",  # V3V3, V5, etc.
-    r"^(\+|\-)?\d+V",  # +3V3, +5V, -12V
-    r"^PWR",  # PWR, PWR_IN
-    r"^VDDIO",  # VDDIO
-]
-
-# Ground net name patterns
-GROUND_NET_PATTERNS = [
-    r"^GND",
-    r"^AGND",
-    r"^DGND",
-    r"^VSS",
-    r"^VEE",
-    r"^GROUND",
-    r"^0V",
-]
 
 # Oscillator/crystal pin patterns
 CRYSTAL_PIN_PATTERNS = [
@@ -80,6 +49,7 @@ def detect_functional_clusters(
     include_timing: bool = True,
     include_interface: bool = True,
     include_driver: bool = True,
+    designated_pins: Mapping[str, SupplyPin] | None = None,
 ) -> list[FunctionalCluster]:
     """
     Analyze components and detect functional clusters.
@@ -90,6 +60,9 @@ def detect_functional_clusters(
         include_timing: Detect crystal/oscillator clusters
         include_interface: Detect connector/ESD clusters
         include_driver: Detect driver clusters
+        designated_pins: Capacitor reference -> the IC supply pin its
+            schematic designates, for the power clusters (see
+            :meth:`ClusterDetector.detect_power_clusters`)
 
     Returns:
         List of detected FunctionalCluster objects
@@ -98,10 +71,10 @@ def detect_functional_clusters(
     clusters = []
 
     if include_power:
-        clusters.extend(detector.detect_power_clusters())
+        clusters.extend(detector.detect_power_clusters(designated_pins))
 
     if include_timing:
-        clusters.extend(detector.detect_timing_clusters())
+        clusters.extend(detector.detect_timing_clusters(designated_pins))
 
     if include_interface:
         clusters.extend(detector.detect_interface_clusters())
@@ -129,17 +102,16 @@ class ClusterDetector:
         """
         self.components = components
         self._component_map: dict[str, Component] = {c.ref: c for c in components}
-        self._net_to_pins: dict[int, list[tuple[str, str]]] = {}
+        self._nets = PinNetResolver(components)
+        self._net_to_pins: dict[int | str, list[tuple[str, str]]] = {}
         self._build_net_index()
 
     def _build_net_index(self):
         """Build index of nets to (component_ref, pin_number) tuples."""
         for comp in self.components:
             for pin in comp.pins:
-                if pin.net > 0:  # Skip unconnected
-                    if pin.net not in self._net_to_pins:
-                        self._net_to_pins[pin.net] = []
-                    self._net_to_pins[pin.net].append((comp.ref, pin.number))
+                if net := self._nets.key(pin):
+                    self._net_to_pins.setdefault(net, []).append((comp.ref, pin.number))
 
     def _get_ref_prefix(self, ref: str) -> str:
         """Extract alphabetic prefix from reference designator."""
@@ -173,83 +145,112 @@ class ClusterDetector:
         prefix = self._get_ref_prefix(ref)
         return prefix in {"Y", "X", "XTAL"}
 
-    def _is_power_pin(self, pin_name: str) -> bool:
-        """Check if pin name matches power pin patterns."""
-        name_upper = pin_name.upper()
-        return any(re.match(pattern, name_upper, re.IGNORECASE) for pattern in POWER_PIN_PATTERNS)
-
-    def _is_ground_net(self, net_name: str) -> bool:
-        """Check if net name matches ground patterns."""
-        name_upper = net_name.upper()
-        return any(re.match(pattern, name_upper, re.IGNORECASE) for pattern in GROUND_NET_PATTERNS)
-
     def _is_crystal_pin(self, pin_name: str) -> bool:
         """Check if pin name matches crystal/oscillator patterns."""
         name_upper = pin_name.upper()
         return any(re.match(pattern, name_upper, re.IGNORECASE) for pattern in CRYSTAL_PIN_PATTERNS)
 
-    def _components_on_net(self, net: int) -> list[str]:
+    def _components_on_net(self, net: int | str) -> list[str]:
         """Get all component refs connected to a net."""
         pins = self._net_to_pins.get(net, [])
-        return list({ref for ref, _ in pins})
+        return sorted({ref for ref, _ in pins})
 
-    def detect_power_clusters(self) -> list[FunctionalCluster]:
+    def detect_power_clusters(
+        self, designated_pins: Mapping[str, SupplyPin] | None = None
+    ) -> list[FunctionalCluster]:
         """
-        Detect power clusters (IC + bypass capacitors).
+        Detect power clusters (IC + the bypass capacitors that serve it).
 
-        Heuristic: Find capacitors connected between IC power pins and ground.
+        Uses the pairing ``kct optimize-placement`` uses (issue #12128).
+        :func:`~kicad_tools.placement.decoupling.identify_decoupling_groups`
+        finds the supply-to-ground capacitors and the IC supply pins on each
+        rail, and :func:`~kicad_tools.placement.decoupling.assign_caps_to_pins`
+        gives every supply pin one capacitor before any pin gets a second.
+        Each capacitor joins the cluster of the IC whose pin it was given, so
+        ICs that share a rail each get capacitors, and the result does not
+        depend on the order of the components.
+
+        Args:
+            designated_pins: Capacitor reference -> the IC supply pin its
+                schematic designates. Those capacitors take that pin; the
+                rest are paired by distance.
+
+        Returns:
+            One cluster per IC that was given a capacitor, sorted by anchor.
+            ``member_pins`` records the supply pin each capacitor was given.
         """
-        clusters: list[FunctionalCluster] = []
-        processed_caps: set[str] = set()
+        from kicad_tools.placement.cost import Net
+        from kicad_tools.placement.decoupling import (
+            assign_caps_to_pins,
+            identify_decoupling_groups,
+        )
 
-        # Find all ICs
-        ics = [c for c in self.components if self._is_ic(c.ref)]
+        pin_types: dict[tuple[str, str], tuple[str, str]] = {}
+        positions: dict[tuple[str, str], tuple[float, float]] = {}
+        for comp in self.components:
+            for pin in comp.pins:
+                key = (comp.ref, pin.number)
+                if pin.pintype:
+                    pin_types[key] = (pin.pintype, pin.pinfunction)
+                positions.setdefault(key, (pin.x, pin.y))
+        groups = identify_decoupling_groups(
+            [Net(self._nets.name(net), pins) for net, pins in self._net_to_pins.items()],
+            pin_types=pin_types,
+            designated_pins=designated_pins,
+        )
 
-        for ic in ics:
-            bypass_caps: list[str] = []
+        # IC reference -> {capacitor reference: the IC pin it was given}
+        served: dict[str, dict[str, str]] = {}
+        for group in groups:
+            for cap, supply_pin, _ in assign_caps_to_pins(group, positions):
+                served.setdefault(supply_pin.reference, {})[cap.reference] = supply_pin.pad
 
-            # Find power pins on this IC
-            for pin in ic.pins:
-                if not self._is_power_pin(pin.number) and not self._is_power_pin(pin.net_name):
-                    continue
+        return [
+            FunctionalCluster(
+                cluster_type=ClusterType.POWER,
+                anchor=ic,
+                members=sorted(caps),
+                max_distance_mm=3.0,  # Bypass caps should be very close
+                member_pins=dict(sorted(caps.items())),
+            )
+            for ic, caps in sorted(served.items())
+        ]
 
-                # Find capacitors connected to this power net
-                connected_refs = self._components_on_net(pin.net)
-                for ref in connected_refs:
-                    if ref == ic.ref:
-                        continue
-                    if not self._is_capacitor(ref):
-                        continue
-                    if ref in processed_caps:
-                        continue
+    def _supply_and_return_nets(
+        self, designated_pins: Mapping[str, SupplyPin] | None
+    ) -> set[int | str]:
+        """Nets that carry power or ground, by name, pin type or schematic choice."""
+        designated = {(pin.reference, pin.pad) for pin in (designated_pins or {}).values()}
+        nets = set()
+        for net in self._net_to_pins:
+            name = self._nets.name(net)
+            if is_ground_rail_name(name) or is_power_rail_name(name):
+                nets.add(net)
+        for comp in self.components:
+            for pin in comp.pins:
+                if (comp.ref, pin.number) in designated or is_power_rail_pin(
+                    pin.pintype, pin.pinfunction
+                ):
+                    if net := self._nets.key(pin):
+                        nets.add(net)
+        return nets
 
-                    # Check if other pin of capacitor goes to ground
-                    cap_comp = self._component_map.get(ref)
-                    if cap_comp:
-                        for cap_pin in cap_comp.pins:
-                            if cap_pin.net != pin.net and self._is_ground_net(cap_pin.net_name):
-                                bypass_caps.append(ref)
-                                processed_caps.add(ref)
-                                break
-
-            if bypass_caps:
-                cluster = FunctionalCluster(
-                    cluster_type=ClusterType.POWER,
-                    anchor=ic.ref,
-                    members=bypass_caps,
-                    max_distance_mm=3.0,  # Bypass caps should be very close
-                )
-                clusters.append(cluster)
-
-        return clusters
-
-    def detect_timing_clusters(self) -> list[FunctionalCluster]:
+    def detect_timing_clusters(
+        self, designated_pins: Mapping[str, SupplyPin] | None = None
+    ) -> list[FunctionalCluster]:
         """
         Detect timing clusters (crystal + load capacitors).
 
         Heuristic: Find crystals connected to IC oscillator pins with load caps to ground.
+        Supply and ground nets are not timing connections: a powered oscillator
+        shares its rail with other ICs and with its own bypass capacitor.
+
+        Args:
+            designated_pins: Capacitor reference -> the supply pin its
+                schematic designates. The nets of those pins are supplies.
         """
         clusters: list[FunctionalCluster] = []
+        power_nets = self._supply_and_return_nets(designated_pins)
 
         # Find all crystals
         crystals = [c for c in self.components if self._is_crystal(c.ref)]
@@ -260,7 +261,10 @@ class ClusterDetector:
 
             # Find what's connected to crystal pins
             for pin in crystal.pins:
-                connected_refs = self._components_on_net(pin.net)
+                net = self._nets.key(pin)
+                if not net or net in power_nets:
+                    continue
+                connected_refs = self._components_on_net(net)
 
                 for ref in connected_refs:
                     if ref == crystal.ref:
@@ -271,7 +275,8 @@ class ClusterDetector:
                         cap_comp = self._component_map.get(ref)
                         if cap_comp:
                             for cap_pin in cap_comp.pins:
-                                if cap_pin.net != pin.net and self._is_ground_net(cap_pin.net_name):
+                                other = self._nets.key(cap_pin)
+                                if other != net and is_ground_rail_name(self._nets.name(other)):
                                     if ref not in load_caps:
                                         load_caps.append(ref)
                                     break
@@ -311,7 +316,7 @@ class ClusterDetector:
 
             # Check each connector pin
             for pin in conn.pins:
-                connected_refs = self._components_on_net(pin.net)
+                connected_refs = self._components_on_net(self._nets.key(pin))
 
                 for ref in connected_refs:
                     if ref == conn.ref:
@@ -326,7 +331,7 @@ class ClusterDetector:
                         # Check if resistor is in series (has exactly 2 pins with different nets)
                         res_comp = self._component_map.get(ref)
                         if res_comp and len(res_comp.pins) == 2:
-                            nets = {p.net for p in res_comp.pins}
+                            nets = {key for p in res_comp.pins if (key := self._nets.key(p))}
                             if len(nets) == 2:  # Different nets on each pin = series
                                 series_resistors.append(ref)
 
@@ -357,7 +362,7 @@ class ClusterDetector:
             flyback_diodes: list[str] = []
 
             for pin in ic.pins:
-                connected_refs = self._components_on_net(pin.net)
+                connected_refs = self._components_on_net(self._nets.key(pin))
 
                 for ref in connected_refs:
                     if ref == ic.ref:

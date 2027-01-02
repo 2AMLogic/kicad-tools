@@ -8,6 +8,8 @@ and keepout zones used in the force-directed placement algorithm.
 from __future__ import annotations
 
 import math
+from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -42,6 +44,9 @@ class Pin:
     y: float
     net: int = 0
     net_name: str = ""
+    # Schematic pad annotations, empty on unannotated boards.
+    pintype: str = ""
+    pinfunction: str = ""
 
 
 @dataclass
@@ -107,7 +112,15 @@ class Component:
             height=height,
             fixed=fixed,
             pins=[
-                Pin(number=pad.number, x=x, y=y, net=pad.net_number, net_name=pad.net_name)
+                Pin(
+                    number=pad.number,
+                    x=x,
+                    y=y,
+                    net=pad.net_number,
+                    net_name=pad.net_name,
+                    pintype=pad.pintype,
+                    pinfunction=pad.pinfunction,
+                )
                 for pad in footprint.pads
             ],
             _pin_offsets=[(pad.position[0], pad.position[1]) for pad in footprint.pads],
@@ -227,6 +240,34 @@ class Spring:
     net_name: str = ""
 
 
+class PinNetResolver:
+    """Resolve pin connectivity consistently for cluster detection and springs.
+
+    Positive net IDs are authoritative. A name-only pin joins a numbered
+    net only when the name identifies exactly one ID. Otherwise the name
+    is its own key, distinct from every numbered net. The empty key means
+    the pin has neither an ID nor a name and must be skipped.
+    """
+
+    def __init__(self, components: Iterable[Component]):
+        self._names: dict[int, str] = {}
+        ids: dict[str, set[int]] = defaultdict(set)
+        for component in components:
+            for pin in component.pins:
+                if pin.net > 0 and pin.net_name:
+                    self._names[pin.net] = pin.net_name
+                    ids[pin.net_name].add(pin.net)
+        self._unique = {name: next(iter(nums)) for name, nums in ids.items() if len(nums) == 1}
+
+    def key(self, pin: Pin) -> int | str:
+        if pin.net > 0:
+            return pin.net
+        return self._unique.get(pin.net_name, pin.net_name)
+
+    def name(self, key: int | str) -> str:
+        return self._names.get(key, "") if isinstance(key, int) else key
+
+
 @dataclass
 class Keepout:
     """
@@ -256,6 +297,9 @@ class FunctionalCluster:
         members: List of other component reference designators in the cluster
         max_distance_mm: Maximum allowed distance from anchor center (in mm)
         anchor_pin: Optional specific pin on anchor that members should be near
+        member_pins: Optional member reference -> the anchor pin that member
+            serves. Power clusters use it to spring each bypass capacitor to
+            its own supply pin; members left out are paired by distance.
     """
 
     cluster_type: ClusterType
@@ -263,6 +307,7 @@ class FunctionalCluster:
     members: list[str] = field(default_factory=list)  # Other components in cluster
     max_distance_mm: float = 5.0  # Maximum distance from anchor
     anchor_pin: str | None = None  # Specific pin on anchor (e.g., "VCC")
+    member_pins: dict[str, str] = field(default_factory=dict)  # Member -> anchor pin
 
     @property
     def all_components(self) -> list[str]:

@@ -11,12 +11,13 @@ This module supplies the term in three steps:
 
 1. :func:`identify_decoupling_groups` finds the decoupling structure in the
    netlist. A *decoupling cap* is a capacitor (``C<n>``) with one pad on a
-   supply net and the other on ground. A *supply pin* is an IC (``U<n>``) pad
-   on the same supply net. Net names are classified by the shared
-   :func:`~kicad_tools.router.net_class.is_power_rail_name` /
+   supply net and the other on ground. A *supply pin* is an IC (``U<n>`` or
+   ``IC<n>``) pad on the same supply net. Net names are classified by the
+   shared :func:`~kicad_tools.router.net_class.is_power_rail_name` /
    :func:`~kicad_tools.router.net_class.is_ground_rail_name`, the same
    classifiers the ``decoupling_proximity`` FOM term uses after #5939. The
-   reference predicates are that term's own helpers. When the PCB carries
+   capacitor predicate is that term's own helper; the IC predicate also
+   accepts ``IC<n>`` (issue #12128). When the PCB carries
    schematic pin types (``(pintype "power_in")``, #5985), they are used as
    extra evidence: a net with a ``power_in``/``power_out`` IC pin counts as a
    supply, and an IC pin on a supply net that is typed as something else (an
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -61,6 +63,7 @@ __all__ = [
     "compute_decoupling_distance",
     "compute_pin_coverage",
     "decoupling_pairs",
+    "designate_cap_pins",
     "identify_decoupling_groups",
     "parse_capacitance_farads",
     "schematic_cap_associations",
@@ -69,6 +72,8 @@ __all__ = [
 
 PadKey = tuple[str, str]
 """``(reference, pad_number)``."""
+
+_IC_REFERENCE = re.compile(r"(U|IC)\d", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -429,14 +434,15 @@ def _is_capacitor(reference: str) -> bool:
 
 
 def _is_ic(reference: str) -> bool:
-    from kicad_tools.optim.fom_electrical import _looks_like_ic
-
-    return _looks_like_ic(reference)
+    """``U1`` or ``IC1``: an IC with supply pins to decouple (issue #12128)."""
+    return _IC_REFERENCE.match(reference or "") is not None
 
 
 def identify_decoupling_groups(
     nets: Sequence[Net],
     pin_types: Mapping[PadKey, tuple[str, str]] | None = None,
+    *,
+    designated_pins: Mapping[str, SupplyPin] | None = None,
 ) -> list[DecouplingGroup]:
     """Find the decoupling caps and the IC supply pins they serve.
 
@@ -446,6 +452,9 @@ def identify_decoupling_groups(
         pin_types: Optional ``(reference, pad) -> (pintype, pinfunction)`` map
             from the PCB's schematic pin annotations. Missing or empty entries
             fall back to the name heuristics.
+        designated_pins: Schematic capacitor-to-supply-pin pairs. A pair
+            on the same PCB rail identifies a supply even when the names
+            alone would miss it (for example, a powered oscillator).
 
     Returns:
         One :class:`DecouplingGroup` per supply net that has at least one
@@ -460,6 +469,7 @@ def identify_decoupling_groups(
     )
 
     types = pin_types or {}
+    designated = designated_pins or {}
 
     # reference -> {pad: net name}
     pad_nets: dict[str, dict[str, str]] = {}
@@ -467,53 +477,59 @@ def identify_decoupling_groups(
         for ref, pad in net.pins:
             pad_nets.setdefault(ref, {})[pad] = net.name
 
-    def is_supply(net: Net) -> bool:
-        if is_ground_rail_name(net.name):
-            return False
-        if is_power_rail_name(net.name):
-            return True
-        return any(
-            _is_ic(ref) and is_power_rail_pin(*types.get((ref, pad), ("", "")))
-            for ref, pad in net.pins
-        )
-
     groups: list[DecouplingGroup] = []
     for net in nets:
-        if not is_supply(net):
+        if is_ground_rail_name(net.name):
             continue
 
+        pads = set(net.pins)
+        targets: set[PadKey] = set()
         caps: list[DecouplingCap] = []
-        for ref, pad in net.pins:
-            if not _is_capacitor(ref):
-                continue
-            cap_pads = pad_nets.get(ref, {})
+        for ref, pad in pads:
+            cap_pads = pad_nets[ref]
             if len(cap_pads) != 2:
                 continue
             (other_pad, other_net) = next((p, n) for p, n in cap_pads.items() if p != pad)
-            if is_ground_rail_name(other_net):
-                caps.append(DecouplingCap(reference=ref, supply_pad=pad, ground_pad=other_pad))
+            if not is_ground_rail_name(other_net):
+                continue
+            # The schematic knows the symbol kinds. Check connectivity here
+            # before letting that evidence override reference prefixes.
+            target = designated.get(ref)
+            if target and target.reference != ref and (target.reference, target.pad) in pads:
+                targets.add((target.reference, target.pad))
+            elif not _is_capacitor(ref):
+                continue
+            caps.append(DecouplingCap(reference=ref, supply_pad=pad, ground_pad=other_pad))
 
-        ic_pins = [(ref, pad) for ref, pad in net.pins if _is_ic(ref)]
-        # Pin-type filter: once any IC pin on the net is typed as a supply,
-        # pins typed as something else (an EN or sense input tied to the rail)
-        # are not decoupling targets. Untyped pins stay in.
-        typed_power = [key for key in ic_pins if types.get(key, ("", ""))[0] in POWER_PIN_TYPES]
-        if typed_power:
-            ic_pins = [
+        if not caps:
+            continue
+        ic_pins = {key for key in pads if _is_ic(key[0])} | targets
+        if (
+            not targets
+            and not is_power_rail_name(net.name)
+            and not any(is_power_rail_pin(*types.get(key, ("", ""))) for key in ic_pins)
+        ):
+            continue
+
+        # Once the schematic or a PCB annotation identifies a supply pin,
+        # exclude pins typed as something else (e.g. EN tied high).
+        # Untyped pins stay in.
+        if targets or any(types.get(key, ("", ""))[0] in POWER_PIN_TYPES for key in ic_pins):
+            ic_pins = {
                 key
                 for key in ic_pins
                 if not types.get(key, ("", ""))[0] or types.get(key, ("", ""))[0] in POWER_PIN_TYPES
-            ]
+            }
 
-        if caps and ic_pins:
+        if ic_pins:
             groups.append(
                 DecouplingGroup(
                     net=net.name,
                     caps=tuple(sorted(caps, key=lambda c: (c.reference, c.supply_pad))),
-                    pins=tuple(SupplyPin(ref, pad) for ref, pad in sorted(set(ic_pins))),
+                    pins=tuple(SupplyPin(ref, pad) for ref, pad in sorted(ic_pins)),
                 )
             )
-    return groups
+    return designate_cap_pins(groups, designated) if designated else groups
 
 
 def apply_cap_associations(
@@ -528,16 +544,31 @@ def apply_cap_associations(
     distance-greedy pairing. Caps are matched by reference, so net names that
     differ between schematic and board (hierarchical labels) do not matter.
     """
-    named = {a.cap.reference: a.pin for a in associations if a.pin is not None}
-    if not named:
+    return designate_cap_pins(
+        groups, {a.cap.reference: a.pin for a in associations if a.pin is not None}
+    )
+
+
+def designate_cap_pins(
+    groups: Sequence[DecouplingGroup],
+    designated: Mapping[str, SupplyPin],
+) -> list[DecouplingGroup]:
+    """Attach ``cap reference -> supply pin`` designations to *groups*.
+
+    The mapping form of :func:`apply_cap_associations`. Both the capacitor
+    and pin must already belong to the group. Pass designations to
+    :func:`identify_decoupling_groups` to include schematic supply pins
+    that the reference heuristics alone would miss.
+    """
+    if not designated:
         return list(groups)
     out: list[DecouplingGroup] = []
     for group in groups:
         pins = set(group.pins)
         pairs = tuple(
-            (cap.reference, named[cap.reference])
+            (cap.reference, designated[cap.reference])
             for cap in group.caps
-            if named.get(cap.reference) in pins
+            if designated.get(cap.reference) in pins
         )
         out.append(dataclasses.replace(group, associated=pairs) if pairs else group)
     return out
@@ -745,25 +776,46 @@ def _violation(score: PlacementScore, config: PlacementCostConfig) -> float:
     )
 
 
-def _extent_bbox(
+def _extent_corners(
     extents: Mapping[str, tuple[float, float, float, float]] | None,
     reference: str,
     x: float,
     y: float,
     rotation: float,
     side: int,
-) -> tuple[float, float, float, float] | None:
-    """Board-space box of *reference*'s local extent placed at ``(x, y)``."""
+) -> list[tuple[float, float]] | None:
+    """Board-space corners of the local extent at the given pose, in order."""
     if not extents or reference not in extents:
         return None
     from .vector import PadDef, _transform_pad
 
     x0, y0, x1, y1 = extents[reference]
-    corners = [
-        _transform_pad(PadDef("", cx, cy, 0.0, 0.0), x, y, rotation, side)
-        for cx, cy in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))
-    ]
-    return _pad_bbox(corners)
+    corners = []
+    for cx, cy in ((x0, y0), (x0, y1), (x1, y1), (x1, y0)):
+        pad = _transform_pad(PadDef("", cx, cy, 0.0, 0.0), x, y, rotation, side)
+        corners.append((pad.x, pad.y))
+    return corners
+
+
+def _boxes_closer_than(
+    a: Sequence[tuple[float, float]], b: Sequence[tuple[float, float]], gap_mm: float
+) -> bool:
+    """Is no side of either rectangle a line that parts them by *gap_mm*?
+
+    Rectangles at any angle. Corner to corner, this can reject a pair that is
+    a little over *gap_mm* apart; it never accepts a pair that is closer.
+    """
+    for box in (a, b):
+        for (px, py), (qx, qy) in (box[:2], box[1:3]):
+            length = math.hypot(qx - px, qy - py)
+            if not length:
+                continue
+            ux, uy = (qx - px) / length, (qy - py) / length
+            on_a = [x * ux + y * uy for x, y in a]
+            on_b = [x * ux + y * uy for x, y in b]
+            if min(on_b) - max(on_a) >= gap_mm or min(on_a) - max(on_b) >= gap_mm:
+                return False
+    return True
 
 
 def _escape_lanes(
@@ -916,22 +968,19 @@ def snap_decoupling_caps(
     designated = {ref for group in groups for ref, _ in group.associated}
     if isinstance(allow_flip, bool):
         allow_flip = set(index) if allow_flip else set()
-    data = vector.data.copy()
-    current = PlacementVector(data=data.copy())
+    current = vector
     best_score = score_fn(current)
     best_violation = _violation(best_score, config)
 
-    def coverage(vec_data) -> float:
-        placed_ = decode(PlacementVector(data=vec_data), components)
+    def coverage(placed_) -> float:
         return compute_pin_coverage(
             groups,
             [ComponentPlacement(p.reference, p.x, p.y, p.rotation) for p in placed_],
             build_pad_position_map(placed_),
         )
 
-    best_coverage = coverage(data)
-
     placed = decode(current, components)
+    best_coverage = coverage(placed)
     placements = [ComponentPlacement(p.reference, p.x, p.y, p.rotation) for p in placed]
     pairs = sorted(
         decoupling_pairs(groups, placements, build_pad_position_map(placed)),
@@ -974,7 +1023,6 @@ def snap_decoupling_caps(
         if supply is None:
             continue
 
-        placed = decode(PlacementVector(data=data), components)
         pin_pad = next((p for p in placed[pin_i].pads if p.name == pin.pad), None)
         if pin_pad is None:
             continue
@@ -982,12 +1030,17 @@ def snap_decoupling_caps(
             bb for j, pc in enumerate(placed) if j != ci and (bb := _pad_bbox(pc.pads)) is not None
         ]
         yards = [
-            yb
+            corners
             for j, pc in enumerate(placed)
             if j != ci
             and (
-                yb := _extent_bbox(
-                    extents, pc.reference, pc.x, pc.y, pc.rotation, pc.side ^ components[j].side
+                corners := _extent_corners(
+                    extents,
+                    pc.reference,
+                    pc.x,
+                    pc.y,
+                    pc.rotation,
+                    pc.side ^ components[j].side,
                 )
             )
         ]
@@ -997,15 +1050,9 @@ def snap_decoupling_caps(
 
         def legal(
             bb: tuple[float, float, float, float],
-            yard: tuple[float, float, float, float] | None = None,
+            yard: Sequence[tuple[float, float]] | None = None,
         ) -> bool:
-            if yard is not None and any(
-                yard[0] < o[2] + yard_gap_mm
-                and o[0] < yard[2] + yard_gap_mm
-                and yard[1] < o[3] + yard_gap_mm
-                and o[1] < yard[3] + yard_gap_mm
-                for o in yards
-            ):
+            if yard and any(_boxes_closer_than(yard, o, yard_gap_mm) for o in yards):
                 return False
             if (
                 bb[0] < board.min_x + margin_mm
@@ -1027,8 +1074,12 @@ def snap_decoupling_caps(
             )
 
         base = ci * FIELDS_PER_COMPONENT
-        side = int(round(float(data[base + 3])))
-        ic_side = int(round(float(data[pin_i * FIELDS_PER_COMPONENT + 3])))
+        # Only a cap we move will be written on a 90-degree step. All
+        # other pads and courtyards keep their actual orientations (#12128).
+        remaining = dict(current.exact_rotations)
+        remaining.pop(cap.reference, None)
+        side = placed[ci].side
+        ic_side = placed[pin_i].side
         flip = side != ic_side and cap.reference in allow_flip
         if flip:
             side = ic_side
@@ -1078,13 +1129,14 @@ def snap_decoupling_caps(
                     bb = _pad_bbox(
                         [_transform_pad(p, cx, cy, rot, side ^ cap_def.side) for p in cap_def.pads]
                     )
-                    yard = _extent_bbox(extents, cap.reference, cx, cy, rot, side ^ cap_def.side)
+                    yard = _extent_corners(extents, cap.reference, cx, cy, rot, side ^ cap_def.side)
                     if bb is None or not legal(bb, yard):
                         continue
-                    trial = data.copy()
+                    trial = current.data.copy()
                     trial[base], trial[base + 1], trial[base + 2] = cx, cy, float(rot_idx)
                     trial[base + 3] = float(side)
-                    score = score_fn(PlacementVector(data=trial))
+                    candidate = PlacementVector(data=trial, exact_rotations=remaining)
+                    score = score_fn(candidate)
                     violation = _violation(score, config)
                     improved = (
                         score.breakdown.decoupling <= best_score.breakdown.decoupling
@@ -1093,9 +1145,11 @@ def snap_decoupling_caps(
                     )
                     if violation > best_violation or not (improved or (named and move_outward)):
                         continue
-                    cov = coverage(trial)
+                    candidate_placed = decode(candidate, components)
+                    cov = coverage(candidate_placed)
                     if (named and move_outward) or cov <= best_coverage + 1e-9:
-                        data, best_score, best_violation = trial, score, violation
+                        current, placed = candidate, candidate_placed
+                        best_score, best_violation = score, violation
                         best_coverage = cov
                         accepted = True
                         moves.append(
@@ -1110,4 +1164,4 @@ def snap_decoupling_caps(
         if value is not None:
             handled[pin].append((value, final if accepted else before))
 
-    return PlacementVector(data=data), moves
+    return current, moves
