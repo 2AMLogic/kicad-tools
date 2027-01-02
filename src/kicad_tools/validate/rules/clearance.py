@@ -32,6 +32,7 @@ from kicad_tools.core.geometry import (
 from kicad_tools.core.geometry import (
     segment_to_segment_distance as _segment_to_segment_distance,
 )
+from kicad_tools.core.layers import pad_copper_layers
 from kicad_tools.core.layers import via_spans_layer as _via_spans_layer
 from kicad_tools.router.connectivity import _UnionFind
 
@@ -2346,7 +2347,7 @@ class ClearanceRule(DRCRule):
         # Add pads that are on this layer
         for fp in pcb.footprints:
             for pad in fp.pads:
-                if layer_name in pad.layers or "*.Cu" in pad.layers:
+                if _pad_on_layer(pad, layer_name):
                     elements.append(CopperElement.from_pad(pad, fp))
 
         # Add vias whose barrel passes through this layer.  KiCad
@@ -3166,12 +3167,10 @@ def _pad_on_layer(pad: Pad, layer: str) -> bool:
 
     Pads declare layers like ``["F.Cu", "F.Mask"]`` (SMD) or
     ``["*.Cu", "*.Mask"]`` (through-hole).  The ``*.Cu`` wildcard means
-    every copper layer, so a through-hole pad is copper on ``layer``.
+    every copper layer; ``F&B.Cu`` means the two outer faces only
+    (Issue #12153).
     """
-    pad_layers = pad.layers
-    if "*.Cu" in pad_layers:
-        return True
-    return layer in pad_layers
+    return layer in pad_copper_layers(pad.layers, [layer])
 
 
 def _pad_has_no_copper(pad: Pad) -> bool:
