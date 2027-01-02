@@ -75,7 +75,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kicad_tools.acceleration import to_numpy
-from kicad_tools.core.geometry import point_to_segment_distance
+from kicad_tools.core.geometry import point_to_segment_distance, segment_to_segment_distance
 
 from .primitives import Pad, pad_half_extents
 
@@ -287,40 +287,7 @@ def _segment_box_distance(ax: float, ay: float, bx: float, by: float, pad: Pad) 
     return min(
         _point_box_distance(pad, ax, ay),
         _point_box_distance(pad, bx, by),
-        *(_segment_point_distance(ax, ay, bx, by, cx, cy) for cx, cy in corners),
-    )
-
-
-def _segment_point_distance(
-    ax: float, ay: float, bx: float, by: float, px: float, py: float
-) -> float:
-    return point_to_segment_distance(px, py, ax, ay, bx, by)
-
-
-def _segments_cross(
-    ax: float, ay: float, bx: float, by: float, cx: float, cy: float, dx: float, dy: float
-) -> bool:
-    def orient(px: float, py: float, qx: float, qy: float, rx: float, ry: float) -> float:
-        return (qx - px) * (ry - py) - (qy - py) * (rx - px)
-
-    d1 = orient(cx, cy, dx, dy, ax, ay)
-    d2 = orient(cx, cy, dx, dy, bx, by)
-    d3 = orient(ax, ay, bx, by, cx, cy)
-    d4 = orient(ax, ay, bx, by, dx, dy)
-    return d1 * d2 < 0 and d3 * d4 < 0
-
-
-def _segment_segment_distance(
-    ax: float, ay: float, bx: float, by: float, cx: float, cy: float, dx: float, dy: float
-) -> float:
-    """Distance between segments ``a-b`` and ``c-d`` (zero when they cross)."""
-    if _segments_cross(ax, ay, bx, by, cx, cy, dx, dy):
-        return 0.0
-    return min(
-        _segment_point_distance(ax, ay, bx, by, cx, cy),
-        _segment_point_distance(ax, ay, bx, by, dx, dy),
-        _segment_point_distance(cx, cy, dx, dy, ax, ay),
-        _segment_point_distance(cx, cy, dx, dy, bx, by),
+        *(point_to_segment_distance(cx, cy, ax, ay, bx, by) for cx, cy in corners),
     )
 
 
@@ -381,7 +348,7 @@ def _capsule_cells(
         wy = grid.origin_y + gy * res
         for gx in range(gx0, gx1 + 1):
             wx = grid.origin_x + gx * res
-            if _segment_point_distance(ax, ay, bx, by, wx, wy) <= radius:
+            if point_to_segment_distance(wx, wy, ax, ay, bx, by) <= radius:
                 cells.append((gx, gy))
     return cells
 
@@ -574,7 +541,7 @@ class _SitePlanner:
         for idx, c in enumerate(self.corridors):
             sides: set[int] = set()
             for p in targets:
-                if _segment_point_distance(c.ax, c.ay, c.bx, c.by, p.x, p.y) <= reach:
+                if point_to_segment_distance(p.x, p.y, c.ax, c.ay, c.bx, c.by) <= reach:
                     sides |= c.sides([(p.x, p.y)])
             if len(sides) == 2:
                 risky.add(idx)
@@ -589,7 +556,7 @@ class _SitePlanner:
             cached = [
                 i
                 for i, c in enumerate(self.corridors)
-                if _segment_point_distance(c.ax, c.ay, c.bx, c.by, pad.x, pad.y) <= reach
+                if point_to_segment_distance(pad.x, pad.y, c.ax, c.ay, c.bx, c.by) <= reach
             ]
             self._near_cache[name] = cached
         return cached
@@ -608,11 +575,11 @@ class _SitePlanner:
             c = self.corridors[idx]
             sides: frozenset[int] = frozenset()
             if disc and (
-                _segment_point_distance(c.ax, c.ay, c.bx, c.by, x, y) < self.site_reach - 1e-9
+                point_to_segment_distance(x, y, c.ax, c.ay, c.bx, c.by) < self.site_reach - 1e-9
             ):
                 sides |= c.sides([(x, y)])
             if c.layer == pad.layer and (
-                _segment_segment_distance(c.ax, c.ay, c.bx, c.by, pad.x, pad.y, x, y)
+                segment_to_segment_distance(c.ax, c.ay, c.bx, c.by, pad.x, pad.y, x, y)
                 < self.stub_reach - 1e-9
             ):
                 sides |= c.sides([(pad.x, pad.y), (x, y)])
@@ -730,7 +697,7 @@ class _SitePlanner:
             if rules.exact_pads:
                 gap = _segment_box_distance(pad.x, pad.y, x, y, other)
             else:
-                dist = _segment_point_distance(pad.x, pad.y, x, y, other.x, other.y)
+                dist = point_to_segment_distance(other.x, other.y, pad.x, pad.y, x, y)
                 gap = dist - _circumscribed_radius(other)
             if gap < half + rules.clearance:
                 return False

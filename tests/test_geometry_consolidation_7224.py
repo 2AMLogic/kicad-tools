@@ -205,7 +205,7 @@ def _delegated_adapters():
     from kicad_tools.cli import relocate_in_pad_vias, stitch_cmd
     from kicad_tools.optim.fom_electrical import _point_segment_distance as fom
     from kicad_tools.router import diffpair_routing as dp
-    from kicad_tools.router import pad_access, path, plane_via_sites, stuck_classifier
+    from kicad_tools.router import pad_access, path, stuck_classifier
     from kicad_tools.validate import evidence
 
     return {
@@ -219,9 +219,6 @@ def _delegated_adapters():
         "path": path._point_segment_distance,
         "pad_access": pad_access._point_segment_distance,
         "stuck_classifier": stuck_classifier._point_to_segment_distance,
-        "plane_via_sites": lambda px, py, x1, y1, x2, y2: plane_via_sites._segment_point_distance(
-            x1, y1, x2, y2, px, py
-        ),
         "fom_electrical": lambda px, py, x1, y1, x2, y2: fom((px, py), (x1, y1), (x2, y2)),
         "diffpair_seg": lambda px, py, x1, y1, x2, y2: dp._point_seg_distance(
             px, py, (x1, y1), (x2, y2)
