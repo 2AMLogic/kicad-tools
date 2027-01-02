@@ -127,15 +127,6 @@ def _classify_pin_group(pin: ExtractedPin) -> str:
     return "gpio"
 
 
-def _get_port_letter(pin: ExtractedPin) -> str | None:
-    """Extract port letter from pin name (e.g., 'A' from 'PA0')."""
-    for port_pattern in PORT_PATTERNS:
-        if match := port_pattern.match(pin.name):
-            if len(match.groups()) >= 1:
-                return match.group(1).upper()
-    return None
-
-
 def _sort_pins_by_number(pins: list[ExtractedPin]) -> list[ExtractedPin]:
     """Sort pins by their number, handling both numeric and alphanumeric."""
 
