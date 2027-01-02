@@ -51,7 +51,8 @@ def _find_differential_pairs(pcb: PCB) -> list[tuple[str, str, bool]]:
         if pair.positive.notation == "plus_minus" and is_supply_net(pair.name):
             continue
         is_usb = pair.pair_type in (DifferentialPairType.USB2, DifferentialPairType.USB3)
-        pairs.append((pos, neg, is_usb or pos.rsplit("/", 1)[-1].upper() == "D+"))
+        # D+ and D- are USB data pins under any prefix (CONN_D+, HSD+).
+        pairs.append((pos, neg, is_usb or pos.upper().endswith("D+")))
 
     # Keep legacy spellings only for nets the router didn't pair. In KiCad's
     # automatic names, pad IDs and alternate pin functions differ between
@@ -73,7 +74,7 @@ def _find_differential_pairs(pcb: PCB) -> list[tuple[str, str, bool]]:
         signal, positive = match.groups()
         negative = _NEGATIVE[positive.upper()]
         if signal.upper() == "D" and negative == "N":
-            negative = "M"  # The router already pairs DP with DN.
+            negative = "M"  # Not N: DP0/DN0 are usually MIPI lanes, not USB.
         if positive.islower():
             negative = negative.lower()
         elif not positive.isupper():

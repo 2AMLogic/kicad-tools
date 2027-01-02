@@ -49,6 +49,9 @@ def test_each_port_is_checked_separately(first, second, severity):
         ("DP_TXP", "DP_TXN", "warning"),
         ("ETH_RXP", "ETH_RXN", "warning"),
         ("/conn/D+", "/conn/D-", "error"),
+        ("CONN_D+", "CONN_D-", "error"),
+        ("HSD+", "HSD-", "error"),
+        ("/Ethernet/D+", "/Ethernet/D-", "error"),
         ("Net-(J1-D+)", "Net-(J1-D-)", "error"),
         ("Net-(J1-D+-PadA6)", "Net-(J1-D--PadA7)", "error"),
         ("USB_SSTXP", "USB_SSTXN", "error"),
@@ -130,9 +133,11 @@ def test_superspeed_lanes_of_one_port_are_checked_separately():
     ]
 
 
+@pytest.mark.parametrize("prefix", ["", "CONN_", "HS"])
 @pytest.mark.parametrize(("skew", "severity"), [(2.0, "info"), (2.1, "error")])
-def test_bare_usb_data_limit(skew, severity):
-    [finding] = DifferentialPairSkewCheck().check(_board(("D+", 20 + skew), ("D-", 20)))
+def test_usb_data_limit(prefix, skew, severity):
+    pcb = _board((prefix + "D+", 20 + skew), (prefix + "D-", 20))
+    [finding] = DifferentialPairSkewCheck().check(pcb)
     assert finding.severity == severity
 
 
