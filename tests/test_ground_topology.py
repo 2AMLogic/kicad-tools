@@ -978,36 +978,41 @@ class TestDegradation:
         monkeypatch.setattr(conn, "ConnectivityValidator", _Boom)
         assert analyze_ground_topology(pcb) == []
 
-    def test_per_net_graph_build_failure_recovers(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A per-net graph or get-pads call may itself raise; bridges still flow.
-
-        The wrapper isolates per-net failures so one bad net doesn't take
-        down the whole analysis.  The resulting topology will simply treat
-        that net's graph as empty (no bridges wired into it).
-        """
+    @pytest.mark.parametrize("failed_nets", [(1,), (2,), (3,), (1, 2, 3)])
+    def test_per_net_failure_is_isolated(
+        self, monkeypatch: pytest.MonkeyPatch, failed_nets: tuple[int, ...]
+    ) -> None:
+        """A failed lookup leaves only that ground unwired."""
         pcb = _single_bridge_pcb(
             bridge_ref="FB1",
             bridge_name="L_0805",
             bridge_value="600R@100MHz",
         )
+        # DGND sorts first for reporting, but the bridge is wired to GND.
+        pcb.nets[3] = MockNet(3, "DGND")
 
-        from kicad_tools.validate import connectivity as conn
+        from kicad_tools.validate.connectivity import ConnectivityValidator
 
-        def boom_build(self, net_number):  # type: ignore[no-untyped-def]
-            raise RuntimeError(f"net {net_number} graph boom")
+        original = ConnectivityValidator._wired_pad_names
 
-        monkeypatch.setattr(
-            conn.ConnectivityValidator,
-            "_build_connectivity_graph",
-            boom_build,
-        )
+        def fail_one(validator: ConnectivityValidator, net_number: int) -> set[str]:
+            if net_number in failed_nets:
+                raise RuntimeError(f"net {net_number} graph boom")
+            return original(validator, net_number)
 
-        # Should still return a result — but no bridges will be wired,
-        # so the advisory should say "bridge present but not wired".
-        results = analyze_ground_topology(pcb)
-        assert len(results) == 1
-        assert results[0].advisory is not None
-        assert "not wired" in results[0].advisory
+        monkeypatch.setattr(ConnectivityValidator, "_wired_pad_names", fail_one)
+
+        (result,) = analyze_ground_topology(pcb)
+        (bridge,) = result.bridges
+        assert bridge.analog_pad_wired == (1 not in failed_nets)
+        assert bridge.digital_pad_wired == (2 not in failed_nets)
+        if 1 in failed_nets or 2 in failed_nets:
+            assert result.bridge_count == 0
+            assert result.advisory is not None
+            assert "not wired" in result.advisory
+        else:
+            assert result.bridge_count == 1
+            assert result.advisory is None
 
     def test_empty_pads_bridge_rejected(self) -> None:
         """A footprint matching a bridge regex but with NO pads on either ground.
@@ -1110,21 +1115,51 @@ class TestCombinedAdvisory:
 
 
 # ---------------------------------------------------------------------------
-# Tests: explicitly empty ground graph (forces wired=False without exception)
+# Tests: which physical lands count as wired bridge pins
 # ---------------------------------------------------------------------------
 
 
-class TestEmptyGroundGraph:
-    def test_pad_set_wired_on_empty_graph_is_false(self) -> None:
-        """``_pad_set_wired`` short-circuits on an empty graph dict."""
-        from kicad_tools.analysis.ground_topology import _pad_set_wired
+class TestBridgePadWiring:
+    @pytest.mark.parametrize("loads_connected", [False, True])
+    def test_isolated_bridge_pin(self, loads_connected: bool) -> None:
+        """FB1.1 floats both with no GNDA wiring and with only R10–R11 wired."""
+        pcb = _single_bridge_pcb(bridge_ref="FB1", bridge_name="L_0805", bridge_value="600R@100MHz")
+        pcb.segments[:] = [s for s in pcb.segments if s.net_number == 2]
+        if loads_connected:
+            pcb.segments.append(_segment((0, 0), (5, 0), 1, "GNDA"))
 
-        assert _pad_set_wired(["FB1.1"], {}) is False
+        (result,) = analyze_ground_topology(pcb)
+        (bridge,) = result.bridges
+        assert not bridge.analog_pad_wired
+        assert bridge.digital_pad_wired
+        assert result.bridge_count == 0
 
-    def test_pad_set_wired_on_pad_without_neighbors_is_false(self) -> None:
-        """A graph dict with an unrelated entry but no neighbors for the pad."""
-        from kicad_tools.analysis.ground_topology import _pad_set_wired
+    @pytest.mark.parametrize("shapely", [True, False])
+    @pytest.mark.parametrize("peer_number, wired", [("1", True), ("", False)])
+    def test_bridge_pin_connected_only_to_another_land(
+        self, monkeypatch: pytest.MonkeyPatch, shapely: bool, peer_number: str, wired: bool
+    ) -> None:
+        """A second FB1.1 counts as a peer. An unnumbered land does not."""
+        monkeypatch.setattr("kicad_tools.validate.connectivity._has_shapely", lambda: shapely)
+        bridge = _make_bridge_fp(
+            ref="FB1",
+            name="L_0805",
+            value="600R@100MHz",
+            pads_spec=[
+                ("1", 1, "GNDA", (0, 0)),
+                (peer_number, 1, "GNDA", (2, 0)),
+                ("2", 2, "GND", (4, 0)),
+            ],
+        )
+        load = _make_load_fp(ref="R20", net_number=2, net_name="GND", position=(6, 0))
+        pcb = MockPCB(
+            nets=_nets((1, "GNDA"), (2, "GND")),
+            footprints=[bridge, load],
+            _segments=[_segment((0, 0), (2, 0), 1, "GNDA"), _segment((4, 0), (6, 0), 2, "GND")],
+        )
 
-        # FB1.1 has no neighbors; R10.1 has neighbors but isn't a bridge pad.
-        graph: dict[str, set[str]] = {"R10.1": {"R11.1"}, "R11.1": {"R10.1"}}
-        assert _pad_set_wired(["FB1.1"], graph) is False
+        (result,) = analyze_ground_topology(pcb)
+        (candidate,) = result.bridges
+        assert candidate.analog_pad_wired is wired
+        assert candidate.digital_pad_wired
+        assert result.bridge_count == int(wired)
