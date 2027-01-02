@@ -904,6 +904,27 @@ class TestNumericPropertyValueRoundtrip:
             tmp_path=tmp_path,
         )
 
+    def test_numeric_field_edits_load_in_kicad_cli(self, tmp_path: Path) -> None:
+        """Renaming to 123 and revaluing to 330 must not break the load (#12106)."""
+        pcb = PCB.create(width=50.0, height=50.0, title="numeric edit roundtrip")
+        pcb.add_footprint_from_file(
+            kicad_mod_path=_FIXTURE_FP, reference="R1", x=25.0, y=25.0, value="10k"
+        )
+        assert pcb.update_footprint_value("R1", "330")
+        assert pcb.update_footprint_reference("R1", "123")
+        pcb_path = tmp_path / "numeric_edit.kicad_pcb"
+        pcb.save(pcb_path)
+
+        contents = pcb_path.read_text()
+        assert '(property "Reference" "123"' in contents
+        assert '(property "Value" "330"' in contents
+
+        _assert_kicad_cli_loads(
+            pcb_path,
+            producer="PCB.update_footprint_reference / update_footprint_value",
+            tmp_path=tmp_path,
+        )
+
 
 # ---------------------------------------------------------------------------
 # Reader direction: kicad-cli's writer output -> kicad-tools' reader

@@ -196,7 +196,7 @@ def cmd_flip(sexp: SExp, args) -> bool:
 def cmd_update_value(sexp: SExp, args) -> bool:
     """Update component value."""
     pcb = PCB(sexp)
-    fp = pcb.get_footprint(args.reference)
+    fp = pcb._find_by_reference_field(args.reference)
     if fp is None:
         print(f"Error: Footprint '{args.reference}' not found", file=sys.stderr)
         return False
@@ -223,11 +223,11 @@ def cmd_rename(sexp: SExp, args) -> bool:
     pcb = PCB(sexp)
 
     # Check if new reference already exists
-    if pcb.get_footprint(args.new_reference) is not None:
+    if pcb._find_by_reference_field(args.new_reference) is not None:
         print(f"Error: Reference '{args.new_reference}' already exists", file=sys.stderr)
         return False
 
-    if pcb.get_footprint(args.old_reference) is None:
+    if pcb._find_by_reference_field(args.old_reference) is None:
         print(f"Error: Footprint '{args.old_reference}' not found", file=sys.stderr)
         return False
 

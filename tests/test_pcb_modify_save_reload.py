@@ -42,6 +42,7 @@ def _board(
     nets: str = "numbered",
     r1_value: str | None = "10k",
     gnd_copper: bool = True,
+    vcc_copper: bool = True,
 ) -> str:
     """Two resistors, with two GND tracks and a GND via beside one VCC track."""
     table = "" if nets == "name-only" else '(net 0 "")\n  (net 1 "GND")\n  (net 2 "VCC")'
@@ -53,6 +54,7 @@ def _board(
     gnd_tracks = f"""(segment (start 99.49 100) (end 105 100) (width 0.2) (layer "F.Cu") {gnd})
   (segment (start 105 100) (end 109.49 100) (width 0.2) (layer "F.Cu") {gnd})
   (via (at 105 100) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") {gnd})"""
+    vcc_track = f'(segment (start 100.51 100) (end 100.51 105) (width 0.2) (layer "F.Cu") {vcc})'
     return f"""(kicad_pcb
   (version 20240108)
   (generator "test")
@@ -78,7 +80,7 @@ def _board(
     (pad "2" {pad.format(x=0.51)} {pad_vcc})
   )
   {gnd_tracks if gnd_copper else ""}
-  (segment (start 100.51 100) (end 100.51 105) (width 0.2) (layer "F.Cu") {vcc})
+  {vcc_track if vcc_copper else ""}
 )
 """
 
@@ -138,6 +140,33 @@ def test_update_value_is_saved(tag, fields, tmp_path, monkeypatch, capsys):
     assert _canonical(out.read_text()) == _canonical(expected)
 
 
+@pytest.mark.parametrize("text", ["330", "-5", "3.3"])
+@pytest.mark.parametrize(
+    ("command", "old"), [("rename", "R1"), ("update-value", "10k")], ids=["rename", "update-value"]
+)
+@pytest.mark.parametrize(("tag", "fields"), FIELD_FORMATS)
+def test_numeric_text_is_saved_quoted(
+    tag, fields, command, old, text, tmp_path, monkeypatch, capsys
+):
+    """KiCad cannot open a board holding ``(property "Value" 330 ...)``."""
+    board = _write(tmp_path, _board(tag=tag, fields=fields))
+
+    # ``--`` keeps argparse from reading -5 as an option.
+    code, _, stderr = _run(monkeypatch, capsys, board, command, "--", "R1", text)
+
+    assert (code, stderr) == (0, "")
+    field = {
+        ("property", "rename"): 'property "Reference"',
+        ("property", "update-value"): 'property "Value"',
+        ("fp_text", "rename"): "fp_text reference",
+        ("fp_text", "update-value"): "fp_text value",
+    }[fields, command]
+    saved = board.read_text()
+    assert f'({field} "{text}"' in saved
+    expected = _board(tag=tag, fields=fields).replace(f'"{old}"', f'"{text}"')
+    assert _canonical(saved) == _canonical(expected)
+
+
 @pytest.mark.parametrize("dry_run", [[], ["--dry-run"]], ids=["real", "dry-run"])
 @pytest.mark.parametrize(("tag", "fields"), FIELD_FORMATS)
 def test_update_value_without_a_value_field_is_an_error(
@@ -173,6 +202,41 @@ def test_reference_errors_leave_the_board_alone(args, error, tmp_path, monkeypat
 
     assert (code, stdout, stderr) == (1, "", error)
     assert board.read_text() == before
+
+
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]], ids=["real", "dry-run"])
+@pytest.mark.parametrize("args", [("rename", "", "R77"), ("update-value", "", "33k")], ids=" ".join)
+@pytest.mark.parametrize(("tag", "fields"), FIELD_FORMATS)
+def test_an_empty_reference_does_not_match_a_missing_field(
+    tag, fields, args, dry_run, tmp_path, monkeypatch, capsys
+):
+    """A footprint with no reference field parses as ``""`` but is not named that."""
+    reference = _fields(fields, "R1", None)
+    nameless = _board(tag=tag, fields=fields).replace(reference, "")
+    assert '"R1"' not in nameless
+    board = _write(tmp_path, nameless)
+
+    code, stdout, stderr = _run(monkeypatch, capsys, board, *args, *dry_run)
+
+    assert (code, stdout, stderr) == (1, "", "Error: Footprint '' not found\n")
+    assert board.read_text() == nameless
+
+
+@pytest.mark.parametrize(("tag", "fields"), FIELD_FORMATS)
+def test_an_authored_empty_reference_is_edited(tag, fields, tmp_path, monkeypatch, capsys):
+    """The field that is empty is edited, not the earlier footprint without one."""
+    nameless = _board(tag=tag, fields=fields).replace(_fields(fields, "R1", None), "")
+    original = nameless.replace('"R2"', '""')
+    board = _write(tmp_path, original)
+
+    code, _, stderr = _run(monkeypatch, capsys, board, "update-value", "", "33k")
+    assert (code, stderr) == (0, "")
+    assert _canonical(board.read_text()) == _canonical(original.replace('"22k"', '"33k"'))
+
+    code, _, stderr = _run(monkeypatch, capsys, board, "rename", "", "R77")
+    assert (code, stderr) == (0, "")
+    expected = nameless.replace('"R2"', '"R77"').replace('"22k"', '"33k"')
+    assert _canonical(board.read_text()) == _canonical(expected)
 
 
 @pytest.mark.parametrize(
@@ -214,6 +278,34 @@ def test_delete_traces_is_saved(nets, tmp_path, monkeypatch, capsys):
     assert [pad.net_name for pad in pcb.get_footprint("R1").pads] == ["GND", "VCC"]
     expected = _board(nets=nets, gnd_copper=False)
     assert _canonical(out.read_text()) == _canonical(expected)
+
+
+@pytest.mark.parametrize("target", ["GND", "VCC"])
+@pytest.mark.parametrize(("renamed", "digit"), [("VCC", "1"), ("GND", "2")])
+@pytest.mark.parametrize("nets", NET_DIALECTS)
+def test_a_net_named_with_a_digit_is_not_that_net_number(
+    nets, renamed, digit, target, tmp_path, monkeypatch, capsys
+):
+    """GND is net 1 and VCC is net 2; each is in turn named after the other's number."""
+
+    def named(content: str) -> str:
+        return content.replace(f'"{renamed}"', f'"{digit}"')
+
+    board = _write(tmp_path, named(_board(nets=nets)))
+    name = digit if target == renamed else target
+    counts = (2, 1) if target == "GND" else (1, 0)
+    report = "  Segments: {}\n  Vias:     {}\n".format(*counts)
+
+    code, preview, stderr = _run(monkeypatch, capsys, board, "delete-traces", name, "--dry-run")
+    assert (code, stderr) == (0, "")
+    assert report in preview
+
+    code, stdout, stderr = _run(monkeypatch, capsys, board, "delete-traces", name)
+    assert (code, stderr) == (0, "")
+    assert report in stdout
+    # The other net's copper is all still in the file.
+    survivors = _board(nets=nets, gnd_copper=target != "GND", vcc_copper=target != "VCC")
+    assert _canonical(board.read_text()) == _canonical(named(survivors))
 
 
 @pytest.mark.parametrize("dry_run", [[], ["--dry-run"]], ids=["real", "dry-run"])
