@@ -100,6 +100,19 @@ POWER_RAILS = [
     "VOUT_PRE",
     "VBUS_FUSED",
     "VBUS_RAW",
+    # A hyphen between words is a separator; a trailing rail word may carry an
+    # index (issue #12104)
+    "VDD-USB",
+    "VCC-IO",
+    "VCC-3V3",
+    "MCU_VDD_1",
+    "PWR_-12V",
+    "VDD USB",
+    "MCU_AVDD",
+    "MCU_ADC_VDD",
+    # GROUND must be a whole word.
+    "VIN_BACKGROUND",
+    "VIN_GROUNDED",
 ]
 
 # More signals next to rail-ish words: a derived-signal qualifier
@@ -126,6 +139,16 @@ NOT_RAILS = [
     "VCAP1",
     "VREG_1V2",
     "Net-(U1-VDD)",
+    # The same signals spelled with a hyphen (issue #12104)
+    "VBUS-DET",
+    "VDD-EN",
+    "PG-3V3",
+    "VDD EN",
+    "VSS_SENSE",
+    # A later ground word rules out a supply
+    "VIN_GND_USB",
+    "VIN_GNDPWR_USB",
+    "1V8_GROUND_USB",
 ]
 
 
@@ -148,7 +171,35 @@ def test_rail_adjacent_signal_names_are_not_power(name: str) -> None:
     assert not is_power_net(name)
 
 
-@pytest.mark.parametrize("name", ["GND", "/GND", "AGND", "GNDA", "SHIELD_GND", "VSS"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "GND",
+        "/GND",
+        "AGND",
+        "GNDA",
+        "SHIELD_GND",
+        "VSS",
+        "VSS_1",
+        "VSS_ADC",
+        "GND-USB",
+        "ISO_GND_1",
+        "GND USB",
+        "GND_3.3V",
+        "MCU_GNDA",
+        "3.3V_GNDA",
+        "1V8_GNDPWR",
+        "VIN_GNDPWR_1",
+        "12V_GROUND",
+        "/psu/5v-earth",
+        "VIN CHASSIS",
+        "3V3_VSSIO",
+        "VCC_GNDREF",
+        "AVSS",
+        "ADC_AVSS",
+        "AVSS_SENSE_GND",
+    ],
+)
 def test_ground_rails_are_supply_but_not_power(name: str) -> None:
     """GND is a rail (``is_supply_net``) but stays out of ``is_power_net``.
 
@@ -165,6 +216,7 @@ def test_ground_rails_are_supply_but_not_power(name: str) -> None:
     [
         "VBUS_DET",
         "VIN_SENSE",
+        "AVSS_SENSE",
         "PWR_EN",
         "Net-(U1-VDD)",
         "unconnected-(J1-GND-Pad3)",

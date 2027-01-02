@@ -322,30 +322,6 @@ class SparseRoutingGraph:
                     )
                     self.stats["contour_waypoints"] += 1
 
-    def _add_contour_waypoints(
-        self, cx: float, cy: float, radius: float, layer: int, exclude_net: int = 0
-    ) -> None:
-        """Add waypoints around a circular/octagonal clearance contour.
-
-        Args:
-            cx, cy: Center of obstacle
-            radius: Clearance radius (obstacle edge + clearance buffer)
-            layer: Layer index
-            exclude_net: Net that can pass through this obstacle (same-net routing)
-        """
-        for i in range(self.contour_samples):
-            angle = 2 * math.pi * i / self.contour_samples
-            wx = cx + radius * math.cos(angle)
-            wy = cy + radius * math.sin(angle)
-
-            # Skip if outside board
-            if not self._in_bounds(wx, wy):
-                continue
-
-            wp = Waypoint(x=wx, y=wy, layer=layer, waypoint_type="contour", net=exclude_net)
-            self.waypoints[layer].append(wp)
-            self.stats["contour_waypoints"] += 1
-
     def add_sparse_grid(self) -> None:
         """Add sparse grid waypoints in open areas.
 

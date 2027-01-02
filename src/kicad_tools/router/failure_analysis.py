@@ -1,5 +1,5 @@
 """
-Intelligent failure recovery: Root cause analysis for routing and placement failures.
+Intelligent failure recovery: Root cause analysis for routing failures.
 
 This module provides:
 - FailureCause: Enum of root causes for routing/placement failures
@@ -770,7 +770,7 @@ class CongestionMap:
 class RootCauseAnalyzer:
     """Analyzes failures to determine root cause.
 
-    Provides detailed analysis of why routing or placement operations
+    Provides detailed analysis of why routing operations
     failed, with confidence scores and actionable suggestions.
 
     Example::
@@ -974,73 +974,6 @@ class RootCauseAnalyzer:
                 return True
         return False
 
-    def analyze_placement_failure(
-        self,
-        grid: RoutingGrid,
-        ref: str,
-        target_pos: tuple[float, float],
-        component_bounds: Rectangle,
-    ) -> FailureAnalysis:
-        """Analyze why placement at target position fails.
-
-        Args:
-            grid: The routing grid
-            ref: Component reference designator
-            target_pos: Target position (x, y) in mm
-            component_bounds: Bounding box of the component
-
-        Returns:
-            FailureAnalysis with root cause and suggestions
-        """
-        # Translate bounds to target position
-        current_center = component_bounds.center
-        dx = target_pos[0] - current_center[0]
-        dy = target_pos[1] - current_center[1]
-
-        target_bounds = Rectangle(
-            component_bounds.min_x + dx,
-            component_bounds.min_y + dy,
-            component_bounds.max_x + dx,
-            component_bounds.max_y + dy,
-        )
-
-        # Build congestion map
-        cmap = CongestionMap(grid)
-
-        # Find conflicts at target location
-        conflicts = self._find_placement_conflicts(grid, ref, target_bounds)
-
-        # Determine cause
-        if any(c.type == "keepout" for c in conflicts):
-            cause = FailureCause.KEEPOUT
-            confidence = 0.95
-        elif any(c.type == "component" for c in conflicts):
-            cause = FailureCause.BLOCKED_PATH
-            confidence = 0.9
-        else:
-            cause = FailureCause.CLEARANCE
-            confidence = 0.8
-
-        congestion_score = cmap.get_congestion(target_bounds)
-
-        suggestions = []
-        if conflicts:
-            refs = {c.ref for c in conflicts if c.ref}
-            if refs:
-                suggestions.append(f"Move conflicting component(s): {', '.join(refs)}")
-        if congestion_score > self.congestion_threshold:
-            suggestions.append("Area is congested; consider placing elsewhere")
-
-        return FailureAnalysis(
-            root_cause=cause,
-            confidence=confidence,
-            failure_location=target_pos,
-            failure_area=target_bounds,
-            blocking_elements=conflicts,
-            congestion_score=congestion_score,
-            suggestions=suggestions,
-        )
-
     def _scan_stride(self, grid: RoutingGrid, corridor: Rectangle) -> int:
         """Return the subsampling stride for corridor scans (issue #3474 R1).
 
@@ -1228,74 +1161,6 @@ class RootCauseAnalyzer:
                 )
 
         return blocking
-
-    def _find_placement_conflicts(
-        self,
-        grid: RoutingGrid,
-        ref: str,
-        target_bounds: Rectangle,
-    ) -> list[BlockingElement]:
-        """Find conflicts at a target placement location.
-
-        Args:
-            grid: Routing grid
-            ref: Reference of component being placed
-            target_bounds: Target bounding box
-
-        Returns:
-            List of conflicting BlockingElement objects
-        """
-        conflicts: list[BlockingElement] = []
-
-        # Check all layers for conflicts
-        for layer_idx in range(grid.num_layers):
-            min_gx, min_gy = grid.world_to_grid(target_bounds.min_x, target_bounds.min_y)
-            max_gx, max_gy = grid.world_to_grid(target_bounds.max_x, target_bounds.max_y)
-
-            min_gx = max(0, min_gx)
-            min_gy = max(0, min_gy)
-            max_gx = min(grid.cols - 1, max_gx)
-            max_gy = min(grid.rows - 1, max_gy)
-
-            for gy in range(min_gy, max_gy + 1):
-                for gx in range(min_gx, max_gx + 1):
-                    cell = grid.cell_at(layer_idx, gy, gx)
-
-                    if not cell.blocked:
-                        continue
-
-                    wx, wy = grid.grid_to_world(gx, gy)
-                    # Recover ref via spatial lookup -- ``GridCell`` has
-                    # no per-cell ``ref`` field.  Skip cells owned by the
-                    # component being placed (no self-conflict).
-                    if cell.is_zone:
-                        cell_ref: str | None = None
-                    else:
-                        cell_ref = self._lookup_blocking_ref(grid, wx, wy, layer_idx)
-                    if cell_ref == ref:
-                        continue  # Don't conflict with self
-
-                    cell_bounds = Rectangle(
-                        wx - grid.resolution / 2,
-                        wy - grid.resolution / 2,
-                        wx + grid.resolution / 2,
-                        wy + grid.resolution / 2,
-                    )
-
-                    element_type = "keepout" if cell.is_zone else "component"
-
-                    conflicts.append(
-                        BlockingElement(
-                            type=element_type,
-                            ref=cell_ref,
-                            net=None,
-                            bounds=cell_bounds,
-                            movable=element_type == "component",
-                            layer=layer_idx,
-                        )
-                    )
-
-        return conflicts
 
     def _find_failure_point(
         self,

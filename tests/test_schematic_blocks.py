@@ -63,6 +63,7 @@ from kicad_tools.schematic.blocks import (
     create_voltage_divider,
     match_ports,
 )
+from kicad_tools.validate.rules.led_drive_current import parse_resistance_ohms
 
 
 class TestPort:
@@ -365,42 +366,87 @@ class TestVoltageDividerMocked:
         output = divider.get_output_voltage(12.0)
         assert output == pytest.approx(3.0)
 
-    def test_parse_resistance_k_suffix(self, mock_schematic):
+    # The divider reads its values with the shared parser (Issue #12101); these
+    # pin the spellings its docstrings have always promised.
+    def test_parse_resistance_k_suffix(self):
         """Parse resistance with k suffix."""
+        assert parse_resistance_ohms("10k") == 10000
+        assert parse_resistance_ohms("4.7k") == 4700
+
+    def test_parse_resistance_m_suffix(self):
+        """Parse resistance with M suffix."""
+        assert parse_resistance_ohms("1M") == 1_000_000
+        assert parse_resistance_ohms("2.2M") == 2_200_000
+
+    def test_parse_resistance_r_suffix(self):
+        """Parse resistance with R suffix."""
+        assert parse_resistance_ohms("100R") == 100
+        assert parse_resistance_ohms("47R") == 47
+
+    def test_parse_resistance_inline_r(self):
+        """Parse resistance with inline R notation (e.g., 4R7)."""
+        assert parse_resistance_ohms("4R7") == pytest.approx(4.7)
+        assert parse_resistance_ohms("10R5") == pytest.approx(10.5)
+
+    def test_parse_resistance_plain_number(self):
+        """Parse resistance as plain number."""
+        assert parse_resistance_ohms("1000") == 1000
+        assert parse_resistance_ohms("470") == 470
+
+    def test_get_ratio_inline_k_notation(self, mock_schematic):
+        """4k7 is 4.7k, so a 4k7/4k7 divider halves its input."""
         divider = VoltageDivider(
-            mock_schematic, x=100, y=100, r_top="10k", r_bottom="4.7k", ref_start=1
+            mock_schematic, x=100, y=100, r_top="4k7", r_bottom="4k7", ref_start=1
         )
 
-        assert divider._parse_resistance("10k") == 10000
-        assert divider._parse_resistance("4.7k") == 4700
+        assert divider.get_ratio() == pytest.approx(0.5)
 
-    def test_parse_resistance_m_suffix(self, mock_schematic):
-        """Parse resistance with M suffix."""
-        divider = VoltageDivider(mock_schematic, x=100, y=100, ref_start=1)
+    def test_get_ratio_ignores_tolerance_suffix(self, mock_schematic):
+        """A tolerance after the value does not make it unreadable."""
+        divider = VoltageDivider(
+            mock_schematic, x=100, y=100, r_top="100k 0.1%", r_bottom="100k 0.1%", ref_start=1
+        )
 
-        assert divider._parse_resistance("1M") == 1_000_000
-        assert divider._parse_resistance("2.2M") == 2_200_000
+        assert divider.get_ratio() == pytest.approx(0.5)
 
-    def test_parse_resistance_r_suffix(self, mock_schematic):
-        """Parse resistance with R suffix."""
-        divider = VoltageDivider(mock_schematic, x=100, y=100, ref_start=1)
+    def test_get_ratio_leading_decimal_point(self, mock_schematic):
+        """.5R was readable before the parsers were merged and still is."""
+        divider = VoltageDivider(
+            mock_schematic, x=100, y=100, r_top=".5R", r_bottom="0.5R", ref_start=1
+        )
 
-        assert divider._parse_resistance("100R") == 100
-        assert divider._parse_resistance("47R") == 47
+        assert divider.get_ratio() == pytest.approx(0.5)
 
-    def test_parse_resistance_inline_r(self, mock_schematic):
-        """Parse resistance with inline R notation (e.g., 4R7)."""
-        divider = VoltageDivider(mock_schematic, x=100, y=100, ref_start=1)
+    def test_get_ratio_keeps_unit_before_comma(self, mock_schematic):
+        """The legs are spelled differently so a scale error cannot cancel out."""
+        divider = VoltageDivider(
+            mock_schematic, x=100, y=100, r_top="1 kΩ, 1%", r_bottom="1k", ref_start=1
+        )
 
-        assert divider._parse_resistance("4R7") == pytest.approx(4.7)
-        assert divider._parse_resistance("10R5") == pytest.approx(10.5)
+        assert divider.get_ratio() == pytest.approx(0.5)
 
-    def test_parse_resistance_plain_number(self, mock_schematic):
-        """Parse resistance as plain number."""
-        divider = VoltageDivider(mock_schematic, x=100, y=100, ref_start=1)
+    @pytest.mark.parametrize(
+        ("r_top", "r_bottom"),
+        [
+            ("TBD", "10k"),
+            ("10k", "DNP"),
+            ("10 nF", "10k"),
+            ("10k", "10 nF"),
+            ("1k3/4700 Ω", "1.3k"),
+            ("1.3k", "1k3 / 4.7k"),
+            ("1k3;330", "1.3k"),
+            ("1k3;330/1%", "1.3k"),
+            ("1.3k", "1k3/330/1%"),
+        ],
+    )
+    def test_get_ratio_unreadable_value_raises(self, mock_schematic, r_top, r_bottom):
+        """An unreadable value is an error, never a silent ratio."""
+        divider = VoltageDivider(
+            mock_schematic, x=100, y=100, r_top=r_top, r_bottom=r_bottom, ref_start=1
+        )
 
-        assert divider._parse_resistance("1000") == 1000
-        assert divider._parse_resistance("470") == 470
+        with pytest.raises(ValueError, match="TBD|DNP|10 nF|1k3"):
+            divider.get_ratio()
 
     def test_connect_to_rails(self, mock_schematic):
         """Connect voltage divider to power rails."""
@@ -4036,6 +4082,36 @@ class TestCurrentSenseShuntMocked:
         # 1A through 5mR = 5mV
         output = sense.get_voltage_output(1.0)
         assert output == pytest.approx(0.005, rel=0.01)
+
+    def test_current_sense_bare_milli_suffix(self, mock_schematic):
+        """10m is 10 milliohm, not 10 megohm (Issue #12101)."""
+        sense = CurrentSenseShunt(mock_schematic, x=100, y=100, shunt_value="10m")
+        # 1A through 10m = 10mV, no amplifier
+        assert sense.get_voltage_output(1.0) == pytest.approx(0.01)
+
+    def test_current_sense_keeps_milli_and_mega_apart(self, mock_schematic):
+        """10m and 10M differ only in case and by nine orders of magnitude."""
+        milli = CurrentSenseShunt(mock_schematic, x=100, y=100, shunt_value="10m")
+        mega = CurrentSenseShunt(mock_schematic, x=100, y=100, shunt_value="10M")
+
+        assert milli.get_voltage_output(1.0) == pytest.approx(0.01)
+        assert mega.get_voltage_output(1.0) == pytest.approx(10e6)
+
+    @pytest.mark.parametrize("value", ["10m 1% 1W", "10 mΩ, 1%", "R010", "0R010"])
+    def test_current_sense_shunt_spellings(self, mock_schematic, value):
+        """Rated and marking-style spellings of a 10 milliohm shunt agree."""
+        sense = CurrentSenseShunt(mock_schematic, x=100, y=100, shunt_value=value)
+        assert sense.get_voltage_output(1.0) == pytest.approx(0.01)
+
+    @pytest.mark.parametrize(
+        "value", ["TBD", "10 nF", "1k3/4700 Ω", "1k3 / 4.7k", "R005,R010", "R005 1% / R010 1%"]
+    )
+    def test_current_sense_unreadable_value_raises(self, mock_schematic, value):
+        """An unreadable value is an error, never a silent voltage."""
+        sense = CurrentSenseShunt(mock_schematic, x=100, y=100, shunt_value=value)
+
+        with pytest.raises(ValueError, match=value):
+            sense.get_voltage_output(1.0)
 
 
 class TestGateDriverBlockMocked:

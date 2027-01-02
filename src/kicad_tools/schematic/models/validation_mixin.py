@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from ..grid import is_on_grid, snap_to_grid
 from ..logging import _log_debug, _log_info, _log_warning
 from .elements import WireCollision
+from .netlist_mixin import _component_root, _instance_owns_pin
 from .wire_geometry import wire_segments_connect
 
 if TYPE_CHECKING:
@@ -279,6 +280,39 @@ class SchematicValidationMixin:
             return min(x1, x2) < px < max(x1, x2)
         return False
 
+    def _points_connected_elsewhere(self) -> set[tuple[float, float]]:
+        """Return points sharing a net with at least one other position.
+
+        A label or hidden power input can name a net all by itself. Only
+        links between distinct points establish a connection. Include both
+        ends of each link so the choice of union-find root cannot matter.
+        """
+        parent, _, _ = self._build_connectivity_graph()  # type: ignore[attr-defined]
+        connected: set[tuple[float, float]] = set()
+        for point, other in parent.items():
+            if point != other:
+                connected.update((point, other))
+        return connected
+
+    def _touching_pin_points(self) -> set[tuple[float, float]]:
+        """Return the points where pins of two or more placed symbols meet.
+
+        Pins that share a point are connected without a wire, as in the
+        netlist. Pins stacked on one symbol do not count: they join each
+        other, but reach nothing outside the part.
+        """
+        seen: set[tuple[float, float]] = set()
+        touching: set[tuple[float, float]] = set()
+        for sym in self.symbols:  # type: ignore[attr-defined]
+            points = set()
+            for pin in sym.symbol_def.pins:
+                if _instance_owns_pin(sym, pin):
+                    x, y = sym.pin_position(pin.number)
+                    points.add((round(x, 2), round(y, 2)))
+            touching |= seen & points
+            seen |= points
+        return touching
+
     def _check_unconnected_pins(self) -> list[dict]:
         """Check for unconnected pins on all symbols.
 
@@ -287,7 +321,13 @@ class SchematicValidationMixin:
         - A wire endpoint
         - A junction
         - A power symbol
+        - A label or hidden power input that reaches another point on its net
+        - A hierarchical label
+        - A pin of another placed symbol
         - A no_connect marker
+
+        A wire that passes over a pin without ending on it does not connect
+        it, as in KiCad and in the netlist (issue #12164).
 
         Passive pins on simple 2-pin components (like resistors, capacitors)
         are skipped as they commonly have one end floating during design.
@@ -310,17 +350,18 @@ class SchematicValidationMixin:
         for pwr in self.power_symbols:
             connected_points.add((round(pwr.x, 2), round(pwr.y, 2)))
 
+        # Hierarchical labels also reach the parent sheet.
+        for label in self.hier_labels:  # type: ignore[attr-defined]
+            connected_points.add((round(label.x, 2), round(label.y, 2)))
+
+        # Pins of two symbols placed point to point connect directly
+        connected_points |= self._touching_pin_points()
+        graph_points: set[tuple[float, float]] | None = None
+
         # No-connect markers (pins with these are intentionally unconnected)
         no_connect_points = set()
         for nc in self.no_connects:
             no_connect_points.add((round(nc.x, 2), round(nc.y, 2)))
-
-        # Collect wire segments for T-junction detection
-        wire_segments = []
-        for wire in self.wires:
-            p1 = (round(wire.x1, 2), round(wire.y1, 2))
-            p2 = (round(wire.x2, 2), round(wire.y2, 2))
-            wire_segments.append((p1, p2))
 
         # Multi-unit symbols (e.g. LM393 dual comparator) share a
         # ``reference`` across multiple :class:`SymbolInstance` rows.
@@ -373,18 +414,15 @@ class SchematicValidationMixin:
                 if pos_rounded in no_connect_points:
                     continue
 
-                # Check if connected to a wire endpoint or junction
+                # Check if connected at this point
                 if pos_rounded in connected_points:
                     continue
 
-                # Check if on a wire segment (T-junction without explicit junction)
-                on_wire = False
-                for seg_start, seg_end in wire_segments:
-                    if self._point_on_segment(pos_rounded, seg_start, seg_end):
-                        on_wire = True
-                        break
-
-                if on_wire:
+                # Only build the graph if a pin needs a connection beyond
+                # its own position, and at most once per validation.
+                if graph_points is None:
+                    graph_points = self._points_connected_elsewhere()
+                if pos_rounded in graph_points:
                     continue
 
                 # Pin is unconnected
@@ -504,7 +542,8 @@ class SchematicValidationMixin:
         driven by a power OUTPUT pin somewhere on that net.
 
         This method validates power net connectivity by:
-        1. Building a connectivity graph of all connected points
+        1. Taking the connectivity the netlist uses, so a pin is on a net
+           here exactly when :meth:`extract_netlist` puts it there
         2. Finding all power symbols and the nets they define
         3. For each power net, checking if there's a power OUTPUT pin driving it
         4. Reporting issues for power input pins on nets without power outputs
@@ -523,88 +562,14 @@ class SchematicValidationMixin:
         """
         issues = []
 
-        # Build connectivity graph using Union-Find
-        # Each point is represented as a rounded (x, y) tuple
-        parent = {}
+        # The netlist's connectivity, not a second copy of it (issue #12164):
+        # equal names join, and a pin or power symbol attaches only where a
+        # wire ends or a junction sits.
+        parent: dict[tuple[float, float], tuple[float, float]]
+        parent, _, _ = self._build_connectivity_graph()  # type: ignore[attr-defined]
 
-        def find(p):
-            """Find root of point p in Union-Find structure."""
-            if p not in parent:
-                parent[p] = p
-            if parent[p] != p:
-                parent[p] = find(parent[p])  # Path compression
-            return parent[p]
-
-        def union(p1, p2):
-            """Union two points in the connectivity graph."""
-            r1, r2 = find(p1), find(p2)
-            if r1 != r2:
-                parent[r1] = r2
-
-        # Connect wire endpoints
-        for wire in self.wires:
-            p1 = (round(wire.x1, 2), round(wire.y1, 2))
-            p2 = (round(wire.x2, 2), round(wire.y2, 2))
-            union(p1, p2)
-
-        # Connect junctions to create T-connections
-        wire_segments = []
-        for wire in self.wires:
-            p1 = (round(wire.x1, 2), round(wire.y1, 2))
-            p2 = (round(wire.x2, 2), round(wire.y2, 2))
-            wire_segments.append((p1, p2))
-
-        # Junction-dot positions gate wire-to-wire union (issue #4226) — must
-        # match _build_connectivity_graph() so the two builders don't drift.
-        junction_points = [(round(j.x, 2), round(j.y, 2)) for j in self.junctions]  # type: ignore[attr-defined]
-
-        # Union wires with each other on collinear overlap or mid-segment
-        # T-touch, but ONLY where a junction dot is present, matching KiCad
-        # and mirroring the junction-gated fix in _build_connectivity_graph()
-        # (issue #4226; the underlying #4143 dotted-merge detection is
-        # preserved).  This duplicate connectivity builder must not drift from
-        # the netlist builder.
-        for i in range(len(wire_segments)):
-            a_start, a_end = wire_segments[i]
-            for j in range(i + 1, len(wire_segments)):
-                b_start, b_end = wire_segments[j]
-                if wire_segments_connect(
-                    a_start, a_end, b_start, b_end, junction_points=junction_points
-                ):
-                    union(a_start, b_start)
-
-        for junc in self.junctions:
-            junc_pos = (round(junc.x, 2), round(junc.y, 2))
-            # Connect junction to any wire segment it's on
-            for seg_start, seg_end in wire_segments:
-                if junc_pos in (seg_start, seg_end) or self._point_on_segment(
-                    junc_pos, seg_start, seg_end
-                ):
-                    union(junc_pos, seg_start)
-                    union(junc_pos, seg_end)
-
-        # Connect symbol pins to wires
-        for sym in self.symbols:
-            for pin in sym.symbol_def.pins:
-                pos = sym.pin_position(pin.number)
-                pos_rounded = (round(pos[0], 2), round(pos[1], 2))
-                # Check if this pin touches a wire endpoint
-                for seg_start, seg_end in wire_segments:
-                    if pos_rounded in (seg_start, seg_end) or self._point_on_segment(
-                        pos_rounded, seg_start, seg_end
-                    ):
-                        union(pos_rounded, seg_start)
-                        break
-
-        # Connect power symbols to wires
-        for pwr in self.power_symbols:
-            pwr_pos = (round(pwr.x, 2), round(pwr.y, 2))
-            for seg_start, seg_end in wire_segments:
-                if pwr_pos in (seg_start, seg_end) or self._point_on_segment(
-                    pwr_pos, seg_start, seg_end
-                ):
-                    union(pwr_pos, seg_start)
-                    break
+        def find(point: tuple[float, float]) -> tuple[float, float]:
+            return _component_root(parent, point)
 
         # Now analyze power net connectivity
         # Group power symbols by their net name (e.g., "+3.3V", "GND")
@@ -625,6 +590,9 @@ class SchematicValidationMixin:
 
         for sym in self.symbols:
             for pin in sym.symbol_def.pins:
+                # Another unit's pin is not at this instance (issue #12195).
+                if not _instance_owns_pin(sym, pin):
+                    continue
                 if pin.pin_type == "power_out":
                     pos = sym.pin_position(pin.number)
                     pos_rounded = (round(pos[0], 2), round(pos[1], 2))

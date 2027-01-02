@@ -43,6 +43,8 @@ These tests pin:
 
 from __future__ import annotations
 
+import pytest
+
 from kicad_tools.router.algorithms.negotiated import NegotiatedRouter
 from kicad_tools.router.grid import RoutingGrid
 from kicad_tools.router.layers import Layer, LayerStack
@@ -692,3 +694,35 @@ class TestCollectExtraRoutesHelper:
 
         extras = tp._collect_extra_routes_for_revalidation(net_routes)
         assert extras == [route_escape]
+
+    @pytest.mark.parametrize("router_kind", ["autorouter", "two_phase"])
+    def test_identity_order_and_multiplicity(self, router_kind):
+        """Both routers filter by identity across every tracked list and keep
+        the order and repeats of ``self.routes`` (Issue #12296).
+        """
+        from kicad_tools.router.algorithms.two_phase import TwoPhaseRouter
+        from kicad_tools.router.core import Autorouter
+
+        cls = {"autorouter": Autorouter, "two_phase": TwoPhaseRouter}[router_kind]
+        router = cls.__new__(cls)
+
+        def make_route(net: int) -> Route:
+            seg = Segment(x1=0.0, y1=0.0, x2=1.0, y2=0.0, width=0.2, layer=Layer.F_CU, net=net)
+            return Route(net=net, net_name=f"N{net}", segments=[seg], vias=[])
+
+        tracked, twin = make_route(5), make_route(5)
+        other, other_tracked = make_route(6), make_route(7)
+        assert tracked == twin and tracked is not twin
+
+        router.routes = [other, tracked, twin, other_tracked, other, twin]
+        net_routes = {5: [tracked], 6: [], 7: [other_tracked]}
+
+        # Compare ids: list equality would accept ``tracked`` for ``twin``.
+        extras = router._collect_extra_routes_for_revalidation(net_routes)
+        assert [id(r) for r in extras] == [id(r) for r in (other, twin, other, twin)]
+
+        # Recomputed from live state on every call.
+        net_routes[5] = [twin]
+        router.routes.append(tracked)
+        extras = router._collect_extra_routes_for_revalidation(net_routes)
+        assert [id(r) for r in extras] == [id(r) for r in (other, tracked, other, tracked)]

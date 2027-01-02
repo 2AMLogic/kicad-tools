@@ -35,6 +35,7 @@ from kicad_tools.router import (
     write_placement_delta_json,
 )
 from kicad_tools.schema.pcb import PCB
+from kicad_tools.sexp import parse_string
 
 # Reuse the Phase-1 reversed-bundle fixture verbatim so the classifier emits a
 # genuine DE_REVERSE_BUNDLE -> rotate_180 delta on UB.
@@ -144,6 +145,9 @@ class MockPCB:
     def __init__(self, footprints):
         self.footprints = list(footprints)
         self.graphic_items = []
+        # No outline: the applicator reads this tree for board bounds (issue
+        # #12165), finds none and falls back to the area around the parts.
+        self._sexp = parse_string("(kicad_pcb)")
         self.segments = []
         self.vias = []
         self.zones = []

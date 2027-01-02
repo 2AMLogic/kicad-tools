@@ -1,10 +1,9 @@
 """Tests for the off-board placement preflight in ``kct route`` (issue #4156).
 
-A footprint placed outside the Edge.Cuts outline can never route (its nets
-fail outright), and the resulting low completion percentage is
-indistinguishable from congestion.  ``kct route`` therefore aborts (exit 2)
-before any router work when the placement is off-board, with ``--allow-offboard``
-as the explicit escape hatch.
+``kct route`` excludes nets affected by off-board placement and routes the
+remaining eligible nets (#5413).  On these single-net boards, an off-board
+footprint leaves no eligible net, so the command exits with code 2 before
+routing unless ``--allow-offboard`` is set.
 
 Boards are built fully synthetically as S-expression strings that draw the
 Edge.Cuts outline as a graphics ``gr_rect`` (as ``kct create-pcb`` and KiCad

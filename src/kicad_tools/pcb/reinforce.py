@@ -81,7 +81,12 @@ from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Any
 
-from kicad_tools.core.geometry import point_in_polygon, rotate_pad_offset
+from kicad_tools.core.geometry import (
+    arc_length_of_nearest_point,
+    cumulative_arc_lengths,
+    point_in_polygon,
+    rotate_pad_offset,
+)
 from kicad_tools.core.types import CopperLayer
 from kicad_tools.geometry.copper import collinear_overlap_length
 from kicad_tools.manufacturers.base import DesignRules
@@ -1074,15 +1079,6 @@ def _run_length(run: list[Segment]) -> float:
     return sum(_seg_length(s) for s in run)
 
 
-def _cumulative_arc(points: list[tuple[float, float]]) -> list[float]:
-    """Cumulative arc length at each vertex of a polyline."""
-    cum: list[float] = [0.0]
-    for i in range(1, len(points)):
-        (x0, y0), (x1, y1) = points[i - 1], points[i]
-        cum.append(cum[-1] + math.hypot(x1 - x0, y1 - y0))
-    return cum
-
-
 def _anchor_arc_targets(total: float, spacing: float) -> list[float]:
     """Arc-length sample points: 0, spacing, 2*spacing, ... and the endpoint.
 
@@ -1117,23 +1113,6 @@ def _point_at_arc(
     frac = max(0.0, min(1.0, (t - cum[seg_i]) / seg_len))
     (x0, y0), (x1, y1) = points[seg_i], points[seg_i + 1]
     return (x0 + frac * (x1 - x0), y0 + frac * (y1 - y0))
-
-
-def _anchor_positions(
-    points: list[tuple[float, float]], spacing: float
-) -> list[tuple[float, float]]:
-    """Sample anchor positions along a polyline by arc length.
-
-    Places anchors at arc-length 0, ``spacing``, ``2*spacing``, ... and
-    always at the final endpoint (so both true endpoints are anchored even
-    if the last interval is shorter than ``spacing``).
-    """
-    if len(points) < 2:
-        return list(points)
-    if spacing <= 0:
-        raise ReinforceError(f"spacing must be positive, got {spacing}")
-    cum = _cumulative_arc(points)
-    return [_point_at_arc(points, cum, t) for t in _anchor_arc_targets(cum[-1], spacing)]
 
 
 @dataclass
@@ -1990,7 +1969,7 @@ def reinforce_net(
     placed_positions: list[tuple[float, float]] = []
 
     for i, g in enumerate(geoms):
-        cum = _cumulative_arc(g.points)
+        cum = cumulative_arc_lengths(g.points)
         targets = _anchor_arc_targets(g.length_mm, spacing_mm)
         run_placed = 0
         run_refused = 0
@@ -2456,7 +2435,7 @@ def _exit_arc(points: list[tuple[float, float]], contains) -> float | None:
 
     ``None`` when the copper covers the whole polyline.
     """
-    cum = _cumulative_arc(points)
+    cum = cumulative_arc_lengths(points)
     total = cum[-1]
     prev = 0.0
     t = 0.0
@@ -2610,24 +2589,6 @@ def _clear_arc(
             return good
         prev = t
     return None
-
-
-def _arc_of_point(
-    points: list[tuple[float, float]], cum: list[float], p: tuple[float, float]
-) -> float:
-    """Arc length of the polyline point nearest ``p``."""
-    best_t, best_d = 0.0, float("inf")
-    for i in range(len(points) - 1):
-        (x0, y0), (x1, y1) = points[i], points[i + 1]
-        dx, dy = x1 - x0, y1 - y0
-        seg2 = dx * dx + dy * dy
-        u = 0.0
-        if seg2 > 1e-18:
-            u = max(0.0, min(1.0, ((p[0] - x0) * dx + (p[1] - y0) * dy) / seg2))
-        d = math.hypot(p[0] - (x0 + u * dx), p[1] - (y0 + u * dy))
-        if d < best_d:
-            best_d, best_t = d, cum[i] + u * math.sqrt(seg2)
-    return best_t
 
 
 def _sub_polyline(
@@ -2891,7 +2852,7 @@ def _plan_mask_opening(
         leg.mask_status = MASK_SKIPPED
         leg.mask_reason = f"{leg.layer} is an inner layer: no solder mask on it"
         return
-    ta, tb = sorted(_arc_of_point(points, cum, (a.x, a.y)) for a in leg.anchors)
+    ta, tb = sorted(arc_length_of_nearest_point(points, cum, (a.x, a.y)) for a in leg.anchors)
     run = _sub_polyline(points, cum, ta, tb)
     width = result.mask_width_mm if result.mask_width_mm is not None else leg.width_mm
     # Voltage-map creepage test: the exposed run counts as copper of
@@ -3541,7 +3502,7 @@ def _reinforce_ends(
             or abs(via.drill - via_drill) > _ANCHOR_SIZE_TOL_MM
         ):
             return None
-        t = _arc_of_point(points, cum, via.position)
+        t = arc_length_of_nearest_point(points, cum, via.position)
         if not t_lo - 1e-9 <= t <= t_hi + 1e-9:
             return None
         if math.dist(_point_at_arc(points, cum, t), via.position) > _SIDECAR_ANCHOR_TOL_MM:
@@ -3643,7 +3604,7 @@ def _reinforce_ends(
         """Copy one leg onto the opposite outer layer, whole or not at all."""
         leg.strategy = STRATEGY_PARALLEL
         points = g.points
-        cum = _cumulative_arc(points)
+        cum = cumulative_arc_lengths(points)
         total = cum[-1]
         copy_layer = OPPOSITE_OUTER_LAYER.get(cand.layer, "")
         no_room = _Violation(RULE_COPY_GEOMETRY, 0.0, 0.0)
@@ -3673,7 +3634,10 @@ def _reinforce_ends(
         ties = [
             end_tie(points, cum, cand.layer, cand.run[0].width / 2.0),
             end_tie(
-                points[::-1], _cumulative_arc(points[::-1]), cand.layer, cand.run[-1].width / 2.0
+                points[::-1],
+                cumulative_arc_lengths(points[::-1]),
+                cand.layer,
+                cand.run[-1].width / 2.0,
             ),
         ]
         if ties[0] is None or ties[1] is None:
@@ -3800,7 +3764,7 @@ def _reinforce_ends(
                 refuse_copy(leg, copy_layer, pos, v, "no clear position for a stitching via")
                 return
             planned.append(chosen_p)
-        planned.sort(key=lambda p: _arc_of_point(points, cum, p))
+        planned.sort(key=lambda p: arc_length_of_nearest_point(points, cum, p))
         segments = _clip_run(cand.run, lo, hi)
         xs = [c for a, b, _ in segments for c in (a[0], b[0])]
         ys = [c for a, b, _ in segments for c in (a[1], b[1])]
@@ -4032,7 +3996,7 @@ def _reinforce_ends(
         else:
             attempted_here = True
             points = g.points
-            cum = _cumulative_arc(points)
+            cum = cumulative_arc_lengths(points)
             total = cum[-1]
             own = set(leg_sources(cand.run))
             tracks = _track_components([s for s in by_layer[cand.layer] if id(s) not in own])

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from kicad_tools.cli.sch_validate import (
     _is_i2c_net,
     _is_resistor,
@@ -496,3 +498,83 @@ class TestCheckI2CPullups:
         warnings = [i for i in issues if i.category == "i2c_pullups" and i.severity == "warning"]
         assert len(warnings) == 1
         assert warnings[0].location != ""
+
+
+def _sda_warnings(tmp_path: Path, resistor_far_net: str, sda_net: str = "SDA") -> list:
+    """i2c_pullups warnings for *sda_net* with one resistor to *resistor_far_net*."""
+    components = [
+        {
+            "ref": "U1",
+            "lib_id": "IC:DAC",
+            "pins": [("1", "SDA", "bidirectional")],
+            "pin_nets": {"1": sda_net},
+        },
+        {
+            "ref": "R1",
+            "lib_id": "Device:R",
+            "pins": [("1", "~", "passive"), ("2", "~", "passive")],
+            "pin_nets": {"1": sda_net, "2": resistor_far_net},
+        },
+    ]
+    sch_path = tmp_path / "pullup_rail.kicad_sch"
+    sch_path.write_text(_build_schematic(components))
+    issues = check_i2c_pullups(str(sch_path))
+    return [i for i in issues if i.category == "i2c_pullups" and i.severity == "warning"]
+
+
+class TestPullupRailSpellings:
+    """Pull-up rails are recognised by the shared rail classifier (issue #12104)."""
+
+    @pytest.mark.parametrize(
+        "rail",
+        [
+            "+1V8",
+            "+3V3A",
+            "VBAT",
+            "VSYS",
+            "VDD-IO",
+            "PWR_+12V",
+            "MCU_AVDD",
+            "SENSOR_DVDD",
+            "0V9",
+            "0.9V",
+            "VDD/USB",
+        ],
+    )
+    def test_pullup_to_supply_accepted(self, tmp_path: Path, rail: str):
+        assert _sda_warnings(tmp_path, rail) == []
+
+    @pytest.mark.parametrize(
+        "net",
+        [
+            "PG_3V3",
+            "3V3_SENSE",
+            "-5V",
+            "VEE",
+            "PWR_-12V",
+            "1V8_GNDPWR",
+            "VIN_GNDPWR",
+            "12V_GROUND",
+            "0V_ISO",
+            "0V0",
+            "GND/1V8",
+        ],
+    )
+    def test_resistor_needs_a_positive_supply_for_a_pullup(self, tmp_path: Path, net: str):
+        warnings = _sda_warnings(tmp_path, net)
+        assert len(warnings) == 1
+        assert "'SDA'" in warnings[0].message
+
+    def test_i2c_net_named_after_its_rail_still_needs_a_pullup(self, tmp_path: Path):
+        """``1V8_SDA`` reads as a rail name but is not its own supply."""
+        warnings = _sda_warnings(tmp_path, "GND", sda_net="1V8_SDA")
+        assert ["'1V8_SDA'" in w.message for w in warnings] == [True]
+        assert _sda_warnings(tmp_path, "+1V8", sda_net="1V8_SDA") == []
+
+    @pytest.mark.parametrize("sep", ["_", "-", " ", "/", "{slash}"])
+    def test_resistor_between_two_i2c_nets_is_not_a_pullup(self, tmp_path: Path, sep: str):
+        """Every separator the rail rules accept also splits the signal words."""
+        warnings = _sda_warnings(tmp_path, f"1V8{sep}SCL", sda_net=f"1V8{sep}SDA")
+        assert len(warnings) == 2
+        assert f"'1V8{sep}SCL'" in warnings[0].message
+        assert f"'1V8{sep}SDA'" in warnings[1].message

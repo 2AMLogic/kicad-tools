@@ -54,7 +54,7 @@ def check_cross_sheet_duplicates(root_schematic: str) -> list[ERCViolation]:
     on more than one sheet (or more than once on the same sheet with
     distinct UUIDs that are not multi-unit instances of the same component).
 
-    Power symbols (lib_id starting with ``power:``) are excluded.
+    Power symbols are excluded.
 
     Args:
         root_schematic: Path to the root ``.kicad_sch`` file.
@@ -99,7 +99,7 @@ def check_cross_sheet_duplicates(root_schematic: str) -> list[ERCViolation]:
             if not ref or ref.startswith("#"):
                 # Skip power flags and virtual symbols
                 continue
-            if sym.lib_id.startswith("power:"):
+            if sch.is_power_symbol(sym):
                 continue
 
             all_refs.append(

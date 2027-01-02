@@ -1,10 +1,12 @@
 """Tests for solder mask and pad dimension DRC rules."""
 
+import json
 import math
 
 import pytest
 
 from kicad_tools.schema.pcb import PCB
+from kicad_tools.sexp import parse_string
 from kicad_tools.validate.rules.solder_mask import SolderMaskPadRules
 
 # -- Mock classes ----------------------------------------------------------
@@ -95,6 +97,83 @@ class MockPCB:
 
 class TestSolderMaskClearance:
     """Tests for solder mask clearance validation."""
+
+    @pytest.mark.parametrize(
+        "version, board, footprint, pad, expected_exit",
+        [
+            (20241229, 0.10, 0.02, None, 2),
+            (20241229, 0.02, 0.10, None, 0),
+            (20241229, 0.02, None, None, 2),
+            (20241229, 0.10, 0.02, 0.10, 0),
+            (20241229, 0.10, 0.10, 0.02, 2),
+            # A local zero inherits only in older board formats.
+            (20221018, 0.10, 0.02, 0, 2),
+            (20241229, 0.10, 0.02, 0, 0),
+            (20221018, 0.02, 0, None, 2),
+            (20241229, 0.02, 0, None, 0),
+            # KiCad uses the last of repeated footprint declarations.
+            (20241229, 0.02, (0.10, 0.02), None, 2),
+            (20241229, 0.02, (0.02, 0.10), None, 0),
+            (20241229, 0.02, (0.02, 0.10), 0.02, 2),
+            (20241229, 0.02, (0.10, 0.02), 0.10, 0),
+            (20221018, 0.02, (0.10, 0), None, 2),
+            (20241229, 0.02, (0.10, 0), None, 0),
+            (20221018, 0.10, (0, 0.02), None, 2),
+        ],
+    )
+    def test_strict_mask_margin_precedence(
+        self, tmp_path, capsys, version, board, footprint, pad, expected_exit
+    ):
+        """Strict checks use the effective margin of the rotated pad (Issue #12133)."""
+        from kicad_tools.cli import check_cmd
+
+        def margin(value):
+            values = value if isinstance(value, tuple) else (value,)
+            return " ".join(f"(solder_mask_margin {v})" for v in values if v is not None)
+
+        path = tmp_path / "board.kicad_pcb"
+        path.write_text(
+            f"""(kicad_pcb (version {version}) (generator "test")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (39 "F.Mask" user))
+  (setup (pad_to_mask_clearance {board}))
+  (footprint "Test" (layer "F.Cu") (at 10 10 90)
+    (property "Reference" "U1")
+    {margin(footprint)}
+    (pad "1" smd rect (at 2 0 90) (size 1 2) (layers "F.Cu" "F.Mask") {margin(pad)})))
+"""
+        )
+        args = ["--mfr", "jlcpcb", "--drc-only", "--only", "solder_mask", "--strict"]
+        code = check_cmd.main([str(path), *args, "--format", "json"])
+        violations = json.loads(capsys.readouterr().out)["violations"]
+        assert code == expected_exit
+        if expected_exit == 0:
+            assert violations == []
+            return
+
+        (warning,) = violations
+        assert warning["rule_id"] == "solder_mask_clearance"
+        assert warning["severity"] == "warning"
+        assert warning["items"] == ["U1-1"]
+        assert warning["location"] == pytest.approx([10, 8])
+        assert warning["actual_value"] == pytest.approx(0.02)
+        assert warning["required_value"] == pytest.approx(0.05)
+
+    @pytest.mark.parametrize(
+        "invalid",
+        ["unreadable", "nan", "", "0.10 bad", "0.10 0.10", "(value 0.10)", "9" * 310],
+        ids=["text", "nan", "empty", "trailing-text", "two-values", "nested", "overflow"],
+    )
+    def test_unreadable_footprint_margin_uses_live_setup(self, invalid):
+        text = f"""(kicad_pcb (setup (pad_to_mask_clearance 0.10))
+  (footprint "Test" (layer "F.Cu") (at 10 10)
+    (solder_mask_margin {invalid})
+    (pad "1" smd rect (at 0 0) (size 1 2) (layers "F.Cu" "F.Mask"))))"""
+        pcb = PCB(parse_string(text))
+        pcb.setup.pad_to_mask_clearance = 0.02
+
+        (warning,) = SolderMaskPadRules().check(pcb, MockDesignRules()).violations
+        assert warning.rule_id == "solder_mask_clearance"
+        assert warning.actual_value == pytest.approx(0.02)
 
     def test_no_violation_with_zero_clearance(self):
         """Zero mask clearance (KiCad default) should not be flagged."""

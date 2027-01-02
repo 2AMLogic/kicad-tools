@@ -38,7 +38,7 @@ import argparse
 import math
 import sys
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -52,7 +52,10 @@ from kicad_tools.cli.format_options import (
 )
 from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
 from kicad_tools.core.geometry import point_to_segment_distance as _core_point_to_segment_distance
+from kicad_tools.core.geometry import rotated_rect_bbox_dims as _core_rotated_rect_bbox_dims
+from kicad_tools.core.layers import get_copper_layers, via_spans_layer
 from kicad_tools.core.sexp_file import load_pcb, save_pcb, verify_pcb_write
+from kicad_tools.router.clearance_kernel import KPad, KSegment, KVia, copper_gap, make_pad
 from kicad_tools.router.quantize import (
     OffAngleSegmentError,
     dogleg_points,
@@ -787,47 +790,6 @@ def find_zones_for_net(sexp: SExp, net_name: str) -> list[str]:
     return layers
 
 
-# Ordered list of KiCad copper layer names (front to back).
-# KiCad numbers inner layers 1..30 as In1.Cu .. In30.Cu.
-_COPPER_LAYER_ORDER = ["F.Cu"] + [f"In{i}.Cu" for i in range(1, 31)] + ["B.Cu"]
-
-
-def get_copper_layers(sexp: SExp) -> list[str]:
-    """Return the ordered list of copper layers defined in the PCB.
-
-    Parses the ``(layers ...)`` block and returns only copper layers
-    (signal / power type) sorted in physical stackup order
-    (F.Cu first, B.Cu last).
-
-    Args:
-        sexp: PCB S-expression root
-
-    Returns:
-        Ordered list of copper layer names, e.g. ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
-    """
-    layers_node = sexp.find_child("layers")
-    if layers_node is None:
-        return ["F.Cu", "B.Cu"]
-
-    copper_names: list[str] = []
-    for child in layers_node.iter_children():
-        if len(child.values) < 1:
-            continue
-        name = child.get_string(0)
-        layer_type = child.get_string(1) or ""
-        if name and layer_type in ("signal", "power"):
-            copper_names.append(name)
-
-    if not copper_names:
-        return ["F.Cu", "B.Cu"]
-
-    # Sort into physical stackup order using the canonical ordering
-    order_map = {name: idx for idx, name in enumerate(_COPPER_LAYER_ORDER)}
-    copper_names.sort(key=lambda n: order_map.get(n, 999))
-
-    return copper_names
-
-
 def _is_ground_net(net_name: str) -> bool:
     """Return True if the net name matches common ground naming patterns."""
     name_lower = net_name.lower()
@@ -1014,10 +976,24 @@ def find_pads_on_nets(sexp: SExp, net_names: set[str]) -> list[PadInfo]:
     unconnected pads found" on boards rewritten by ``kicad-cli --save-board``
     even when ``kct net-status`` named stranded pads on the same nets.
     """
+    return [record.info for record in _scan_pads(sexp, net_names=net_names)]
+
+
+@dataclass
+class _StitchPad:
+    """One physical pad, including the copper needed during placement."""
+
+    info: PadInfo
+    box: SameNetPadBox | None
+    layers: tuple[str, ...]
+
+
+def _scan_pads(
+    sexp: SExp, *, net_names: set[str] | None = None, net_numbers: set[int] | None = None
+) -> list[_StitchPad]:
+    """Read each target pad once for both placement and same-net checks."""
     net_map = get_net_map(sexp)
     name_to_num = {name: num for num, name in net_map.items() if name}
-    target_net_nums = {num for num, name in net_map.items() if name in net_names}
-
     pads = []
 
     for fp in sexp.iter_children():
@@ -1034,7 +1010,10 @@ def find_pads_on_nets(sexp: SExp, net_names: set[str]) -> list[PadInfo]:
 
         # Get footprint layer
         layer_node = fp.find_child("layer")
-        fp_layer = layer_node.get_string(0) if layer_node else "F.Cu"
+        fp_layer = (layer_node.get_string(0) if layer_node else None) or "F.Cu"
+        rad = math.radians(-fp_rotation)
+        cos_r = math.cos(rad)
+        sin_r = math.sin(rad)
 
         # Get reference
         reference = None
@@ -1066,10 +1045,11 @@ def find_pads_on_nets(sexp: SExp, net_names: set[str]) -> list[PadInfo]:
             if not net_node:
                 continue
             net_num = resolve_net_num(net_node, name_to_num)
-            if net_num not in target_net_nums:
+            if net_num is None or (net_numbers is not None and net_num not in net_numbers):
                 continue
-
             net_name = net_map.get(net_num, "")
+            if net_names is not None and net_name not in net_names:
+                continue
 
             # Get pad position (relative to footprint)
             pad_at = pad.find_child("at")
@@ -1081,31 +1061,34 @@ def find_pads_on_nets(sexp: SExp, net_names: set[str]) -> list[PadInfo]:
             # Transform pad position to board coordinates.
             # KiCad applies the footprint orientation as a NEGATED angle vs
             # standard CCW math (verified vs pcbnew, issue #3739).
-            rad = math.radians(-fp_rotation)
-            cos_r = math.cos(rad)
-            sin_r = math.sin(rad)
             pad_x = fp_x + pad_rel_x * cos_r - pad_rel_y * sin_r
             pad_y = fp_y + pad_rel_x * sin_r + pad_rel_y * cos_r
 
             # Get pad size
             size_node = pad.find_child("size")
-            pad_width = size_node.get_float(0) or 0.5 if size_node else 0.5
-            pad_height = size_node.get_float(1) or 0.5 if size_node else 0.5
+            pad_width = size_node.get_float(0) if size_node else None
+            pad_height = size_node.get_float(1) if size_node else None
 
-            pads.append(
-                PadInfo(
-                    reference=reference,
-                    pad_number=pad_number or "?",
-                    net_number=net_num,
-                    net_name=net_name,
-                    x=pad_x,
-                    y=pad_y,
-                    layer=fp_layer,
-                    width=pad_width,
-                    height=pad_height,
-                    pad_type=pad_type or "smd",
-                )
+            info = PadInfo(
+                reference=reference,
+                pad_number=pad_number or "?",
+                net_number=net_num,
+                net_name=net_name,
+                x=pad_x,
+                y=pad_y,
+                layer=fp_layer,
+                width=pad_width or 0.5,
+                height=pad_height or 0.5,
+                pad_type=pad_type,
             )
+            angle = pad_at.get_float(2) or 0.0
+            # A nominal placement size cannot establish copper contact.
+            box = (
+                _same_net_pad_box(info, pad, angle, fp_rotation)
+                if pad_width and pad_height
+                else None
+            )
+            pads.append(_StitchPad(info, box, _pad_copper_layers(pad, fp_layer)))
 
     return pads
 
@@ -1135,94 +1118,62 @@ def _pad_copper_layers(pad: SExp, fp_layer: str) -> tuple[str, ...]:
     return tuple(found) if found else (fp_layer,)
 
 
+def _same_net_pad_box(info: PadInfo, pad: SExp, angle: float, fp_rotation: float) -> SameNetPadBox:
+    """Keep the drill filter's outer box separate from evidence of copper.
+
+    The footprint angle moves the centre. The pad angle is already board
+    absolute (#3902), zero when absent. Only the latter turns the rectangle
+    used by the via-in-pad checker and the copper inside it (#12171).
+    """
+    w, h = info.width, info.height
+    half_w, half_h = _rotated_rect_half_extents(w, h, angle)
+    shape = pad.get_string(2)
+    ratio_node = pad.find_child("roundrect_rratio")
+    ratio = ratio_node.get_float(0) if ratio_node else None
+    corner = pad_union_corner_radius(shape, w, h, angle, ratio)
+    if not _is_cardinal(fp_rotation):
+        corner = None
+
+    # The kernel falls back to a rectangle for unsupported shapes. That
+    # outer bound cannot prove contact, so leave the known copper empty.
+    if (
+        shape in ("rect", "roundrect", "circle", "oval")
+        and pad.find_child("chamfer") is None
+        and pad.find_child("chamfer_ratio") is None
+    ):
+        drill = pad.find_child("drill")
+        offset = drill.find_child("offset") if drill else None
+        copper = make_pad(
+            shape,
+            w,
+            h,
+            rratio=0.25 if ratio is None else min(max(ratio, 0.0), 0.5),
+            rotation_deg=angle,
+            cx=info.x,
+            cy=info.y,
+            offset_x=(offset.get_float(0) or 0.0) if offset else 0.0,
+            offset_y=(offset.get_float(1) or 0.0) if offset else 0.0,
+        )
+    else:
+        copper = KPad()
+        corner = None
+    return SameNetPadBox(
+        info.x - half_w,
+        info.y - half_h,
+        info.x + half_w,
+        info.y + half_h,
+        corner,
+        copper=copper,
+    )
+
+
 def _iter_smd_pad_bbox_records(
-    sexp: SExp,
-    net_numbers: set[int],
-) -> list[tuple[int, SameNetPadBox, tuple[str, ...]]]:
-    """Return each SMD pad's net, copper bounds with corner radius, and layers."""
-    records: list[tuple[int, SameNetPadBox, tuple[str, ...]]] = []
-    name_to_num = get_name_to_net_map(sexp)
-
-    for fp in sexp.iter_children():
-        if not _is_footprint_tag(fp.tag):
-            continue
-
-        at_node = fp.find_child("at")
-        if not at_node:
-            continue
-        fp_x = at_node.get_float(0) or 0.0
-        fp_y = at_node.get_float(1) or 0.0
-        fp_rotation_deg = at_node.get_float(2) or 0.0
-        layer_node = fp.find_child("layer")
-        fp_layer = (layer_node.get_string(0) if layer_node else None) or "F.Cu"
-        # KiCad applies the footprint orientation as a NEGATED angle vs
-        # standard CCW math (verified vs pcbnew, issue #3739).
-        rad = math.radians(-fp_rotation_deg)
-        cos_r = math.cos(rad)
-        sin_r = math.sin(rad)
-
-        for pad in fp.find_children("pad"):
-            pad_type = pad.get_string(1)
-            # Only SMD pads carry the via-in-pad concern -- a through-hole
-            # pad is already a plated hole.
-            if pad_type != "smd":
-                continue
-
-            net_node = pad.find_child("net")
-            if not net_node:
-                continue
-            net_num = resolve_net_num(net_node, name_to_num)
-            if net_num is None or net_num not in net_numbers:
-                continue
-
-            pad_at = pad.find_child("at")
-            if not pad_at:
-                continue
-            rel_x = pad_at.get_float(0) or 0.0
-            rel_y = pad_at.get_float(1) or 0.0
-            board_x = fp_x + rel_x * cos_r - rel_y * sin_r
-            board_y = fp_y + rel_x * sin_r + rel_y * cos_r
-
-            size_node = pad.find_child("size")
-            if not size_node:
-                continue
-            width = size_node.get_float(0) or 0.0
-            height = size_node.get_float(1) or 0.0
-
-            # Mirror the bbox computation used by
-            # ``via_in_pad._pad_absolute_bbox``: cardinal rotations
-            # swap dimensions; other rotations conservatively use the
-            # AABB of the rotated rectangle.
-            total_rotation = fp_rotation_deg % 360
-            if abs(total_rotation - 90) < 0.001 or abs(total_rotation - 270) < 0.001:
-                bbox_w, bbox_h = height, width
-            elif abs(total_rotation) < 0.001 or abs(total_rotation - 180) < 0.001:
-                bbox_w, bbox_h = width, height
-            else:
-                abs_cos = abs(cos_r)
-                abs_sin = abs(sin_r)
-                bbox_w = width * abs_cos + height * abs_sin
-                bbox_h = width * abs_sin + height * abs_cos
-
-            half_w = bbox_w / 2
-            half_h = bbox_h / 2
-            # Non-cardinal rotations make the AABB conservative, so the
-            # via/track union check uses its unknown-radius fallback (#9424).
-            pad_angle = pad_at.get_float(2) or 0.0
-            rratio_node = pad.find_child("roundrect_rratio")
-            rratio = rratio_node.get_float(0) if rratio_node else None
-            corner = pad_union_corner_radius(pad.get_string(2), width, height, pad_angle, rratio)
-            if (
-                corner is not None
-                and pad_union_corner_radius("rect", width, height, fp_rotation_deg) is None
-            ):
-                corner = None
-            box = SameNetPadBox(
-                board_x - half_w, board_y - half_h, board_x + half_w, board_y + half_h, corner
-            )
-            records.append((net_num, box, _pad_copper_layers(pad, fp_layer)))
-
-    return records
+    pads: list[_StitchPad],
+) -> Iterator[tuple[int, SameNetPadBox, tuple[str, ...]]]:
+    """Keep through-hole pads out of the via-in-pad and slit checks."""
+    for pad in pads:
+        if pad.info.pad_type == "smd" and pad.box is not None:
+            yield pad.info.net_number, pad.box, pad.layers
 
 
 def find_smd_pad_bboxes_on_nets(
@@ -1233,14 +1184,10 @@ def find_smd_pad_bboxes_on_nets(
 ) -> list[tuple[Any, ...]]:
     """Return axis-aligned bounding boxes for SMD pads on the given nets.
 
-    Issue #3271: the stitch ``--avoid-pad-overlap`` post-filter (see
-    ``run_stitch``) drops via placements whose drill circle would be fully
-    contained inside an SMD pad on the same net.  This mirrors the
-    geometry used by
-    :class:`kicad_tools.validate.rules.via_in_pad.ViaInPadRule` so the
-    stitch tool can pre-empt the same DRC violations that rule would later
-    flag under manufacturer profiles that forbid via-in-pad processing
-    (e.g. ``jlcpcb`` standard tier).
+    The stitch CLI's ``--avoid-pad-overlap`` filter drops via placements
+    whose drill circle fits entirely inside a same-net SMD pad box
+    (#3271). The router's strict mode also drops partial overlaps (#5785).
+    The DRC rule checks partial overlaps against the actual copper.
 
     Through-hole pads are excluded because they have their own plated hole
     -- a via inside them is not a manufacturability concern.
@@ -1252,15 +1199,18 @@ def find_smd_pad_bboxes_on_nets(
 
     Returns:
         List of ``(net_num, min_x, min_y, max_x, max_y)`` tuples in board
-        coordinates (mm).  Bbox is the AABB of the rotated rectangle
-        matching ``via_in_pad._pad_absolute_bbox`` for cardinal rotations
-        (and the conservative AABB-of-rotated-rect for non-cardinal
-        angles). With ``with_corner_radius=True`` the sixth element is the
+        coordinates (mm). The centre is the pad position turned by the
+        footprint angle; the box is turned by the pad's own board-absolute
+        angle (zero when the file omits it), matching
+        ``via_pad_geometry.pad_absolute_bbox``: exact for cardinal angles
+        and the conservative AABB-of-rotated-rect otherwise (issue
+        #12171). With ``with_corner_radius=True`` the sixth element is the
         pad copper's corner radius, or ``None`` when unknown.
     """
+    pads = _scan_pads(sexp, net_numbers=net_numbers)
     return [
         (net, *box, box.corner_radius) if with_corner_radius else (net, *box)
-        for net, box, _layers in _iter_smd_pad_bbox_records(sexp, net_numbers)
+        for net, box, _layers in _iter_smd_pad_bbox_records(pads)
     ]
 
 
@@ -1277,9 +1227,10 @@ def find_smd_pad_bboxes_with_layer_on_nets(
     share copper with the emitted trace -- a pad on the opposite outer
     layer never shares copper with an F.Cu track and must not reject it.
     """
+    pads = _scan_pads(sexp, net_numbers=net_numbers)
     return [
         (net, *box, layer)
-        for net, box, layers in _iter_smd_pad_bbox_records(sexp, net_numbers)
+        for net, box, layers in _iter_smd_pad_bbox_records(pads)
         for layer in layers
     ]
 
@@ -1299,11 +1250,13 @@ def find_all_pad_bboxes(
     historically omitted entirely, letting a diagonal cross the
     neighbouring pad's copper (board-04 U2.8 -> across U2.9).
 
-    Bbox computation mirrors :func:`find_smd_pad_bboxes_on_nets`
-    (cardinal rotations swap dimensions; other rotations use the
-    conservative AABB of the rotated rect).  Unlike that helper this
-    includes through-hole pads too -- a stitch trace must clear their
-    annular copper just the same.
+    Each box comes from the same rotated-rectangle calculation as
+    :func:`find_smd_pad_bboxes_on_nets` (cardinal rotations swap
+    dimensions; other rotations use the conservative AABB of the rotated
+    rect), but as the union over the footprint angle and the pad's own
+    angle described below, where that helper uses the pad's angle alone.
+    Unlike that helper this includes through-hole pads too -- a stitch
+    trace must clear their annular copper just the same.
 
     Args:
         sexp: PCB S-expression.
@@ -1442,19 +1395,13 @@ def _rotated_rect_half_extents(
     width: float, height: float, rotation_deg: float
 ) -> tuple[float, float]:
     """Half extents of the AABB of a ``width`` x ``height`` rect rotated by
-    ``rotation_deg`` (cardinal angles swap or keep the dimensions exactly)."""
-    total_rotation = rotation_deg % 360
-    if abs(total_rotation - 90) < 0.001 or abs(total_rotation - 270) < 0.001:
-        return height / 2, width / 2
-    if abs(total_rotation) < 0.001 or abs(total_rotation - 180) < 0.001:
-        return width / 2, height / 2
-    rad = math.radians(rotation_deg)
-    abs_cos = abs(math.cos(rad))
-    abs_sin = abs(math.sin(rad))
-    return (
-        (width * abs_cos + height * abs_sin) / 2,
-        (width * abs_sin + height * abs_cos) / 2,
-    )
+    ``rotation_deg`` (cardinal angles swap or keep the dimensions exactly).
+
+    Half of :func:`kicad_tools.core.geometry.rotated_rect_bbox_dims`, the
+    calculation shared with the clearance checker and the zone fill.
+    """
+    box_w, box_h = _core_rotated_rect_bbox_dims(width, height, rotation_deg)
+    return box_w / 2, box_h / 2
 
 
 def _segment_to_rect_distance(
@@ -1663,13 +1610,9 @@ def _via_drill_inside_pad_bbox(
 ) -> bool:
     """Return True iff the via's drill circle is fully inside ``bbox``.
 
-    Issue #3271: mirrors
-    ``kicad_tools.validate.rules.via_in_pad._via_inside_pad`` so the
-    stitch post-filter classifies vias identically to the DRC rule it is
-    pre-empting.  ``bbox`` is ``(min_x, min_y, max_x, max_y)``.  The
-    drill circle is "fully inside" when every point on it lies on or
-    inside the bbox edge, i.e. the drill's bounding box fits inside
-    ``bbox`` (minus a tolerance so edge-touching drills are not flagged).
+    The CLI's containment test (#3271) includes tangency from inside,
+    with ``tolerance`` for float noise. Strict callers additionally use
+    :func:`_via_drill_overlaps_pad_bbox` for partial overlaps.
     """
     radius = drill / 2.0
     min_x, min_y, max_x, max_y = bbox
@@ -2079,6 +2022,49 @@ def segment_to_segment_distance(
                 return 0.0
 
     return min_dist
+
+
+def _touches_placed_stitch(
+    record: _StitchPad, vias: list[ViaPlacement], tracks: list[TrackSegment]
+) -> bool:
+    """Does this pad overlap copper committed earlier in this pass? (#12171)
+
+    Check the written annulus and every legalized stub leg on shared
+    copper layers. A nearby endpoint or a tangent alone cannot prove a
+    joint. The input board's proximity heuristic has no role here.
+    """
+    box = record.box
+    if box is None or box.copper is None or not box.copper.core:
+        return False
+    net = record.info.net_number
+    for via in vias:
+        if via.pad.net_number != net:
+            continue
+        x, y = _as_written((via.via_x, via.via_y))
+        size = fmt(via.size)
+        if not (
+            box[0] - size / 2 <= x <= box[2] + size / 2
+            and box[1] - size / 2 <= y <= box[3] + size / 2
+        ):
+            continue
+        if any(via_spans_layer(via.layers, layer) for layer in record.layers):
+            if copper_gap(box.copper, KVia(x, y, size)) < -1e-9:
+                return True
+    for leg in tracks:
+        if leg.net_number != net or leg.layer not in record.layers:
+            continue
+        width = fmt(leg.width)
+        if (
+            max(leg.start_x, leg.end_x) < box[0] - width / 2
+            or min(leg.start_x, leg.end_x) > box[2] + width / 2
+            or max(leg.start_y, leg.end_y) < box[1] - width / 2
+            or min(leg.start_y, leg.end_y) > box[3] + width / 2
+        ):
+            continue
+        segment = KSegment(leg.start_x, leg.start_y, leg.end_x, leg.end_y, width)
+        if copper_gap(box.copper, segment) < -1e-9:
+            return True
+    return False
 
 
 def is_pad_connected(
@@ -2981,59 +2967,6 @@ def calculate_via_stub(
     return None
 
 
-def _check_dogleg_path_clearance(
-    pad_x: float,
-    pad_y: float,
-    intermediate_x: float,
-    intermediate_y: float,
-    via_x: float,
-    via_y: float,
-    trace_half_width: float,
-    other_net_tracks: list[TrackSegment],
-    other_net_vias: list[tuple[float, float, float, int]],
-    other_net_pads: list[tuple[float, float, float, int]],
-    clearance: float,
-    other_net_filled_polygons: list[FilledPolygon] | None = None,
-    other_net_track_index: TrackSpatialIndex[TrackSegment] | None = None,
-    *,
-    stub_layer: str | None = None,
-    other_net_pad_bboxes: list[PadBBox] | None = None,
-) -> bool:
-    """Check if a dog-leg (L-shaped) trace path has adequate clearance.
-
-    The path consists of two segments:
-    1. Pad center -> intermediate point (first leg)
-    2. Intermediate point -> via center (second leg)
-
-    ``other_net_track_index`` (Issue #5240) is an optional prebuilt
-    :class:`~kicad_tools.router.track_index.TrackSpatialIndex` over
-    ``other_net_tracks``; it only narrows which segments reach the exact
-    distance test below, so the verdict is unchanged.
-
-    ``stub_layer`` (Issue #6428, see :func:`_stub_layer`): the layer the
-    stub is emitted on.  When set, only other-net tracks on that layer are
-    tested; ``None`` tests tracks on every layer.  Vias, pads and fills are
-    never filtered.
-
-    ``other_net_pad_bboxes`` (Issue #6683): shape-aware pads from
-    :func:`find_all_pad_bboxes`; when given they replace the circle model.
-
-    Returns True if path is clear, False if there's a conflict.
-    """
-    return _check_stub_path_clearance(
-        [(pad_x, pad_y), (intermediate_x, intermediate_y), (via_x, via_y)],
-        trace_half_width,
-        other_net_tracks,
-        other_net_vias,
-        other_net_pads,
-        clearance,
-        other_net_filled_polygons,
-        other_net_track_index,
-        stub_layer=stub_layer,
-        other_net_pad_bboxes=other_net_pad_bboxes,
-    )
-
-
 def _check_stub_path_clearance(
     points: Sequence[tuple[float, float]],
     trace_half_width: float,
@@ -3049,11 +2982,27 @@ def _check_stub_path_clearance(
 ) -> bool:
     """Clearance of every leg of a pad-to-via stub polyline.
 
-    Generalises :func:`_check_dogleg_path_clearance` to any number of legs
-    (Issue #6823: a straight stub is one leg, a doglegged one two).  Each
-    leg is tested against other-net tracks (layer-filtered by
-    ``stub_layer``), vias, pads (shape-aware when ``other_net_pad_bboxes``
-    is given) and filled polygons.  Returns True if every leg clears.
+    The one copper checker for every stitch strategy: a straight stub is one
+    leg, a doglegged one two (Issue #6823), an extended escape two or three.
+    Each leg is tested against other-net tracks, vias, pads and filled
+    polygons.  Keep-outs are not copper; callers that honour them also call
+    :func:`_keepouts_allow_path`.
+
+    ``other_net_track_index`` (Issue #5240) is an optional prebuilt
+    :class:`~kicad_tools.router.track_index.TrackSpatialIndex` over
+    ``other_net_tracks``; it only narrows which segments reach the exact
+    distance test below, so the verdict is unchanged.
+
+    ``stub_layer`` (Issue #6428, see :func:`_stub_layer`): the layer the
+    stub is emitted on.  When set, only other-net tracks on that layer are
+    tested; ``None`` tests tracks on every layer.  Vias, pads and copper
+    fills are never filtered; a keep-out rule area among the fills applies
+    only on the layers it covers (Issue #8587).
+
+    ``other_net_pad_bboxes`` (Issue #6683): shape-aware pads from
+    :func:`find_all_pad_bboxes`; when given they replace the circle model.
+
+    Returns True if every leg clears, False if there's a conflict.
     """
     if other_net_filled_polygons is None:
         other_net_filled_polygons = []
@@ -3146,7 +3095,7 @@ def _stub_legs_same_net_band_ok(
     be the WRITTEN vertices (:func:`legalize_stub_path` /
     :func:`trace_points`), and ``same_net_pad_bboxes`` only pads that share
     copper with the stub's layer -- the caller filters (see
-    ``run_stitch``'s ``vip_bboxes_by_net_layer``).
+    ``run_stitch``'s ``_stub_band_boxes``).
 
     ``min_gap_mm <= 0`` or an empty pad list disables the test.
     """
@@ -3652,88 +3601,6 @@ def calculate_dogleg_via_position(
     return None
 
 
-def _check_multileg_path_clearance(
-    points: list[tuple[float, float]],
-    trace_half_width: float,
-    other_net_tracks: list[TrackSegment],
-    other_net_vias: list[tuple[float, float, float, int]],
-    other_net_pads: list[tuple[float, float, float, int]],
-    clearance: float,
-    other_net_track_index: TrackSpatialIndex[TrackSegment] | None = None,
-    *,
-    stub_layer: str | None = None,
-    other_net_pad_bboxes: list[PadBBox] | None = None,
-    keepouts: Sequence[KeepoutPolygon] = (),
-) -> bool:
-    """Check if a multi-segment trace path has adequate clearance.
-
-    The path consists of segments between consecutive points in the list.
-
-    ``other_net_track_index`` (Issue #5240) is an optional prebuilt
-    :class:`~kicad_tools.router.track_index.TrackSpatialIndex` over
-    ``other_net_tracks``; it only narrows which segments reach the exact
-    distance test below, so the verdict is unchanged.
-
-    ``stub_layer`` (Issue #6428, see :func:`_stub_layer`): the layer the
-    stub is emitted on.  When set, only other-net tracks on that layer are
-    tested; ``None`` tests tracks on every layer.  Vias and pads are never
-    filtered.
-
-    ``other_net_pad_bboxes`` (Issue #6683): shape-aware pads from
-    :func:`find_all_pad_bboxes`; when given they replace the circle model.
-
-    Returns True if path is clear, False if there's a conflict.
-    """
-    for i in range(len(points) - 1):
-        leg_sx, leg_sy = points[i]
-        leg_ex, leg_ey = points[i + 1]
-
-        # Check against other-net track segments
-        if other_net_track_index is None:
-            leg_track_candidates: list[TrackSegment] = other_net_tracks
-        else:
-            leg_track_candidates = other_net_track_index.near_segment(
-                leg_sx, leg_sy, leg_ex, leg_ey, trace_half_width + clearance
-            )
-        for seg in leg_track_candidates:
-            if stub_layer is not None and seg.layer != stub_layer:
-                continue
-            dist = segment_to_segment_distance(
-                leg_sx,
-                leg_sy,
-                leg_ex,
-                leg_ey,
-                seg.start_x,
-                seg.start_y,
-                seg.end_x,
-                seg.end_y,
-            )
-            min_dist = trace_half_width + seg.width / 2 + clearance
-            if dist < min_dist:
-                return False
-
-        # Check against other-net vias
-        for ovx, ovy, ov_size, _onet in other_net_vias:
-            dist = point_to_segment_distance(ovx, ovy, leg_sx, leg_sy, leg_ex, leg_ey)
-            min_dist = trace_half_width + ov_size / 2 + clearance
-            if dist < min_dist:
-                return False
-
-        # Check against other-net pads (Issue #6683: shape-aware)
-        if _pad_conflict(
-            leg_sx,
-            leg_sy,
-            leg_ex,
-            leg_ey,
-            trace_half_width + clearance,
-            other_net_pads,
-            other_net_pad_bboxes,
-        ):
-            return False
-
-    return _keepouts_allow_path(points, trace_half_width, stub_layer, keepouts)
-
-
 def _keepouts_allow_path(
     points: Sequence[tuple[float, float]],
     half_width: float,
@@ -3924,6 +3791,23 @@ def calculate_extended_escape_position(
     # Issue #4432: same-net fill containment gate (see calculate_via_position).
     same_net_fill_gate = _same_net_fill_on_layer(same_net_filled_polygons, same_net_fill_layer)
 
+    stub_layer = _stub_layer(pad)
+
+    def _escape_path_clear(points: list[tuple[float, float]]) -> bool:
+        # Copper first, then track keep-outs (Issue #8587).  This strategy
+        # is not given other-net fills.
+        return _check_stub_path_clearance(
+            points,
+            trace_half_width,
+            other_net_tracks,
+            other_net_vias,
+            other_net_pads,
+            clearance,
+            other_net_track_index=other_net_track_index,
+            stub_layer=stub_layer,
+            other_net_pad_bboxes=other_net_pad_bboxes,
+        ) and _keepouts_allow_path(points, trace_half_width, stub_layer, keepouts)
+
     # Analyze nearby other-net pads to find escape channels
     nearby_pads = [
         (px, py)
@@ -4113,18 +3997,7 @@ def calculate_extended_escape_position(
                     ]
 
                     if trace_width > 0:
-                        if not _check_multileg_path_clearance(
-                            path_points,
-                            trace_half_width,
-                            other_net_tracks,
-                            other_net_vias,
-                            other_net_pads,
-                            clearance,
-                            other_net_track_index,
-                            stub_layer=_stub_layer(pad),
-                            other_net_pad_bboxes=other_net_pad_bboxes,
-                            keepouts=keepouts,
-                        ):
+                        if not _escape_path_clear(path_points):
                             continue
                         # Issue #9846: keep every emitted leg out of the
                         # same-net slit band (the annulus check in
@@ -4183,18 +4056,7 @@ def calculate_extended_escape_position(
                     ]
 
                     if trace_width > 0:
-                        if not _check_multileg_path_clearance(
-                            path_points,
-                            trace_half_width,
-                            other_net_tracks,
-                            other_net_vias,
-                            other_net_pads,
-                            clearance,
-                            other_net_track_index,
-                            stub_layer=_stub_layer(pad),
-                            other_net_pad_bboxes=other_net_pad_bboxes,
-                            keepouts=keepouts,
-                        ):
+                        if not _escape_path_clear(path_points):
                             continue
                         # Issue #9846: keep every emitted leg out of the
                         # same-net slit band (the annulus check in
@@ -4263,18 +4125,7 @@ def calculate_extended_escape_position(
                         ]
 
                         if trace_width > 0:
-                            if not _check_multileg_path_clearance(
-                                path_points,
-                                trace_half_width,
-                                other_net_tracks,
-                                other_net_vias,
-                                other_net_pads,
-                                clearance,
-                                other_net_track_index,
-                                stub_layer=_stub_layer(pad),
-                                other_net_pad_bboxes=other_net_pad_bboxes,
-                                keepouts=keepouts,
-                            ):
+                            if not _escape_path_clear(path_points):
                                 continue
                             # Issue #9846: keep every emitted leg out of the
                             # same-net slit band (the annulus check in
@@ -6874,19 +6725,23 @@ def run_stitch(
 
     # Find pads on target nets
     net_name_set = set(net_names)
-    pads = find_pads_on_nets(sexp, net_name_set)
+    # A restricted placement list must still see every same-net pad.
+    all_target_pads = _scan_pads(sexp, net_names=net_name_set)
+    pads = all_target_pads
     if only_pads is not None:
-        pads = [p for p in pads if f"{p.reference}.{p.pad_number}" in only_pads]
+        pads = [p for p in pads if f"{p.info.reference}.{p.info.pad_number}" in only_pads]
     result.pads_found = len(pads)
 
     if not pads:
         return result
 
     # Get net numbers for filtering
-    net_numbers = {p.net_number for p in pads}
+    net_numbers = {p.info.net_number for p in pads}
 
-    # Find existing connections (same-net, for connectivity checking)
-    existing_vias = find_existing_vias(sexp, net_numbers)
+    # Only pre-existing board copper uses the proximity heuristic.
+    # The spacing checks also need each newly committed via (#12171).
+    board_vias = find_existing_vias(sexp, net_numbers)
+    existing_vias = board_vias.copy()
     track_points = find_existing_tracks(sexp, net_numbers)
 
     # Find same-net zone data for through-hole pad connectivity checking
@@ -7164,7 +7019,7 @@ def run_stitch(
         # per-leg slit-band check -- the annulus ``same_net_pad_bboxes``
         # pool below seats the via only and never sees the 0.2 mm legs
         # (board 06 U2.B4 / U3.48 GND stubs).
-        stub_band_bboxes = vip_bboxes_by_net_layer.get((pad.net_number, pad.layer), [])
+        stub_band_bboxes = _stub_band_boxes(pad)
         # Issue #6400: own-net fill gate + sibling fills as foreign copper.
         own_net_fill, eff_other_fill = _fill_pools(pad)
 
@@ -7424,17 +7279,33 @@ def run_stitch(
     # slit-band check -- the emitted pad-to-via trace lives on one layer, so
     # only the same-net SMD pads on THAT layer share copper with it (a pad
     # on the opposite outer layer is not a fab finding against this track).
-    vip_bboxes_by_net_layer: dict[tuple[int, str], list[tuple[float, float, float, float]]] = {}
+    # Each box keeps its pad so a stub can recognise the one it starts from.
+    smd_pads_by_net_layer: dict[tuple[int, str], list[tuple[PadInfo, SameNetPadBox]]] = {}
     if avoid_pad_overlap:
-        net_numbers_local = {
-            num for num, name in get_net_map(sexp).items() if name in set(net_names)
-        }
         # Keep each physical pad once for vias and once per occupied copper
         # layer for stubs. Both slit checks use the pad's copper corner radius.
-        for net_num, box, layers in _iter_smd_pad_bbox_records(sexp, net_numbers_local):
-            vip_bboxes_by_net.setdefault(net_num, []).append(box)
-            for layer in layers:
-                vip_bboxes_by_net_layer.setdefault((net_num, layer), []).append(box)
+        for target in all_target_pads:
+            for net_num, box, layers in _iter_smd_pad_bbox_records([target]):
+                vip_bboxes_by_net.setdefault(net_num, []).append(box)
+                for layer in layers:
+                    smd_pads_by_net_layer.setdefault((net_num, layer), []).append(
+                        (target.info, box)
+                    )
+
+    def _stub_band_boxes(source: PadInfo) -> list[tuple[float, float, float, float]]:
+        """Same-net SMD pads to check against a stub leaving ``source``.
+
+        A custom, trapezoid or chamfered pad has no known outline, so a stub
+        near one normally cannot claim a union. ``source`` is the exception:
+        the stub starts at its anchor, which is copper. Keep its plain box so
+        the overlap there counts as the union it is (#12171).
+        """
+        return [
+            SameNetPadBox(*box)
+            if info is source and box.copper is not None and not box.copper.core
+            else box
+            for info, box in smd_pads_by_net_layer.get((source.net_number, source.layer), [])
+        ]
 
     # Issue #8957: the same-net pad slit band is a property of the
     # avoid_pad_overlap mode -- that mode is what pushes vias just outside
@@ -7542,8 +7413,9 @@ def run_stitch(
         # silently lost.
         if pad_band_edge_mm > 0:
             band_bboxes = vip_bboxes_by_net.get(placement.pad.net_number, [])
+            written_x, written_y = _as_written((placement.via_x, placement.via_y))
             if not same_net_pad_gap_acceptable(
-                placement.via_x, placement.via_y, placement.size, band_bboxes, pad_band_edge_mm
+                written_x, written_y, fmt(placement.size), band_bboxes, pad_band_edge_mm
             ):
                 result.same_net_pad_gap_filtered += 1
                 return (
@@ -7561,11 +7433,9 @@ def run_stitch(
         # exact vertices the writer emits (``trace_points``).  The placement
         # is dropped and the pad REPORTED (pour fallback), not silently lost.
         if pad_band_edge_mm > 0 and trace is not None:
-            leg_bboxes = vip_bboxes_by_net_layer.get(
-                (placement.pad.net_number, placement.pad.layer), []
-            )
+            leg_bboxes = _stub_band_boxes(placement.pad)
             if not _stub_legs_same_net_band_ok(
-                trace_points(trace), trace.width / 2, leg_bboxes, pad_band_edge_mm
+                trace_points(trace), fmt(trace.width) / 2, leg_bboxes, pad_band_edge_mm
             ):
                 result.same_net_pad_gap_filtered += 1
                 return (
@@ -7613,7 +7483,8 @@ def run_stitch(
         return None
 
     # Process each pad
-    for pad in pads:
+    for record in pads:
+        pad = record.info
         # Assemble per-pad obstacle lists augmented with cross-net stitch
         # geometry placed earlier in this same pass (issue #3633).  Only
         # foreign-net geometry is included so a net's own earlier stitch
@@ -7647,7 +7518,7 @@ def run_stitch(
         # (pre-existing other-net fill plus sibling target nets' fills).
         pad_own_fill, pad_other_fill = _fill_pools(pad)
 
-        # Check if already connected (legacy proximity heuristic), then let
+        # Check input-board proximity and contact with new stitches, then let
         # the strict copper-contact model VETO a "connected" skip for filled
         # nets (issue #4679).  The veto is one-directional on purpose:
         #
@@ -7662,11 +7533,11 @@ def run_stitch(
         #   Extra vias are recoverable; stranded pads ship defects.
         connected = is_pad_connected(
             pad,
-            existing_vias,
+            board_vias,
             track_points,
             same_net_filled_polygons=same_net_filled_polys,
             same_net_zone_polygons=same_net_zone_polys,
-        )
+        ) or _touches_placed_stitch(record, result.vias_added, placed_stitch_tracks)
         if (
             connected
             and strict_sets is not None
@@ -8066,7 +7937,7 @@ def run_stitch(
         if is_micro:
             result.micro_vias_placed += 1
         result.traces_added.append(trace)
-        # Add to existing vias list
+        # Reserve this site for spacing, independently of pad contact.
         existing_vias.append((placement.via_x, placement.via_y, pad.net_number))
         # Issue #3633: feed this stitch via + trace into the cross-net
         # obstacle pool so later-placed foreign-net stitches clear it.

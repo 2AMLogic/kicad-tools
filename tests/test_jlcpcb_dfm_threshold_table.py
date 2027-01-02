@@ -887,3 +887,74 @@ def test_recognised_copper_at_another_thickness_stays_incomplete(tmp_path, capsy
     assert report["verdict"] == "incomplete"
     assert report["copper_weights"]["dfm_table"]["entry"] is None
     assert report["copper_weights"]["dfm_table"]["construction"] is None
+
+
+@pytest.mark.parametrize("override", [False, True], ids=["profile-drill", "board-override"])
+@pytest.mark.parametrize("mfr", ["jlcpcb", "jlc"])
+@pytest.mark.parametrize(
+    ("stackup", "entry_key"),
+    [
+        ((None, None), "4layer_1oz"),
+        ((0.070, 0.0175), "4layer_2oz"),
+        ((0.070, 0.035), None),
+        ("JLC041622-3313", "4layer_2oz_inner2oz"),
+    ],
+    ids=["undeclared", "covered", "uncovered", "construction"],
+)
+def test_cli_and_rule_set_builder_bind_the_same_table_entry(
+    tmp_path, capsys, monkeypatch, stackup, entry_key, mfr, override
+):
+    """Issue #12238: one table binding, so both checkers carry equal rules and gap bands."""
+    from kicad_tools.cli import check_cmd
+    from tests.test_preflight_stackup_copper import _pcb, named_board
+
+    path = named_board(tmp_path, stackup) if isinstance(stackup, str) else _pcb(tmp_path, *stackup)
+    if override:
+        (tmp_path / "fabrication_overrides.json").write_text(
+            json.dumps(
+                {
+                    "fabrication_overrides": {
+                        "min_hole_to_hole_mm": {
+                            "value": 0.45,
+                            "manufacturer": "jlcpcb",
+                            "source": "https://jlcpcb.com/capabilities/pcb-capabilities/",
+                            "reason": "published pad-hole minimum",
+                            "tracking_issue": "https://github.com/2AMLogic/kicad-tools/issues/5006",
+                        }
+                    }
+                }
+            )
+        )
+    seen = []
+    run = check_cmd.run_selected_checks
+
+    def capture(checker, *args, **kwargs):
+        seen.append(checker)
+        return run(checker, *args, **kwargs)
+
+    monkeypatch.setattr(check_cmd, "run_selected_checks", capture)
+    check_cmd.main(
+        [str(path), "--mfr", mfr, "--only", "annular_ring", "--drc-only", "--format", "json"]
+    )
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    assert report["copper_weights"]["dfm_table"]["entry"] == entry_key
+
+    (cli,) = seen
+    built = check_cmd.build_check_rule_set(path, manufacturer=mfr).checker
+    assert built.design_rules == cli.design_rules
+    assert built.fab_view_gap_policy == cli.fab_view_gap_policy
+    policy = built.fab_view_gap_policy
+    assert (policy.stackup_key if policy is not None else None) == entry_key
+    if override:
+        assert built.design_rules.min_hole_to_hole_mm == pytest.approx(0.45)
+
+
+def test_rule_set_builder_still_rejects_an_unsupported_preset(tmp_path):
+    """Only the CLI turns a missing heavy-copper preset into ``incomplete`` (#8836)."""
+    from kicad_tools.cli.check_cmd import build_check_rule_set
+    from kicad_tools.manufacturers.base import UnsupportedCopperWeightError
+    from tests.test_preflight_stackup_copper import _pcb
+
+    with pytest.raises(UnsupportedCopperWeightError):
+        build_check_rule_set(_pcb(tmp_path, 0.105, 0.0175), manufacturer="jlcpcb")

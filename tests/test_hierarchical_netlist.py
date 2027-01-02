@@ -6,6 +6,7 @@ global labels across sheets, handles hierarchical label cross-sheet
 net merging, and handles edge cases gracefully.
 """
 
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -521,7 +522,7 @@ class TestHierarchicalLabelNetMerging:
 class TestComponentCountValidation:
     """Tests for component-count validation fallback in export_netlist."""
 
-    def test_fallback_triggered_on_missing_components(self, tmp_path):
+    def test_fallback_triggered_on_missing_components(self, tmp_path, caplog):
         """When kicad-cli output has fewer components, Python fallback is used."""
 
         # Create a simple flat schematic for testing
@@ -554,10 +555,10 @@ class TestComponentCountValidation:
             )"""
         )
 
-        # Create a partial netlist file (only 1 of 2 components)
+        # The exporter removes stale files, so write the partial netlist
+        # (only 1 of 2 components) during the native call.
         netlist_file = tmp_path / "test-netlist.kicad_net"
-        netlist_file.write_text(
-            """(export
+        partial_netlist = """(export
               (version "E")
               (design
                 (source "test.kicad_sch")
@@ -573,15 +574,10 @@ class TestComponentCountValidation:
               (nets
               )
             )"""
-        )
 
-        # Mock kicad-cli to return the partial netlist
         def mock_run(cmd, **kwargs):
-            class Result:
-                returncode = 0
-                stderr = ""
-
-            return Result()
+            Path(cmd[cmd.index("--output") + 1]).write_text(partial_netlist)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         with (
             patch(
@@ -592,5 +588,6 @@ class TestComponentCountValidation:
             netlist = export_netlist(sch_file, output_path=netlist_file, fallback=True)
 
         # Should have fallen back to Python extraction which finds both components
+        assert "missing components: exported 1 of 2" in caplog.text
         assert len(netlist.components) == 2
         assert "Python fallback" in netlist.tool

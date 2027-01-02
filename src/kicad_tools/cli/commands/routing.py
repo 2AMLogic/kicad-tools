@@ -201,24 +201,27 @@ def _effective_via_geometry(
     """Resolve the via drill/diameter route-auto would actually use.
 
     An explicit CLI override wins; otherwise the value is derived from the
-    board's net-class via constraints (Issue #4247).  Returns ``(None, None)``
-    for any field that can be neither overridden nor derived (e.g. the board
-    file is unreadable during a dry-run preview).
+    board's net-class via constraints (Issue #4247) raised to its project's
+    minimum via diameter and hole size (Issue #12172) -- the engine's own
+    :func:`~kicad_tools.router.route_auto.board_size_rules`, so the preview
+    cannot drift from what a real run writes.  A derived diameter is also
+    raised to keep the project's annular ring around the drill (Issue #12242),
+    an explicit drill included.  A field that can be neither overridden nor
+    derived stays ``None`` (e.g. the board file is unreadable during a dry-run
+    preview).
     """
     eff_drill = via_drill
     eff_diameter = via_diameter
     if eff_drill is not None and eff_diameter is not None:
         return eff_drill, eff_diameter
     try:
-        from pathlib import Path
+        from kicad_tools.router.route_auto import board_size_rules
 
-        from kicad_tools.router.io import parse_pcb_design_rules
-
-        pcb_rules = parse_pcb_design_rules(Path(pcb_path).read_text())
+        pcb_rules, minimums = board_size_rules(pcb_path)
         if eff_drill is None:
             eff_drill = pcb_rules.min_via_drill
         if eff_diameter is None:
-            eff_diameter = pcb_rules.min_via_diameter
+            eff_diameter = max(pcb_rules.min_via_diameter, minimums.via_diameter_floor(eff_drill))
     except Exception:
         # Dry-run preview must never fail on a missing/unreadable board file;
         # fall back to reporting only the explicit overrides (possibly None).
@@ -456,7 +459,7 @@ def _route_auto_dry_run(args, net_name: str, *, as_json: bool = False) -> dict:
     via_diameter = getattr(args, "via_diameter", None)
     # Report the effective via geometry that would be used (Issue #4247):
     # an explicit CLI override, or the value derived from the board's
-    # net-class via constraints.
+    # net-class via constraints and its project's minimums (Issue #12172).
     eff_drill, eff_diameter = _effective_via_geometry(args.pcb, via_drill, via_diameter)
 
     if not as_json:

@@ -97,6 +97,7 @@ from .algorithms.negotiated import (
     RIPUP_VICTIM_GEOMETRIC,
     RIPUP_VICTIM_REFUSED,
     EdgeFailureCallback,
+    collect_untracked_routes,
     report_edge_failure,
 )
 from .bus import BusGroup, BusRoutingConfig, BusRoutingMode
@@ -4715,13 +4716,7 @@ class Autorouter:
             Empty list when no escape pass has run or the caller has
             no escape routes to inject.
         """
-        if not self.routes:
-            return []
-        tracked_ids: set[int] = set()
-        for routes in net_routes.values():
-            for r in routes:
-                tracked_ids.add(id(r))
-        return [r for r in self.routes if id(r) not in tracked_ids]
+        return collect_untracked_routes(self.routes, net_routes)
 
     def _route_net_mesh(self, net: int) -> list[Route]:
         """Route a net with the mesh strategy (issue #4268 P1 / #4269 P2).
@@ -23437,21 +23432,37 @@ class Autorouter:
         via covers every layer of its drilled span, so a blind or buried via
         also buries -- and anchors -- a track on a layer between its two ends
         (Issue #12158).
+
+        A surface pad gets one disc per copper layer it authors: a single disc
+        listing both outer layers would mean a through pad, but an undrilled
+        pad on both faces has no copper in between (Issue #12183).
         """
+        from kicad_tools.core.layers import pad_copper_layers
         from kicad_tools.core.types import copper_layers_in_span
 
         from .acute_foldback import CopperDisc
 
         discs: list[CopperDisc] = []
         outer = frozenset({Layer.F_CU, Layer.B_CU})
+        stack = [layer.kicad_name for layer in Layer]
         for pad in self.pads.values():
             if pad.net == 0 or pad.steiner_point:
                 continue
             radius = min(pad.width, pad.height) / 2
             if radius <= 0:
                 continue
-            layers = outer if pad.through_hole else frozenset({pad.layer})
-            discs.append(CopperDisc(x=pad.x, y=pad.y, radius=radius, layers=layers, net=pad.net))
+            if pad.through_hole:
+                layer_sets = [outer]
+            else:
+                # Programmatic pads author no layers: only ``pad.layer`` is known.
+                authored = pad_copper_layers(pad.authored_layers, stack)
+                layer_sets = [
+                    frozenset({layer}) for layer in Layer if layer.kicad_name in authored
+                ] or [frozenset({pad.layer})]
+            discs.extend(
+                CopperDisc(x=pad.x, y=pad.y, radius=radius, layers=layers, net=pad.net)
+                for layers in layer_sets
+            )
         for route in (*self.routes, *fixed_routes):
             for via in route.vias:
                 if via.net == 0 or via.diameter <= 0:

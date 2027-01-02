@@ -21,7 +21,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from kicad_tools.cli.format_options import add_format_flag, emit_json
+from kicad_tools.cli.format_options import add_format_flag, emit_json, format_is_json
 from kicad_tools.manufacturers import (
     compare_design_rules,
     find_compatible_manufacturers,
@@ -32,11 +32,6 @@ from kicad_tools.schema.pcb import _is_footprint_tag
 from kicad_tools.units import get_current_formatter
 
 
-def _wants_json(args) -> bool:
-    """True when the canonical ``--format json`` spelling was requested."""
-    return getattr(args, "format", "text") == "json"
-
-
 def _fail(args, message: str, *, stderr: bool = False) -> None:
     """Report an error and exit 1.
 
@@ -44,7 +39,7 @@ def _fail(args, message: str, *, stderr: bool = False) -> None:
     mode, preserving historical output); in JSON mode it becomes the
     ``error`` field of the single JSON document on stdout.
     """
-    if _wants_json(args):
+    if format_is_json(args):
         emit_json({"error": message})
     else:
         print(message, file=sys.stderr if stderr else sys.stdout)
@@ -78,7 +73,7 @@ def _profile_payload(profile) -> dict:
 
 def cmd_list(args):
     """List available manufacturers."""
-    if _wants_json(args):
+    if format_is_json(args):
         emit_json(
             {
                 "manufacturers": [
@@ -119,7 +114,7 @@ def cmd_info(args):
     except ValueError as e:
         _fail(args, f"Error: {e}")
 
-    if _wants_json(args):
+    if format_is_json(args):
         emit_json(_profile_payload(profile))
         return
 
@@ -182,7 +177,7 @@ def cmd_rules(args):
 
     rules = profile.get_design_rules(args.layers, args.copper)
 
-    if _wants_json(args):
+    if format_is_json(args):
         emit_json(
             {
                 "manufacturer": profile.id,
@@ -240,7 +235,7 @@ def cmd_compare(args):
         copper_oz=args.copper,
     )
 
-    if _wants_json(args):
+    if format_is_json(args):
         manufacturers = {}
         for mfr in sorted(rules_by_mfr):
             profile = get_profile(mfr)
@@ -383,7 +378,7 @@ def cmd_export_dru(args):
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     output_path.write_text(dru_content)
-    if _wants_json(args):
+    if format_is_json(args):
         emit_json(
             {
                 "manufacturer": profile.id,
@@ -408,7 +403,7 @@ def cmd_apply_rules(args):
     from kicad_tools.core.sexp_file import load_pcb, save_pcb
     from kicad_tools.manufacturers.project_generator import merge_project_rules_guarded
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
 
     try:
         profile = get_profile(args.manufacturer)
@@ -640,7 +635,7 @@ def cmd_validate(args):
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate import DRCChecker
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
 
     try:
         profile = get_profile(args.manufacturer)

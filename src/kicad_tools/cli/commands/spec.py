@@ -5,14 +5,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from ..format_options import emit_json
+from ..format_options import emit_json, format_is_json
 
 __all__ = ["run_spec_command"]
-
-
-def _wants_json(args) -> bool:
-    """True when the canonical ``--format json`` spelling was requested."""
-    return getattr(args, "spec_format", "text") == "json"
 
 
 def run_spec_command(args) -> int:
@@ -56,7 +51,7 @@ def _run_spec_init(args) -> int:
         # Default to project.kct in current directory
         output_path = Path("project.kct")
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args, format_attr="spec_format")
 
     # Check if file exists
     if output_path.exists() and not getattr(args, "spec_force", False):
@@ -125,7 +120,7 @@ def _run_spec_validate(args) -> int:
 
     is_valid, errors, warnings = validate_spec_detailed(spec_file)
 
-    if _wants_json(args):
+    if format_is_json(args, format_attr="spec_format"):
         emit_json(
             {
                 "file": str(spec_file),
@@ -174,13 +169,13 @@ def _run_spec_status(args) -> int:
     try:
         spec = load_spec(spec_file)
     except Exception as e:
-        if _wants_json(args):
+        if format_is_json(args, format_attr="spec_format"):
             emit_json({"error": f"Error loading spec: {e}"})
             return 1
         console.print(f"[red]Error loading spec:[/red] {e}")
         return 1
 
-    if _wants_json(args):
+    if format_is_json(args, format_attr="spec_format"):
         emit_json(_status_payload(spec_file, spec))
         return 0
 
@@ -358,7 +353,7 @@ def _run_spec_decide(args) -> int:
 
     console = Console()
     spec_file = Path(args.spec_file)
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args, format_attr="spec_format")
 
     try:
         spec = load_spec(spec_file)
@@ -425,7 +420,7 @@ def _run_spec_check(args) -> int:
 
     console = Console()
     spec_file = Path(args.spec_file)
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args, format_attr="spec_format")
     item_path = args.check_item  # Format: "phase.item text" or "item text"
 
     try:

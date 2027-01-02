@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from itertools import chain
 
 from kicad_tools.geometry.point_index import PointIndex
+from kicad_tools.validate._sch_pins import resolve_pin_positions
 
 # Default KiCad schematic grid step in mm.
 DEFAULT_GRID_MM = 2.54
@@ -168,37 +169,6 @@ def _find_grid_aligned_pin(
     return best
 
 
-def _resolve_pin_positions(
-    schematic, lib_symbols: dict[str, object]
-) -> list[tuple[str, str, float, float]]:
-    """Resolve every pin position on every placed symbol in a sheet.
-
-    Shared helper duplicated from sch_orphan_label to keep the two
-    modules independently testable.
-    """
-    results: list[tuple[str, str, float, float]] = []
-    for sym in schematic.symbols:
-        if sym.dnp:
-            continue
-        lib_sym = lib_symbols.get(sym.lib_id)
-        if lib_sym is None:
-            continue
-        ref = sym.reference or ""
-        if not ref:
-            continue
-        try:
-            pin_positions = lib_sym.get_all_pin_positions(
-                instance_pos=sym.position,
-                instance_rot=sym.rotation,
-                mirror=sym.mirror,
-            )
-        except Exception:
-            continue
-        for pin_num, (x, y) in pin_positions.items():
-            results.append((ref, pin_num, x, y))
-    return results
-
-
 def find_wire_stubs(
     sheets: list[tuple[str, object]],
     lib_symbols: dict[str, object],
@@ -225,7 +195,7 @@ def find_wire_stubs(
         wires = sch.wires
         if not wires:
             continue
-        pin_positions = _resolve_pin_positions(sch, lib_symbols)
+        pin_positions = resolve_pin_positions(sch, lib_symbols)
         anchors = PointIndex(_COORD_EPS)
         for _ref, _pin, x, y in pin_positions:
             anchors.add(x, y, _NON_WIRE)

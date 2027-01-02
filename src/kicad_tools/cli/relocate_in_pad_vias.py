@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING
@@ -69,6 +69,12 @@ from shapely.geometry import LineString, Point, Polygon, box  # type: ignore[imp
 
 from kicad_tools.cli.stitch_cmd import point_in_polygon
 from kicad_tools.core.geometry import point_to_segment_distance
+from kicad_tools.core.layers import (
+    COPPER_LAYER_ORDER,
+    is_declared_copper_layer,
+    pad_copper_layers,
+    via_spans_layer,
+)
 from kicad_tools.schema.pcb import source_path_of
 from kicad_tools.validate.rules.base import WRITER_CLEARANCE_MARGIN_MM
 from kicad_tools.validate.rules.via_pad_geometry import (
@@ -239,42 +245,40 @@ _PLANE_DIRECTIONS: tuple[tuple[float, float], ...] = (
 )
 
 
-def _via_spans_zone_layer(via: Via, zone: Zone) -> bool:
-    """True when ``zone.layer`` is a copper layer the ``via`` connects on.
+def _same_net_pours(pcb: PCB, via: Via, net_name: str) -> Iterator[tuple[Zone, list[str]]]:
+    """Yield each same-net pour with the copper layers it shares with ``via``.
 
-    A candidate is only plane-legal on layers the via actually touches.  A via
-    whose ``layers`` list names the zone layer clearly spans it; a full
-    through-hole via (both ``F.Cu`` and ``B.Cu`` present) passes through every
-    copper layer, so any copper zone layer counts.
+    A pour may declare several layers or a wildcard (``(layers "In1.Cu"
+    "In2.Cu")``, ``*.Cu``, ``F&B.Cu``), so ``zone.layer`` -- only the first
+    token -- names neither every layer the pour is on nor always a real one
+    (Issue #12161). The yielded layers are the board's enabled copper layers
+    the via barrel reaches, front to back; a pour sharing none is not yielded.
+
+    Keepouts are rule areas, not pours. Net matching is by number when the via
+    has one, falling back to name (KiCad 10 may emit ``(net "GND")`` with no
+    numeric id).
     """
-    via_layers = set(via.layers)
-    if zone.layer in via_layers:
-        return True
-    if "F.Cu" in via_layers and "B.Cu" in via_layers and zone.layer.endswith(".Cu"):
-        return True
-    return False
-
-
-def _same_net_zone_boundaries(pcb: PCB, via: Via, net_name: str) -> list[list[tuple[float, float]]]:
-    """Return boundary polygons of same-net zones on a layer the via spans.
-
-    Boundaries restrict the candidate search; they do not prove connectivity.
-    Actual filled copper or explicit stubs preserve the original attachment.
-    Net matching is by number when both are non-zero, falling back to name
-    (KiCad 10 may emit ``(net "GND")`` with no numeric id).
-    """
-    polygons: list[list[tuple[float, float]]] = []
+    enabled = [
+        layer.name
+        for layer in pcb.layers.values()
+        if is_declared_copper_layer(layer.name, layer.type)
+    ]
     for zone in pcb.zones:
-        net_matches = (via.net_number != 0 and zone.net_number == via.net_number) or (
-            bool(net_name) and zone.net_name == net_name
-        )
-        if not net_matches:
+        if zone.keepout is not None:
             continue
-        if not _via_spans_zone_layer(via, zone):
+        if not (
+            (via.net_number and zone.net_number == via.net_number)
+            or (net_name and zone.net_name == net_name)
+        ):
             continue
-        if zone.polygon:
-            polygons.append(zone.polygon)
-    return polygons
+        declared = pad_copper_layers(zone.layers or [zone.layer], enabled)
+        shared = [
+            layer
+            for layer in COPPER_LAYER_ORDER
+            if layer in declared and via_spans_layer(via.layers, layer)
+        ]
+        if shared:
+            yield zone, shared
 
 
 def _plane_stub_layers(
@@ -284,7 +288,9 @@ def _plane_stub_layers(
 
     Only one actual solid fill component covering both complete via lands is
     sufficient evidence to omit a stub. Boundary membership, holes, and separate
-    islands cannot establish continuity. Missing fills retain explicit copper.
+    islands cannot establish continuity. Missing fills retain explicit copper,
+    judged per layer: a fill on one layer of a multilayer pour proves nothing
+    about its other layers.
     Stubs use the via diameter to preserve its entire original copper land,
     including edge-only pad contacts and multiple pads touching the annulus.
     """
@@ -294,28 +300,26 @@ def _plane_stub_layers(
     new_land = Point(target).buffer(via.size / 2)
     layers = [_pad_copper_layer(pad)]
     connected_layers: set[str] = set()
-    for zone in pcb.zones:
-        if zone.keepout is not None or not _via_spans_zone_layer(via, zone):
-            continue
-        if not (
-            (via.net_number and zone.net_number == via.net_number)
-            or (net_name and zone.net_name == net_name)
-        ):
-            continue
-        # Preserve potential original attachments when no fill is available.
-        if not zone.filled_polygons and point_in_polygon(*via.position, zone.polygon):
-            layers.append(zone.layer)
+    for zone, shared in _same_net_pours(pcb, via, net_name):
+        filled: set[str] = set()
+        touched: set[str] = set()
         for index, points in enumerate(zone.filled_polygons):
             layer = zone.filled_polygon_layer(index)
             solid = ConnectivityValidator._fill_solid_region(points)
-            if solid is None:
+            if layer not in shared or solid is None:
                 continue
+            filled.add(layer)
             components = list(solid.geoms) if hasattr(solid, "geoms") else [solid]
             for component in components:
                 if component.intersects(old_land):
-                    layers.append(layer)
+                    touched.add(layer)
                 if component.covers(old_land) and component.covers(new_land):
                     connected_layers.add(layer)
+        # Preserve potential original attachments on each layer with no fill.
+        inside = point_in_polygon(*via.position, zone.polygon)
+        layers.extend(
+            layer for layer in shared if layer in touched or (inside and layer not in filled)
+        )
     return list(dict.fromkeys(layer for layer in layers if layer and layer not in connected_layers))
 
 
@@ -331,7 +335,7 @@ def _first_offpad_plane_candidate(
     pad: Pad,
     net_name: str,
     min_hole_clearance: float | None = None,
-) -> tuple[float, float] | None:
+) -> tuple[tuple[float, float], list[str]] | None:
     """Find the first plane-legal, clearance-safe off-pad location for a via.
 
     Walks the 8-direction x 3-offset ladder from the pad centre.  A candidate is
@@ -339,8 +343,10 @@ def _first_offpad_plane_candidate(
     copper radius), (b) lands inside a same-net zone boundary polygon, and (c)
     introduces no other-net clearance or hole-to-hole violation
     (:func:`_check_clearance`), including every required connection stub.
-    Returns ``None`` when every candidate fails --
-    the caller then reports the via as ``unresolvable`` and leaves it in place.
+    Returns the location with the stub layers that were checked for it, so the
+    caller writes exactly the copper that passed. Returns ``None`` when every
+    candidate fails -- the caller then reports the via as ``unresolvable`` and
+    leaves it in place.
     """
     pad_cx = (bbox[0] + bbox[2]) / 2.0
     pad_cy = (bbox[1] + bbox[3]) / 2.0
@@ -384,7 +390,7 @@ def _first_offpad_plane_candidate(
                 pcb, via, (nx, ny), stub_layers, via.size, min_clearance, min_hole_clearance
             ):
                 continue
-            return (nx, ny)
+            return (nx, ny), stub_layers
 
     return None
 
@@ -1640,7 +1646,9 @@ def relocate_in_pad_vias(
             # Preserve both the surface land and original plane attachment.
             # A zone outline selects candidates; only filled copper proves a
             # connection that can safely omit its layer's stub.
-            zone_polygons = _same_net_zone_boundaries(pcb, via, net_name)
+            zone_polygons = [
+                zone.polygon for zone, _ in _same_net_pours(pcb, via, net_name) if zone.polygon
+            ]
             if not zone_polygons:
                 result.unresolvable.append(
                     ViaRelocationSkip(
@@ -1658,7 +1666,7 @@ def relocate_in_pad_vias(
                 )
                 continue
 
-            target = _first_offpad_plane_candidate(
+            candidate = _first_offpad_plane_candidate(
                 pcb,
                 via,
                 bbox,
@@ -1671,7 +1679,7 @@ def relocate_in_pad_vias(
                 net_name,
                 min_hole_clearance,
             )
-            if target is None:
+            if candidate is None:
                 result.unresolvable.append(
                     ViaRelocationSkip(
                         x=vx,
@@ -1689,11 +1697,10 @@ def relocate_in_pad_vias(
                 )
                 continue
 
-            new_x, new_y = target
-            plane_stub_layers = _plane_stub_layers(pcb, via, pad, target, net_name)
+            (new_x, new_y), plane_stub_layers = candidate
             if not dry_run:
                 moved_ok = _persist_via_with_stubs(
-                    pcb, via, target, plane_stub_layers, via.size, net_name
+                    pcb, via, (new_x, new_y), plane_stub_layers, via.size, net_name
                 )
                 if not moved_ok:
                     result.unresolvable.append(
@@ -1959,16 +1966,13 @@ _PAD_EDGE_MAX_SLIDE_MM = 0.8
 
 
 def _pad_edge_gap(
-    via: Via,
-    x: float,
-    y: float,
+    probe: Via,
     candidates: list[tuple[Footprint, Pad, tuple[float, float, float, float]]],
     measure: Callable[[Via, Pad, Footprint], float | None],
 ) -> float | None:
     """Smallest measurable drill or ring gap among the same-net pads at a candidate position."""
-    probe = replace(via, position=(x, y))
-    gaps = [gap for fp, pad, _bbox in candidates if (gap := measure(probe, pad, fp)) is not None]
-    return min(gaps) if gaps else None
+    gaps = (gap for fp, pad, _bbox in candidates if (gap := measure(probe, pad, fp)) is not None)
+    return min(gaps, default=None)
 
 
 def _same_net_slit_ok(
@@ -2048,11 +2052,14 @@ def relocate_pad_edge_vias(
     aperture.  The via moves along its escape track (then an 8-direction
     ladder) to the nearest spot where, for every same-net SMD pad, the drill
     edge is at least the dam from the aperture, using the checker's own
-    :func:`~kicad_tools.validate.rules.via_pad_geometry.drill_to_mask_aperture_gap`.
-    Connectivity is kept with stubs from the old position on every connected
-    layer, and the move is gated by the same clearance / hole-to-hole /
-    stub-clearance checks as :func:`relocate_in_pad_vias`.  A via with no legal
-    spot is reported ``unresolvable`` and left in place.
+    :func:`~kicad_tools.validate.rules.via_pad_geometry.drill_to_mask_aperture_gap`
+    and so the checker's mask expansion (pad, then footprint, then board;
+    issue #12170).
+    The drill must also miss the pad copper, even where the opening is
+    smaller than the pad. The same clearance / hole-to-hole / stub-clearance
+    checks as :func:`relocate_in_pad_vias` apply. If no legal spot is found
+    or the new stubs fail to preserve existing copper connections, the via
+    is reported ``unresolvable`` and left in place.
 
     ``ring_dam_mm`` (issue #9891) tightens both the flagging and the acceptance
     test to the mask-to-copper view: a via is flagged when its copper *ring*
@@ -2121,13 +2128,20 @@ def relocate_pad_edge_vias(
         _PAD_EDGE_STEP_MM * i for i in range(1, int(_PAD_EDGE_MAX_SLIDE_MM / _PAD_EDGE_STEP_MM) + 1)
     ]
 
-    drill_to_mask = partial(drill_to_mask_aperture_gap, pad_to_mask_clearance=pad_to_mask)
+    # One expansion lookup for detection and for every candidate spot, drill
+    # and ring alike: pad, then footprint, then board, read at the file version.
+    board_version = pcb._file_version()
+    drill_to_mask = partial(
+        drill_to_mask_aperture_gap,
+        pad_to_mask_clearance=pad_to_mask,
+        board_version=board_version,
+    )
     measure = drill_to_mask
     if ring_dam_mm is not None:
         measure = partial(
             via_ring_to_mask_aperture_gap,
             pad_to_mask_clearance=pad_to_mask,
-            board_version=pcb._file_version(),
+            board_version=board_version,
         )
 
     for via in list(pcb.vias):
@@ -2257,22 +2271,24 @@ def relocate_pad_edge_vias(
             for step in steps:
                 # Whole micrometres: what KiCad's own serializer keeps.
                 nx, ny = round(vx + dx * step, 3), round(vy + dy * step, 3)
-                if flag_dam > WRITER_CLEARANCE_MARGIN_MM:
-                    gap = _pad_edge_gap(via, nx, ny, candidates, measure)
-                    if gap is None:
-                        # A slit-only move may have no exposed pad to clear.
-                        if ring_dam_mm is None:
-                            continue
-                    elif gap < flag_dam + 1e-6:
+                probe = replace(via, position=(nx, ny))
+                # A negative margin can hide copper beyond the aperture. A
+                # same-net annulus may touch it, but the drill must miss it.
+                if any(via_inside_pad(probe, bbox, pad, fp) for fp, pad, bbox in candidates):
+                    continue
+                if ring_dam_mm is not None and ring_dam_mm > WRITER_CLEARANCE_MARGIN_MM:
+                    # A slit-only move may have no exposed pad to clear.
+                    ring_gap = _pad_edge_gap(probe, candidates, measure)
+                    if ring_gap is not None and ring_gap < ring_dam_mm + 1e-6:
+                        continue
+                if dam > WRITER_CLEARANCE_MARGIN_MM:
+                    # Both modes must clear the plain via_at_pad_edge check.
+                    drill_gap = _pad_edge_gap(probe, candidates, drill_to_mask)
+                    if drill_gap is None or drill_gap < dam + 1e-6:
                         continue
                 if in_slit_band(nx, ny):
                     # Annulus still leaves a same-net slit (#8979): keep sliding.
                     continue
-                if ring_dam_mm is not None and dam > WRITER_CLEARANCE_MARGIN_MM:
-                    # The move may not create a plain via_at_pad_edge finding.
-                    drill_gap = _pad_edge_gap(via, nx, ny, candidates, drill_to_mask)
-                    if drill_gap is None or drill_gap < dam + 1e-6:
-                        continue
                 failure = _check_clearance(
                     pcb,
                     via,
@@ -2301,6 +2317,13 @@ def relocate_pad_edge_vias(
             if target is not None:
                 break
 
+        # The old annulus may be the pad's only connection. A narrower stub
+        # back to the old via centre need not reach that pad after a slide.
+        if target is not None and not _persist_via_with_stubs(
+            pcb, via, target, stub_layers, stub_width, net_name, preserve_connections=True
+        ):
+            reason = "could not persist the via move with its existing copper connections"
+            target = None
         if target is None:
             result.unresolvable.append(
                 ViaRelocationSkip(
@@ -2310,32 +2333,6 @@ def relocate_pad_edge_vias(
                     net_name=net_name,
                     pad_ref=pad_ref,
                     reason=reason,
-                    uuid=via.uuid,
-                    category="unresolvable",
-                )
-            )
-            continue
-        if not _persist_via_with_stubs(
-            pcb,
-            via,
-            target,
-            stub_layers,
-            stub_width,
-            net_name,
-            preserve_connections=ring_dam_mm is not None,
-        ):
-            result.unresolvable.append(
-                ViaRelocationSkip(
-                    x=vx,
-                    y=vy,
-                    net=via.net_number,
-                    net_name=net_name,
-                    pad_ref=pad_ref,
-                    reason=(
-                        "could not persist the via move with its existing copper connections"
-                        if ring_dam_mm is not None
-                        else "could not locate backing (via ...) node to persist move"
-                    ),
                     uuid=via.uuid,
                     category="unresolvable",
                 )

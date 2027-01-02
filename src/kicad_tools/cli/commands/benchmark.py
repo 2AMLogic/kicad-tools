@@ -4,17 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..format_options import emit_json
-
-
-def _wants_json(args) -> bool:
-    """True when the canonical ``--format json`` spelling was requested."""
-    return getattr(args, "format", "text") == "json"
+from ..format_options import emit_json, format_is_json
 
 
 def _fail(args, message: str) -> int:
     """Report an error and return 1 (single JSON document in JSON mode)."""
-    if _wants_json(args):
+    if format_is_json(args):
         emit_json({"error": message})
     else:
         print(message)
@@ -60,7 +55,7 @@ def _run_benchmark(args) -> int:
     if strategies:
         strategy_list = [s.strip() for s in strategies.split(",")]
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
 
     # Parse difficulty filter
     difficulty_filter = None
@@ -121,7 +116,7 @@ def _compare_benchmark(args) -> int:
         load_baseline,
     )
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
 
     baseline_path = getattr(args, "baseline", None)
     verbose = getattr(args, "verbose", False)

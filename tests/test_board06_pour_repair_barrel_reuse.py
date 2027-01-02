@@ -187,9 +187,10 @@ def test_pour_repair_and_audit_resolve_named_copper(generate_design_mod, board, 
         text = text.rstrip().removesuffix(")").rstrip() + ")\n"
     board.write_text(text)
 
-    before = PCB.load(board)
     if dialect == "partial-table":
-        assert before.get_net_by_name("+1V2") is None
+        # The file declares SIG but not +1V2, which the loader numbers itself.
+        assert '(net 2 "SIG")' in text and '(net 1 "+1V2")' not in text
+    before = PCB.load(board)
     old_ids = {item.uuid for item in [*before.segments, *before.vias]}
     audit = generate_design_mod._audit_pour_nets
     assert audit(board, ["+1V2"])["+1V2"]["stranded_pads"] == [("U4.C2", False)]

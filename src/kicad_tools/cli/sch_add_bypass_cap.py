@@ -41,7 +41,7 @@ from kicad_tools.core.symbol_transform import normalize_mirror, symbol_to_sheet_
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
 from kicad_tools.schema import Schematic
 from kicad_tools.schema.instances import build_instance_path, find_project_name
-from kicad_tools.schema.library import LibrarySymbol
+from kicad_tools.schema.library import LibrarySymbol, make_power_symbol
 from kicad_tools.schematic.grid import snap_to_grid
 
 
@@ -376,8 +376,7 @@ def run_add_bypass_cap(args) -> int:
     if need_cap_embed:
         sch.embed_lib_symbol(cap_lib_sym)
     if need_gnd_embed:
-        gnd_lib_sym = _make_default_gnd_lib_sym(args.ground_net)
-        sch.embed_lib_symbol(gnd_lib_sym)
+        sch.embed_lib_symbol(make_power_symbol(args.ground_net, gnd_lib_id))
 
     # 1b. Derive project name and instance path for the instances block
     project_name = find_project_name(schematic_path)
@@ -463,33 +462,6 @@ def _make_default_cap_lib_sym() -> LibrarySymbol:
                 position=(0, -3.81),
                 rotation=90,
                 length=1.27,
-            ),
-        ],
-    )
-
-
-def _make_default_gnd_lib_sym(name: str) -> LibrarySymbol:
-    """Create a minimal power ground symbol for embedding.
-
-    This creates a standard ground power symbol with a single
-    power_in pin at (0, 0).
-    """
-    from kicad_tools.schema.library import LibraryPin
-
-    return LibrarySymbol(
-        name=f"power:{name}",
-        properties={
-            "Reference": "#PWR",
-            "Value": name,
-        },
-        pins=[
-            LibraryPin(
-                number="1",
-                name=name,
-                type="power_in",
-                position=(0, 0),
-                rotation=0,
-                length=0,
             ),
         ],
     )

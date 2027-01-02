@@ -269,22 +269,28 @@ def check_tht_smd_spacing(
     for via in pcb.vias:
         if any(layer not in layers for layer in via.layers):
             continue
+        if not math.isfinite(via.drill):
+            raise ValueError(f"THT/SMD via drill must be finite, got {via.drill!r}")
         first, last = sorted(layers.index(layer) for layer in via.layers)
         span = set(layers[first : last + 1])
-        identity = via_ref(via, origin)
-        geom = Point(via.position).buffer(via.size / 2, quad_segs=64)
-        net = str(via.net_number)
+        # Tenting gates only the annulus. A tented anchor still counts as a hole.
+        is_anchor = via.drill >= via_drill_mm - TOLERANCE
+        exposed_layers = []
         for layer in sorted(span):
             side = _MASK_SIDE.get(layer)
             if side is not None and not _via_is_tented(via, setup, side):
-                annuli.append((layer, identity, geom, net))
-        # ``not (drill >= limit)`` rather than ``drill < limit`` so a NaN drill
-        # is skipped instead of silently judged, and so ``math.inf`` disables
-        # via judging outright.
-        if not via.drill >= via_drill_mm - TOLERANCE:
+                exposed_layers.append(layer)
+        if not is_anchor and not exposed_layers:
             continue
-        anchor_vias.append(len(tht))
-        tht.append((span, identity, identity, geom, net, None))
+
+        identity = via_ref(via, origin)
+        geom = Point(via.position).buffer(via.size / 2, quad_segs=64)
+        net = str(via.net_number)
+        for layer in exposed_layers:
+            annuli.append((layer, identity, geom, net))
+        if is_anchor:
+            anchor_vias.append(len(tht))
+            tht.append((span, identity, identity, geom, net, None))
 
     def report(
         layer,
