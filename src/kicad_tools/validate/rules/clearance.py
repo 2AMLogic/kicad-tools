@@ -179,9 +179,8 @@ class CopperElement:
     # endpoint pair, e.g. ("F.Cu", "B.Cu")).  A through-via barrel is
     # physical copper on every layer it SPANS, so the element is
     # collected on inner layers too (issue #3487) -- but via-via and
-    # pad-via pairs are only evaluated on explicitly-declared layers to
-    # avoid re-reporting the same geometric pair on every spanned layer
-    # (the endpoint-layer scan already covers them).
+    # pad-via pairs are not re-reported on every spanned layer: see
+    # ``_pair_reported_on_layer``.
     explicit_layers: tuple[str, ...] = ()
     # For pads: a precomputed shapely polygon of the TRUE copper outline
     # (roundrect/oval honored) in board coordinates.  When two elements
@@ -499,6 +498,30 @@ def _is_track_copper(elem: CopperElement) -> bool:
     ``geometry``.
     """
     return elem.element_type in ("segment", "arc")
+
+
+def _pair_reported_on_layer(elem1: CopperElement, elem2: CopperElement, layer_name: str) -> bool:
+    """Whether a pair collected on ``layer_name`` is judged on that layer.
+
+    Both elements must already be known to have copper on ``layer_name``
+    (``ClearanceRule._collect_elements``).  Vias are collected on every layer
+    their barrel spans (Issue #3487), but a pair without track copper has the
+    same geometry on each of them, so judging all of them would repeat one
+    finding per layer:
+
+    * Track copper (segment or arc) lives on one layer: always judged.
+    * Pad-via: judged on the layers the via declares as endpoints.
+    * Via-via: judged on the endpoint layers both declare.  Overlapping spans
+      need not share one (a buried ``In1-In2`` via beside a through via, Issue
+      #12203); the pair is then judged where either via ends, which are the
+      ends of the overlap.
+    """
+    if _is_track_copper(elem1) or _is_track_copper(elem2):
+        return True
+    endpoints = [set(e.explicit_layers) for e in (elem1, elem2) if e.element_type == "via"]
+    if not endpoints:
+        return True
+    return layer_name in (set.intersection(*endpoints) or set.union(*endpoints))
 
 
 def pair_clearance_tolerance_mm(elem1: CopperElement, elem2: CopperElement) -> float:
@@ -2230,28 +2253,10 @@ class ClearanceRule(DRCRule):
             if elem1.net_number == elem2.net_number:
                 continue
 
-            # Vias are collected on every copper layer their barrel
-            # spans (issue #3487) so SEGMENT-via conflicts on inner
-            # layers are caught.  Pairs of layer-spanning elements
-            # (via-via, pad-via) have layer-independent geometry and
-            # are already evaluated on the via's explicitly-declared
-            # endpoint layers -- re-running them on each spanned
-            # inner layer would only duplicate the same report, so
-            # restrict non-segment pairs to declared layers.  Track
-            # copper is segment OR arc (Issue #9673): an arc lives on
-            # one declared layer exactly like a segment, so arc-via
-            # pairs stay checked on every spanned layer.
-            if not _is_track_copper(elem1) and not _is_track_copper(elem2):
-                if (
-                    elem1.element_type == "via"
-                    and elem1.explicit_layers
-                    and layer_name not in elem1.explicit_layers
-                ) or (
-                    elem2.element_type == "via"
-                    and elem2.explicit_layers
-                    and layer_name not in elem2.explicit_layers
-                ):
-                    continue
+            # A barrel pair has the same geometry on every layer it shares:
+            # report it at the ends of that overlap only.
+            if not _pair_reported_on_layer(elem1, elem2, layer_name):
+                continue
 
             # Skip same-pair segment-to-segment edges -- they are
             # validated by DiffPairClearanceIntraRule against a

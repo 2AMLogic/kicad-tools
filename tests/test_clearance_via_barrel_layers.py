@@ -20,12 +20,15 @@ These tests verify:
 5.  **Non-segment pairs**: via-via / pad-via pair counts are unchanged
     (no duplicate reports on spanned inner layers).
 6.  **Co-location skip (#2706)**: still applies on inner layers.
-7.  **`via_spans_layer` helper**: unit coverage of the shared
+7.  **No common endpoint (#12203)**: via pairs whose spans overlap but
+    share no endpoint layer are judged at the ends of the overlap.
+8.  **`via_spans_layer` helper**: unit coverage of the shared
     predicate in ``kicad_tools.core.layers``.
 """
 
 from __future__ import annotations
 
+from itertools import product
 from pathlib import Path
 
 from kicad_tools.core.layers import COPPER_LAYER_ORDER, via_spans_layer
@@ -318,6 +321,79 @@ class TestNonSegmentPairCountsUnchanged:
             f"{[v.layer for v in viols]}"
         )
         assert sorted(v.layer for v in viols) == ["B.Cu", "F.Cu"]
+
+
+# ---------------------------------------------------------------------------
+# Tests: via pairs whose spans overlap without a common endpoint (#12203)
+# ---------------------------------------------------------------------------
+
+
+def _pcb_through_vs_partial_via(span: tuple[str, str], net: int = 2) -> str:
+    """A net-1 through via with an overlapping ``net`` buried via on ``span``."""
+    return (
+        _HEADER_4L + "  (via (at 100 100) (size 0.6) (drill 0.3)"
+        ' (layers "F.Cu" "B.Cu") (net 1 "SIG1") (uuid "via-1"))\n'
+        "  (via buried (at 100.5 100) (size 0.6) (drill 0.3)"
+        f' (layers "{span[0]}" "{span[1]}") (net {net} "SIG{net}") (uuid "via-2"))\n'
+        ")\n"
+    )
+
+
+class TestViaPairsWithoutCommonEndpoint:
+    """Overlapping spans are judged even when no endpoint layer is shared."""
+
+    def test_through_vs_buried_fires_at_both_ends_of_the_overlap(self, tmp_path: Path):
+        results = _check_clearances(_pcb_through_vs_partial_via(("In1.Cu", "In2.Cu")), tmp_path)
+        viols = _via_via_violations(results)
+        assert sorted(v.layer for v in viols) == ["In1.Cu", "In2.Cu"]
+        assert all(v.actual_value < 0 for v in viols)
+
+    def test_same_net_pair_not_flagged(self, tmp_path: Path):
+        pcb = _pcb_through_vs_partial_via(("In1.Cu", "In2.Cu"), net=1)
+        assert _via_via_violations(_check_clearances(pcb, tmp_path)) == []
+
+    def test_every_pair_of_spans_on_six_layers(self, tmp_path: Path):
+        """Flagged exactly when copper is shared, at the documented layers."""
+        from kicad_tools.schema.pcb import PCB
+        from kicad_tools.validate.rules.clearance import ClearanceRule
+
+        order = ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"]
+        path = tmp_path / "test.kicad_pcb"
+        path.write_text(_pcb_through_vs_partial_via(("In1.Cu", "In2.Cu")))
+        pcb = PCB.load(path)
+        first, second = pcb.vias
+        rule = ClearanceRule()
+
+        spans = [(a, b) for a, b in product(order, repeat=2) if a != b]
+        for span1, span2 in product(spans, repeat=2):
+            first.layers, second.layers = list(span1), list(span2)
+            reported = {name for name in order if rule._check_layer(pcb, name, 0.1)}
+
+            common = set(span1) & set(span2)
+            lo1, hi1 = sorted(map(order.index, span1))
+            lo2, hi2 = sorted(map(order.index, span2))
+            lo, hi = max(lo1, lo2), min(hi1, hi2)
+            if common:
+                expected = common  # unchanged from before #12203
+            elif lo <= hi:
+                expected = {order[lo], order[hi]}
+            else:
+                expected = set()
+            assert reported == expected, (span1, span2)
+
+    def test_pad_via_pair_still_reported_on_via_endpoints_only(self, tmp_path: Path):
+        pcb = (
+            _HEADER_4L + '  (footprint "test:TH" (layer "F.Cu") (at 100 100)\n'
+            '    (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS"))\n'
+            '    (pad "1" thru_hole circle (at 0 0) (size 0.6 0.6) (drill 0.3)'
+            ' (layers "*.Cu") (net 1 "SIG1")))\n'
+            "  (via buried (at 100.5 100) (size 0.6) (drill 0.3)"
+            ' (layers "In1.Cu" "B.Cu") (net 2 "SIG2") (uuid "via-2"))\n'
+            ")\n"
+        )
+        results = _check_clearances(pcb, tmp_path)
+        viols = [v for v in results.violations if v.rule_id == "clearance_pad_via"]
+        assert sorted(v.layer for v in viols) == ["B.Cu", "In1.Cu"]
 
 
 # ---------------------------------------------------------------------------
