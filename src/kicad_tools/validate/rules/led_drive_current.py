@@ -124,21 +124,35 @@ _POWER_PIN_RE = re.compile(
     re.IGNORECASE,
 )
 
-# A rating that may follow a resistance: tolerance, power, voltage or package size.
-_RES_RATING = r"(?:(?:±|\+/-)?\s*\d[\d./]*\s*(?:%|(?i:m?W(?:atts?)?|V)\b)|\d{4,5}\b)"
-# ``4k7``, ``R005`` or ``5 mΩ``, then the end or a separator.  In the shunt
-# marking the leading zero is required, so ``R1`` and ``R10`` (which read as
-# references) stay unparsed.
+_RES_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_RES_UNIT = r"(?:[kKmMgG]\s*(?i:Ω|ohms?|R)?|(?i:Ω|ohms?|R))"
+# Chip sizes are listed because any four digits could be a second resistance:
+# ``1k3/2512`` names a package, ``1k3/4700`` does not.
+_RES_SIZE = (
+    r"(?:01005|0201|0402|0603|0612|0805|0815|0830|1020|1206|1210|1218|1225|1806|1808|1812"
+    r"|2010|2512|2725|2726|2728|2816|2817|3920|3921|4020|4026|4527|5930|5931)"
+    rf"(?!\w|\s*{_RES_UNIT}(?!\w))"
+)
+# A rating that may follow a resistance: tolerance, power, voltage, current,
+# temperature coefficient or chip size.
+_RES_RATING = (
+    rf"(?:(?:±|\+/-)?\s*{_RES_NUMBER}(?:/\d+)?\s*"
+    rf"(?:%|(?i:ppm|[mk]?(?:W(?:atts?)?|V|A))\b)|{_RES_SIZE})"
+)
+# ``4k7``, ``R005`` or ``5 mΩ``, then the end or a separator.  A slash must
+# introduce a rating.  In the shunt marking the leading zero is required, so
+# ``R1`` and ``R10`` (which read as references) stay unparsed.
 _RES_UNIT_RE = re.compile(
     r"(?:(?P<whole>\d+)(?P<mark>[rRkKmMgG])(?P<frac>\d+)"
     r"|[rR](?P<shunt>0\d+)"
-    r"|(?P<number>\d+(?:\.\d+)?|\.\d+)\s*"
-    r"(?:(?P<prefix>[kKmMgG])\s*(?i:Ω|ohms?|R)?|(?i:Ω|ohms?|R)))"
-    rf"(?=$|[\s,;(±]|/\s*{_RES_RATING})"
+    rf"|(?P<number>{_RES_NUMBER})\s*(?=(?P<prefix>[kKmMgG])?){_RES_UNIT})"
+    rf"(?:\s*/\s*{_RES_RATING})*(?!\s*/)(?=$|[\s,;(±]|\+/-)"
 )
 # A number with no unit is ohms only when it stands alone or a rating follows:
 # ``10 1%`` is 10 ohm, but ``10 nF``, ``4,7k`` and ``1/4W`` are not resistances.
-_RES_BARE_RE = re.compile(rf"(\d+(?:\.\d+)?|\.\d+)(?=$|[,;]?\s+{_RES_RATING})")
+_RES_BARE_RE = re.compile(rf"({_RES_NUMBER})(?=$|[,;]?\s+{_RES_RATING})")
+# A second resistance in the same value (``1k3 / 4.7k``, ``1k3, 4k7``).
+_RES_SECOND_RE = re.compile(rf"[/,;]\s*(?:\d+[rRkKmMgG]\d+|{_RES_NUMBER}\s*{_RES_UNIT})(?!\w)")
 _RES_SCALE = {"m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "g": 1e9, "G": 1e9}
 _VOLTAGE_VAL_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(m)?\s*(?:V|volt|volts)?$", re.IGNORECASE)
 _CURRENT_MA_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(u|μ|m)?\s*(?:A)?$", re.IGNORECASE)
@@ -359,9 +373,12 @@ def parse_resistance_ohms(raw: str | None) -> float | None:
     """Parse a resistor value string into ohms, or ``None`` if unparseable.
 
     A rating or note may follow the value (``5 mΩ, 1% 1W``).  A unit that is not
-    a resistance gives ``None``; the number is never read without it.
+    a resistance gives ``None``; the number is never read without it.  So does a
+    second resistance after a slash, comma or semicolon (``1k3/4700 Ω``).
     """
     text = (raw or "").strip()
+    if _RES_SECOND_RE.search(text):
+        return None
     bare = _RES_BARE_RE.match(text)
     if bare:
         return float(bare.group(1))

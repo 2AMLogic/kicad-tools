@@ -1279,6 +1279,8 @@ class TestThermalClassification:
             "0.005",
             "200 mohm, 1% 1W",
             "0.1R/1W",
+            "5 mohm+/-1%",
+            "5 mohm/.5W",
         ],
     )
     def test_classify_shunt_spellings_as_heat_source(self, value):

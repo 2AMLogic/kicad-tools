@@ -426,7 +426,15 @@ class TestVoltageDividerMocked:
         assert divider.get_ratio() == pytest.approx(0.5)
 
     @pytest.mark.parametrize(
-        ("r_top", "r_bottom"), [("TBD", "10k"), ("10k", "DNP"), ("10 nF", "10k"), ("10k", "10 nF")]
+        ("r_top", "r_bottom"),
+        [
+            ("TBD", "10k"),
+            ("10k", "DNP"),
+            ("10 nF", "10k"),
+            ("10k", "10 nF"),
+            ("1k3/4700 Ω", "1.3k"),
+            ("1.3k", "1k3 / 4.7k"),
+        ],
     )
     def test_get_ratio_unreadable_value_raises(self, mock_schematic, r_top, r_bottom):
         """An unreadable value is an error, never a silent ratio."""
@@ -434,7 +442,7 @@ class TestVoltageDividerMocked:
             mock_schematic, x=100, y=100, r_top=r_top, r_bottom=r_bottom, ref_start=1
         )
 
-        with pytest.raises(ValueError, match="TBD|DNP|10 nF"):
+        with pytest.raises(ValueError, match="TBD|DNP|10 nF|1k3"):
             divider.get_ratio()
 
     def test_connect_to_rails(self, mock_schematic):
@@ -4092,7 +4100,7 @@ class TestCurrentSenseShuntMocked:
         sense = CurrentSenseShunt(mock_schematic, x=100, y=100, shunt_value=value)
         assert sense.get_voltage_output(1.0) == pytest.approx(0.01)
 
-    @pytest.mark.parametrize("value", ["TBD", "10 nF"])
+    @pytest.mark.parametrize("value", ["TBD", "10 nF", "1k3/4700 Ω", "1k3 / 4.7k"])
     def test_current_sense_unreadable_value_raises(self, mock_schematic, value):
         """An unreadable value is an error, never a silent voltage."""
         sense = CurrentSenseShunt(mock_schematic, x=100, y=100, shunt_value=value)

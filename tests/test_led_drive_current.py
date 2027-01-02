@@ -198,12 +198,21 @@ class TestHelpers:
             ("R005, 1%", 0.005),
             ("10k±1%", 10_000.0),
             ("0.1R/1W", 0.1),
+            ("0.1R / 1W", 0.1),
+            ("0.1R/2512", 0.1),
+            ("0.1R/1%/1/4W", 0.1),
+            # Compact ratings: no space before the sign, no leading zero.
+            ("5 mohm+/-1%", 0.005),
+            ("5 mohm/.5W", 0.005),
+            ("5 mohm/3A", 0.005),
+            ("5 mohm/50ppm", 0.005),
             # A bare number is ohms when a rating or package size follows it.
             ("10 1%", 10.0),
             ("10, 1%", 10.0),
             ("10 +/-5%", 10.0),
             ("330 0603 1%", 330.0),
             ("330 250mW", 330.0),
+            ("330 .5W", 330.0),
             ("1 1/4W", 1.0),
         ],
     )
@@ -237,6 +246,27 @@ class TestHelpers:
     )
     def test_parse_resistance_never_drops_what_it_cannot_read(self, raw: str) -> None:
         """An unknown unit gives None, not the number in front of it."""
+        assert parse_resistance_ohms(raw) is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "1k3/4.7k",
+            "1k3 / 4.7k",
+            "1k3/4700 Ω",
+            "1k3 / 4700 Ω",
+            "1k3/4700",
+            "1k3/1206 Ω",  # a chip size, but the unit makes it a value
+            "330 1206 Ω",
+            "1k3, 4.7k",
+            "1k3;4k7",
+            "1k3 1% / 4k7 1%",
+            "1k3/1%/4700",
+            "R005/R010",
+        ],
+    )
+    def test_parse_resistance_rejects_a_second_resistance(self, raw: str) -> None:
+        """Two resistances give None, not whichever comes first."""
         assert parse_resistance_ohms(raw) is None
 
     def test_parse_resistance_keeps_milli_and_mega_apart(self) -> None:
@@ -1897,6 +1927,16 @@ def _branch(nets, resistor_end, led_end, mid_terminal, *, resistance="1k3"):
             pads=[("1", "MID", mid_terminal, "passive"), ("2", led_end, other_terminal, "passive")],
         ),
     ]
+
+
+@pytest.mark.parametrize("value", ["1k3/4700 Ω", "1k3 / 4.7k"])
+def test_two_resistances_in_one_value_are_not_checked(tmp_path, value):
+    """1k3 alone is ok at 1 mA; the other value would warn (Issue #12101)."""
+    nets = ["+3.3V", "MID", "GND"]
+    _, pcb = _load_pcb(tmp_path, nets, _branch(nets, "+3.3V", "GND", "A", resistance=value))
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert ev.status == "not_checked"
+    assert ev.resistance_ohms is None
 
 
 @pytest.mark.parametrize("high_side", [True, False])
