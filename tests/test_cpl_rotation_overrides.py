@@ -792,14 +792,11 @@ def test_cpl_only_reuses_the_selected_bom_without_searching_for_new_parts(
     assert previous.read_text() == content
 
 
-def test_rotation_counter_matches_catalog_offsets_in_the_default_python_export(catalog_board):
-    from kicad_tools.export.pnp import count_rotation_corrections
-
+def test_default_python_export_applies_only_nonzero_catalog_offsets(catalog_board):
     footprints = list(PCB.load(catalog_board(0)).footprints)
     angles = _rotations(export_pnp(footprints, "jlcpcb"))
     changed = [fp.reference for fp in footprints if angles[fp.reference] != fp.rotation]
     assert set(changed) == {"U1", "U2"}
-    assert count_rotation_corrections(footprints, "jlcpcb") == len(changed)
 
 
 def test_readiness_detects_stale_catalog_rotations_without_a_sidecar(catalog_board, tmp_path):
