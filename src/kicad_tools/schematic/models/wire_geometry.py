@@ -18,10 +18,10 @@ dot-less grazes that KiCad does NOT union, collapsing distinct nets into one
 shorts, ``+24V`` carrying 85/205 pins).
 
 This module provides the single, tested geometric primitive
-(:func:`wire_segments_connect`) used by both
-``SchematicNetlistMixin._build_connectivity_graph`` and
-``SchematicValidationMixin.validate_power_nets`` so the two connectivity
-builders cannot drift apart.
+(:func:`wire_segments_connect`) used by
+``SchematicNetlistMixin._build_connectivity_graph``, the one connectivity
+builder.  ``SchematicValidationMixin.validate_power_nets`` kept a second
+builder until issue #12164 and now calls the netlist's.
 
 Two axis-aligned wire segments A and B are considered electrically
 connected (beyond a shared endpoint) when either:
@@ -37,7 +37,7 @@ connected (beyond a shared endpoint) when either:
   touch point* (issue #4226).
 
 A shared endpoint alone is NOT reported here: that case is already handled
-by the endpoint Union-Find in the connectivity builders — endpoints connect
+by the endpoint Union-Find in the connectivity builder — endpoints connect
 natively in KiCad, no junction dot required.  This mirrors, but is
 deliberately distinct from, the pin-endpoint-only semantics of #4020/#4003 —
 *pins* attach to wires only at endpoints/junctions, while *wires* union with
@@ -57,7 +57,7 @@ Junction-gating semantics
   a T-touch or collinear overlap unions only if a junction dot is present at
   the qualifying point (the touch coordinate for a T-touch; anywhere inside
   the shared sub-segment for a collinear overlap).  This matches KiCad's real
-  connectivity and is what the connectivity builders pass.
+  connectivity and is what the connectivity builder passes.
 """
 
 from __future__ import annotations
@@ -250,7 +250,7 @@ def wire_segments_connect(
     Reports collinear overlap (nonzero-length shared sub-segment) or a
     mid-segment T-touch (one segment's endpoint on the other's interior).
     A pure shared endpoint returns False — that connection is already made
-    by endpoint Union-Find in the connectivity builders, so reporting it
+    by endpoint Union-Find in the connectivity builder, so reporting it
     here would be redundant.
 
     ``junction_points`` gates the union to match KiCad (issue #4226):
@@ -264,7 +264,7 @@ def wire_segments_connect(
       point; a collinear overlap unions only if a junction dot projects
       *inside* the shared sub-segment.  This matches KiCad's real
       connectivity (a wire-to-wire merge in KiCad requires a junction dot)
-      and is what the connectivity builders pass.
+      and is what the connectivity builder passes.
     """
     juncs = None if junction_points is None else list(junction_points)
 
