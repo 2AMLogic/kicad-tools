@@ -11775,24 +11775,6 @@ class Autorouter:
             for idx, edge in enumerate(mst_edges)
         ]
 
-    def _get_shortest_mst_edge_distance(self, net_id: int) -> float:
-        """Get the distance of the shortest MST edge for an N-port net.
-
-        For interleaved ordering, we treat the shortest MST edge as a
-        "virtual 2-port net" and use its distance for comparison with
-        actual 2-port nets.
-
-        Args:
-            net_id: The net ID to get shortest edge for.
-
-        Returns:
-            Distance of shortest MST edge in mm, or 0.0 if not an N-port net.
-        """
-        edges = self._compute_mst_edges(net_id)
-        if edges:
-            return edges[0].distance
-        return 0.0
-
     def _get_interleaved_net_order(
         self, use_interleaving: bool = True
     ) -> tuple[list[int], dict[int, list[MSTEdgeInfo]]]:
