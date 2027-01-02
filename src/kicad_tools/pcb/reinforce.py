@@ -1119,23 +1119,6 @@ def _point_at_arc(
     return (x0 + frac * (x1 - x0), y0 + frac * (y1 - y0))
 
 
-def _anchor_positions(
-    points: list[tuple[float, float]], spacing: float
-) -> list[tuple[float, float]]:
-    """Sample anchor positions along a polyline by arc length.
-
-    Places anchors at arc-length 0, ``spacing``, ``2*spacing``, ... and
-    always at the final endpoint (so both true endpoints are anchored even
-    if the last interval is shorter than ``spacing``).
-    """
-    if len(points) < 2:
-        return list(points)
-    if spacing <= 0:
-        raise ReinforceError(f"spacing must be positive, got {spacing}")
-    cum = _cumulative_arc(points)
-    return [_point_at_arc(points, cum, t) for t in _anchor_arc_targets(cum[-1], spacing)]
-
-
 @dataclass
 class _RunGeom:
     """Merged geometry of one chained run (tier-3 collinear-coalesced)."""
