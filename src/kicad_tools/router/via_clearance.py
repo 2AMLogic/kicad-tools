@@ -60,25 +60,36 @@ class TrackSegmentLike(Protocol):
     :class:`TrackSegment` are both compatible -- the helper only reads
     ``start_x``, ``start_y``, ``end_x``, ``end_y`` and ``width``.
 
-    The members are declared read-only so both mutable dataclasses and
+    Type checkers see read-only members, so both mutable dataclasses and
     ``frozen=True`` adapters (``escape._SegmentAdapter``,
     ``pathfinder._SegmentAdapter``) satisfy the protocol (Issue #12371).
+    At runtime they stay plain annotations: a property has no setter, so it
+    would break ``__init__`` of a dataclass that subclasses this protocol.
     """
 
-    @property
-    def start_x(self) -> float: ...
+    if TYPE_CHECKING:
 
-    @property
-    def start_y(self) -> float: ...
+        @property
+        def start_x(self) -> float: ...
 
-    @property
-    def end_x(self) -> float: ...
+        @property
+        def start_y(self) -> float: ...
 
-    @property
-    def end_y(self) -> float: ...
+        @property
+        def end_x(self) -> float: ...
 
-    @property
-    def width(self) -> float: ...
+        @property
+        def end_y(self) -> float: ...
+
+        @property
+        def width(self) -> float: ...
+
+    else:
+        start_x: float
+        start_y: float
+        end_x: float
+        end_y: float
+        width: float
 
 
 class FilledPolygonLike(Protocol):

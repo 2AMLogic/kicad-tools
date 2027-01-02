@@ -70,10 +70,10 @@ from kicad_tools.router.via_clearance import (
     own_pad_ring_holds,
     own_pad_ring_seats,
     pad_union_corner_radius,
+    point_clear_of_copper,
     same_net_pad_gap_acceptable,
     same_net_segment_pad_gap_acceptable,
 )
-from kicad_tools.router.via_clearance import point_clear_of_copper as check_via_clearance
 from kicad_tools.schema.pcb import _is_footprint_tag
 from kicad_tools.sexp import SExp
 from kicad_tools.sexp.builders import fmt, segment_node, via_node
@@ -81,6 +81,11 @@ from kicad_tools.sexp.builders import fmt, segment_node, via_node
 if TYPE_CHECKING:
     from kicad_tools.analysis.net_status import NetStatus
     from kicad_tools.validate.mask_geometry import MaskOpening
+
+#: Stitch-side name of the shared clearance predicate (Issue #12371).  Assigned
+#: rather than imported under this name: type checkers treat a renamed import as
+#: private to this module, which would hide it from typed callers.
+check_via_clearance = point_clear_of_copper
 
 #: KiCad's board-setup hole-to-copper clearance default, in mm.  Neither the
 #: manufacturer ``DesignRules`` schema nor the generated ``.kicad_pro``
