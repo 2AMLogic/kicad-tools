@@ -670,6 +670,39 @@ def _bonded_on(a: CopperItem, b: CopperItem, geom_a: Any, geom_b: Any) -> bool:
     return bool(a.geom.intersects(b.geom))
 
 
+def _adjacent_fill_pairs(
+    regions: Sequence[Any | None],
+    fill_layers: Sequence[str],
+    reach: float,
+) -> list[tuple[int, int]]:
+    """Position pairs of same-layer fill solids within ``reach`` of each other.
+
+    ``reach`` is the summed stroke half-width the two stored outlines are
+    inflated by to recover real copper (Issue #5362); the limit is inclusive.
+    Callers group fragments by zone and skip solid-encoded fills.  Uses an
+    ``STRtree`` ``dwithin`` query so a zone fractured into hundreds of
+    ``filled_polygon`` entries costs O(n log n) rather than O(n^2) pairwise
+    ``distance`` calls.  Returns *positions within the inputs*, not
+    board-level indices; a ``None`` region keeps its position but never pairs.
+    """
+    from shapely.strtree import STRtree  # type: ignore[import-untyped]
+
+    indices = [i for i, region in enumerate(regions) if region is not None]
+    if len(indices) < 2:
+        return []
+    tree = STRtree([regions[i] for i in indices])
+    pairs: list[tuple[int, int]] = []
+    for position, i in enumerate(indices):
+        for candidate in tree.query(regions[i], predicate="dwithin", distance=reach):
+            other = int(candidate)
+            if other <= position:
+                continue
+            j = indices[other]
+            if fill_layers[i] == fill_layers[j]:
+                pairs.append((i, j))
+    return pairs
+
+
 def build_copper_contact_graph(
     cv: ConnectivityValidator,
     net_number: int | None = None,
@@ -693,7 +726,7 @@ def build_copper_contact_graph(
 
     Requires shapely (callers keep their own core-only fallbacks).
     """
-    from shapely.strtree import STRtree  # type: ignore[import-untyped]
+    from shapely.strtree import STRtree
 
     items = collect_copper_items(cv, net_number)
     parent = list(range(len(items)))
@@ -742,7 +775,7 @@ def build_copper_contact_graph(
             continue
         geoms = [items[i].geom for i in members]
         layers = [next(iter(items[i].layers)) for i in members]
-        for a_pos, b_pos in cv._adjacent_fill_pairs(geoms, layers, 2.0 * inflation):
+        for a_pos, b_pos in _adjacent_fill_pairs(geoms, layers, 2.0 * inflation):
             if with_bonds:
                 bonds.append(
                     (min(members[a_pos], members[b_pos]), max(members[a_pos], members[b_pos]))

@@ -543,6 +543,25 @@ def test_zone_fill_encoding_follows_token_then_file_version(
     assert zone.fill_inflation() == pytest.approx(inflation)
 
 
+def test_adjacent_fill_pairs_keeps_input_positions_layers_and_inclusive_reach() -> None:
+    from shapely.geometry import box
+
+    from kicad_tools.validate.copper_contact import _adjacent_fill_pairs
+
+    regions = [
+        None,
+        box(0, 0, 1, 1),
+        box(1.125, 0, 2, 1),  # Closer, but on the other layer.
+        None,
+        box(1.25, 0, 2, 1),
+    ]
+    layers = ["F.Cu", "F.Cu", "B.Cu", "F.Cu", "F.Cu"]
+
+    assert _adjacent_fill_pairs(regions, layers, 0.25) == [(1, 4)]
+    assert _adjacent_fill_pairs(regions, layers, 0.249) == []
+    assert _adjacent_fill_pairs([None, box(0, 0, 1, 1)], ["F.Cu"] * 2, 0.25) == []
+
+
 # --- the retained #5362 witness ---------------------------------------------
 
 WITNESS_DIR = Path(__file__).resolve().parent / "fixtures" / "issue-5362-witness"
