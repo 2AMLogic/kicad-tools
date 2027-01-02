@@ -2347,12 +2347,6 @@ def _pad_copper_distance(
     return outside + inside - radius
 
 
-def _pad_copper_contains(pad: Pad, center: tuple[float, float], point: tuple[float, float]) -> bool:
-    """True when ``point`` lies on ``pad``'s copper (board frame)."""
-    d = _pad_copper_distance(pad, center, point)
-    return d is not None and d <= 1e-6
-
-
 def _segment_distance(
     p: tuple[float, float], a: tuple[float, float], b: tuple[float, float]
 ) -> float:
