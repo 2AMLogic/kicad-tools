@@ -335,13 +335,16 @@ def sheet_instances(sheet_path: str, page: str) -> SExp:
 # =============================================================================
 
 
-def _net_node(net: int, net_name: str | None) -> SExp:
+def net_ref_node(net: int, net_name: str | None) -> SExp:
     """Build a ``(net ...)`` child in the requested dialect (issue #4416).
 
     When *net_name* is a non-empty string the reference is emitted in
     KiCad-10 name-only form ``(net "name")``; otherwise the numeric
     ``(net <int>)`` form is used.  ``None``/empty *net_name* preserves the
-    historical numeric behavior for every existing caller.
+    historical numeric behavior and avoids an invalid ``(net "")``.
+
+    Shared by :func:`segment_node`, :func:`via_node` and the schema
+    ``Segment``/``Via`` ``to_sexp()`` writers.
     """
     if net_name:
         return SExp.list("net", SExp.quoted_atom(net_name))
@@ -392,7 +395,7 @@ def segment_node(
         SExp.list("end", fmt(end_x, coordinate_digits), fmt(end_y, coordinate_digits)),
         SExp.list("width", fmt(width)),
         SExp.list("layer", layer),
-        _net_node(net, net_name),
+        net_ref_node(net, net_name),
         uuid_node(uuid_str),
     )
 
@@ -464,7 +467,7 @@ def via_node(
         # Deriving an HDI via type is never silent (same warning as add_via).
         warn_derived_via_type(logger, "via_node", layers, x, y, type_token)
     layers_node = SExp.list("layers", *written_layers)
-    net_node = _net_node(net, net_name)
+    net_node = net_ref_node(net, net_name)
     if type_token is not None:
         return SExp.list(
             "via",
