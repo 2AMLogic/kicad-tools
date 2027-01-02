@@ -76,11 +76,10 @@ field is the board's.  Anything at or above 1.0 is a pin count that does not
 fit through the geometry, i.e. a *solvability* statement rather than a
 congestion guess.
 
-**Advisory.**  Nothing here changes routing or an exit code.  ``kct route
---capacity-forecast`` prints the block before any router or component loading
-and returns 0 whatever it finds; a crash inside the predictor degrades to a
-one-line diagnostic (the ``_offboard_preflight`` precedent).  Wiring it into a
-go/no-go the way #4865 did for the census is deliberate follow-up work.
+**Advisory.**  ``kct route --capacity-forecast`` prints the forecast before
+loading the router or components.  If the predictor fails, it prints a
+one-line diagnostic and routing continues.  Neither the forecast nor a
+prediction error changes the route's exit code.
 
 Known biases (both directions, deliberately not tuned away)
 -----------------------------------------------------------
@@ -979,10 +978,8 @@ def emit_forecast(
 ) -> CapacityForecast | None:
     """Print the pre-route forecast for *pcb_path*.  Never raises.
 
-    Returns the forecast, or ``None`` when it could not be built (a one-line
-    diagnostic goes to *stream*).  A predictor that cannot run is a missing
-    diagnostic, not a reason to refuse to route -- the ``_offboard_preflight``
-    precedent, restated for every advisory surface on #4799.
+    Returns the forecast.  If the prediction fails, this function prints a
+    one-line diagnostic to *stream* and returns ``None`` so routing can continue.
     """
     import sys
 

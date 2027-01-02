@@ -211,13 +211,11 @@ Fields are ordered worst-first; cuts are ordered outermost-first.
 
 ## Advisory, and only advisory
 
-`--capacity-forecast` cannot fail a route. The preflight returns nothing for
-the caller to turn into an exit code; a board that cannot be read or parsed
-prints one `[capacity-forecast] no forecast: …` line and routing proceeds, and
-an unwritable `--capacity-forecast-json` path prints a diagnostic without
-losing the printed block. This is the `_offboard_preflight` precedent that
-report-only surfaces must never block a route, restated for every advisory
-surface on #4799.
+`--capacity-forecast` never changes the route's exit code. If the predictor
+cannot read or parse the board, it prints one diagnostic beginning with
+`[capacity-forecast] no forecast` and routing continues. If it cannot write the
+`--capacity-forecast-json` file, it reports the error and leaves the printed
+forecast intact.
 
 Promoting it to a go/no-go the way `--census-advisory-gate` did for the census
 ([#4865]) is deliberate follow-up work, not an oversight: the thresholds above

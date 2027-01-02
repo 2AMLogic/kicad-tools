@@ -357,10 +357,8 @@ census it aggregates, and the census remains the only meaningful cost
 (`census_s_total` in the report; ~1.3 s across a whole board-06 shadow phase).
 The JSON document is written once, at exit.
 
-If the report cannot be written (unwritable path, read-only directory), the
-flush prints a diagnostic line to stderr and returns — it never raises, on the
-`_offboard_preflight` precedent that report-only surfaces must not block a
-route that already succeeded.
+If the report cannot be written, the flush prints a diagnostic to stderr
+and returns without changing the route's exit code.
 
 ### Cost of the advisory
 

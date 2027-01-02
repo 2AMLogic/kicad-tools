@@ -20534,59 +20534,6 @@ def _placement_blocked(args) -> bool:
     return bool(disposition is not None and disposition.requested_invalid_nets)
 
 
-def _offboard_preflight(pcb_path: Path) -> int:
-    """Abort routing when any footprint is placed outside the Edge.Cuts outline.
-
-    Off-board placement (the whole board shifted N mm off the outline, or a
-    stray footprint dropped outside it) makes routing pointless — the affected
-    nets can never complete, and the resulting low completion percentage is
-    indistinguishable from routing congestion.  This preflight surfaces the
-    real cause up front (issue #4156).
-
-    Only ERROR-severity off-board conflicts block.  WARNING-severity
-    ``OFF_BOARD`` findings (courtyard artwork overhanging the edge while every
-    pad is on-board — antenna modules, edge connectors; issue #4290) are
-    routable by construction and must not force ``--allow-offboard``, which
-    would also disable this gate for genuinely off-board parts.
-
-    Returns 0 when the placement is on-board (or the board has no outline, or
-    the check cannot run), and 2 (matching the blocking netlist-sync gate's
-    exit convention) when off-board footprints are found.
-    """
-    try:
-        from kicad_tools.placement import ConflictSeverity, ConflictType, PlacementAnalyzer
-
-        analyzer = PlacementAnalyzer()
-        conflicts = analyzer.find_conflicts(pcb_path)
-    except Exception:
-        # A preflight that cannot run must never block routing outright.
-        return 0
-
-    offboard = [
-        c
-        for c in conflicts
-        if c.type == ConflictType.OFF_BOARD and c.severity == ConflictSeverity.ERROR
-    ]
-    if not offboard:
-        return 0
-
-    refs = sorted({c.component1 for c in offboard})
-    pad_count = sum(
-        len(comp.pads) for comp in analyzer.get_components() if comp.reference in set(refs)
-    )
-    print(
-        f"ERROR: {len(refs)} footprint(s) / {pad_count} pad(s) outside "
-        "Edge.Cuts — placement invalid",
-        file=sys.stderr,
-    )
-    print(f"       Off-board: {', '.join(refs)}", file=sys.stderr)
-    print(
-        "       Run `kct placement check` for details, or `--allow-offboard` to route anyway.",
-        file=sys.stderr,
-    )
-    return 2
-
-
 #: Exit code for the opt-in crossing-tail census gate (#4799).  Mirrored from
 #: ``crosstail_advisory.GATE_EXIT_CODE`` as a literal so building the parser
 #: (help text) does not import the router package.
@@ -20657,9 +20604,7 @@ def _census_advisory_preflight(pcb_path: Path, args) -> int:
         )
         return decision.exit_code
     except Exception:
-        # An advisory that cannot run must never block routing (#4156
-        # precedent) — and neither may the gate: a crashed predictor is not
-        # evidence about the board.
+        # Without a prediction, routing proceeds even when the gate is enabled.
         return 0
 
 
@@ -20721,9 +20666,7 @@ def _capacity_forecast_preflight(pcb_path: Path, args) -> None:
             via_in_pad=_mfr_supports_via_in_pad(getattr(args, "manufacturer", None)),
         )
     except Exception:
-        # A predictor that cannot run must never block routing — the
-        # ``_offboard_preflight`` precedent, and ``emit_forecast`` already
-        # swallows its own errors; this catches an import failure.
+        # Routing must continue even if the forecast module fails to import.
         return
 
 
