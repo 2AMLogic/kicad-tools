@@ -580,7 +580,7 @@ def run_add_pull_resistor(args) -> int:
     print(f"  Position: ({res_x:.2f}, {res_y:.2f})")
     print(f"  Power net: {power_net}")
     if rerouted:
-        print("  Route: L-shaped (rerouted to avoid wire crossings)")
+        print("  Route: L-shaped (rerouted to avoid existing wires, labels or pins)")
     return 0
 
 

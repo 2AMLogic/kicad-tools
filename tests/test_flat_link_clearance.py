@@ -741,6 +741,38 @@ def test_two_records_naming_one_film_key_with_different_archives_refuse_the_seco
     assert data["films"]["max_width"]["archive"]["member"] == "a.zip"
 
 
+def test_a_refused_record_leaves_none_of_its_films_behind(tmp_path, nominal):
+    """A film a record names before its conflict is not kept (Issue #12062)."""
+    films = tmp_path / "films"
+    write_archive(films / "a.zip", wide_texts())
+    write_archive(films / "b.zip", texts())
+    records = [
+        link(films={"A": "a.zip"}),
+        # C is a new name when it is read; the record is refused afterwards, on A.
+        link(label="C110-LINK2", films={"C": "ghost.zip", "A": "b.zip"}),
+        link(label="C110-LINK3", films={"C": "a.zip"}),
+    ]
+    report = measure_flat_link_clearance(nominal, records, base_dir=films)
+    data = report.to_dict()
+    first, refused, third = data["links"]
+    assert [item["reason"] for item in data["links"]] == [None, "film_conflict", None]
+    assert refused["label"] == "C110-LINK2"
+    assert refused["detail"] == (
+        f"films.A is declared as {films / 'b.zip'} by C110-LINK2, "
+        f"but {films / 'a.zip'} is already the A film"
+    )
+    # ghost.zip does not exist: kept as C it would be missing artwork under the
+    # first record and a conflict for the third.
+    assert first["status"] == "complete" and third["status"] == "complete"
+    assert report.coverage == "incomplete"
+    assert sorted(data["films"]) == ["A", "C", "nominal"]
+    assert data["films"]["C"]["archive"]["member"] == "a.zip"
+    assert data["films"]["C"]["archive"] == data["films"]["A"]["archive"]
+    assert "ghost.zip" not in json.dumps(data)
+    for item in (first, third):
+        assert face(item, "C", "B")["all_copper"]["distance_mm"] == pytest.approx(1.35)
+
+
 def test_two_records_naming_the_same_film_archive_are_both_measured(tmp_path, nominal, max_width):
     records = [
         link(films={"max_width": "max-width.zip"}),

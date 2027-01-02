@@ -28,7 +28,7 @@ from pathlib import Path
 
 # Import SExp parsing and builders
 from kicad_tools.core.layers import is_declared_copper_layer, validate_copper_layer
-from kicad_tools.schema.pcb import _is_footprint_tag
+from kicad_tools.schema.pcb import _find_all_footprints
 from kicad_tools.sexp import SExp, parse_file
 from kicad_tools.sexp.builders import (
     fmt,
@@ -38,19 +38,6 @@ from kicad_tools.sexp.builders import (
     via_node,
     zone_node,
 )
-
-
-def _find_all_footprints(doc: SExp) -> list[SExp]:
-    """Return every footprint node in *doc*, in document order.
-
-    Matches both the modern ``(footprint ...)`` spelling and the legacy
-    pre-KiCad-6 ``(module ...)`` spelling (issue #4893). Search semantics
-    match :meth:`SExp.find_all` -- descendants of the root, not the root
-    itself -- so this is a drop-in replacement for ``doc.find_all("footprint")``.
-    """
-    return [
-        node for child in doc.children for node in child.iter_all() if _is_footprint_tag(node.name)
-    ]
 
 
 @dataclass

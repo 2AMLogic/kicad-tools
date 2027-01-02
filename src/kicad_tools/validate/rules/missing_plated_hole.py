@@ -63,34 +63,34 @@ class MissingPlatedHoleRule(DRCRule):
         del design_rules
         results = DRCResults()
         results.rules_checked = 1
-        top, bottom = [], []
-        # Plated holes as (net_number, centre): only these join the layers.
-        holes: list[tuple[int, tuple[float, float]]] = []
+        top = []
+        # Back pads and plated-hole centres by net number (0 included).  A
+        # pair on different nets is never a missing hole -- joining card-edge
+        # fingers A1/B1 with one would short the nets -- and only a same-net
+        # plated hole joins the layers, so a front pad reads just its own
+        # net's lists (Issue #12066).  Each list keeps board order.
+        bottom: dict[int, list] = {}
+        holes: dict[int, list[tuple[float, float]]] = {}
         for fp, pad, centre in _pad_centres(pcb):
             if pad.type == "np_thru_hole":
                 continue
             if pad.type == "thru_hole" or pad.drill > 0:
-                holes.append((pad.net_number, centre))
+                holes.setdefault(pad.net_number, []).append(centre)
             elif pad.type == "smd":
                 if "F.Cu" in pad.layers and "B.Cu" not in pad.layers:
                     top.append((fp, pad, centre))
                 elif "B.Cu" in pad.layers and "F.Cu" not in pad.layers:
-                    bottom.append((fp, pad, centre))
-        holes.extend((v.net_number, (v.position[0], v.position[1])) for v in pcb.vias)
+                    bottom.setdefault(pad.net_number, []).append((fp, pad, centre))
+        for via in pcb.vias:
+            holes.setdefault(via.net_number, []).append((via.position[0], via.position[1]))
 
         for fp_t, pad_t, c_t in top:
-            for fp_b, pad_b, c_b in bottom:
+            net_holes = holes.get(pad_t.net_number, ())
+            for fp_b, pad_b, c_b in bottom.get(pad_t.net_number, ()):
                 if math.dist(c_t, c_b) > COLOCATION_TOLERANCE_MM:
                     continue
-                # Different nets (e.g. card-edge fingers A1/B1): joining them
-                # with a hole would short the nets, so it is not a missing hole.
-                if pad_t.net_number != pad_b.net_number:
-                    continue
                 if any(
-                    net == pad_t.net_number
-                    and _inside_pad(pad_t, c_t, h)
-                    and _inside_pad(pad_b, c_b, h)
-                    for net, h in holes
+                    _inside_pad(pad_t, c_t, h) and _inside_pad(pad_b, c_b, h) for h in net_holes
                 ):
                     continue
                 results.add(

@@ -380,6 +380,45 @@ def _same_archive(first: Path | None, second: Path | None) -> bool:
         return first == second
 
 
+def _accept_record_films(
+    sources: dict[str, Path | None], base: Path, label: str, films: Mapping[str, str]
+) -> _Refused | None:
+    """Add one record's ``films`` to a report's ``sources``, or say why the record is refused.
+
+    A relative path is read against ``base``. A name ``sources`` already holds
+    -- from the caller, from an earlier record, or as ``None`` for a film
+    declared absent -- keeps its archive, and a record naming a different one
+    is refused as ``film_conflict`` on the first such name. ``sources`` changes
+    only once the whole record agrees, so a refused record adds no film, not
+    even one it named before the conflict. The ``nominal`` key is the shipped
+    archive's and is never taken from a record.
+    """
+    declared: dict[str, Path] = {}
+    for name, path in films.items():
+        if name == NOMINAL:
+            continue
+        target = Path(path)
+        target = target if target.is_absolute() else base / path
+        if name not in sources:
+            declared[name] = target
+            continue
+        kept = sources[name]
+        if _same_archive(target, kept):
+            continue
+        already = (
+            f"{kept} is already the {name} film"
+            if kept is not None
+            else f"the {name} film is already declared absent"
+        )
+        return _Refused(
+            label,
+            "film_conflict",
+            f"films.{name} is declared as {target} by {label}, but {already}",
+        )
+    sources.update(declared)
+    return None
+
+
 def _load_film(name: str, source: Path | None) -> _Film:
     film = _Film(name, source)
     problem = _read_source(source, film.load)
@@ -1111,33 +1150,10 @@ def measure_flat_link_clearance(
     for name, path in (films or {}).items():
         sources[str(name)] = None if path is None else Path(path)
     for index, item in enumerate(parsed):
-        if not isinstance(item, FlatLink):
-            continue
-        declared: dict[str, Path] = {}
-        conflict: tuple[str, Path, Path | None] | None = None
-        for name, path in item.films.items():
-            if name == NOMINAL:
-                continue
-            target = Path(path)
-            target = target if target.is_absolute() else base / path
-            if name not in sources:
-                declared[name] = target
-            elif conflict is None and not _same_archive(target, sources[name]):
-                conflict = (name, target, sources[name])
-        if conflict is None:
-            sources.update(declared)
-            continue
-        name, mine, kept = conflict
-        already = (
-            f"{kept} is already the {name} film"
-            if kept is not None
-            else f"the {name} film is already declared absent"
-        )
-        parsed[index] = _Refused(
-            item.label,
-            "film_conflict",
-            f"films.{name} is declared as {mine} by {item.label}, but {already}",
-        )
+        if isinstance(item, FlatLink):
+            refused = _accept_record_films(sources, base, item.label, item.films)
+            if refused is not None:
+                parsed[index] = refused
     loaded = {name: _load_film(name, source) for name, source in sources.items()}
     nominal_source = sources[NOMINAL]
     drill = _load_drill(nominal_source, nominal_source.stem if nominal_source else "")

@@ -12,11 +12,12 @@ from __future__ import annotations
 import math
 import random
 from itertools import combinations
+from types import SimpleNamespace
 
 import pytest
 
 from kicad_tools.validate import spatial
-from kicad_tools.validate.spatial import candidate_pairs
+from kicad_tools.validate.spatial import candidate_pairs, nearby_segment_pairs
 
 NAN = float("nan")
 INF = float("inf")
@@ -169,3 +170,48 @@ def test_scalar_and_vectorized_agree_on_dense_copper():
     assert vectorized == list(spatial._scalar_candidate_pairs(bounds, 0.05))
     assert vectorized == list(reference_pairs(bounds, 0.05))
     assert math.isclose(len(vectorized), len(set(vectorized)))
+
+
+def _segment(start, end):
+    return SimpleNamespace(start=start, end=end)
+
+
+def _segment_box(seg):
+    (ax, ay), (bx, by) = seg.start, seg.end
+    return (min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("margin", [0.0, 0.01, 0.5])
+def test_segment_pairs_are_the_candidates_of_the_endpoint_boxes(seed, margin):
+    # Issue #12071: one segment broad phase for the sharp-corner rule and the
+    # acid-trap check.  Direction must not matter, and a zero-length segment
+    # is a point box.
+    rng = random.Random(seed)
+    segments = []
+    for _ in range(150):
+        x, y = rng.uniform(-20, 20), rng.uniform(-20, 20)
+        dx, dy = rng.choice([0.0, rng.uniform(-4, 4)]), rng.choice([0.0, rng.uniform(-4, 4)])
+        segments.append(_segment((x, y), (x + dx, y + dy)))
+    boxes = [_segment_box(seg) for seg in segments]
+    actual = list(nearby_segment_pairs(segments, margin))
+    assert actual == list(reference_pairs(boxes, margin))
+    reversed_segments = [_segment(seg.end, seg.start) for seg in segments]
+    assert list(nearby_segment_pairs(reversed_segments, margin)) == actual
+
+
+def test_segment_pairs_keep_a_diagonal_endpoint_offset_inside_the_margin():
+    carrier = _segment((0.0, 0.0), (10.0, 0.0))
+    # Off the carrier's end by (0.009, 0.009): inside a 0.01 margin on each
+    # axis although the boxes themselves do not touch.
+    near = _segment((10.009, 0.009), (15.0, 5.0))
+    # Past the margin on x from the carrier, within it on y from ``near``.
+    far = _segment((10.011, 0.0), (15.0, -5.0))
+    assert list(nearby_segment_pairs([carrier, near, far], 0.01)) == [(0, 1), (1, 2)]
+    assert list(nearby_segment_pairs([carrier, near, far], 0.0)) == []
+
+
+def test_segment_pairs_without_shapely_are_exhaustive(monkeypatch):
+    monkeypatch.setattr(spatial, "has_shapely", lambda: False)
+    segments = [_segment((k * 50.0, 0.0), (k * 50.0 + 1.0, 0.0)) for k in range(4)]
+    assert list(nearby_segment_pairs(segments, 0.01)) == list(combinations(range(4), 2))

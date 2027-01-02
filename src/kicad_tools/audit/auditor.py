@@ -1996,47 +1996,6 @@ class ManufacturingAudit:
 
         return status
 
-    def _check_orphaned_footprints(self) -> list[ActionItem]:
-        """Legacy: orphan-footprint-only check kept for backward compatibility.
-
-        New code should consult :meth:`_check_sync_drift` which surfaces
-        all four sync axes.  This method still works against the schematic
-        BOM directly so existing tests continue to pass.
-        """
-        items: list[ActionItem] = []
-
-        try:
-            from kicad_tools.schema.bom import extract_bom
-
-            pcb = self._load_pcb()
-            bom = extract_bom(str(self.schematic_path))
-
-            # BOM references: non-virtual items (includes DNP since they
-            # should still have footprints on the PCB)
-            bom_refs = {item.reference for item in bom.items if not item.is_virtual}
-
-            # PCB footprint references
-            pcb_refs = {fp.reference for fp in pcb.footprints}
-
-            orphaned = pcb_refs - bom_refs
-            if orphaned:
-                refs = ", ".join(sorted(orphaned)[:10])
-                suffix = f" (and {len(orphaned) - 10} more)" if len(orphaned) > 10 else ""
-                items.append(
-                    ActionItem(
-                        priority=2,
-                        description=(
-                            f"{len(orphaned)} orphaned footprint(s) on PCB "
-                            f"but not in schematic: {refs}{suffix}"
-                        ),
-                    )
-                )
-
-        except Exception as e:
-            logger.debug(f"Orphaned footprint check skipped: {e}")
-
-        return items
-
     def _generate_action_items(self, result: AuditResult) -> list[ActionItem]:
         """Generate prioritized action items from results."""
         items: list[ActionItem] = []
