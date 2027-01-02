@@ -7,6 +7,15 @@ import pytest
 
 from kicad_tools.cli.pcb_move_via import run_move_via
 from kicad_tools.schema.pcb import PCB
+from tests._via_pair_board import (
+    BURIED,
+    HV_TRACK,
+    KEEP_ENDS,
+    REMOVED_PAD,
+    THROUGH,
+    WIDE_BACK_PAD,
+    via_pair_board,
+)
 
 
 def _board(ox: float = 0.0, oy: float = 0.0, extra: str = "") -> str:
@@ -121,6 +130,94 @@ def test_check_refuses_new_violation_and_allows_clean(tmp_path):
     assert f.read_text() != before
 
 
+@pytest.mark.parametrize("via", [BURIED, THROUGH], ids=["buried", "through"])
+def test_check_refuses_short_to_through_via(tmp_path, via):
+    """A via short is refused whether or not the spans share an endpoint (#12203)."""
+    f = tmp_path / "free.kicad_pcb"
+    f.write_text(via_pair_board(15, via))
+    out = tmp_path / "moved.kicad_pcb"
+    args = {"at": (15, 10), "check": True, "manufacturer": "pcbway", "output_path": out}
+    assert run_move_via(f, to=(11.1, 10), **args) == 1
+    assert not out.exists()
+    # Clear of the through via, the same move is written.
+    assert run_move_via(f, to=(12, 10), **args) == 0
+    assert out.exists()
+
+
+@pytest.mark.parametrize(
+    ("board", "target", "layers"),
+    [
+        (via_pair_board(15, inner=0.6), 11.15, []),
+        (via_pair_board(15, outer=0.6, inner=1.2), 11.15, ["In1.Cu", "In2.Cu"]),
+        (via_pair_board(15, hv_options=KEEP_ENDS), 11.1, []),
+        (via_pair_board(15, hv_options=KEEP_ENDS, extra=HV_TRACK), 11.1, ["In1.Cu"]),
+        (
+            via_pair_board(15, hv_options=KEEP_ENDS, extra=WIDE_BACK_PAD),
+            11.1,
+            ["In1.Cu", "In2.Cu"],
+        ),
+        (via_pair_board(15, hv_options=KEEP_ENDS, extra=REMOVED_PAD), 11.1, []),
+    ],
+    ids=[
+        "inner-gap-0.25",
+        "inner-overlap-0.05",
+        "removed-rings",
+        "one-connected-ring",
+        "rings-held-by-pad-back-land",
+        "removed-pad-land",
+    ],
+)
+def test_checked_move_uses_inner_via_diameter(tmp_path, capsys, board, target, layers):
+    """The buried via only sees the through via's inner copper (#12203)."""
+    source = tmp_path / "free.kicad_pcb"
+    source.write_text(board)
+    out = tmp_path / "moved.kicad_pcb"
+    code = run_move_via(
+        source,
+        at=(15, 10),
+        to=(target, 10),
+        check=True,
+        manufacturer="pcbway",
+        output_path=out,
+        output_format="json",
+    )
+    assert code == (1 if layers else 0)
+    check = json.loads(capsys.readouterr().out)["check"]
+    if layers:
+        assert not out.exists()
+        assert sorted((d["rule_id"], d["layer"]) for d in check["details"]) == [
+            ("clearance_via_via", layer) for layer in layers
+        ]
+    else:
+        assert check["new_violations"] == 0
+        assert PCB.load(out).vias[1].position == pytest.approx((target, 10))
+
+
+def test_check_refuses_ring_move_onto_tracks_when_a_pad_holds_it(tmp_path, capsys):
+    """Moving the HV via itself beside the pad restores its inner rings (#12203)."""
+    hv = '(via (at 10 10) (size 1.2) (drill 0.3) (layers "F.Cu" "B.Cu")'
+    tracks = "".join(
+        f'(segment (start 8 10.6) (end 15 10.6) (width 0.2) (layer "{layer}") (net 2))'
+        for layer in ("In1.Cu", "In2.Cu")
+    )
+    board = via_pair_board(15, hv_options=KEEP_ENDS, extra=WIDE_BACK_PAD + tracks)
+    # The SIG via carries the tracks, clear of both HV positions.
+    board = board.replace(hv, hv.replace("10 10", "16.5 10")).replace(
+        "(at 15 10) (size 1.2)", "(at 15 10.6) (size 0.6)"
+    )
+    source = tmp_path / "free.kicad_pcb"
+    source.write_text(board)
+    out = tmp_path / "moved.kicad_pcb"
+    args = {"at": (16.5, 10), "to": (10, 10), "check": True, "manufacturer": "pcbway"}
+    assert run_move_via(source, output_path=out, output_format="json", **args) == 1
+    assert not out.exists()
+    details = json.loads(capsys.readouterr().out)["check"]["details"]
+    assert sorted((d["rule_id"], d["layer"]) for d in details) == [
+        ("clearance_segment_via", "In1.Cu"),
+        ("clearance_segment_via", "In2.Cu"),
+    ]
+
+
 def _hole_board(tmp_path, extra="", project=None):
     """4-layer board with one free SIG via ``h1`` at (20, 10) plus ``extra``."""
     f = tmp_path / "h.kicad_pcb"
@@ -151,6 +248,31 @@ def _hole_project(**rules):
 def _details(capsys):
     out = json.loads(capsys.readouterr().out)
     return {d["rule_id"] for d in out["check"].get("details", [])}
+
+
+def test_check_preserves_hole_limits_with_unused_rings_removed(tmp_path, capsys):
+    """Bare barrels 0.20 mm apart clear the fab floor but breach both drill limits."""
+    source = tmp_path / "free.kicad_pcb"
+    source.write_text(
+        via_pair_board(15, BURIED + " (remove_unused_layers yes)", hv_options=KEEP_ENDS)
+    )
+    project = _hole_project(min_hole_clearance=0.3, min_hole_to_hole=0.3)
+    source.with_suffix(".kicad_pro").write_text(json.dumps(project))
+    out = tmp_path / "moved.kicad_pcb"
+    assert (
+        run_move_via(
+            source,
+            at=(15, 10),
+            to=(10.5, 10),
+            check=True,
+            manufacturer="pcbway",
+            output_path=out,
+            output_format="json",
+        )
+        == 1
+    )
+    assert _details(capsys) == {"hole_clearance", "hole_to_hole"}
+    assert not out.exists()
 
 
 def test_check_refuses_hole_clearance_to_inner_foreign_trace(tmp_path, capsys):

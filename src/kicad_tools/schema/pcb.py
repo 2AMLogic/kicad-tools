@@ -2868,6 +2868,11 @@ class Via:
     # ``(capping yes)`` or ``(plugging (front|back yes))``. Not re-serialized.
     padstack_sizes: dict[str, float] = field(default_factory=dict, compare=False, repr=False)
     hole_closed: bool = field(default=False, compare=False, repr=False)
+    # An unused layer still has a plated barrel. The via can retain its
+    # end rings and records zone contacts separately from routed copper.
+    remove_unused_layers: bool = False
+    keep_end_layers: bool = False
+    zone_layer_connections: tuple[str, ...] = ()
     # The tree node this item was read from or written to, so removal takes that
     # exact node (issue #12151).  ``init=False``: a ``dataclasses.replace`` copy
     # is a different item and starts unlinked.
@@ -2908,7 +2913,9 @@ class Via:
 
         if at := sexp.find("at"):
             via.position = (at.get_float(0) or 0.0, at.get_float(1) or 0.0)
-        if size := sexp.find("size"):
+        # A padstack can precede the via's own size. Its nested sizes only
+        # apply to the layers they name.
+        if size := sexp.find_child("size"):
             via.size = size.get_float(0) or 0.0
         if drill := sexp.find("drill"):
             via.drill = drill.get_float(0) or 0.0
@@ -2926,6 +2933,17 @@ class Via:
             if normalised:
                 via.layers = list(read_layers)
                 via.layers_read_as_through = True
+        # Both flags select a removal mode. Older boards use a bare
+        # child in place of the explicit "yes".
+        for child in sexp.children:
+            if (
+                child.name in ("remove_unused_layers", "keep_end_layers")
+                and child.get_string(0) != "no"
+            ):
+                via.remove_unused_layers = True
+                via.keep_end_layers = child.name == "keep_end_layers"
+            elif child.name == "zone_layer_connections":
+                via.zone_layer_connections = tuple(v for v in child.values if isinstance(v, str))
         # Issue #4624: per-via tenting override
         # ``(tenting (front yes|no|none) (back yes|no|none))``.
         if tenting := sexp.find("tenting"):
@@ -3020,6 +3038,11 @@ class Via:
         # Build layers list
         layers_sexp = SExp.list("layers", *self.layers)
         via_sexp.append(layers_sexp)
+        if self.remove_unused_layers:
+            via_sexp.append(SExp.list("remove_unused_layers", "yes"))
+            via_sexp.append(SExp.list("keep_end_layers", "yes" if self.keep_end_layers else "no"))
+        if self.zone_layer_connections:
+            via_sexp.append(SExp.list("zone_layer_connections", *self.zone_layer_connections))
         # Issue #4624: re-emit a parsed per-via tenting override after
         # ``layers``, matching KiCad 10's writer position, so the
         # override survives a load + save round-trip.  Only sides that

@@ -111,7 +111,7 @@ from .clearance import (
     CopperElement,
     _arc_copper_geom,
     _calculate_clearance,
-    _is_track_copper,
+    _pair_reported_on_layer,
     _via_colocated_with_track,
     pair_clearance_tolerance_mm,
 )
@@ -252,14 +252,8 @@ def check_netclass_clearance_copper(
             # below -- not to whether the authored class governs at all.
             if required_class <= fab_floor:
                 continue
-            if not _is_track_copper(a) and not _is_track_copper(b):
-                if any(
-                    e.element_type == "via"
-                    and e.explicit_layers
-                    and layer.name not in e.explicit_layers
-                    for e in (a, b)
-                ):
-                    continue
+            if not _pair_reported_on_layer(a, b, layer.name):
+                continue
             if _via_colocated_with_track(a, b):
                 continue
             clearance, x, y = _calculate_clearance(a, b)

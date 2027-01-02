@@ -15,6 +15,14 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli.check_cmd import main
+from tests._via_pair_board import (
+    BLIND,
+    HV_TRACK,
+    KEEP_ENDS,
+    REMOVED_PAD,
+    WIDE_BACK_PAD,
+    via_pair_board,
+)
 from tests.router import test_authored_netclass_board as wall
 
 PRE_ROUTE = "(kicad_pcb"
@@ -402,3 +410,49 @@ def test_narrow_authored_margin_above_fab_floor_is_enforced(tmp_path: Path, caps
     assert hits[0]["actual_value"] == pytest.approx(0.1267, abs=1e-6)
     assert hits[0]["required_value"] == pytest.approx(0.1273, abs=1e-9)
     assert "'MARGIN'" in hits[0]["message"]
+
+
+@pytest.mark.parametrize(
+    ("board", "layers"),
+    [
+        (via_pair_board(11.5), ["In1.Cu", "In2.Cu"]),
+        (via_pair_board(11.5, BLIND), ["F.Cu"]),
+        (via_pair_board(11.5, inner=0.6), []),
+        (via_pair_board(11.5, outer=0.6, inner=1.2), ["In1.Cu", "In2.Cu"]),
+        (via_pair_board(11.5, hv_options=KEEP_ENDS), []),
+        (via_pair_board(11.5, hv_options=KEEP_ENDS, extra=HV_TRACK), ["In1.Cu"]),
+        (
+            via_pair_board(11.5, hv_options=KEEP_ENDS, extra=WIDE_BACK_PAD),
+            ["In1.Cu", "In2.Cu"],
+        ),
+        (via_pair_board(11.5, hv_options=KEEP_ENDS, extra=REMOVED_PAD), []),
+    ],
+    ids=[
+        "no-common-endpoint",
+        "common-endpoint",
+        "smaller-inner",
+        "larger-inner",
+        "removed-rings",
+        "one-connected-ring",
+        "rings-held-by-pad-back-land",
+        "removed-pad-land",
+    ],
+)
+def test_class_gap_between_through_and_partial_vias(
+    tmp_path: Path, capsys, board: str, layers: list[str]
+) -> None:
+    """The HV floor catches only layers with the 0.30 mm gap (#12203)."""
+    pcb = tmp_path / "hv.kicad_pcb"
+    pcb.write_text(board)
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps(wall.project("hv")))
+    out = tmp_path / "report.json"
+    argv = [str(pcb), "--mfr", "pcbway", "--only", "clearance,netclass_clearance_copper"]
+    argv += ["--drc-only", "--allow-incomplete", "--format", "json", "--output", str(out)]
+    assert main(argv) == (2 if layers else 0)
+    capsys.readouterr()
+    found = json.loads(out.read_text())["violations"]
+    assert sorted(v["layer"] for v in found) == layers
+    for v in found:
+        assert v["rule_id"] == "netclass_clearance_copper"
+        assert v["actual_value"] == pytest.approx(0.3)
+        assert v["required_value"] == pytest.approx(wall.HV_CLEARANCE)

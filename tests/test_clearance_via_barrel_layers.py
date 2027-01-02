@@ -17,18 +17,36 @@ These tests verify:
 3.  **Blind/micro vias**: the barrel only spans its declared range --
     a segment on a layer OUTSIDE the range must not be flagged.
 4.  **Same-net and far-away segments**: no over-reporting.
-5.  **Non-segment pairs**: via-via / pad-via pair counts are unchanged
-    (no duplicate reports on spanned inner layers).
+5.  **Non-segment pairs**: uniform vias keep their report counts. Varying
+    padstacks are measured on each shared layer.
 6.  **Co-location skip (#2706)**: still applies on inner layers.
-7.  **`via_spans_layer` helper**: unit coverage of the shared
+7.  **No common endpoint (#12203)**: via pairs whose spans overlap but
+    share no endpoint layer are judged at the ends of the overlap.
+8.  **`via_spans_layer` helper**: unit coverage of the shared
     predicate in ``kicad_tools.core.layers``.
 """
 
 from __future__ import annotations
 
+from itertools import product
 from pathlib import Path
 
+import pytest
+
 from kicad_tools.core.layers import COPPER_LAYER_ORDER, via_spans_layer
+from tests._via_pair_board import (
+    BLIND,
+    BURIED,
+    HV_TRACK,
+    KEEP_ENDS,
+    REMOVE,
+    REMOVED_PAD,
+    THROUGH,
+    WIDE_BACK_PAD,
+    pad_stack,
+    plated_pad,
+    via_pair_board,
+)
 
 # ---------------------------------------------------------------------------
 # Synthetic 4-layer PCB fixtures
@@ -293,7 +311,7 @@ class TestPartialSpanVias:
 
 
 class TestNonSegmentPairCountsUnchanged:
-    """Via-via (and pad-via) pairs must not be duplicated on inner layers.
+    """Uniform via-via and pad-via pairs must not be duplicated on inner layers.
 
     Two overlapping cross-net through-vias on a 4-layer board were
     historically reported once per explicitly-declared layer (F.Cu +
@@ -318,6 +336,275 @@ class TestNonSegmentPairCountsUnchanged:
             f"{[v.layer for v in viols]}"
         )
         assert sorted(v.layer for v in viols) == ["B.Cu", "F.Cu"]
+
+    def test_uniform_padstack_keeps_endpoint_reports(self, tmp_path: Path):
+        board = via_pair_board(11.15, THROUGH, outer=1.2, inner=1.2)
+        viols = _via_via_violations(_check_clearances(board, tmp_path))
+        assert sorted(v.layer for v in viols) == ["B.Cu", "F.Cu"]
+
+    def test_blind_via_with_both_rings_kept_still_has_uniform_copper(self, tmp_path: Path):
+        board = via_pair_board(11.1, BLIND + " " + KEEP_ENDS)
+        viols = _via_via_violations(_check_clearances(board, tmp_path))
+        assert [v.layer for v in viols] == ["F.Cu"]
+
+    def test_size_outside_blind_span_does_not_duplicate_reports(self, tmp_path: Path):
+        """The blind via is uniform on F.Cu and In1.Cu even though B.Cu differs."""
+        blind = (
+            BLIND + ' (padstack (mode front_inner_back) (layer "Inner" (size 1.2))'
+            ' (layer "B.Cu" (size 0.6)))'
+        )
+        board = via_pair_board(11.15, blind)
+        viols = _via_via_violations(_check_clearances(board, tmp_path))
+        assert [v.layer for v in viols] == ["F.Cu"]
+
+
+def test_custom_via_padstack_only_shorts_on_one_inner_layer(tmp_path: Path):
+    """Two through vias clear at both endpoints. Only In2.Cu has wider copper."""
+    board = (
+        _HEADER_4L + '  (via (at 100 100) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")'
+        ' (padstack (mode custom) (layer "In2.Cu" (size 1.2)) (layer "B.Cu" (size 0.6)))'
+        ' (net 1 "SIG1") (uuid "via-1"))\n'
+        '  (via (at 101.15 100) (size 1.2) (drill 0.3) (layers "F.Cu" "B.Cu")'
+        ' (net 2 "SIG2") (uuid "via-2"))\n'
+        ")\n"
+    )
+    (violation,) = _via_via_violations(_check_clearances(board, tmp_path))
+    assert violation.layer == "In2.Cu"
+    assert violation.actual_value == pytest.approx(-0.05)
+
+
+def test_omitted_inner_size_keeps_nominal_diameter(tmp_path: Path):
+    """A custom stack shrinks In1.Cu only. In2.Cu still shorts."""
+    # The inner override appears before the via's own (size 1.2).
+    buried = BURIED + ' (padstack (mode custom) (layer "In1.Cu" (size 0.6)))'
+    board = via_pair_board(11.15, buried)
+    (violation,) = _via_via_violations(_check_clearances(board, tmp_path))
+    assert violation.layer == "In2.Cu"
+    assert violation.actual_value == pytest.approx(-0.05)
+
+
+@pytest.mark.parametrize(
+    ("extra", "layers"),
+    [
+        ("", []),
+        (HV_TRACK, ["In1.Cu"]),
+        (
+            '(arc (start 6 10) (mid 8 9) (end 10 10) (width 0.2) (layer "In2.Cu") (net 1))',
+            ["In2.Cu"],
+        ),
+        # A track ending on the nominal ring alone misses the bare barrel.
+        (HV_TRACK.replace("start 10", "start 9.5"), []),
+        # A neighbouring same-net plated pad overlaps the via land.
+        (
+            '(footprint "test:TH" (layer "F.Cu") (at 9.3 10)'
+            ' (pad "1" thru_hole circle (at 0 0) (size 0.6 0.6) (drill 0.3)'
+            ' (layers "*.Cu") (net 1 "HV")))',
+            ["In1.Cu", "In2.Cu"],
+        ),
+    ],
+    ids=["removed", "track", "arc", "track-misses-barrel", "plated-pad"],
+)
+def test_unused_via_rings_follow_layer_connections(tmp_path: Path, extra, layers):
+    board = via_pair_board(11.1, hv_options=KEEP_ENDS, extra=extra)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == layers
+    assert all(v.actual_value == pytest.approx(-0.1) for v in viols)
+
+
+BOTH = ["In1.Cu", "In2.Cu"]
+PAD_TRACK = '(segment (start 9.2 10) (end 6 10) (width 0.2) (layer "In1.Cu") (net 1))'
+
+
+@pytest.mark.parametrize(
+    ("hv_options", "extra", "layers"),
+    [
+        (KEEP_ENDS, WIDE_BACK_PAD, BOTH),
+        (KEEP_ENDS, plated_pad(8.95, KEEP_ENDS + pad_stack(0.6, 1.2)), BOTH),
+        (KEEP_ENDS, plated_pad(8.95, REMOVE + pad_stack(0.6, 1.2)), []),
+        # The wide inner land reaches the bare via barrel, unless it is removed.
+        (KEEP_ENDS, plated_pad(8.5, pad_stack(2.8, 0.6)), BOTH),
+        (KEEP_ENDS, plated_pad(8.5, KEEP_ENDS + pad_stack(2.8, 0.6)), []),
+        (KEEP_ENDS, REMOVED_PAD, []),
+        (KEEP_ENDS, plated_pad(9.2, KEEP_ENDS), BOTH),
+        # The last flag decides.
+        (KEEP_ENDS, plated_pad(9.2, "(keep_end_layers yes) (remove_unused_layers no)"), BOTH),
+        (KEEP_ENDS, plated_pad(9.2, "(remove_unused_layers no) (keep_end_layers no)"), []),
+        # A barrel or slot can reach the via land without the pad's own land.
+        (KEEP_ENDS, plated_pad(9.3, REMOVE), BOTH),
+        (KEEP_ENDS, plated_pad(9, REMOVE, size="1 0.6", drill="oval 0.9 0.3"), BOTH),
+        (KEEP_ENDS, plated_pad(9, REMOVE, size="1 0.6", drill="oval 0.3 0.5"), []),
+        # A land kept only for its own track or zone does not hold the via's ring.
+        (REMOVE, plated_pad(9.2, REMOVE, size="1.6 1.6") + PAD_TRACK, []),
+        (
+            REMOVE,
+            f"({THROUGH} (at 9.2 10) (size 1.6) (drill 0.3) {REMOVE}"
+            ' (zone_layer_connections "In1.Cu") (net 1))',
+            [],
+        ),
+        # The barrel conducts on layers the pad does not list. NPTH never does.
+        (KEEP_ENDS, plated_pad(8.95, size="1.2 1.2", layers="F.Cu"), BOTH),
+        (
+            KEEP_ENDS,
+            plated_pad(8.95, size="1.2 1.2").replace("thru_hole", "np_thru_hole"),
+            [],
+        ),
+        # An unmodelled land may not silently drop the ring.
+        (
+            KEEP_ENDS,
+            plated_pad(8.95, pad_stack(0.6, 1.2, "(chamfer_ratio 0.2) (chamfer top_left)")),
+            BOTH,
+        ),
+    ],
+    ids=[
+        "wide-back",
+        "wide-back-keeps-ends",
+        "wide-back-removed",
+        "wide-inner",
+        "wide-inner-removed",
+        "removed",
+        "ends-kept",
+        "last-flag-keeps",
+        "last-flag-removes",
+        "barrel",
+        "slot-reaches",
+        "slot-misses",
+        "pad-land-kept-by-track",
+        "via-land-kept-by-zone",
+        "front-only-layers",
+        "npth",
+        "unmodelled-land",
+    ],
+)
+def test_ring_follows_each_neighbours_copper_on_the_contact_layer(
+    tmp_path: Path, hv_options, extra, layers
+):
+    """Expected layers are the HV lands KiCad 10.0.6 plots for these boards."""
+    board = via_pair_board(11.1, hv_options=hv_options, extra=extra)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == layers
+    assert all(v.actual_value == pytest.approx(-0.1) for v in viols)
+
+
+def test_custom_pad_primitives_cannot_silently_drop_a_ring(tmp_path: Path):
+    """A padstack entry with primitives is bounded, not measured by its anchor."""
+    stack = pad_stack(
+        0.6,
+        0.6,
+        "(primitives (gr_circle (center 0.3 0) (end 0.6 0) (width 0) (fill yes)))",
+    )
+    board = via_pair_board(11.1, hv_options=KEEP_ENDS, extra=plated_pad(8.95, stack))
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == BOTH
+
+
+def test_removed_ring_leaves_the_barrel_on_both_inner_layers(tmp_path: Path):
+    board = via_pair_board(10.7, hv_options=KEEP_ENDS)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == ["In1.Cu", "In2.Cu"]
+    # 0.70 mm centre distance minus the 0.15 mm barrel and 0.60 mm land radii.
+    assert all(v.actual_value == pytest.approx(-0.05) for v in viols)
+
+
+@pytest.mark.parametrize(
+    ("neighbor", "layers"),
+    [(THROUGH, ["In1.Cu", "In2.Cu"]), (BLIND, ["In1.Cu"]), (BURIED, [])],
+)
+def test_plated_contact_requires_overlap_on_a_shared_layer(tmp_path: Path, neighbor, layers):
+    # Only the kept outer lands reach the same-net via at x=9.3. A
+    # contact there retains inner rings on the layers both vias span.
+    extra = f"({neighbor} (at 9.3 10) (size 0.6) (drill 0.3) (net 1))"
+    board = via_pair_board(10.9, inner=0.7, hv_options=KEEP_ENDS, extra=extra)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == layers
+    assert all(v.actual_value == pytest.approx(-0.05) for v in viols)
+
+
+@pytest.mark.parametrize(
+    ("options", "layers"),
+    [
+        (KEEP_ENDS, ["B.Cu", "F.Cu"]),
+        ("(remove_unused_layers yes) (keep_end_layers no)", []),
+        ('(remove_unused_layers yes) (zone_layer_connections "In2.Cu")', ["In2.Cu"]),
+        ("(remove_unused_layers no)", ["B.Cu", "F.Cu"]),
+    ],
+)
+def test_unused_rings_respect_end_and_zone_settings(tmp_path: Path, options, layers):
+    board = via_pair_board(11.1, THROUGH, hv_options=options)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == layers
+
+
+# ---------------------------------------------------------------------------
+# Tests: via pairs whose spans overlap without a common endpoint (#12203)
+# ---------------------------------------------------------------------------
+
+
+def _pcb_through_vs_partial_via(span: tuple[str, str], net: int = 2) -> str:
+    """A net-1 through via with an overlapping ``net`` buried via on ``span``."""
+    return (
+        _HEADER_4L + "  (via (at 100 100) (size 0.6) (drill 0.3)"
+        ' (layers "F.Cu" "B.Cu") (net 1 "SIG1") (uuid "via-1"))\n'
+        "  (via buried (at 100.5 100) (size 0.6) (drill 0.3)"
+        f' (layers "{span[0]}" "{span[1]}") (net {net} "SIG{net}") (uuid "via-2"))\n'
+        ")\n"
+    )
+
+
+class TestViaPairsWithoutCommonEndpoint:
+    """Overlapping spans are judged even when no endpoint layer is shared."""
+
+    def test_through_vs_buried_fires_at_both_ends_of_the_overlap(self, tmp_path: Path):
+        results = _check_clearances(_pcb_through_vs_partial_via(("In1.Cu", "In2.Cu")), tmp_path)
+        viols = _via_via_violations(results)
+        assert sorted(v.layer for v in viols) == ["In1.Cu", "In2.Cu"]
+        assert all(v.actual_value < 0 for v in viols)
+
+    def test_same_net_pair_not_flagged(self, tmp_path: Path):
+        pcb = _pcb_through_vs_partial_via(("In1.Cu", "In2.Cu"), net=1)
+        assert _via_via_violations(_check_clearances(pcb, tmp_path)) == []
+
+    def test_every_pair_of_spans_on_six_layers(self, tmp_path: Path):
+        """Flagged exactly when copper is shared, at the documented layers."""
+        from kicad_tools.schema.pcb import PCB
+        from kicad_tools.validate.rules.clearance import ClearanceRule
+
+        order = ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"]
+        path = tmp_path / "test.kicad_pcb"
+        path.write_text(_pcb_through_vs_partial_via(("In1.Cu", "In2.Cu")))
+        pcb = PCB.load(path)
+        first, second = pcb.vias
+        rule = ClearanceRule()
+
+        spans = [(a, b) for a, b in product(order, repeat=2) if a != b]
+        for span1, span2 in product(spans, repeat=2):
+            first.layers, second.layers = list(span1), list(span2)
+            reported = {name for name in order if rule._check_layer(pcb, name, 0.1)}
+
+            common = set(span1) & set(span2)
+            lo1, hi1 = sorted(map(order.index, span1))
+            lo2, hi2 = sorted(map(order.index, span2))
+            lo, hi = max(lo1, lo2), min(hi1, hi2)
+            if common:
+                expected = common  # unchanged from before #12203
+            elif lo <= hi:
+                expected = {order[lo], order[hi]}
+            else:
+                expected = set()
+            assert reported == expected, (span1, span2)
+
+    def test_pad_via_pair_still_reported_on_via_endpoints_only(self, tmp_path: Path):
+        pcb = (
+            _HEADER_4L + '  (footprint "test:TH" (layer "F.Cu") (at 100 100)\n'
+            '    (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS"))\n'
+            '    (pad "1" thru_hole circle (at 0 0) (size 0.6 0.6) (drill 0.3)'
+            ' (layers "*.Cu") (net 1 "SIG1")))\n'
+            "  (via buried (at 100.5 100) (size 0.6) (drill 0.3)"
+            ' (layers "In1.Cu" "B.Cu") (net 2 "SIG2") (uuid "via-2"))\n'
+            ")\n"
+        )
+        results = _check_clearances(pcb, tmp_path)
+        viols = [v for v in results.violations if v.rule_id == "clearance_pad_via"]
+        assert sorted(v.layer for v in viols) == ["B.Cu", "In1.Cu"]
 
 
 # ---------------------------------------------------------------------------
