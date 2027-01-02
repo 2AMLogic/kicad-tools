@@ -38,14 +38,13 @@ def _part_number(item: BOMItem, *fallbacks: str) -> str:
     """The manufacturer part number an export row prints for ``item``.
 
     ``BOMItem.mpn`` is the field the schematic, board and spec-overlay
-    readers fill. ``mfr_part`` is the name this module read before issue
-    #12110; it stays as a fallback for callers passing their own item
-    objects, followed by any format-specific ``fallbacks``. A blank or
-    whitespace-only field counts as missing, as it does in the readers.
+    readers fill. For compatibility with older callers, try ``mfr_part``
+    next, then any format-specific ``fallbacks``. Skip blank fields and
+    KiCad's ``~`` placeholder at every step.
     """
     for name in ("mpn", "mfr_part", *fallbacks):
         text = (getattr(item, name, "") or "").strip()
-        if text:
+        if text and text != "~":
             return text
     return ""
 

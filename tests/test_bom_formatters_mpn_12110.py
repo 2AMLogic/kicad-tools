@@ -211,19 +211,12 @@ class TestSameValueAndFootprint:
 
 
 @pytest.mark.parametrize("fab", FABS)
-def test_parts_without_a_part_number_still_group_by_value(fab: str) -> None:
-    items = [_item("R1"), _item("R2"), _item("R3", value="1k")]
+@pytest.mark.parametrize("missing", ["", "  ", "~", " ~ "])
+def test_parts_without_a_part_number_still_group_by_value(fab: str, missing: str) -> None:
+    items = [_item("R1", mpn=missing), _item("R2"), _item("R3", value="1k", mpn=missing)]
 
     for ordered in _both_orders(items):
         assert _lines(fab, ordered) == [("", ("R1", "R2"), 2), ("", ("R3",), 1)]
-
-
-@pytest.mark.parametrize("fab", FABS)
-def test_a_blank_part_number_counts_as_missing(fab: str) -> None:
-    items = [_item("R1", mpn="  "), _item("R2")]
-
-    for ordered in _both_orders(items):
-        assert _lines(fab, ordered) == [("", ("R1", "R2"), 2)]
 
 
 @pytest.mark.parametrize("fab", ["pcbway", "generic"])
@@ -322,6 +315,21 @@ class TestLegacyFieldNames:
         items = [BothNamesItem("R1", mfr_part="OLD", mpn="NEW")]
 
         assert _lines(fab, items) == [("NEW", ("R1",), 1)]
+
+    @pytest.mark.parametrize("fab", FABS)
+    def test_placeholder_mpn_falls_back_to_mfr_part(self, fab: str) -> None:
+        items = [BothNamesItem("R1", mpn=" ~ ", mfr_part="RC0402"), _item("R2", mpn="RC0402")]
+
+        for ordered in _both_orders(items):
+            assert _lines(fab, ordered) == [("RC0402", ("R1", "R2"), 2)]
+
+    def test_seeed_skips_placeholders_in_all_identifier_fields(self) -> None:
+        items = [
+            BothNamesItem("R1", mpn="~", mfr_part=" ~ ", seeed_sku="301010299"),
+            LegacyItem("R2", seeed_sku="~"),
+        ]
+
+        assert _lines("seeed", items) == [("", ("R2",), 1), ("301010299", ("R1",), 1)]
 
     def test_seeed_sku_identifies_a_part_without_a_part_number(self) -> None:
         items = [
