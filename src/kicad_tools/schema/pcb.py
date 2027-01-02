@@ -36,6 +36,7 @@ from ..core.board_outline import (
     outline_polygon_points,
     outline_rect_points,
 )
+from ..core.geometry import require_finite_track
 from ..core.layers import (
     COPPER_LAYER_ORDER,
     COPPER_LAYER_TYPES,
@@ -58,7 +59,6 @@ from ..footprints.library_path import (
     parse_library_id,
     recorded_footprint_bytes,
 )
-from ..geometry.copper import require_finite_track
 
 if TYPE_CHECKING:
     from ..manufacturers import DesignRules

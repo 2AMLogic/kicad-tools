@@ -40,10 +40,10 @@ if TYPE_CHECKING:
 # probe is delegated to the shared guard in :mod:`kicad_tools._shapely`.
 from kicad_tools._shapely import has_shapely as _has_shapely
 from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
+from kicad_tools.core.geometry import require_finite_track
 from kicad_tools.geometry.copper import (
     PAD_FALLBACK_ERODE,
     pad_copper_outline,
-    require_finite_track,
     segments_copper_touch,
 )
 

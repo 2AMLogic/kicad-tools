@@ -63,6 +63,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.core.geometry import require_finite_track
 from kicad_tools.geometry.copper import (
     CONTACT_AREA_EPSILON,
     collinear_overlap_length,
@@ -70,7 +71,6 @@ from kicad_tools.geometry.copper import (
     pad_copper_outline,
     pad_outline_is_exact,
     padstack_copper_outlines,
-    require_finite_track,
     segment_copper_polygon,
     segments_copper_touch,
 )

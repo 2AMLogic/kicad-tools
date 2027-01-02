@@ -714,17 +714,6 @@ def point_segment_distance(
     )
 
 
-def require_finite_track(*points: tuple[float, float], kind: str = "segment") -> None:
-    """Raise ``ValueError`` unless every point of a copper track is finite.
-
-    A NaN distance compares false with any reach, so a malformed track could
-    hide a short depending on track order (#12297).  Callers check each track
-    once, not every pair.
-    """
-    if not all(math.isfinite(v) for point in points for v in point):
-        raise ValueError(f"Copper {kind} coordinates must be finite (got {points})")
-
-
 def segment_centerline_distance(
     a_start: tuple[float, float],
     a_end: tuple[float, float],
