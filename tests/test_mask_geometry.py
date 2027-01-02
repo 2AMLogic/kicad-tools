@@ -442,6 +442,7 @@ def test_malformed_present_pad_fields_never_become_native_defaults(board, field)
         {"setup": "(tenting (front yes) (front no))"},
         {"setup": "(pad_to_mask_clearance banana)"},
         {"footprint": "(solder_mask_margin banana)"},
+        {"footprint": f"(solder_mask_margin {'9' * 310})"},
         {"rotation": "banana"},
         {"extra": '(via (at banana 0) (size 1) (layers "F.Cu" "B.Cu"))'},
         {"extra": '(via (at 0 0) (size 1) (layers "F.Cu" "B.Cu") (tenting (front banana)))'},

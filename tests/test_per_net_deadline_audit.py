@@ -27,8 +27,9 @@ can legitimately consume ``N * per_net_timeout`` total wall-clock.
 These tests therefore:
 1. Verify the per-A*-call timing instrumentation API works (drain,
    enable/disable, schema).
-2. Verify a single ``route()`` call respects the deadline within the 1.2x
-   slack bound from Issue #2929 acceptance criterion 2.
+2. Verify a single ``route()`` call respects the deadline: within the 1.2x
+   slack bound from Issue #2929 acceptance criterion 2 on C++, and within
+   one check interval on a controlled clock on Python (Issue #12236).
 3. Document the cumulative-retry behavior: multiple consecutive calls
    for the same net each get a fresh budget, and that is BY DESIGN.
 
@@ -39,10 +40,14 @@ board to surface the issue).
 
 from __future__ import annotations
 
+import heapq
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from kicad_tools.router import grid as grid_module
+from kicad_tools.router import pathfinder as pathfinder_module
 from kicad_tools.router.cpp_backend import CppGrid, CppPathfinder
 from kicad_tools.router.grid import RoutingGrid
 from kicad_tools.router.layers import Layer, LayerStack
@@ -308,16 +313,15 @@ class TestDeadlineContract:
     run to surface.
     """
 
-    def test_python_single_call_honors_deadline(self):
-        """A single Python A* call must finish within a reasonable bound
-        of the deadline.
+    def test_python_single_call_honors_deadline(self, monkeypatch):
+        """An expired deadline must stop a Python A* search in progress,
+        within one 1024-iteration check interval.
 
-        The Python pathfinder checks ``time.monotonic()`` every 1024
-        iterations; one 1024-iteration batch on a dense grid can take
-        ~0.5-1s on Python, so the slack must accommodate ONE batch
-        beyond the budget.  Use a budget that is large compared to the
-        check granularity so the 1.2x bound from Issue #2929 acceptance
-        criterion 2 is meaningful.
+        Issue #12236: the old wall-clock bound around one call also counted
+        time the runner spent elsewhere.  Here the pathfinder reads a fake
+        clock that advances 1 ms per A* node popped, so runner load cannot
+        move the stop point.  ``None`` alone proves nothing (the goal is
+        unreachable), so the stop diagnostics are what is checked.
         """
         grid, rules, start, end = _build_unreachable_grid(
             width=40.0,
@@ -325,20 +329,42 @@ class TestDeadlineContract:
             resolution=0.1,
         )
         router = Router(grid, rules)
-        budget = 3.0  # >> 1024-iter batch cost; 1.2x slack is meaningful
+        budget = 3.0
+        expiry_pops = 3000  # budget / 1 ms
+        check_interval = 1024
+        pops = 0
 
-        t0 = time.monotonic()
+        def counting_heappop(heap):
+            nonlocal pops
+            pops += 1
+            return heapq.heappop(heap)
+
+        # Replace the names in the router modules only, not the shared stdlib
+        # modules.  ``grid`` checks the same deadline while building masks.
+        monkeypatch.setattr(
+            pathfinder_module,
+            "heapq",
+            SimpleNamespace(heappush=heapq.heappush, heappop=counting_heappop),
+        )
+        fake_time = SimpleNamespace(monotonic=lambda: pops / 1000)
+        monkeypatch.setattr(pathfinder_module, "time", fake_time)
+        monkeypatch.setattr(grid_module, "time", fake_time)
+
         result = router.route(start, end, per_net_timeout=budget)
-        elapsed = time.monotonic() - t0
 
         assert result is None  # geometry guarantees no path
-        # 1.2x of a 3s budget = 3.6s.  A genuine deadline-regression
-        # would push elapsed to the iteration cap (cols*rows*4 = 640K
-        # iterations, ~tens of seconds on Python).
-        assert elapsed <= budget * 1.2 + 1.0, (
-            f"Python A* exceeded deadline contract: "
-            f"elapsed={elapsed:.3f}s vs budget={budget}s "
-            f"(1.2x slack + 1s batch = {budget * 1.2 + 1.0:.3f}s)"
+        assert router.last_route_deadline_hit, (
+            f"Python A* ignored its deadline: {pops} nodes popped, "
+            f"exhausted={router.last_route_exhausted}, "
+            f"iteration_limited={router.last_route_iteration_limited}"
+        )
+        assert not router.last_route_exhausted
+        assert not router.last_route_iteration_limited
+        # A setup-phase expiry reports 0 iterations and fails the lower bound.
+        iterations = router.last_route_deadline_iterations
+        assert expiry_pops <= iterations <= expiry_pops + check_interval, (
+            f"Python A* stopped at iteration {iterations}; the deadline expired "
+            f"after {expiry_pops} and is checked every {check_interval}"
         )
 
     @requires_cpp

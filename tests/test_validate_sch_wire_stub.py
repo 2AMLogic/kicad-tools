@@ -31,7 +31,9 @@ class _FakeLibSymbol:
     def __init__(self, pin_positions_abs: dict[str, tuple[float, float]]):
         self._abs = pin_positions_abs
 
-    def get_all_pin_positions(self, instance_pos, instance_rot=0, mirror="", snap_to_grid=True):
+    def get_all_pin_positions(
+        self, instance_pos, instance_rot=0, mirror="", snap_to_grid=True, *, unit=None
+    ):
         return dict(self._abs)
 
 
@@ -47,6 +49,7 @@ def _symbol(reference: str, lib_id: str, dnp: bool = False):
         rotation=0.0,
         mirror="",
         dnp=dnp,
+        unit=1,
     )
 
 

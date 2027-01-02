@@ -19,7 +19,6 @@ from kicad_tools.manufacturers.base import DesignRules
 from kicad_tools.pcb.reinforce import (
     DEFAULT_MIN_WIRE_LENGTH_MM,
     ReinforceError,
-    _anchor_positions,
     _chain_polylines,
     reinforce_net,
     resolve_min_wire_length_mm,
@@ -184,7 +183,7 @@ def _net_segments(pcb: PCB, net_name: str) -> list[Segment]:
 
 
 # --------------------------------------------------------------------------
-# Chaining + arc-length walk
+# Chaining
 # --------------------------------------------------------------------------
 
 
@@ -213,25 +212,6 @@ class TestChaining:
         longest_len = sum(math.dist(s.start, s.end) for s in runs[0])
         assert longest_len == pytest.approx(80.0, abs=1e-6)
 
-    def test_anchor_positions_endpoints_and_spacing(self):
-        points = [(0.0, 0.0), (100.0, 0.0)]
-        positions = _anchor_positions(points, spacing=15.0)
-        xs = [p[0] for p in positions]
-        # 0,15,...,90 then the final endpoint 100.
-        assert xs[0] == pytest.approx(0.0)
-        assert xs[-1] == pytest.approx(100.0)
-        # Evenly spaced by arc length in the interior.
-        interior = xs[:-1]
-        for i in range(1, len(interior)):
-            assert interior[i] - interior[i - 1] == pytest.approx(15.0)
-
-    def test_anchor_positions_short_run_only_endpoints(self):
-        points = [(0.0, 0.0), (5.0, 0.0)]
-        positions = _anchor_positions(points, spacing=15.0)
-        assert len(positions) == 2
-        assert positions[0] == pytest.approx((0.0, 0.0))
-        assert positions[-1] == pytest.approx((5.0, 0.0))
-
 
 # --------------------------------------------------------------------------
 # reinforce_net API
@@ -245,7 +225,7 @@ class TestReinforceNet:
         result = reinforce_net(pcb, "FUSED_LINE", spacing_mm=15.0, anchor_mode="spaced")
 
         assert result.refused_count == 0
-        assert result.placed_count >= 2
+        assert result.placed_count == 8
         # A via was added per placed anchor.
         assert len(pcb.vias) == before + result.placed_count
 
@@ -263,6 +243,12 @@ class TestReinforceNet:
         interior = xs[:-1]
         for i in range(1, len(interior)):
             assert interior[i] - interior[i - 1] == pytest.approx(15.0)
+
+    def test_spaced_short_run_places_only_endpoints(self):
+        pcb = _straight_run_pcb(length=5.0)
+        result = reinforce_net(pcb, "FUSED_LINE", spacing_mm=15.0, anchor_mode="spaced")
+
+        assert sorted((a.x, a.y) for a in result.placed) == [(20.0, 50.0), (25.0, 50.0)]
 
     def test_anchor_dimensions_from_gauge_and_rules(self):
         pcb = _straight_run_pcb()
@@ -1004,16 +990,12 @@ class TestCollinearMergeReporting:
 
     def test_anchor_positions_unchanged_by_merge(self):
         pcb = _fragmented_straight_pcb(pieces=12)
-        segs = _net_segments(pcb, "FUSED_LINE")
-        raw_run = _chain_polylines(segs)[0]
-        raw_points = [raw_run[0].start] + [s.end for s in raw_run]
-        expected = _anchor_positions(raw_points, 15.0)
-
         result = reinforce_net(pcb, "FUSED_LINE", spacing_mm=15.0, anchor_mode="spaced")
-        placed = sorted((round(a.x, 6), round(a.y, 6)) for a in result.placed)
-        exp = sorted((round(x, 6), round(y, 6)) for x, y in expected)
-        # Merge changes reporting, not anchor coverage.
-        assert placed == exp
+
+        # The 96 mm run ends 6 mm beyond the last full spacing interval.
+        assert sorted((a.x, a.y) for a in result.placed) == [
+            (x, 50.0) for x in (20, 35, 50, 65, 80, 95, 110, 116)
+        ]
 
     def test_merge_does_not_bridge_junctions(self):
         """Collinear merge must not merge across a degree-3 junction (#2389)."""

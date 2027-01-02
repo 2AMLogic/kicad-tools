@@ -193,6 +193,20 @@ def board_mask_margin_from_sexp(sexp: SExp | None) -> tuple[float | None, bool]:
     return margin, node is not None
 
 
+def _finite_numbers(field: SExp) -> list[float] | None:
+    """Every value of ``field``, or ``None`` if any is not a finite number."""
+    numbers: list[float] = []
+    for index in range(len(field.children)):
+        try:
+            value = field.get_float(index)
+        except OverflowError:  # An integer too large for a float.
+            return None
+        if value is None or not math.isfinite(value):
+            return None
+        numbers.append(value)
+    return numbers
+
+
 def pad_mask_margin(
     pad: Any, fp: Any, board_margin: float, board_declared: bool, *, board_version: int = 0
 ) -> tuple[float | None, str]:
@@ -200,15 +214,19 @@ def pad_mask_margin(
 
     In board formats before 20240202 a local zero inherits the parent's
     margin. Newer formats distinguish an explicit zero from an absent value.
+
+    KiCad uses the last of repeated footprint margins. ``None`` means that
+    declaration is not exactly one finite number.
     """
     zero_inherits = 0 < board_version < 20240202
     margin = pad.solder_mask_margin
     if margin is not None and not (zero_inherits and margin == 0):
         return margin, "pad"
     fp_node = getattr(fp, "_sexp_node", None)
-    fp_margin_node = fp_node.find_child("solder_mask_margin") if fp_node else None
-    if fp_margin_node:
-        fp_margin = fp_margin_node.get_float(0)
+    fp_margin_nodes = fp_node.find_children("solder_mask_margin") if fp_node else []
+    if fp_margin_nodes:
+        numbers = _finite_numbers(fp_margin_nodes[-1])
+        fp_margin = numbers[0] if numbers and len(numbers) == 1 else None
         if not (zero_inherits and fp_margin == 0):
             return fp_margin, "footprint"
     return board_margin, "board" if board_declared else "native-default-zero"
@@ -275,14 +293,11 @@ def _raw_geometry_errors(tree: Any) -> list[str]:
         if len(fields) != 1:
             errors.append(f"Repeated {node.name} {tag}")
             return
-        field = fields[0]
-        values = [field.get_float(i) for i in range(len(field.children))]
-        if len(values) not in lengths or any(
-            not atom.is_atom
-            or value is None
-            or not math.isfinite(value)
-            or (positive and value <= 0)
-            for atom, value in zip(field.children, values, strict=True)
+        values = _finite_numbers(fields[0])
+        if (
+            values is None
+            or len(values) not in lengths
+            or (positive and any(value <= 0 for value in values))
         ):
             errors.append(f"Invalid {node.name} {tag}")
         elif tag == "roundrect_rratio" and not 0 <= values[0] <= 0.5:

@@ -209,6 +209,17 @@ class DesignRules:
     # (default) preserves pre-#4700 widths and cache keys byte-for-byte.
     min_trace_width_floor: float | None = None
 
+    # Minimum via pad diameter the run asked for (Issue #12172): the
+    # ``--via-diameter`` of ``kct route``, or the board-derived / project
+    # minimum ``kct route-auto`` resolved.  Every built-in and auto-classified
+    # net class carries its own ``via_size`` (0.6mm, ``Power`` 0.8mm) and the
+    # search reads the class before ``via_diameter``, so a larger requested
+    # via was never written.  ``load_pcb_for_routing`` raises those library
+    # sizes to this value.  Separate from ``via_diameter`` (default 0.7mm) so
+    # a caller that builds a plain ``DesignRules()`` keeps the class sizes it
+    # has today; ``None`` (default) leaves them untouched.
+    min_via_diameter_floor: float | None = None
+
     # Manufacturer-tier escalation in progress flag (Issue #2891)
     # When True, the escape router demotes the "Cannot escape ... does not
     # support via-in-pad" ERROR log (escape.py Issue #2880) to DEBUG level
@@ -2648,3 +2659,41 @@ DEFAULT_NET_CLASS_MAP: Mapping[str, NetClassRouting] = MappingProxyType(
         debug_nets=["SWDIO", "SWCLK", "NRST", "TDI", "TDO", "TCK", "TMS"],
     )
 )
+
+
+def raise_library_net_classes(
+    net_class_map: Mapping[str, NetClassRouting],
+    *,
+    min_trace_width: float | None = None,
+    min_via_diameter: float | None = None,
+) -> dict[str, NetClassRouting]:
+    """Raise the router's own net-class sizes to the run's minimums.
+
+    ``DEFAULT_NET_CLASS_MAP`` and the name-based auto-classifier carry fixed
+    library sizes (``Differential`` is 0.15mm wide; every class has a 0.6mm
+    or 0.8mm via), and the search reads a net's class before
+    ``DesignRules.trace_width`` / ``via_diameter``.  A minimum above a
+    library size was therefore never written: Issue #4700 for the fab's
+    trace width, Issue #12172 for a project's ``min_track_width`` and for
+    the via diameter.
+
+    Only pass a map the router inferred.  A class the designer supplied (a
+    ``--net-class-map`` sidecar, a project netclass width) is their
+    declaration and is not rewritten.  Sizes only go up; ``None`` or ``0``
+    leaves that dimension alone.  Returns a new map, sharing every class it
+    did not change.
+    """
+    from dataclasses import replace
+
+    raised: dict[str, NetClassRouting] = {}
+    for key, cls in net_class_map.items():
+        width = getattr(cls, "trace_width", None)
+        if min_trace_width and width is not None and width < min_trace_width:
+            logger.debug("net class %s: width %.4g -> %.4g mm", key, width, min_trace_width)
+            cls = replace(cls, trace_width=min_trace_width)
+        via = getattr(cls, "via_size", None)
+        if min_via_diameter and via is not None and via < min_via_diameter:
+            logger.debug("net class %s: via %.4g -> %.4g mm", key, via, min_via_diameter)
+            cls = replace(cls, via_size=min_via_diameter)
+        raised[key] = cls
+    return raised

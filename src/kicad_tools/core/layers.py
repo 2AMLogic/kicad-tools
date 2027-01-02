@@ -28,6 +28,13 @@ COPPER_LAYER_ORDER: tuple[str, ...] = (
 
 _COPPER_LAYER_INDEX: dict[str, int] = {name: idx for idx, name in enumerate(COPPER_LAYER_ORDER)}
 
+# Every type KiCad's Board Setup offers for a copper layer.  A layer of any of
+# these types is fabricated copper; only ``user`` declarations are not.
+# https://dev-docs.kicad.org/en/file-formats/sexpr-pcb/#layers-section
+# Issue #12155: six readers listed only the first two, so copper on a
+# ``mixed`` or ``jumper`` layer was skipped by ``kct check`` yet still exported.
+COPPER_LAYER_TYPES: tuple[str, ...] = ("signal", "power", "mixed", "jumper")
+
 
 def is_declared_copper_layer(name: str, layer_type: str) -> bool:
     """Recognize canonical copper declarations, including mixed/jumper types.
@@ -35,7 +42,50 @@ def is_declared_copper_layer(name: str, layer_type: str) -> bool:
     KiCad layer types: https://dev-docs.kicad.org/en/file-formats/sexpr-pcb/#layers-section
     User/graphic declarations cannot establish enabled copper membership.
     """
-    return name in COPPER_LAYER_ORDER and layer_type in ("signal", "power", "mixed", "jumper")
+    return name in COPPER_LAYER_ORDER and layer_type in COPPER_LAYER_TYPES
+
+
+def get_copper_layers(sexp: Any) -> list[str]:
+    """Return a parsed board's copper layer names, front to back.
+
+    Reads the top-level ``(layers ...)`` table of ``sexp`` (the
+    :class:`kicad_tools.sexp.SExp` board root).  Each entry is
+    ``(<number> <name> <type> [<display name>])``: the type is always the
+    second value, and the optional display name after it is never consulted,
+    so a layer the user labelled ``"power"`` is not mistaken for a power layer.
+
+    Unlike :func:`is_declared_copper_layer`, a name that is not a standard one
+    is kept: boards from before KiCad 6 name copper ``Top`` or ``VDD`` (#7708).
+
+    Order is the physical stackup, not the declaration order.  A standard name
+    takes its place in :data:`COPPER_LAYER_ORDER`.  Any other name takes the
+    entry's layer number, which in the files that carry such names counts the
+    same way (0 front, 1-30 inner, 31 back).
+
+    Returns ``["F.Cu", "B.Cu"]`` when the table is missing or declares no
+    copper.
+    """
+    layers_node = sexp.find_child("layers")
+    if layers_node is None:
+        return ["F.Cu", "B.Cu"]
+
+    positioned: list[tuple[int, str]] = []
+    for child in layers_node.iter_children():
+        name = child.get_string(0)
+        if not name or child.get_string(1) not in COPPER_LAYER_TYPES:
+            continue
+        position = _COPPER_LAYER_INDEX.get(name)
+        if position is None:
+            number = child.tag or ""
+            position = int(number) if number.isdecimal() else len(COPPER_LAYER_ORDER)
+        positioned.append((position, name))
+
+    if not positioned:
+        return ["F.Cu", "B.Cu"]
+
+    # Stable: entries that share a position keep their declaration order.
+    positioned.sort(key=lambda entry: entry[0])
+    return [name for _, name in positioned]
 
 
 def pad_copper_layers(layers: Iterable[str], copper: list[str]) -> frozenset[str]:

@@ -34,6 +34,7 @@ silently skipping the footprint.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools.core.types import Layer
@@ -47,12 +48,12 @@ if TYPE_CHECKING:
 _CHAIN_EPSILON_MM = 1e-3
 
 
-def _fp_transform(footprint: Footprint):
-    """Return a ``(x, y) -> (X, Y)`` local->board transform for a footprint.
+def _fp_transform(footprint: Footprint) -> Callable[[tuple[float, float]], tuple[float, float]]:
+    """Return a transform from footprint-local points to board coordinates.
 
-    Mirrors ``validate.rules.silkscreen._fp_transform``: KiCad negates the
-    footprint orientation angle relative to CCW math (verified in #3739), so
-    the rotation applied here is ``radians(-rotation)``.
+    Courtyard and silkscreen checks share this transform. Positive KiCad
+    angles turn toward negative board Y (#3739), so we compute sine and
+    cosine of ``radians(-rotation)`` once per footprint.
     """
     fp_x, fp_y = footprint.position
     fp_rotation = math.radians(-footprint.rotation)

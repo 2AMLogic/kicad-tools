@@ -97,7 +97,7 @@ def resolve_pin_map(
     _sym_cache: list[tuple] = []  # (symbol, lib_sym, pin_positions)
 
     for symbol in schematic.symbols:
-        if symbol.lib_id.startswith("power:"):
+        if schematic.is_power_symbol(symbol):
             continue
 
         lib_sym = schematic.get_lib_symbol_resolved(symbol.lib_id)

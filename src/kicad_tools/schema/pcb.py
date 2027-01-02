@@ -36,7 +36,12 @@ from ..core.board_outline import (
     outline_polygon_points,
     outline_rect_points,
 )
-from ..core.layers import COPPER_LAYER_ORDER, is_declared_copper_layer, pad_copper_layers
+from ..core.layers import (
+    COPPER_LAYER_ORDER,
+    COPPER_LAYER_TYPES,
+    is_declared_copper_layer,
+    pad_copper_layers,
+)
 from ..core.outline_tessellation import (
     DEFAULT_MAX_ERROR_MM,
     DegenerateArcError,
@@ -5146,8 +5151,12 @@ class PCB:
 
     @property
     def copper_layers(self) -> list[Layer]:
-        """Copper layers only."""
-        return [layer for layer in self._layers.values() if layer.type in ("signal", "power")]
+        """Copper layers only: every signal, power, mixed and jumper layer.
+
+        Selected by type alone, so a board from before KiCad 6 keeps its
+        ``Top`` / ``VDD`` layers (#7708).
+        """
+        return [layer for layer in self._layers.values() if layer.type in COPPER_LAYER_TYPES]
 
     @property
     def nets(self) -> dict[int, Net]:
@@ -9276,8 +9285,8 @@ class PCB:
                            power-net test used when *exclude_power* is
                            ``True``.  The default is the shared rail-name
                            rules in ``router/net_class.py``: a net is kept
-                           when ``is_power_rail_name``,
-                           ``is_ground_rail_name`` or ``classify_from_name``
+                           when ``is_supply_rail_name`` or
+                           ``classify_from_name``
                            (``POWER`` / ``GROUND``) recognises it.
             remove_orphan_vias: If True, remove vias that no longer connect
                                 to any remaining segment on either of their
@@ -9433,17 +9442,15 @@ class PCB:
             from ..router.net_class import (
                 NetClass,
                 classify_from_name,
-                is_ground_rail_name,
-                is_power_rail_name,
+                is_supply_rail_name,
             )
 
             def _is_power_net(name: str) -> bool:
                 if power_pattern is not None:
                     return power_pattern.search(name) is not None
-                return (
-                    is_power_rail_name(name)
-                    or is_ground_rail_name(name)
-                    or classify_from_name(name) in (NetClass.POWER, NetClass.GROUND)
+                return is_supply_rail_name(name) or classify_from_name(name) in (
+                    NetClass.POWER,
+                    NetClass.GROUND,
                 )
 
             for net_num, net in self._nets.items():

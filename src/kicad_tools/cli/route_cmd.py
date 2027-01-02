@@ -9600,64 +9600,6 @@ def _cleanup_stale_layer_artifacts(
     return removed
 
 
-def _detect_pcb_layer_profile(pcb_path: Path) -> tuple[int, bool]:
-    """Inspect the PCB's declared ``(layers ...)`` block and inner-layer zones.
-
-    Returns the number of copper layers and whether any *inner* copper layer
-    has a zone definition (the canonical signature of a board that was
-    designed against power/ground planes on ``In1.Cu``/``In2.Cu``).  These two
-    pieces of information are what the layer-escalation loops need to refuse
-    structurally-invalid 2L probes on a 4L board (issue #2916) and to put the
-    plane-aware 4L variant ahead of the all-signal variant when planes exist.
-
-    The parsing matches :func:`kicad_tools.router.io.detect_layer_stack` -- we
-    reuse the same regexes so the two paths agree on what counts as a copper
-    layer and what counts as a plane zone.
-
-    Args:
-        pcb_path: Path to the input ``.kicad_pcb`` file.
-
-    Returns:
-        ``(num_copper_layers, has_inner_plane_zones)``.  Returns
-        ``(2, False)`` on any parse failure so the escalation loops fall
-        through to legacy behaviour (start at 2L) rather than crashing.
-    """
-    import re
-
-    # Accept str or Path (a few callers pass string paths, mirroring
-    # ``_cleanup_stale_layer_artifacts``).
-    pcb_path = Path(pcb_path)
-    try:
-        pcb_text = pcb_path.read_text()
-    except OSError as exc:
-        logger.debug("Could not read %s for layer detection: %s", pcb_path, exc)
-        return (2, False)
-
-    # Parse the (layers ...) section to find copper layers -- mirrors the
-    # regex used by ``detect_layer_stack`` so both paths agree.
-    copper_names: list[str] = []
-    layers_match = re.search(r"\(layers\s+(.*?)\n\s*\)", pcb_text, re.DOTALL)
-    if layers_match:
-        for layer_match in re.finditer(r'\((\d+)\s+"([^"]+\.Cu)"\s+(\w+)', layers_match.group(1)):
-            copper_names.append(layer_match.group(2))
-
-    num_copper = len(copper_names) if copper_names else 2
-
-    # Detect zones on inner layers (anything that is not F.Cu or B.Cu).
-    has_inner_planes = False
-    for zone_match in re.finditer(
-        r'\(zone\s+.*?\(layer\s+"([^"]+)"\)',
-        pcb_text,
-        re.DOTALL,
-    ):
-        layer_name = zone_match.group(1)
-        if layer_name.endswith(".Cu") and layer_name not in ("F.Cu", "B.Cu"):
-            has_inner_planes = True
-            break
-
-    return (num_copper, has_inner_planes)
-
-
 def _filter_layer_configs_for_pcb(
     layer_configs: list[tuple[int, "LayerStack"]],
     pcb_path: Path,
@@ -9665,70 +9607,28 @@ def _filter_layer_configs_for_pcb(
     quiet: bool = False,
     starting_layers: int = 2,
 ) -> list[tuple[int, "LayerStack"]]:
-    """Filter and reorder *layer_configs* to honour the PCB's declared stackup.
+    """Filter the escalation ladder by the board's copper count and requested limits.
 
-    Issue #2916: ``--auto-layers`` previously started at 2L for every board
-    regardless of the PCB's declared copper count.  On a 4L board (e.g.
-    chorus-test-revA with ``In1.Cu``/``In2.Cu`` plane zones already drawn) the
-    2L probe burns a fair share of the wall-clock budget on a configuration
-    that cannot succeed, leaving the real 4L attempt to start against an
-    exhausted deadline (issue #2823 + #2802).
-
-    This helper applies four transformations:
-
-    1. **Floor by detected copper count.**  Entries whose ``layer_count`` is
-       below the PCB's declared count are dropped.  A 4-copper-layer PCB has
-       4L as its minimum sensible probe; 2L is never tried.
-    2. **Promote plane-aware variants.**  When inner-layer zones are present
-       in the PCB (the ``four_layer_sig_gnd_pwr_sig`` shape), reorder so the
-       plane-aware 4L variant runs before ``four_layer_all_signal``.  This
-       matches what the single-pass path already does via
-       :func:`detect_layer_stack`.
-    3. **Honour ``--max-layers``.**  If the user-requested cap is below the
-       detected count, emit a warning and keep the cap (the user's explicit
-       wish wins, but they are told that it is structurally below the
-       declared stackup so a partial/failed result is expected).
-    4. **Honour ``starting_layers`` (Issue #3400).**  Drop entries below
-       ``starting_layers`` so a board can opt out of the 2L tax.  When
-       ``starting_layers=4`` the ladder becomes ``[4, 6]`` (skipping 2L
-       even on a board whose declared stackup is 2-copper).
-
-    Args:
-        layer_configs: The unfiltered escalation ladder
-            ``[(n_layers, LayerStack), ...]``.
-        pcb_path: Path to the input ``.kicad_pcb`` file (used to probe the
-            declared copper count and inner-zone presence).
-        max_layers: User-requested ``--max-layers`` cap.
-        quiet: Suppress informational output.
-        starting_layers: Lower rung of the escalation ladder (Issue #3400).
-            Default 2 preserves historical behaviour.
-
-    Returns:
-        A new list with entries below ``detected_count`` and below
-        ``starting_layers`` removed, plane-aware variants promoted (when
-        applicable), and capped at ``max_layers``.  Falls through to the
-        input list unchanged when detection fails or the detected count is
-        <= 2 (the natural starting point for the ladder).
+    Skip probes below the declared stackup (#2916) or ``starting_layers``
+    (#3400). An explicit ``max_layers`` below the board count wins with a
+    warning. Preserve the built-in order, including the plane-aware 4L
+    attempt before the all-signal fallback.
     """
     from kicad_tools.cli.progress import flush_print
+    from kicad_tools.router.io import detect_layer_stack
 
-    detected_count, has_inner_planes = _detect_pcb_layer_profile(pcb_path)
+    try:
+        board_stack = detect_layer_stack(Path(pcb_path).read_text())
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.debug("Could not read %s for layer detection: %s", pcb_path, exc)
+        board_stack = None
+    detected_count = board_stack.num_layers if board_stack is not None else 2
 
-    # Issue #6099: the built-in ladder stops at the 6-layer preset, so an
-    # 8+-layer board had no rung at its own copper count -- the floor below
-    # emptied the ladder and the defensive fallback then re-ran 2..6L.  Add the
-    # board's own auto-detected stack as the top rung when the cap allows it.
-    # 2/4/6-layer boards already have a preset rung and are unaffected.
+    # The built-in ladder stops at 6L. Give larger boards a rung at their
+    # own copper count when the cap allows it (#6099).
     top_rung = max((n for n, _ in layer_configs), default=0)
-    if top_rung < detected_count <= max_layers:
-        from kicad_tools.router.io import detect_layer_stack
-
-        try:
-            board_stack = detect_layer_stack(Path(pcb_path).read_text())
-        except OSError:
-            board_stack = None
-        if board_stack is not None and board_stack.num_layers == detected_count:
-            layer_configs = [*layer_configs, (detected_count, board_stack)]
+    if board_stack is not None and top_rung < detected_count <= max_layers:
+        layer_configs = [*layer_configs, (detected_count, board_stack)]
 
     # Honour ``--max-layers`` even when it falls below the declared count --
     # but warn loudly so the user knows their cap is structurally too low.
@@ -9765,38 +9665,6 @@ def _filter_layer_configs_for_pcb(
                 f"ladder filtered to [{ladder_str}]"
             )
 
-    # When inner-layer plane zones exist, promote the plane-aware 4L variant
-    # ahead of the all-signal variant.  This matches the single-pass path
-    # which calls ``detect_layer_stack`` and returns the plane-aware shape.
-    if has_inner_planes:
-        plane_aware = []
-        all_signal = []
-        other = []
-        for n, s in filtered:
-            if n == 4 and "ALL-SIG" in s.name.upper():
-                all_signal.append((n, s))
-            elif n == 4:
-                plane_aware.append((n, s))
-            else:
-                other.append((n, s))
-        # Preserve overall layer-count ordering: 4L (plane-aware then
-        # all-signal) sandwiched between any 2L (none after floor) and 6L.
-        # ``other`` already preserves the relative ordering of the original
-        # list, so we splice the 4L entries back at their natural position.
-        if plane_aware or all_signal:
-            result = []
-            inserted_four = False
-            for n, s in other:
-                if n > 4 and not inserted_four:
-                    result.extend(plane_aware)
-                    result.extend(all_signal)
-                    inserted_four = True
-                result.append((n, s))
-            if not inserted_four:
-                result.extend(plane_aware)
-                result.extend(all_signal)
-            filtered = result
-
     # Defensive: if the filter wiped the ladder (e.g. detected count > 6 and
     # max_layers < detected), fall back to the original list capped at
     # max_layers so the loop still has something to try.  The warning above
@@ -9805,15 +9673,12 @@ def _filter_layer_configs_for_pcb(
     if not filtered:
         filtered = [(n, s) for n, s in layer_configs if n <= max_layers and n >= starting_layers]
 
-    if not quiet and detected_count > 2:
-        dropped = len(layer_configs) - len(filtered)
-        if dropped > 0 or has_inner_planes:
-            ladder_str = ", ".join(f"{n}L" for n, _ in filtered)
-            flush_print(
-                f"  Detected {detected_count}-copper-layer PCB"
-                f"{' with inner plane zones' if has_inner_planes else ''}; "
-                f"escalation ladder: [{ladder_str}] (issue #2916)"
-            )
+    if not quiet and detected_count > 2 and len(filtered) < len(layer_configs):
+        ladder_str = ", ".join(f"{n}L" for n, _ in filtered)
+        flush_print(
+            f"  Detected {detected_count}-copper-layer PCB; "
+            f"escalation ladder: [{ladder_str}] (issue #2916)"
+        )
 
     return filtered
 
@@ -14748,12 +14613,11 @@ def _interleave_fine_pitch_fallback_attempts(
 
 
 def _layer_escalation_base_configs() -> list:
-    """The unfiltered ``(layer_count, LayerStack)`` ladder that
-    :func:`route_with_layer_escalation` walks, in escalation order.
+    """Return the preset stacks in attempt order for both escalation loops.
 
-    Shared with :func:`_mfr_tier_reachable_layer_counts` (Issue #6217) so
-    the manufacturer-tier guard reasons about exactly the layer counts the
-    inner escalation will try.
+    Try the plane-aware 4L stack before the all-signal fallback (#2916).
+    The manufacturer-tier guard uses the same ladder to check which layer
+    counts are reachable (#6217).
     """
     from kicad_tools.router import LayerStack
 
@@ -14815,9 +14679,7 @@ def _rung_dedup_fingerprint(
     default ladder contains two distinct 4-layer stacks (``4-Layer
     SIG-GND-PWR-SIG`` vs ``4-Layer ALL-SIG``) that must both run; only a rung
     that repeats the *same* stack with the *same* fallback + skip_nets is a true
-    duplicate (e.g. the fine-pitch via-in-pad interleave or a
-    ``_filter_layer_configs_for_pcb`` reordering that re-emits an identical
-    entry -- the ``[4L, 4L]`` pattern the sweep observed on board-05).
+    duplicate.
 
     ``skip_nets`` is normalized to a *sorted* tuple so set-iteration order
     cannot defeat the dedup, and ``via_in_pad_fallback`` is coerced to ``bool``
@@ -14916,6 +14778,9 @@ def route_with_layer_escalation(
         # Issue #6280: the board's own via rule, not the 0.20mm default.
         via_clearance=_effective_via_clearance(args),
         via_diameter=args.via_diameter,
+        # Issue #12172: the library net classes' own via sizes must not
+        # undercut the via this run asked for.
+        min_via_diameter_floor=args.via_diameter,
         fine_pitch_clearance=fine_pitch_cl,
         strict_pad_clearance=getattr(args, "strict_pad_clearance", False),
         # Issue #2695: forward manufacturer so the escape router can opt in
@@ -15050,17 +14915,8 @@ def route_with_layer_escalation(
         with contextlib.suppress(ValueError):  # not on the main thread
             signal.signal(_signum, _handle_interrupt)
 
-    # Layer stacks to try (in escalation order)
-    layer_configs = _layer_escalation_base_configs()
-
-    # Issue #2916: filter and reorder by the PCB's declared stackup.
-    # Drops entries below the detected copper count (so a 4L board never
-    # wastes budget on a 2L probe) and promotes the plane-aware 4L variant
-    # ahead of all-signal when inner plane zones exist.
-    # Issue #3400: also honour ``--starting-layers`` so boards can opt
-    # out of the 2L probe explicitly.
     layer_configs = _filter_layer_configs_for_pcb(
-        layer_configs,
+        _layer_escalation_base_configs(),
         pcb_path,
         args.max_layers,
         quiet=quiet,
@@ -16515,6 +16371,9 @@ def route_with_rule_relaxation(
             # Issue #6280: the board's own via rule, not the 0.20mm default.
             via_clearance=_effective_via_clearance(args),
             via_diameter=tier.via_diameter,
+            # Issue #12172: the library net classes' own via sizes must not
+            # undercut the via this run asked for.
+            min_via_diameter_floor=tier.via_diameter,
             fine_pitch_clearance=fine_pitch_cl,
             strict_pad_clearance=getattr(args, "strict_pad_clearance", False),
             # Issue #2695: forward manufacturer so the escape router can opt
@@ -18799,7 +18658,6 @@ def route_with_combined_escalation(
     from kicad_tools.cli.progress import flush_print, spinner
     from kicad_tools.router import (
         DesignRules,
-        LayerStack,
         ensure_cpp_backend_available,
         get_relaxation_tiers,
         load_pcb_for_routing,
@@ -18891,21 +18749,8 @@ def route_with_combined_escalation(
     _preserve = bool(getattr(args, "preserve_existing", False))
     _preserved_routes, _preserved_sexp = _capture_attempt_preserved_copper(pcb_path, args)
 
-    # Layer stacks to try (in escalation order)
-    layer_configs = [
-        (2, LayerStack.two_layer()),
-        (4, LayerStack.four_layer_sig_gnd_pwr_sig()),
-        (4, LayerStack.four_layer_all_signal()),
-        (6, LayerStack.six_layer_sig_gnd_sig_sig_pwr_sig()),
-    ]
-
-    # Issue #2916: filter and reorder by the PCB's declared stackup.
-    # Drops entries below the detected copper count (so a 4L board never
-    # wastes budget on a 2L probe) and promotes the plane-aware 4L variant
-    # ahead of all-signal when inner plane zones exist.
-    # Issue #3400: also honour ``--starting-layers``.
     layer_configs = _filter_layer_configs_for_pcb(
-        layer_configs,
+        _layer_escalation_base_configs(),
         pcb_path,
         args.max_layers,
         quiet=quiet,
@@ -19049,6 +18894,9 @@ def route_with_combined_escalation(
                 # Issue #6280: the board's own via rule, not the 0.20mm default.
                 via_clearance=_effective_via_clearance(args),
                 via_diameter=tier.via_diameter,
+                # Issue #12172: the library net classes' own via sizes must not
+                # undercut the via this run asked for.
+                min_via_diameter_floor=tier.via_diameter,
                 fine_pitch_clearance=fine_pitch_cl,
                 strict_pad_clearance=getattr(args, "strict_pad_clearance", False),
                 # Issue #2695: forward manufacturer so the escape router
@@ -20686,59 +20534,6 @@ def _placement_blocked(args) -> bool:
     return bool(disposition is not None and disposition.requested_invalid_nets)
 
 
-def _offboard_preflight(pcb_path: Path) -> int:
-    """Abort routing when any footprint is placed outside the Edge.Cuts outline.
-
-    Off-board placement (the whole board shifted N mm off the outline, or a
-    stray footprint dropped outside it) makes routing pointless — the affected
-    nets can never complete, and the resulting low completion percentage is
-    indistinguishable from routing congestion.  This preflight surfaces the
-    real cause up front (issue #4156).
-
-    Only ERROR-severity off-board conflicts block.  WARNING-severity
-    ``OFF_BOARD`` findings (courtyard artwork overhanging the edge while every
-    pad is on-board — antenna modules, edge connectors; issue #4290) are
-    routable by construction and must not force ``--allow-offboard``, which
-    would also disable this gate for genuinely off-board parts.
-
-    Returns 0 when the placement is on-board (or the board has no outline, or
-    the check cannot run), and 2 (matching the blocking netlist-sync gate's
-    exit convention) when off-board footprints are found.
-    """
-    try:
-        from kicad_tools.placement import ConflictSeverity, ConflictType, PlacementAnalyzer
-
-        analyzer = PlacementAnalyzer()
-        conflicts = analyzer.find_conflicts(pcb_path)
-    except Exception:
-        # A preflight that cannot run must never block routing outright.
-        return 0
-
-    offboard = [
-        c
-        for c in conflicts
-        if c.type == ConflictType.OFF_BOARD and c.severity == ConflictSeverity.ERROR
-    ]
-    if not offboard:
-        return 0
-
-    refs = sorted({c.component1 for c in offboard})
-    pad_count = sum(
-        len(comp.pads) for comp in analyzer.get_components() if comp.reference in set(refs)
-    )
-    print(
-        f"ERROR: {len(refs)} footprint(s) / {pad_count} pad(s) outside "
-        "Edge.Cuts — placement invalid",
-        file=sys.stderr,
-    )
-    print(f"       Off-board: {', '.join(refs)}", file=sys.stderr)
-    print(
-        "       Run `kct placement check` for details, or `--allow-offboard` to route anyway.",
-        file=sys.stderr,
-    )
-    return 2
-
-
 #: Exit code for the opt-in crossing-tail census gate (#4799).  Mirrored from
 #: ``crosstail_advisory.GATE_EXIT_CODE`` as a literal so building the parser
 #: (help text) does not import the router package.
@@ -20809,9 +20604,7 @@ def _census_advisory_preflight(pcb_path: Path, args) -> int:
         )
         return decision.exit_code
     except Exception:
-        # An advisory that cannot run must never block routing (#4156
-        # precedent) — and neither may the gate: a crashed predictor is not
-        # evidence about the board.
+        # Without a prediction, routing proceeds even when the gate is enabled.
         return 0
 
 
@@ -20873,9 +20666,7 @@ def _capacity_forecast_preflight(pcb_path: Path, args) -> None:
             via_in_pad=_mfr_supports_via_in_pad(getattr(args, "manufacturer", None)),
         )
     except Exception:
-        # A predictor that cannot run must never block routing — the
-        # ``_offboard_preflight`` precedent, and ``emit_forecast`` already
-        # swallows its own errors; this catches an import failure.
+        # Routing must continue even if the forecast module fails to import.
         return
 
 
@@ -27682,6 +27473,9 @@ def _run_main_impl(args, parser, argv) -> int:
         # Issue #6280: the board's own via rule, not the 0.20mm default.
         via_clearance=_effective_via_clearance(args),
         via_diameter=args.via_diameter,
+        # Issue #12172: the library net classes' own via sizes must not
+        # undercut the via this run asked for.
+        min_via_diameter_floor=args.via_diameter,
         fine_pitch_clearance=fine_pitch_cl,
         strict_pad_clearance=getattr(args, "strict_pad_clearance", False),
         # Issue #2605: forward manufacturer so the escape router can opt in

@@ -107,6 +107,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..core.layers import COPPER_LAYER_TYPES
 from .board_readiness import read_readiness
 from .format_options import FORMAT_JSON, add_format_flag, emit_json
 
@@ -511,7 +512,7 @@ def _development_metrics(board_dir: Path, readiness: dict) -> dict:
                 layer_ids = {int(layer.tag) for layer in layers if layer.tag is not None}
                 if len(layer_ids) != len(layers):
                     raise ValueError("duplicate PCB layer definitions")
-                copper_count = sum(layer.get_string(1) in {"signal", "power"} for layer in layers)
+                copper_count = sum(layer.get_string(1) in COPPER_LAYER_TYPES for layer in layers)
                 if not copper_count:
                     raise ValueError("missing copper layer definitions")
                 result["part_count"] = sum(

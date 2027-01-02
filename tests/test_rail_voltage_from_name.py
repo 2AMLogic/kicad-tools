@@ -102,7 +102,9 @@ def test_issue_table_through_both_callers(tmp_path, name, expected):
         ("VEE_-5V", -5.0),
         ("PWR_-12V", -12.0),
         ("VDD_3V3_ADC", 3.3),
-        # A hyphen or slash between two words separates them; it is no sign.
+        # Shared rail rules also separate words at spaces, hyphens and slashes.
+        ("5V OUTPUT", 5.0),
+        ("VDD 3V3", 3.3),
         ("VDD-3V3", 3.3),
         ("+5V-USB", 5.0),
         ("5V-OUT", 5.0),
@@ -142,6 +144,8 @@ def test_names_that_state_a_voltage(name, expected):
         "5V_GND",
         "/PSU/12V_AGND",
         "12V-GND",
+        "12V GND",
+        "+5V_GND_A",  # ground word in the middle makes the polarity unknown
         # KiCad's auto-generated names.
         "Net-(R1-2)",
         "Net-(J1-5V)",
@@ -156,6 +160,7 @@ def test_names_that_state_a_voltage(name, expected):
         "+12V_SENSE",
         "+3V3_EN",
         "3V3-EN",
+        "5V EN",
         "VIN-12V-SENSE",
         # A voltage behind a word that is not a supply rail.
         "EN_12V",
@@ -170,7 +175,6 @@ def test_names_that_state_a_voltage(name, expected):
         "VSS_5V",
         # A voltage that is not at the head of the name, and free text.
         "VDD_MCU_3V3",
-        "5V OUTPUT",
         "12-24V INPUT",
     ],
 )

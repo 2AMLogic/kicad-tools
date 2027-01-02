@@ -727,48 +727,16 @@ class CurrentSenseShunt(CircuitBlock):
         Returns:
             Output voltage in volts (shunt voltage * gain if amplifier present).
         """
-        # Parse shunt resistance
-        shunt_ohms = self._parse_resistance(self.shunt_value)
+        from kicad_tools.validate.rules.led_drive_current import parse_resistance_ohms
+
+        shunt_ohms = parse_resistance_ohms(self.shunt_value)
+        if shunt_ohms is None:
+            raise ValueError(f"Cannot parse shunt resistance: {self.shunt_value!r}")
         shunt_voltage = current_amps * shunt_ohms
 
         if self.has_amplifier:
             return shunt_voltage * self.gain
         return shunt_voltage
-
-    @staticmethod
-    def _parse_resistance(value: str) -> float:
-        """
-        Parse a resistance string to ohms.
-
-        Supports: mR (milliohms), R (ohms), k (kilohms), M (megohms).
-
-        Args:
-            value: Resistance string like "5mR", "10mR", "100R", "10k"
-
-        Returns:
-            Resistance in ohms.
-        """
-        value = value.strip().upper()
-
-        # Handle milliohm notation
-        if value.endswith("MR"):
-            return float(value[:-2]) / 1000
-
-        # Handle inline R notation (e.g., "4R7" = 4.7 ohms)
-        if "R" in value and not value.endswith("R"):
-            parts = value.split("R")
-            if len(parts) == 2:
-                return float(parts[0]) + float(f"0.{parts[1]}")
-
-        # Handle suffix notation
-        if value.endswith("K"):
-            return float(value[:-1]) * 1000
-        elif value.endswith("M"):
-            return float(value[:-1]) * 1_000_000
-        elif value.endswith("R"):
-            return float(value[:-1])
-        else:
-            return float(value)
 
 
 class BootstrapCapacitorArray(CircuitBlock):

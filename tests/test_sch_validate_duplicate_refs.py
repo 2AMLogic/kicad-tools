@@ -13,6 +13,7 @@ from kicad_tools.cli.sch_validate import (
     ValidationIssue,
     check_duplicate_references,
 )
+from kicad_tools.sexp.power import is_power_symbol
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -59,6 +60,7 @@ def _run_check(nodes: list) -> list[ValidationIssue]:
             if n.path == path:
                 sch = MagicMock()
                 sch.symbols = n._symbols
+                sch.is_power_symbol = lambda sym: is_power_symbol(sym.lib_id, sym.reference)
                 return sch
         raise FileNotFoundError(path)
 

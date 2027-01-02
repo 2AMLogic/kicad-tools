@@ -3881,6 +3881,26 @@ class TestStripTraces:
         """
         assert self._names_kept_on_in1([name]) == {name}
 
+    @pytest.mark.parametrize("name", ["VIN_GND_USB", "+5V_GND_A", "VBUS_GND_USB", "/3V3_VSS_USB"])
+    def test_strip_exclude_power_keeps_rails_of_unknown_polarity(self, name):
+        """A rail with a ground word inside is neither power nor ground (issue #12104).
+
+        Its copper must still not be deleted as if it were a signal.
+        """
+        assert self._names_kept_on_in1([name]) == {name}
+
+    @pytest.mark.parametrize(
+        "name", ["USB ADC_PWR", "USB ADC_VBUS", "MCU ADC-PWR", "USB ADC_VDD", "AVSS-EN-GND"]
+    )
+    def test_strip_exclude_power_keeps_spaced_names_ending_in_a_rail(self, name):
+        """Splitting on spaces must not turn a load name into a signal word (issue #12104)."""
+        assert self._names_kept_on_in1([name]) == {name}
+
+    def test_strip_exclude_power_strips_spaced_derived_signals(self):
+        """A qualifier after the rail word still marks a signal (issue #12104)."""
+        names = ["USB_VBUS_DET", "USB VBUS_DET", "USB VBUS DET"]
+        assert self._names_kept_on_in1(names) == set()
+
     def test_strip_custom_power_pattern(self):
         """Custom power_pattern overrides built-in heuristic."""
         import re
@@ -4563,6 +4583,21 @@ class TestKiCad10NetNumberRecovery:
         via = pcb.vias[0]
         assert via.net_name == "VCC"
         assert via.net_number == 2
+
+    def test_quoted_numeric_name_resolves_alike_on_all_copper(self, tmp_path):
+        """A net named "+12" is a name on pads, tracks, vias and zones (#12157)."""
+        text = KICAD10_NAMEONLY_PCB.replace('"VCC"', '"+12"').replace('(net "GND")', '(net "+12")')
+        text = text.rstrip()[:-1] + (
+            '  (via (at 100 100) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "+12"))\n'
+            '  (zone (net "+12") (layer "B.Cu") (hatch edge 0.5))\n)\n'
+        )
+        pcb_path = tmp_path / "numeric_name.kicad_pcb"
+        pcb_path.write_text(text)
+        pcb = PCB.load(pcb_path)
+
+        copper = [*pcb.footprints[0].pads, *pcb.segments, *pcb.vias, *pcb.zones]
+        assert len(copper) == 5
+        assert {(item.net_number, item.net_name) for item in copper} == {(2, "+12")}
 
     def test_empty_net_stays_zero(self, tmp_path):
         """Pad with (net "") or (net 0 "") stays at net_number=0."""

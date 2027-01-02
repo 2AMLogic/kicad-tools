@@ -1,12 +1,13 @@
 """Tests for netlist CLI commands."""
 
 import json
+import subprocess
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 
-from kicad_tools.cli import netlist_cmd
+from kicad_tools.cli import netlist_cmd, runner
 from kicad_tools.operations.netlist import Netlist, NetlistComponent, NetlistNet, NetNode
 from kicad_tools.sexp import parse_string
 
@@ -1286,6 +1287,88 @@ FAKE_EXPORTED_NETLIST = """(export (version "E")
       (node (ref "R1") (pin "1"))
       (node (ref "C1") (pin "1")))))
 """
+
+
+class TestNativeNetlistExport:
+    """All three entry points require fresh, nonempty output (Issue #12228)."""
+
+    def test_stale_output_cleanup_protects_schematic(self, tmp_path):
+        sch = tmp_path / "design.kicad_sch"
+        sch.write_text(MINIMAL_SCHEMATIC)
+        with patch("subprocess.run") as run:
+            result = runner.run_netlist_export(sch, sch, kicad_cli=Path("/fake/kicad-cli"))
+        run.assert_not_called()
+        assert not result.success
+        assert "overwrite the schematic" in result.stderr
+        assert sch.read_text() == MINIMAL_SCHEMATIC
+
+    @pytest.mark.parametrize("contents", [None, ""], ids=["missing", "empty"])
+    def test_no_output(self, tmp_path, monkeypatch, capsys, contents):
+        from kicad_tools.cli.export_netlist import export_netlist as export_file
+        from kicad_tools.operations.netlist import export_netlist
+
+        sch = tmp_path / "design.kicad_sch"
+        sch.write_text(MINIMAL_SCHEMATIC)
+        out = tmp_path / "design-netlist.kicad_net"
+        cli = Path("/fake/kicad-cli")
+        formats = []
+
+        def fake_run(cmd, **kwargs):
+            assert cmd[:4] == [str(cli), "sch", "export", "netlist"]
+            assert cmd[-1] == str(sch)
+            assert Path(cmd[cmd.index("--output") + 1]) == out
+            assert not out.exists(), "A stale netlist survived until the native call"
+            formats.append(cmd[cmd.index("--format") + 1])
+            if contents is not None:
+                out.write_text(contents)
+            return subprocess.CompletedProcess(cmd, 0, stdout="done", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr("kicad_tools.operations.netlist.find_kicad_cli", lambda: cli)
+        out.write_text(FAKE_EXPORTED_NETLIST)
+        result = runner.run_netlist_export(sch, out, format="spice", kicad_cli=cli)
+        assert not result.success
+        assert result.output_path is None
+        assert result.return_code == 0
+        assert result.stdout == "done"
+        assert result.stderr == "Netlist export produced no output"
+
+        assert export_file(sch, out, cli) == (False, "Netlist export produced no output")
+        with pytest.raises(RuntimeError, match="Netlist export produced no output"):
+            export_netlist(sch, out, cli, format="kicadxml", fallback=False)
+
+        assert netlist_cmd.main(["export", str(sch), "--format", "json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert "Python fallback" in data["tool"]
+        assert {c["reference"] for c in data["components"]} == {"R1", "C1"}
+        assert formats == ["spice", "kicadsexpr", "kicadxml", "kicadsexpr"]
+
+    @pytest.mark.parametrize("returncode", [0, -9], ids=["success", "killed"])
+    def test_runner_temporary_output(self, tmp_path, monkeypatch, returncode):
+        cli = tmp_path / "kicad-cli"
+        monkeypatch.setattr(runner, "find_kicad_cli", lambda: cli)
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+
+        def fake_run(cmd, **kwargs):
+            assert cmd[0] == str(cli)
+            assert cmd[cmd.index("--format") + 1] == "kicad"
+            out = Path(cmd[cmd.index("--output") + 1])
+            assert out.suffix == ".net"
+            assert not out.exists()
+            out.write_text(FAKE_EXPORTED_NETLIST)
+            return subprocess.CompletedProcess(cmd, returncode, stdout="log", stderr="detail")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        result = runner.run_netlist_export(tmp_path / "design.kicad_sch")
+        assert result.return_code == returncode
+        assert (result.stdout, result.stderr) == ("log", "detail")
+        if returncode == 0:
+            assert result.success
+            assert result.output_path.read_text() == FAKE_EXPORTED_NETLIST
+        else:
+            assert not result.success
+            assert result.output_path is None
+            assert not list(tmp_path.glob("*.net"))
 
 
 class TestNetlistByproductLocation:

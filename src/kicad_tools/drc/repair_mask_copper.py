@@ -92,6 +92,13 @@ from shapely.geometry import LineString, Point, box  # type: ignore[import-untyp
 from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
 from shapely.ops import nearest_points, unary_union  # type: ignore[import-untyped]
 
+from ..core.layers import (
+    get_copper_layers,
+    kicad_read_via_layers,
+    pad_copper_layers,
+    via_node_type,
+    via_spans_layer,
+)
 from ..router.quantize import is_45_aligned, off_angle_degrees
 from ..schema.pcb import Arc
 from ..sexp import SExp
@@ -622,6 +629,11 @@ class MaskCopperRepairer(CopperGapRepairer):
         from kicad_tools.router.board_clearance_rules import BoardClearanceRules
 
         return BoardClearanceRules.from_board(self._project_pcb_path)
+
+    @cached_property
+    def _copper_layers(self) -> list[str]:
+        """The board's declared copper layers, front to back; no repair edits the table."""
+        return get_copper_layers(self.doc)
 
     @cached_property
     def _pad_mask_openings(self) -> dict[tuple[str, str], MaskOpening]:
@@ -2394,7 +2406,7 @@ class MaskCopperRepairer(CopperGapRepairer):
                 at is not None
                 and size is not None
                 and self._net_name(via) == net_name
-                and layer in self._via_span_layer_set(via)
+                and layer in self._via_bridged_layers(via)
                 and copper.distance(Point(at)) <= _num(size) / 2 + _TOLERANCE_MM
             ):
                 return "fragment_junction_not_simple"
@@ -2681,7 +2693,7 @@ class MaskCopperRepairer(CopperGapRepairer):
                 # exactly where they are while the opposite junction moves.
                 if fixed is not None or not any(
                     self._net_name(via) == net_name
-                    and layer in self._via_span_layer_set(via)
+                    and layer in self._via_bridged_layers(via)
                     and (at := self._xy(via.find("at"))) is not None
                     and math.dist(at, point) < _TOLERANCE_MM
                     for via in self.doc.find_all("via")
@@ -4547,7 +4559,7 @@ class MaskCopperRepairer(CopperGapRepairer):
                 at is None
                 or size_node is None
                 or self._net_name(via) != net_name
-                or layer not in self._via_span_layer_set(via)
+                or layer not in self._via_bridged_layers(via)
             ):
                 continue
             neighbours.append(Point(at).buffer(_num(size_node) / 2, quad_segs=16))
@@ -4648,18 +4660,22 @@ class MaskCopperRepairer(CopperGapRepairer):
         if at is None or size_node is None:
             return "malformed_via", ""
         size = _num(size_node)
-        span = self._via_span_orders(via_node)
-        if span is None:
+        span = self._via_bridged_layers(via_node)
+        if len(span) < 2:
             return "malformed_via", ""
-        for entry in entries:
-            if not self._pad_layers_meet_span(entry[2], span):
-                return "pad_not_on_via_span", ""
+        if any(not pad_copper_layers(entry[2], self._copper_layers) & span for entry in entries):
+            return "pad_not_on_via_span", ""
 
         copper = Point(at).buffer(size / 2, quad_segs=32)
 
         joined = self._anchored_ends(at[0], at[1], net_name)
         if joined is None:
             return "locked_attached_track", ""
+        # A track ending here on a layer the barrel does not reach is not
+        # attached to it, so it stays put. One with no layer is refused below.
+        joined = [
+            item for item in joined if not (layer := self._segment_layer(item[1])) or layer in span
+        ]
 
         refusal = self._opening_model_refusal(pairs, copper, pads, via_uuid in touched_by_action)
         if refusal is not None:
@@ -4674,7 +4690,7 @@ class MaskCopperRepairer(CopperGapRepairer):
             net_name,
             at,
             size,
-            self._via_span_layer_set(via_node),
+            span,
             joined,
             pads,
             max_displacement + (math.dist(at, entries[0][1]) if pad_bond else 0.0),
@@ -4881,7 +4897,7 @@ class MaskCopperRepairer(CopperGapRepairer):
         if rules.dru_error:
             return False
         net_name = self._net_name(via_node)
-        span_layers = self._via_span_layer_set(via_node)
+        span_layers = self._via_bridged_layers(via_node)
         base_floor = clearance_mm if clearance_mm is not None else 0.0
         via_props = item_props_for_type("via", net_name, True)
         own_track_props = ItemProps("Track", net_name)
@@ -4937,7 +4953,7 @@ class MaskCopperRepairer(CopperGapRepairer):
             obs_net = self._net_name(other_via)
             if obs_net == net_name:
                 continue
-            layers = self._via_span_layer_set(other_via)
+            layers = self._via_bridged_layers(other_via)
             if not (layers & span_layers):
                 continue
             geom = Point(other_at).buffer(_num(other_size) / 2, quad_segs=32)
@@ -4979,13 +4995,7 @@ class MaskCopperRepairer(CopperGapRepairer):
                 poly, _centre, pad_layers, pad_net, _ref, _shape = entry
                 if pad_net == net_name:
                     continue
-                layers = frozenset(
-                    name
-                    for name in span_layers
-                    if name in pad_layers
-                    or "*.Cu" in pad_layers
-                    or ("F&B.Cu" in pad_layers and name in {"F.Cu", "B.Cu"})
-                )
+                layers = pad_copper_layers(pad_layers, self._copper_layers) & span_layers
                 if not layers:
                     continue
                 pad_props = item_props_for_type(
@@ -6023,7 +6033,7 @@ class MaskCopperRepairer(CopperGapRepairer):
         """Evaluate the shortest push with the historical drag contact model."""
         dx, dy = push
         new_at = (at[0] + dx, at[1] + dy)
-        span_layers = self._via_span_layer_set(via_node)
+        span_layers = self._via_bridged_layers(via_node)
         moves: list[tuple[BaseGeometry, BaseGeometry, str]] = [
             (copper, Point(new_at).buffer(size / 2, quad_segs=32), name)
             for name in sorted(span_layers)
@@ -6063,8 +6073,9 @@ class MaskCopperRepairer(CopperGapRepairer):
             if dragged is not None:
                 return "would_violate_clearance", dragged
         for span_layer in sorted(span_layers):
+            layer_moves = [m for m in moves if m[2] == span_layer]
             refusal = self._copper_floor_reason(
-                moves, span_layer, net_name, via_uuid, pads, clearance_mm
+                layer_moves, span_layer, net_name, via_uuid, pads, clearance_mm
             )
             if refusal is not None:
                 return refusal
@@ -6304,7 +6315,7 @@ class MaskCopperRepairer(CopperGapRepairer):
         from ..router.quantize import _is_quantum_aligned
 
         net_name = self._net_name(via_node)
-        span_layers = self._via_span_layer_set(via_node)
+        span_layers = self._via_bridged_layers(via_node)
         new_at = (round(at[0] + push[0], 4), round(at[1] + push[1], 4))
         plan = self._via_tail_plan(joined, new_at, size, max_displacement, swept=swept)
         if plan is None:
@@ -6355,7 +6366,7 @@ class MaskCopperRepairer(CopperGapRepairer):
             if reason is not None and self._fail_closed_reason_is_local(reason, new_at, size, pads):
                 return "would_violate_clearance", reason
         for span_layer in sorted(span_layers):
-            layer_moves = [m for m in moves if m[2] == span_layer] if bridge else moves
+            layer_moves = [m for m in moves if m[2] == span_layer]
             refusal = self._copper_floor_reason(
                 layer_moves, span_layer, net_name, via_uuid, pads, clearance_mm
             )
@@ -6533,7 +6544,7 @@ class MaskCopperRepairer(CopperGapRepairer):
             other_net = self._net_name(other_via)
             if other_net == net_name:
                 continue
-            layers = self._via_span_layer_set(other_via)
+            layers = self._via_bridged_layers(other_via)
             if not (layers & span_layers):
                 continue
             geom = Point(other_at).buffer(_num(other_size) / 2, quad_segs=32)
@@ -6562,12 +6573,8 @@ class MaskCopperRepairer(CopperGapRepairer):
                 poly, centre, pad_layers, pad_net, ref, _shape = entry
                 if pad_net == net_name:
                     continue
-                meets = (
-                    bool(span_layers & set(pad_layers))
-                    or "*.Cu" in pad_layers
-                    or ("F&B.Cu" in pad_layers and bool(span_layers & {"F.Cu", "B.Cu"}))
-                )
-                if not meets:
+                layers = pad_copper_layers(pad_layers, self._copper_layers) & span_layers
+                if not layers:
                     continue
                 pad_props = item_props_for_type(
                     "pad",
@@ -6577,11 +6584,6 @@ class MaskCopperRepairer(CopperGapRepairer):
                     fp.layer,
                     fp.reference,
                     fp.name,
-                )
-                layers = frozenset(
-                    name
-                    for name in span_layers
-                    if name in pad_layers or "*.Cu" in pad_layers or "F&B.Cu" in pad_layers
                 )
                 local = pad_clearance_override(fp, pad)
                 electrical = (
@@ -7041,64 +7043,22 @@ class MaskCopperRepairer(CopperGapRepairer):
                 return True
         return False
 
-    @staticmethod
-    def _via_span_orders(via_node: SExp) -> tuple[tuple[int, str], tuple[int, str]] | None:
-        """Physical stack-order bounds of a via's layer span."""
-        from kicad_tools.validate.copper_refs import _clean, _layer_order
+    def _via_bridged_layers(self, via_node: SExp) -> frozenset[str]:
+        """Every declared copper layer a via's barrel passes through.
 
+        The ``(layers ...)`` node names only the endpoints, in either order; a
+        through via on a four-layer board is copper on ``In1.Cu``/``In2.Cu``
+        as well.  A via without a type keyword is read as a through via, as
+        KiCad does.
+        """
         layers_node = via_node.find("layers")
         names = [_bare(a) for a in layers_node.get_atoms()] if layers_node is not None else []
-        orders = [_layer_order(_clean(name)) for name in names if name]
-        if len(orders) < 2:
-            return None
-        return min(orders), max(orders)
-
-    @staticmethod
-    def _pad_layers_meet_span(
-        pad_layers: list[str], span: tuple[tuple[int, str], tuple[int, str]]
-    ) -> bool:
-        """Whether any of the pad's copper layers lies inside a via span."""
-        from kicad_tools.validate.copper_refs import _clean, _layer_order
-
-        low, high = span
-        for raw in pad_layers:
-            name = _clean(raw)
-            if name == "*.Cu":
-                return True
-            if name == "F&B.Cu":
-                if low <= _layer_order("F.Cu") <= high or low <= _layer_order("B.Cu") <= high:
-                    return True
-                continue
-            order = _layer_order(name)
-            if order < (2_000_000, name) and low <= order <= high:
-                return True
-        return False
-
-    @staticmethod
-    def _via_span_layer_set(via_node: SExp) -> frozenset[str]:
-        """Copper layer names named by a via's span (endpoints)."""
-        layers_node = via_node.find("layers")
-        names = [_bare(a) for a in layers_node.get_atoms()] if layers_node is not None else []
-        return frozenset(names)
+        ends, _ = kicad_read_via_layers(names, via_node_type(via_node))
+        return frozenset(name for name in self._copper_layers if via_spans_layer(ends, name))
 
     # ------------------------------------------------------------------
     # Escape straightening (issue #10822)
     # ------------------------------------------------------------------
-
-    def _via_bridged_layers(self, via_node: SExp) -> frozenset[str]:
-        """Every copper layer a via physically bridges, inner layers included.
-
-        ``_via_span_layer_set`` names only the ``(layers ...)`` endpoints; a
-        through via on a four-layer board joins ``In1.Cu``/``In2.Cu`` as well,
-        which is where the plane it terminates on lives.
-        """
-        from kicad_tools.schema.pcb import PCB
-        from kicad_tools.validate.connectivity import ConnectivityValidator
-
-        names = sorted(self._via_span_layer_set(via_node))
-        if len(names) < 2:
-            return frozenset(names)
-        return ConnectivityValidator(PCB(self.doc))._via_bridged_layers(names)
 
     def plane_contact_zones(self, via_uuid: str) -> set[str]:
         """Uuids of the non-keepout zones whose filled copper the via's annulus touches.
@@ -7209,7 +7169,7 @@ class MaskCopperRepairer(CopperGapRepairer):
             if (
                 self._via_uuid(other) != via_uuid
                 and other_at is not None
-                and self._via_span_layer_set(other) & span
+                and self._via_bridged_layers(other) & span
                 and Point(other_at)
                 .buffer(_num(other.find("size")) / 2, quad_segs=32)
                 .intersects(disc)
@@ -7218,11 +7178,7 @@ class MaskCopperRepairer(CopperGapRepairer):
         for uid, (poly, _c, pad_layers, _n, ref, _s) in pads.items():
             if uid == pad_uuid:
                 continue
-            meets = (
-                bool(span & set(pad_layers))
-                or "*.Cu" in pad_layers
-                or ("F&B.Cu" in pad_layers and bool(span & {"F.Cu", "B.Cu"}))
-            )
+            meets = pad_copper_layers(pad_layers, self._copper_layers) & span
             if meets and poly.intersects(disc):
                 found.append(f"pad {ref}")
         return found

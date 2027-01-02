@@ -305,7 +305,7 @@ def silk_pad_apertures(
     from shapely import union_all
 
     from ..mask_geometry import pad_mask_margin, pad_mask_sides
-    from .clearance import _pad_has_no_copper, _pad_polygon
+    from .clearance import _pad_has_no_copper, _pad_on_layer, _pad_polygon
 
     by_side: dict[str, list[SilkPadAperture]] = {"F": [], "B": []}
     board_margin = default_margin if default_margin is not None else 0.0
@@ -343,7 +343,7 @@ def silk_pad_apertures(
                 label += " (NPTH)"
             stencil = None
             for side in ("F", "B"):
-                on_copper = any(layer in pad.layers for layer in ("*.Cu", "F&B.Cu", f"{side}.Cu"))
+                on_copper = _pad_on_layer(pad, f"{side}.Cu")
                 exposed = side in mask_sides
                 shape = aperture if exposed else base
                 if (on_copper or (npth and exposed)) and not shape.is_empty:

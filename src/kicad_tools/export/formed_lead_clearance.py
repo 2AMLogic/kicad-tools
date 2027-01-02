@@ -552,16 +552,6 @@ def _plan(
     return geometry.buffer(offset) if offset > 0.0 else geometry
 
 
-def _plan_lines(
-    pieces: Iterable[list[tuple[float, float, float]]], origin: list[float]
-) -> list[Any]:
-    return [
-        LineString([(x - origin[0], y - origin[1]) for x, y, _ in piece])
-        for piece in pieces
-        if len(piece) >= 2
-    ]
-
-
 def _bend_radius(p0: Any, p1: Any, p2: Any) -> float:
     """The radius of the circle through three points; ``inf`` when they are collinear."""
     a, b, c = math.dist(p1, p2), math.dist(p0, p2), math.dist(p0, p1)

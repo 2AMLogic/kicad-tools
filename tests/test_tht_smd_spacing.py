@@ -4,6 +4,7 @@ import json
 import math
 import re
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -389,6 +390,37 @@ def test_anchor_hole_side_is_not_exposure_gated():
     anchor = ring(0, uuid="anchor", drill=1.3, size=1.9, tenting=TENTED)
     small = ring(0.95 + 1.5 + 0.4, uuid="small")
     assert len(check_tht_smd_spacing(board(anchor, small)).violations) == 1
+
+
+@pytest.mark.parametrize("tenting", ["", UNTENTED], ids=["default-tented", "exposed"])
+@pytest.mark.parametrize("drill", ["nan", "inf", "-inf"])
+def test_non_finite_via_drill_is_rejected_regardless_of_tenting(drill, tenting):
+    hole = ring(0, uuid="v", drill=drill, size=1.9, tenting=tenting)
+    pcb = board(hole, smd_at(0.95, 1.5))
+    with pytest.raises(ValueError, match="via drill must be finite"):
+        check_tht_smd_spacing(pcb)
+
+
+def test_only_anchor_and_exposed_vias_build_outlines_and_references():
+    """A tented fan-out via participates in neither comparison (Issue #12233)."""
+    from shapely.geometry import Point
+
+    from kicad_tools.validate.rules import tht_smd_spacing
+
+    pcb = board(
+        ring(0, uuid="anchor", drill=1.3, size=1.9, tenting=TENTED),
+        ring(2.85, uuid="exposed"),
+        ring(-2.85, uuid="tented", tenting=TENTED),
+    )
+    with (
+        patch.object(Point, "buffer", autospec=True, side_effect=Point.buffer) as buffer,
+        patch.object(tht_smd_spacing, "via_ref", wraps=via_ref) as reference,
+    ):
+        (finding,) = check_tht_smd_spacing(pcb).violations
+
+    assert buffer.call_count == reference.call_count == 2
+    assert set(finding.items) == {via_ref(v) for v in pcb.vias[:2]}
+    assert "B.Cu, F.Cu" in finding.message
 
 
 def test_overlapping_annulus_stays_via_in_pad_territory():

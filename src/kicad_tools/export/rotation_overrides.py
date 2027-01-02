@@ -16,7 +16,10 @@ instead declare corrections in a tracked sidecar next to its ``.kicad_pcb``::
     centers_by_footprint_mm:
       "Custom:Formed_TO247": [5.45, 0.185]
 
-Optional centres use the exact library footprint name. Coordinates are in
+Optional centres use the exact library footprint name as the board has it.
+When the BOM qualifies a bare board name (``Module`` ships as ``Lib:Module``),
+the shipped package name is tried second, so each placement keeps the centre
+of its own board footprint (issue #12144). Coordinates are in
 millimetres from the footprint origin, in the unflipped front library frame
 (+X right, +Y down). They replace the origin or pad-derived estimate before
 the footprint rotation, board flip, and output coordinate transformations.
@@ -339,7 +342,9 @@ def review_rotations(
     """Audit *placements* against the correction sources.
 
     *transform* is the formatter's ``apply_transforms`` so the recorded final
-    rotations are exactly the CPL's.
+    rotations are exactly the CPL's.  Centres are recorded from each
+    placement's ``center_key`` -- the key that actually positioned it -- not
+    re-matched against the package name (issue #12144).
     """
     # Guard on ``path is not None``, not truthiness: an empty-but-present
     # sidecar (``__bool__`` False) still has a path and hash worth recording.
@@ -355,20 +360,15 @@ def review_rotations(
     used_lcsc: set[str] = set()
     used_footprints: set[str] = set()
     ordered = sorted(placements, key=lambda p: p.reference)
-    calibrated_parts = {
-        normalize_lcsc(p.lcsc)
-        for p in ordered
-        if overrides and p.footprint in overrides.centers_by_footprint_mm
-    }
+    centers = overrides.centers_by_footprint_mm if overrides else {}
+    calibrated_parts = {normalize_lcsc(p.lcsc) for p in ordered if p.center_key in centers}
     calibrated_parts.discard("")
     for placement in ordered:
         transformed = transform(placement)
-        if overrides and placement.footprint in overrides.centers_by_footprint_mm:
+        if placement.center_key in centers:
             review.cpl_centers_mm[placement.reference] = (transformed.x, transformed.y)
-            review.centers_by_reference_mm[placement.reference] = overrides.centers_by_footprint_mm[
-                placement.footprint
-            ]
-            used_footprints.add(placement.footprint)
+            review.centers_by_reference_mm[placement.reference] = centers[placement.center_key]
+            used_footprints.add(placement.center_key)
         elif (part := normalize_lcsc(placement.lcsc)) in calibrated_parts:
             review.uncalibrated_centers.append(
                 {"reference": placement.reference, "footprint": placement.footprint, "lcsc": part}

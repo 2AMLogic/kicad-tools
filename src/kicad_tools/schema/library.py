@@ -536,6 +536,9 @@ class LibrarySymbol:
     )
     units: int = 1
     extends: str | None = None
+    # KiCad's ``(power)`` flag: None without it, "" when bare, else its scope
+    # ("global" or "local"). KiCad names no net from a symbol without the flag.
+    power: str | None = None
 
     @property
     def pin_count(self) -> int:
@@ -615,6 +618,9 @@ class LibrarySymbol:
         if extends_node is not None:
             extends = extends_node.get_string(0) or None
 
+        power_node = sexp.find_child("power")
+        power = None if power_node is None else power_node.get_string(0) or ""
+
         # Parse properties
         properties = {}
         for prop in sexp.find_all("property"):
@@ -668,6 +674,7 @@ class LibrarySymbol:
             graphics=graphics,
             units=max_unit,
             extends=extends,
+            power=power,
         )
 
     def add_pin(
@@ -945,6 +952,9 @@ class LibrarySymbol:
         # Emit extends node for derived symbols
         if self.extends:
             children.append(SExp.list("extends", self.extends))
+
+        if self.power is not None:
+            children.append(SExp.list("power", *filter(None, [self.power])))
 
         # KiCad uses the fully-qualified lib_id (e.g. "Connector_Generic:Conn_01x04")
         # for the top-level symbol name, but the *short* name (after the colon)

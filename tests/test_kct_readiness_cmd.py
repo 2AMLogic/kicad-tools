@@ -397,13 +397,17 @@ def test_generation_leaves_implicit_net_class_map_discovery_to_checker(tmp_path,
     assert check_status(report, "kct_check") == "passed"
 
 
-def test_child_sheet_is_hashed_and_its_edit_stales_the_receipt(tmp_path):
-    """Issue #10107: a sub-sheet edit must not leave the release marked ready."""
+@pytest.mark.parametrize("file_key", ["Sheetfile", "Sheet file"])
+def test_child_sheet_is_hashed_and_its_edit_stales_the_receipt(tmp_path, file_key):
+    """Issue #10107: a sub-sheet edit must not leave the release marked ready.
+
+    The KiCad 6 spelling of the file property counts too (Issue #12162).
+    """
     board = make_board(tmp_path)
     child = board / "output" / "child.kicad_sch"
     child.write_text("(kicad_sch child)\n")
     (board / "output" / SCH_NAME).write_text(
-        '(kicad_sch (sheet (property "Sheetfile" "child.kicad_sch")))\n'
+        f'(kicad_sch (sheet (property "{file_key}" "child.kicad_sch")))\n'
     )
     fake = FakeEngines(board)
     code, report = run(board, fake)
@@ -423,6 +427,32 @@ def test_child_sheet_is_hashed_and_its_edit_stales_the_receipt(tmp_path):
     receipt.write_text(json.dumps(data))
     result = read_readiness(board)
     assert result["status"] == "unverified"
+    assert "output/child.kicad_sch" in result["blockers"][0]
+
+    # Deleting the unrecorded child does not make that receipt complete.
+    child.unlink()
+    result = read_readiness(board)
+    assert result["status"] == "unverified"
+    assert "child.kicad_sch" in result["blockers"][0]
+
+
+def test_receipt_with_an_out_of_project_sheet_is_not_ready(tmp_path):
+    """Issue #12162: an older receipt never recorded the sheet it could not reach."""
+    board = make_board(tmp_path)
+    root = board / "output" / SCH_NAME
+    code, _ = run(board, FakeEngines(board))
+    assert code == 0
+    assert read_readiness(board)["status"] == "ready"
+
+    (tmp_path / "shared.kicad_sch").write_text("(kicad_sch shared)\n")
+    root.write_text('(kicad_sch (sheet (property "Sheet file" "../../shared.kicad_sch")))\n')
+    receipt = board / "output" / "readiness.json"
+    data = json.loads(receipt.read_text())
+    data["inputs"][f"output/{SCH_NAME}"] = hashlib.sha256(root.read_bytes()).hexdigest()
+    receipt.write_text(json.dumps(data))
+    result = read_readiness(board)
+    assert result["status"] == "unverified"
+    assert "shared.kicad_sch" in result["blockers"][0]
 
 
 def check_status(report: dict, name: str) -> str | None:

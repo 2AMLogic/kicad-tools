@@ -299,8 +299,14 @@ class VoltageDivider(CircuitBlock):
             The ratio VOUT/VIN = R_bottom / (R_top + R_bottom).
             For example, a 10k/10k divider returns 0.5.
         """
-        r_top = self._parse_resistance(self.r_top_value)
-        r_bottom = self._parse_resistance(self.r_bottom_value)
+        from kicad_tools.validate.rules.led_drive_current import parse_resistance_ohms
+
+        r_top = parse_resistance_ohms(self.r_top_value)
+        r_bottom = parse_resistance_ohms(self.r_bottom_value)
+        if r_top is None or r_bottom is None:
+            raise ValueError(
+                f"Cannot parse divider resistances: {self.r_top_value!r}, {self.r_bottom_value!r}"
+            )
         return r_bottom / (r_top + r_bottom)
 
     def get_output_voltage(self, input_voltage: float) -> float:
@@ -314,38 +320,6 @@ class VoltageDivider(CircuitBlock):
             The output voltage in volts.
         """
         return input_voltage * self.get_ratio()
-
-    @staticmethod
-    def _parse_resistance(value: str) -> float:
-        """
-        Parse a resistance string to ohms.
-
-        Supports common suffixes: R (ohms), k (kilo-ohms), M (mega-ohms).
-
-        Args:
-            value: Resistance string like "10k", "4.7k", "100R", "1M"
-
-        Returns:
-            Resistance in ohms.
-        """
-        value = value.strip().upper()
-
-        # Handle inline R notation (e.g., "4R7" = 4.7 ohms)
-        if "R" in value and not value.endswith("R"):
-            parts = value.split("R")
-            if len(parts) == 2:
-                return float(parts[0]) + float(f"0.{parts[1]}")
-
-        # Handle suffix notation
-        if value.endswith("K"):
-            return float(value[:-1]) * 1000
-        elif value.endswith("M"):
-            return float(value[:-1]) * 1_000_000
-        elif value.endswith("R"):
-            return float(value[:-1])
-        else:
-            # Try parsing as plain number (assume ohms)
-            return float(value)
 
     def connect_to_rails(
         self,

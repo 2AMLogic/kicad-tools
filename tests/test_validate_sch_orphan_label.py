@@ -39,7 +39,9 @@ class _FakeLibSymbol:
     def __init__(self, pin_positions_abs: dict[str, tuple[float, float]]):
         self._abs = pin_positions_abs
 
-    def get_all_pin_positions(self, instance_pos, instance_rot=0, mirror="", snap_to_grid=True):
+    def get_all_pin_positions(
+        self, instance_pos, instance_rot=0, mirror="", snap_to_grid=True, *, unit=None
+    ):
         # Translate absolute coordinates by subtracting the requested
         # instance position so a test can place the same library
         # symbol at multiple positions.  The synthetic library always
@@ -80,6 +82,7 @@ def _symbol(
         rotation=rotation,
         mirror=mirror,
         dnp=dnp,
+        unit=1,
     )
 
 
