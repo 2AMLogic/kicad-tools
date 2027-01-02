@@ -1619,6 +1619,19 @@ class TestPcbReannotate:
         assert "C3" in refs
         assert "R2" in refs
 
+    def test_numeric_reference_is_saved_quoted(self, multi_fp_pcb: Path, tmp_path):
+        """KiCad cannot open a board whose reference is a bare number (#12106)."""
+        from kicad_tools.cli.commands.pcb import _update_footprint_reference
+        from kicad_tools.schema.pcb import PCB
+
+        pcb = PCB.load(multi_fp_pcb)
+        assert _update_footprint_reference(pcb, "R1", "123")
+        output_file = tmp_path / "output.kicad_pcb"
+        pcb.save(output_file)
+
+        assert multi_fp_pcb.read_text().count('"R1"') == 1
+        assert output_file.read_text().count('"123"') == 1
+
     def test_collision_chain(self, multi_fp_pcb: Path, tmp_path, capsys):
         """Test collision chain: A->B, B->C where B is both source and target."""
         from argparse import Namespace
