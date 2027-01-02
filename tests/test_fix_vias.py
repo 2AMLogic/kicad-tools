@@ -312,6 +312,49 @@ class TestFixVias:
 class TestCLI:
     """Tests for the CLI interface."""
 
+    def test_public_in_pad_abbreviations(self):
+        from kicad_tools.cli.parser import create_parser
+
+        parser = create_parser()
+        flag = "--relocate-in-pad"
+        for length in range(3, len(flag) + 1):
+            args = parser.parse_args(["fix-vias", "board.kicad_pcb", flag[:length]])
+            assert args.relocate_in_pad and not args.relocate_pad_edge
+
+    def test_public_resize_defaults_and_global_quiet(self, pcb_with_undersized_vias, capsys):
+        import json
+
+        from kicad_tools.cli import main as kct_main
+
+        options = [
+            str(pcb_with_undersized_vias),
+            "--drill",
+            "0",
+            "--diameter",
+            "0",
+            "--dry-run",
+            "--format",
+            "json",
+        ]
+        assert kct_main(["fix-vias", *options]) == 0
+        public = json.loads(capsys.readouterr().out)
+        assert (public["target_drill_mm"], public["target_diameter_mm"]) == (0.3, 0.6)
+        assert kct_main(["-q", "fix-vias", *options]) == 0
+        assert capsys.readouterr().out == ""
+
+        # The standalone parser has always honored explicit zero values.
+        assert main(options) == 0
+        standalone = json.loads(capsys.readouterr().out)
+        assert (standalone["target_drill_mm"], standalone["target_diameter_mm"]) == (0, 0)
+
+    def test_public_even_if_supported_requires_in_pad(self, pcb_with_undersized_vias, capsys):
+        from kicad_tools.cli import main as kct_main
+
+        with pytest.raises(SystemExit) as exc:
+            kct_main(["fix-vias", str(pcb_with_undersized_vias), "--even-if-supported"])
+        assert exc.value.code == 2
+        assert "--even-if-supported requires --relocate-in-pad" in capsys.readouterr().err
+
     def test_dry_run(self, pcb_with_undersized_vias: Path, capsys):
         """Dry run should show changes but not modify file."""
         original_content = pcb_with_undersized_vias.read_text()

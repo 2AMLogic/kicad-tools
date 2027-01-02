@@ -126,7 +126,7 @@ def test_zero_dam_profile_is_a_noop(tmp_path):
 
 
 def test_fix_vias_cli_runs_the_pass_and_saves(tmp_path):
-    """``kct fix-vias --relocate-pad-edge`` is the pass's CLI entry point."""
+    """The standalone entry point supports quiet, in-place relocation."""
     from kicad_tools.cli.fix_vias_cmd import main
 
     path = tmp_path / "board.kicad_pcb"
@@ -137,6 +137,53 @@ def test_fix_vias_cli_runs_the_pass_and_saves(tmp_path):
     assert _edge_warnings(PCB.load(path)) == []
     # Idempotent: a clean board is a no-op.
     assert main([str(path), "--mfr", "jlcpcb", "--relocate-pad-edge", "--quiet"]) == 0
+
+
+@pytest.mark.parametrize(
+    ("mode", "net", "kind", "old_x", "new_x"),
+    [
+        ("--relocate-pad-edge", "SIG1", "pad-edge", 100.65, 100.775),
+        ("--relocate-in-pad", "-12V", "signal", 100.3, 100.777),
+    ],
+)
+def test_public_fix_vias_relocation(tmp_path, capsys, mode, net, kind, old_x, new_x):
+    """Both CLI entry points plan the same move, including on a negative rail (#12168)."""
+    import json
+
+    from kicad_tools.cli import main as kct_main
+    from kicad_tools.cli.fix_vias_cmd import main
+
+    source = tmp_path / "board.kicad_pcb"
+    saved = tmp_path / "fixed.kicad_pcb"
+    board = _HEAD.format(mask=0.0) + _EDGE_VIA
+    source.write_text(board.replace("100.65", str(old_x)).replace("SIG1", net))
+    original = source.read_bytes()
+    options = [mode, "--format", "json"]
+    preview = [str(source), *options, "--dry-run"]
+    if net == "-12V":
+        preview.append("--net=-12V")
+
+    assert kct_main(["fix-vias", *preview]) == 0
+    planned = json.loads(capsys.readouterr().out)
+    assert source.read_bytes() == original
+    assert main(preview) == 0
+    assert json.loads(capsys.readouterr().out) == planned
+    (move,) = planned["moved"]
+    assert (move["kind"], move["net_name"]) == (kind, net)
+    assert (move["old_x"], move["new_x"]) == pytest.approx((old_x, new_x))
+
+    args = ["fix-vias", str(source), *options]
+    assert kct_main([*args, "--net", "SIG2", "-o", str(saved)]) == 0
+    assert json.loads(capsys.readouterr().out)["moved"] == []
+    assert not saved.exists()
+
+    assert kct_main([*args, f"--net={net}", "--net", "SIG2", "-o", str(saved)]) == 0
+    assert json.loads(capsys.readouterr().out)["moved"] == planned["moved"]
+    assert source.read_bytes() == original
+    assert PCB.load(saved).vias[0].position == pytest.approx((new_x, 100.0))
+
+    assert kct_main(["fix-vias", str(saved), *options]) == 0
+    assert json.loads(capsys.readouterr().out)["moved"] == []
 
 
 # ---------------------------------------------------------------------------

@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from kicad_tools.core.geometry import rotate_pad_offset
 from kicad_tools.optim.board_outline import extract_board_outline as _extract_board_outline
 from kicad_tools.optim.board_outline import to_origin_relative
 from kicad_tools.optim.components import Keepout
@@ -242,11 +243,7 @@ def create_keepout_from_component(
             max_y = max(max_y, py + ph / 2)
 
         # Transform to absolute coordinates.
-        # KiCad applies the footprint orientation as a NEGATED angle vs
-        # standard CCW math (verified vs pcbnew, issue #3739).
         fx, fy = footprint.position
-        rot = math.radians(-footprint.rotation)
-        cos_r, sin_r = math.cos(rot), math.sin(rot)
 
         # Compute corners in component-local space
         corners = [
@@ -261,8 +258,9 @@ def create_keepout_from_component(
         abs_max_x = abs_max_y = float("-inf")
 
         for lx, ly in corners:
-            ax = fx + lx * cos_r - ly * sin_r
-            ay = fy + lx * sin_r + ly * cos_r
+            dx, dy = rotate_pad_offset(lx, ly, footprint.rotation)
+            ax = fx + dx
+            ay = fy + dy
             abs_min_x = min(abs_min_x, ax)
             abs_max_x = max(abs_max_x, ax)
             abs_min_y = min(abs_min_y, ay)

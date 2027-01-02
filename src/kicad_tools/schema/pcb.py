@@ -81,6 +81,25 @@ def _is_footprint_tag(tag: str | None) -> bool:
     return tag in FOOTPRINT_TAGS
 
 
+def _net_ref_number(net: SExp) -> int | None:
+    """Return the number in a ``(net ...)`` child, or ``None`` if it is a name.
+
+    Only a bare integer atom is a net number.  A quoted ``"12"`` is the name of
+    a net called 12 (#8550), which ``SExp.get_int`` would coerce to net 12.
+    """
+    value = net.get_value(0)
+    return value if isinstance(value, int) else None
+
+
+def _set_field_text(field: SExp, text: str) -> None:
+    """Write the text of an ``fp_text`` or ``property`` node, always quoted.
+
+    KiCad refuses a board whose field text is a bare number, so a value of 330
+    must be saved as ``"330"`` (#3802).
+    """
+    field.children[1:2] = [SExp.quoted_atom(text)]
+
+
 # Hausdorff bound for the tessellated Edge.Cuts chains emitted by
 # ``PCB.get_board_outline_segments`` (Issue #9689).  Below the helper's own
 # 0.0001 mm default and below the router's 100 nm slack, so the certified
@@ -100,26 +119,6 @@ def _find_all_footprints(doc: SExp) -> list[SExp]:
     return [
         node for child in doc.children for node in child.iter_all() if _is_footprint_tag(node.name)
     ]
-
-
-# Default regex for detecting power/ground net names.
-# Matches names like GND, +3V3, +5V, VCC, VDD, VBUS, or names starting with '+'.
-_DEFAULT_POWER_NET_PATTERN = re.compile(
-    r"^(\+|GND|GNDA|GNDPWR|VCC|VDD|VBUS|VSS|V[0-9])",
-    re.IGNORECASE,
-)
-
-
-def _is_power_net(name: str, pattern: re.Pattern[str] | None = None) -> bool:
-    """Return True if *name* looks like a power or ground net.
-
-    Uses *pattern* if provided, otherwise falls back to the built-in
-    heuristic ``_DEFAULT_POWER_NET_PATTERN``.
-    """
-    if not name:
-        return False
-    pat = pattern if pattern is not None else _DEFAULT_POWER_NET_PATTERN
-    return pat.search(name) is not None
 
 
 # Copper-deduplication support (issue #4175).
@@ -1232,16 +1231,6 @@ def _write_pad_optional_through(sexp_node: SExp, tag: str, value: object) -> Non
         _set_float_at(node, 0, float(value))  # type: ignore[arg-type]
 
 
-def _net_number_atom(net: SExp) -> int | None:
-    """Return the leading net number of a ``(net ...)`` node, if it has one.
-
-    Only a bare integer is a number. KiCad 10 writes names alone, so a quoted
-    ``"12"`` or ``"+12"`` is a name (#8550, #12157).
-    """
-    value = net.get_value(0)
-    return value if isinstance(value, int) else None
-
-
 @dataclass
 class Pad:
     """Component pad."""
@@ -1451,7 +1440,7 @@ class Pad:
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
-            first_int = _net_number_atom(net)
+            first_int = _net_ref_number(net)
             if first_int is not None:
                 # Traditional format: (net N "name")
                 pad.net_number = first_int
@@ -2654,7 +2643,7 @@ class Segment:
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
-            first_int = _net_number_atom(net)
+            first_int = _net_ref_number(net)
             if first_int is not None:
                 # Traditional format: (net N "name") or (net N)
                 seg.net_number = first_int
@@ -2805,6 +2794,20 @@ class Arc(Segment):
         return node
 
 
+def _trace_length(segments: Iterable[Segment], arcs: Iterable[Arc]) -> float:
+    """Centerline length in mm of straight segments plus copper arcs.
+
+    Arcs contribute their swept length, never the chord. Via travel is not
+    copper trace length and is not part of this total.
+    """
+    total = 0.0
+    for seg in segments:
+        dx = seg.end[0] - seg.start[0]
+        dy = seg.end[1] - seg.start[1]
+        total += math.sqrt(dx * dx + dy * dy)
+    return total + sum(arc.length for arc in arcs)
+
+
 @dataclass
 class Via:
     """PCB via."""
@@ -2944,7 +2947,7 @@ class Via:
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
-            first_int = _net_number_atom(net)
+            first_int = _net_ref_number(net)
             if first_int is not None:
                 # Traditional format: (net N "name") or (net N)
                 via.net_number = first_int
@@ -3255,7 +3258,7 @@ class Zone:
         # Basic properties — handles both (net N "name") and (net "name") formats.
         # KiCad 9 may emit (net "name") without a numeric net number.
         if net := index.get("net"):
-            first_int = _net_number_atom(net)
+            first_int = _net_ref_number(net)
             if first_int is not None:
                 zone.net_number = first_int
             else:
@@ -6835,16 +6838,9 @@ class PCB:
 
     def total_trace_length(self, layer: str | None = None) -> float:
         """Calculate total trace length in mm."""
-        import math
-
-        total = 0.0
-        for seg in self._segments:
-            if layer is None or seg.layer == layer:
-                dx = seg.end[0] - seg.start[0]
-                dy = seg.end[1] - seg.start[1]
-                total += math.sqrt(dx * dx + dy * dy)
-        total += sum(arc.length for arc in self._arcs if layer is None or arc.layer == layer)
-        return total
+        if layer is None:
+            return _trace_length(self._segments, self._arcs)
+        return _trace_length(self.segments_on_layer(layer), self.arcs_on_layer(layer))
 
     def summary(self) -> dict:
         """Get board summary statistics.
@@ -6990,12 +6986,12 @@ class PCB:
             reference was not found or the new reference already exists.
         """
         # Check that the old reference exists
-        fp = self.get_footprint(old_reference)
+        fp = self._find_by_reference_field(old_reference)
         if not fp:
             return False
 
         # Check for collision with existing reference
-        if old_reference != new_reference and self.get_footprint(new_reference):
+        if old_reference != new_reference and self._find_by_reference_field(new_reference):
             return False
 
         # Update the S-expression tree
@@ -7003,19 +6999,18 @@ class PCB:
             if not _is_footprint_tag(child.tag):
                 continue
 
-            fp_ref = self._get_footprint_reference(child)
-            if fp_ref != old_reference:
+            if self._read_reference_field(child) != old_reference:
                 continue
 
             # Update KiCad 7 format: fp_text with type "reference"
             for fp_text in child.find_all("fp_text"):
                 if fp_text.get_string(0) == "reference":
-                    fp_text.set_value(1, new_reference)
+                    _set_field_text(fp_text, new_reference)
 
             # Update KiCad 8+ format: property with name "Reference"
             for prop in child.find_all("property"):
                 if prop.get_string(0) == "Reference":
-                    prop.set_value(1, new_reference)
+                    _set_field_text(prop, new_reference)
 
             # Update parsed footprint object
             fp.reference = new_reference
@@ -7048,7 +7043,7 @@ class PCB:
             reference was not found.
         """
         # Check that the reference exists
-        fp = self.get_footprint(reference)
+        fp = self._find_by_reference_field(reference)
         if not fp:
             return False
 
@@ -7057,19 +7052,18 @@ class PCB:
             if not _is_footprint_tag(child.tag):
                 continue
 
-            fp_ref = self._get_footprint_reference(child)
-            if fp_ref != reference:
+            if self._read_reference_field(child) != reference:
                 continue
 
             # Update KiCad 7 format: fp_text with type "value"
             for fp_text in child.find_all("fp_text"):
                 if fp_text.get_string(0) == "value":
-                    fp_text.set_value(1, new_value)
+                    _set_field_text(fp_text, new_value)
 
             # Update KiCad 8+ format: property with name "Value"
             for prop in child.find_all("property"):
                 if prop.get_string(0) == "Value":
-                    prop.set_value(1, new_value)
+                    _set_field_text(prop, new_value)
 
             # Update parsed footprint object
             fp.value = new_value
@@ -7189,8 +7183,26 @@ class PCB:
 
         return count
 
+    def _find_by_reference_field(self, reference: str) -> Footprint | None:
+        """Find the footprint whose reference field reads *reference*.
+
+        A footprint with no reference field parses with an empty reference, so
+        :meth:`get_footprint` finds it under ``""``.  An edit must not: there
+        is no field to rename, and nothing named that footprint (#12106).
+        """
+        for fp in self._footprints:
+            if fp.reference == reference and (
+                reference or any(text.text_type == "reference" for text in fp.texts)
+            ):
+                return fp
+        return None
+
     def _get_footprint_reference(self, fp_sexp: SExp) -> str:
         """Extract reference designator from footprint S-expression."""
+        return self._read_reference_field(fp_sexp) or ""
+
+    def _read_reference_field(self, fp_sexp: SExp) -> str | None:
+        """Read a footprint node's reference field; ``None`` if it has none."""
         # Try KiCad 7 format first (fp_text)
         for fp_text in fp_sexp.find_all("fp_text"):
             if fp_text.get_string(0) == "reference":
@@ -7201,7 +7213,7 @@ class PCB:
             if prop.get_string(0) == "Reference":
                 return prop.get_string(1) or ""
 
-        return ""
+        return None
 
     def _set_text_visibility(self, text_sexp: SExp, visible: bool) -> None:
         """Set visibility on a text S-expression node."""
@@ -9260,9 +9272,13 @@ class PCB:
                            even when they match other filters.  Defaults to
                            ``False`` for backward compatibility; the CLI
                            defaults to excluding power nets.
-            power_pattern: Optional compiled regex overriding the built-in
-                           power-net heuristic used when *exclude_power* is
-                           ``True``.
+            power_pattern: Optional compiled regex that replaces the default
+                           power-net test used when *exclude_power* is
+                           ``True``.  The default is the shared rail-name
+                           rules in ``router/net_class.py``: a net is kept
+                           when ``is_power_rail_name``,
+                           ``is_ground_rail_name`` or ``classify_from_name``
+                           (``POWER`` / ``GROUND``) recognises it.
             remove_orphan_vias: If True, remove vias that no longer connect
                                 to any remaining segment on either of their
                                 layers after layer-filtered stripping.
@@ -9408,11 +9424,30 @@ class PCB:
             # Convert back to sheet-absolute coordinates.
             return (cx_nm / _NM_PER_MM + ox_region, cy_nm / _NM_PER_MM + oy_region)
 
-        # Build set of power-net numbers for exclusion
+        # Build set of power-net numbers for exclusion.  Without a caller's
+        # ``power_pattern`` the shared rail-name rules decide, so this command
+        # keeps no name list of its own (issue #12154).  Imported here because
+        # the router package imports this module.
         power_net_numbers: set[int] = set()
         if exclude_power:
+            from ..router.net_class import (
+                NetClass,
+                classify_from_name,
+                is_ground_rail_name,
+                is_power_rail_name,
+            )
+
+            def _is_power_net(name: str) -> bool:
+                if power_pattern is not None:
+                    return power_pattern.search(name) is not None
+                return (
+                    is_power_rail_name(name)
+                    or is_ground_rail_name(name)
+                    or classify_from_name(name) in (NetClass.POWER, NetClass.GROUND)
+                )
+
             for net_num, net in self._nets.items():
-                if _is_power_net(net.name, power_pattern):
+                if net.name and _is_power_net(net.name):
                     power_net_numbers.add(net_num)
 
         def _net_num_from_child(child: SExp) -> int:
@@ -9420,7 +9455,7 @@ class PCB:
             if not net_node:
                 return 0
             # Numeric dialect: ``(net 5)`` — read the id directly.
-            num = net_node.get_int(0)
+            num = _net_ref_number(net_node)
             if num is not None:
                 return num
             # Name-based dialect: ``(net "GND")`` — resolve via the header table.
@@ -9826,8 +9861,7 @@ class PCB:
                 # Number-only ``(net N)`` pads get ``net_name`` filled in memory
                 # by ``_fixup_net_numbers``; only a node with a name atom can
                 # disagree (issue #7519).
-                # A quoted numeric-looking name is a name, not a number (#8550).
-                numbered = net_node is not None and isinstance(net_node.get_value(0), int)
+                numbered = net_node is not None and _net_ref_number(net_node) is not None
                 name_idx = 1 if numbered else 0
                 if net_node is None or net_node.get_string(name_idx) is not None:
                     fields.append("net_name")

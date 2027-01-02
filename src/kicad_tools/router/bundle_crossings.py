@@ -241,7 +241,7 @@ def _is_signal_net(name: str) -> bool:
     """Routable signal net by name: not unnamed, not a bare power/ground rail."""
     from kicad_tools.router.net_class import (
         _has_signal_qualifier,
-        _rail_base_name,
+        _rail_match_name,
         is_ground_rail_name,
         is_power_rail_name,
     )
@@ -251,8 +251,8 @@ def _is_signal_net(name: str) -> bool:
     if is_power_rail_name(name):
         return False
     if is_ground_rail_name(name):
-        base = _rail_base_name(name)
-        # _rail_base_name returns None when the name has no rail base;
+        base = _rail_match_name(name)
+        # _rail_match_name returns None when the name has no rail base;
         # `bool(base)` would not narrow the Optional for mypy.
         if not base:
             return False

@@ -909,6 +909,40 @@ class TestFleetStatusAdvisoryFilter:
         assert result.blocking_incomplete_count == 1
         assert "SIG1" not in result.advisory_incomplete_names
 
+    @pytest.mark.parametrize(
+        ("name", "net_type", "advisory"),
+        [
+            ("VSYNC", "signal", False),
+            ("-SYNC", "signal", False),
+            ("VM", "power", False),
+            ("+5V_OUT", "power", False),
+            ("/+5V", "power", False),
+            ("GND_SENSE", "power", False),
+            ("VCC", "power", True),
+            ("3V3", "power", True),
+        ],
+    )
+    def test_incomplete_net_without_zone(
+        self, tmp_path: Path, name: str, net_type: str, advisory: bool
+    ):
+        """Only classified pours can excuse the third open pad without a zone (#12152)."""
+        from kicad_tools.analysis.net_status import NetStatusAnalyzer
+        from kicad_tools.findings import from_net_status
+
+        pcb_path = tmp_path / "partial.kicad_pcb"
+        pcb_path.write_text(BLOCKING_SIGNAL_PCB.replace("SIG1", name))
+
+        result = NetStatusAnalyzer(pcb_path).analyze()
+        (net,) = result.incomplete
+        assert net.net_name == name
+        assert not net.is_plane_net
+        assert net.net_type == net_type
+        assert net.is_pour_net is advisory
+        assert net.is_advisory_incomplete is advisory
+        assert result.blocking_incomplete == ([] if advisory else [net])
+        (finding,) = from_net_status(net)
+        assert finding.severity == ("info" if advisory else "error")
+
     def test_fleet_status_advisory_only_ships(self, tmp_path: Path, capsys):
         """Board with only a GND stitching residual must report ship-ready."""
         boards = tmp_path / "boards"
@@ -937,13 +971,14 @@ class TestFleetStatusAdvisoryFilter:
         assert b["ship_ready"] is True
         assert b["blockers"] == []
 
-    def test_fleet_status_blocking_signal_does_not_ship(self, tmp_path: Path, capsys):
+    @pytest.mark.parametrize("name", ["SIG1", "VSYNC"])
+    def test_fleet_status_blocking_signal_does_not_ship(self, tmp_path: Path, capsys, name: str):
         """Board with a genuine signal-net gap must still fail ship-ready."""
         boards = tmp_path / "boards"
         make_fake_board(
             boards,
             "blocking-signal",
-            pcb_text=BLOCKING_SIGNAL_PCB,
+            pcb_text=BLOCKING_SIGNAL_PCB.replace("SIG1", name),
             has_gerbers=True,
             has_bom=True,
             has_cpl=True,

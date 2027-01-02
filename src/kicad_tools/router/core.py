@@ -23433,9 +23433,13 @@ class Autorouter:
         pads measured by their **inscribed** circle (half the smaller
         dimension) so a vertex counts as buried only when it is certainly
         under copper -- the same conservative choice ``sharp_trace_corner``
-        makes.  A through-hole pad or a via spanning both outer layers covers
-        every copper layer of the stack, inner ones included.
+        makes.  A through-hole pad covers every copper layer of the stack.  A
+        via covers every layer of its drilled span, so a blind or buried via
+        also buries -- and anchors -- a track on a layer between its two ends
+        (Issue #12158).
         """
+        from kicad_tools.core.types import copper_layers_in_span
+
         from .acute_foldback import CopperDisc
 
         discs: list[CopperDisc] = []
@@ -23457,7 +23461,7 @@ class Autorouter:
                         x=via.x,
                         y=via.y,
                         radius=via.diameter / 2,
-                        layers=frozenset(via.drilled_layers),
+                        layers=frozenset(copper_layers_in_span(*via.drilled_layers)),
                         net=via.net,
                     )
                 )

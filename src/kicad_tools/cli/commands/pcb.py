@@ -2751,7 +2751,7 @@ def _update_footprint_reference(pcb, old_ref: str, new_ref: str) -> bool:
     Returns:
         True if the reference was found and updated.
     """
-    from kicad_tools.schema.pcb import _is_footprint_tag
+    from kicad_tools.schema.pcb import _is_footprint_tag, _set_field_text
 
     # Find the footprint S-expression node. ``find_all`` doesn't natively
     # support matching either footprint tag spelling, so walk descendants
@@ -2776,13 +2776,13 @@ def _update_footprint_reference(pcb, old_ref: str, new_ref: str) -> bool:
     # Update S-expression: KiCad 7 fp_text format
     for fp_text in fp_sexp.find_all("fp_text"):
         if fp_text.get_string(0) == "reference":
-            fp_text.set_atom(1, new_ref)
+            _set_field_text(fp_text, new_ref)
             break
 
     # Update S-expression: KiCad 8+ property format
     for prop in fp_sexp.find_all("property"):
         if prop.get_string(0) == "Reference":
-            prop.set_atom(1, new_ref)
+            _set_field_text(prop, new_ref)
             break
 
     # Update parsed footprint object

@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
 from kicad_tools.core.layers import COPPER_LAYER_ORDER, via_spans_layer
 from kicad_tools.geometry.copper import PAD_FALLBACK_ERODE, pad_size_box
+from kicad_tools.router.net_class import is_ground_rail_name, is_power_rail_name
 
 if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB, Zone
@@ -104,7 +105,9 @@ class NetStatus:
         total_pads: Total number of pads on this net
         connected_pads: List of connected pads
         unconnected_pads: List of unconnected pads
-        is_plane_net: Whether this net is connected to a copper zone
+        is_plane_net: Whether a copper zone is defined for this net
+        is_pour_net: Whether the router classified this incomplete net as
+            a pour during whole-board analysis, even without a zone.
         plane_layer: Primary layer of the copper zone if is_plane_net
         plane_layers: All layers with copper zones for this net
         has_routing: Whether this net has any trace segments
@@ -184,6 +187,7 @@ class NetStatus:
     padless_pieces: list[tuple[list[str], list[tuple[float, float]]]] = field(
         default_factory=list, repr=False
     )
+    is_pour_net: bool = False
 
     @property
     def pieces(self) -> list[dict]:
@@ -323,46 +327,18 @@ class NetStatus:
         """Net type: 'plane', 'signal', or 'power'."""
         if self.is_plane_net:
             return "plane"
-        # Common power net patterns
-        if self.net_name.startswith(("+", "-", "V")) or self.net_name in (
-            "GND",
-            "AGND",
-            "DGND",
-            "VCC",
-            "VDD",
-            "VSS",
-        ):
+        if is_ground_rail_name(self.net_name) or is_power_rail_name(self.net_name):
             return "power"
         return "signal"
 
     @property
     def is_advisory_incomplete(self) -> bool:
-        """Return True iff this net is incomplete only because of an advisory
-        residual (plane/pour stitching), not a genuine signal-net gap.
+        """Whether an incomplete net is treated as a plane or pour residual.
 
-        Mirrors the audit-pipeline classifier (``DRCChecker.ADVISORY_RULE_IDS``
-        contains ``connectivity``) and the auditor's ``_check_connectivity``
-        logic that splits incomplete nets into ``truly_incomplete`` vs
-        ``zone_connected``/``pour`` categories. A net is treated as advisory-
-        incomplete when it is currently flagged ``incomplete`` AND any of:
-
-        * It is connected to a copper zone (``is_plane_net`` is True), so the
-          residual is a thermal-relief / stitching artifact rather than a
-          missing signal trace.
-        * Its ``net_type`` is ``plane`` or ``power`` (power nets are expected
-          to be zone-filled regardless of whether a zone exists yet).
-
-        The pour-classifier check via :mod:`kicad_tools.router.net_class` is
-        threaded in at the :class:`NetStatusResult` level (it needs the full
-        net-id map), so this property covers only the name/zone-based cases.
+        A zone or the router's pour classification makes a gap advisory.
+        A rail name alone cannot tell us whether the net needs a trace.
         """
-        if self.status != "incomplete":
-            return False
-        if self.is_plane_net:
-            return True
-        if self.net_type in ("plane", "power"):
-            return True
-        return False
+        return self.status == "incomplete" and (self.is_plane_net or self.is_pour_net)
 
     @property
     def suggested_fix(self) -> str:
@@ -458,11 +434,9 @@ class NetStatusResult:
     Attributes:
         nets: List of all analyzed net statuses
         total_nets: Total number of nets analyzed
-        advisory_incomplete_names: Names of incomplete nets reclassified as
-            advisory-only (plane/pour stitching residuals). Populated by
-            :class:`NetStatusAnalyzer` after the router pour-net classifier
-            runs; consulted by :attr:`blocking_incomplete` to filter the
-            raw ``incomplete`` list down to genuine signal-net gaps.
+        advisory_incomplete_names: Names of incomplete nets the router
+            classified as pours. Nets with zones are also advisory, even
+            when their names are absent from this set.
     """
 
     nets: list[NetStatus] = field(default_factory=list)
@@ -763,36 +737,24 @@ class NetStatusAnalyzer:
         status_order = {"incomplete": 0, "unrouted": 1, "complete": 2}
         result.nets.sort(key=lambda n: (status_order.get(n.status, 3), n.net_name))
 
-        # Reclassify pour-net residuals as advisory (mirrors the audit
-        # pipeline's `_check_connectivity` second pass and the
-        # `ADVISORY_RULE_IDS` policy at the CI gate). The router's
-        # `classify_and_apply_rules` walks net names through the pour
-        # classifier; nets it tags `is_pour_net=True` are expected to be
-        # zone-filled even when no zone definition exists yet, so a
-        # stranded pad on such a net is a stitching residual rather than
-        # a missing signal trace.
-        incomplete_names = {n.net_name for n in result.incomplete}
-        if incomplete_names:
+        # Like the auditor, allow classified pours even before a zone exists.
+        # Share that decision between the board verdict and per-net findings.
+        incomplete = result.incomplete
+        pending_ids = {n.net_number: n.net_name for n in incomplete if n.net_number > 0}
+        if pending_ids:
             try:
                 from kicad_tools.router.net_class import classify_and_apply_rules
 
-                net_id_by_name = {
-                    net.name: net_id
-                    for net_id, net in self.pcb.nets.items()
-                    if net_id > 0 and net.name
+                rules = classify_and_apply_rules(pending_ids)
+                result.advisory_incomplete_names = {
+                    name for name, rule in rules.items() if rule.is_pour_net
                 }
-                pending_ids = {
-                    net_id_by_name[n]: n for n in incomplete_names if n in net_id_by_name
-                }
-                if pending_ids:
-                    rules = classify_and_apply_rules(pending_ids)
-                    result.advisory_incomplete_names = {
-                        n for n in incomplete_names if rules.get(n) and rules[n].is_pour_net
-                    }
             except Exception:
                 # Conservative: leave advisory_incomplete_names empty so
                 # the gate stays strict if the classifier is unavailable.
                 pass
+            for status in incomplete:
+                status.is_pour_net = status.net_name in result.advisory_incomplete_names
 
         return result
 
@@ -805,8 +767,8 @@ class NetStatusAnalyzer:
         plane nets) do not pay for a whole-board analysis.
 
         Unlike :meth:`analyze`, the pour-net advisory reclassification pass is
-        skipped (irrelevant for a per-net work list);
-        ``NetStatusResult.advisory_incomplete_names`` is left empty.
+        skipped for a per-net work list. ``NetStatus.is_pour_net`` stays
+        false and ``NetStatusResult.advisory_incomplete_names`` stays empty.
 
         Args:
             net_names: Net names to analyze. Names that do not exist on the
@@ -865,10 +827,8 @@ class NetStatusAnalyzer:
             status.is_plane_net = True
             status.plane_layers = zone_nets[net_number]
             status.plane_layer = zone_nets[net_number][0]
-            # A zone that produced no filled copper (fill disabled, or fully
-            # carved away) provides no connectivity (Issue #3482) and is NOT a
-            # basis for suppressing a connectivity error (Issue #3914): only a
-            # zone with real fill copper makes an incomplete pour net advisory.
+            # Fleet treats a zone definition as advisory. The connectivity
+            # rule in kct check also requires real fill copper (#3482, #3914).
             status.has_filled_zone = any(
                 zone.net_number == net_number and zone.filled_polygons for zone in self.pcb.zones
             )

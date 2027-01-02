@@ -90,7 +90,10 @@ Relationship to the older rule ids
 
 The error floor here is the floor ``dimensions`` (``dimension_annular_ring``)
 and ``solder_mask`` (``pth_annular_ring``) already enforce for every
-manufacturer.  This rule is the fab-view sibling of those two -- it adds the
+manufacturer, on the same via measurement: ``dimension_annular_ring`` and
+``kct audit`` read :func:`via_barrel_ring_mm` too (Issue #12138), and fall
+back to the via's top-level size only where this rule reports a padstack it
+cannot read.  This rule is the fab-view sibling of those two -- it adds the
 via warning band, the parity attribution and the unmeasured accounting below --
 so under ``--mfr jlcpcb`` a below-floor ring is listed once per rule id, the
 same way a different-net gap is listed by both ``clearance`` and
@@ -257,10 +260,12 @@ def _via_span(via: Any, copper_layers: list[str]) -> list[str]:
     layers it spans are recovered from the board's layer order.
     """
     named = list(getattr(via, "layers", None) or ())
-    if not copper_layers or any(layer not in copper_layers for layer in named):
+    if not named or not copper_layers or any(layer not in copper_layers for layer in named):
         return named
-    first, last = sorted(copper_layers.index(layer) for layer in named)
-    return copper_layers[first : last + 1]
+    # Outermost named layers, so a ``layers`` list that is not a pair is read
+    # instead of raised on (Issue #12138).
+    indices = [copper_layers.index(layer) for layer in named]
+    return copper_layers[min(indices) : max(indices) + 1]
 
 
 def via_ring_mm(via: Any, span: list[str] | None = None) -> float | None:
@@ -278,6 +283,35 @@ def via_ring_mm(via: Any, span: list[str] | None = None) -> float | None:
             return None
         diameter = min(per_layer)
     return float((diameter - via.drill) / 2)
+
+
+def via_barrel_ring_mm(via: Any, pcb: Any) -> float | None:
+    """:func:`via_ring_mm` over the copper layers ``via``'s barrel crosses on ``pcb``.
+
+    The one via measurement ``annular_ring``, ``dimension_annular_ring`` and
+    ``kct audit`` share (Issue #12138).  The barrel's own span is what is
+    measured: the two layers a through via names would miss thinner copper on
+    the inner layers between them, and every padstack entry would count layers
+    a blind via never reaches.  A via without a padstack has one diameter on
+    every layer, so the board's layers are read only for a via that has one.
+    """
+    if not getattr(via, "padstack_sizes", None):
+        return via_ring_mm(via)
+    copper_layers = [layer.name for layer in getattr(pcb, "copper_layers", None) or ()]
+    return via_ring_mm(via, _via_span(via, copper_layers))
+
+
+def via_ring_or_nominal_mm(via: Any, pcb: Any) -> float:
+    """The ring ``dimension_annular_ring`` and ``kct audit`` judge.
+
+    :func:`via_barrel_ring_mm`, or the ring of the via's top-level size when
+    its padstack cannot be read: these two callers judged that nominal size
+    before they measured the padstack, and an unreadable one gives them
+    nothing better.  ``annular_ring`` reports such a via as unmeasured instead.
+    """
+    ring = via_barrel_ring_mm(via, pcb)
+    # ``is None``, never falsiness: a measured zero is a ring, and it must fail.
+    return float((via.size - via.drill) / 2) if ring is None else ring
 
 
 class PadRing(NamedTuple):
@@ -599,7 +633,6 @@ def check_annular_ring(
 
     results = DRCResults(rules_checked=2)
     origin = board_origin(pcb)
-    copper_layers = [layer.name for layer in getattr(pcb, "copper_layers", None) or ()]
     # reason -> identities the rule could not measure.
     unmeasured: dict[str, list[str]] = {}
 
@@ -607,7 +640,7 @@ def check_annular_ring(
         if getattr(via, "via_type", None) == "micro" or getattr(via, "is_micro", False):
             continue
         identity = via_ref(via, origin)
-        ring = via_ring_mm(via, _via_span(via, copper_layers))
+        ring = via_barrel_ring_mm(via, pcb)
         if ring is None:
             unmeasured.setdefault(_UNREADABLE_VIA_PADSTACK, []).append(identity)
             continue

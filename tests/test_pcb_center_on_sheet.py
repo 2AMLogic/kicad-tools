@@ -243,6 +243,14 @@ class TestTranslationExactness:
 # --------------------------------------------------------------------------
 
 
+def _a4_rect(width: float, height: float, x: float = 100, y: float = 100) -> str:
+    return f"""(kicad_pcb
+    (paper "A4")
+    (gr_rect (start {x} {y}) (end {x + width:.6f} {y + height:.6f}) (layer "Edge.Cuts"))
+)
+"""
+
+
 class TestIdempotency:
     def test_second_run_is_noop(self):
         first, r1 = center_pcb_text(make_pcb())
@@ -261,6 +269,44 @@ class TestIdempotency:
         r2 = center_on_sheet(p)
         assert not r2.changed
         assert p.read_bytes() == blob
+
+    @pytest.mark.parametrize(
+        "width, height, grid",
+        [
+            (30.05, 20, 0.05),
+            (10.25, 20, 0.05),
+            (30, 10.05, 0.05),
+            (30.05, 10.05, 0.05),
+            (30.1, 20, 0.1),
+            (96.950001, 20, 0.049999),  # Half a step is 24,999.5 nm.
+        ],
+    )
+    def test_half_step_second_run_is_noop(self, tmp_path, width, height, grid):
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(_a4_rect(width, height))
+        first = center_on_sheet(pcb, grid=grid)
+        assert first.changed
+        for delta in (first.dx_mm, first.dy_mm):
+            assert delta / grid == pytest.approx(round(delta / grid), abs=1e-12)
+
+        blob = pcb.read_bytes()
+        bbox = edge_cuts_bbox(blob.decode())
+        assert bbox is not None
+        x0, y0, x1, y1 = bbox
+        # Either side of a tie is valid. Allow for float noise at the boundary.
+        assert (x0 + x1) / 2 == pytest.approx(USABLE_CX, abs=grid / 2 + 1e-12)
+        assert (y0 + y1) / 2 == pytest.approx(USABLE_CY, abs=grid / 2 + 1e-12)
+
+        second = center_on_sheet(pcb, grid=grid)
+        assert not second.changed
+        assert pcb.read_bytes() == blob
+
+    @pytest.mark.parametrize("width", [10.05, 30.05])
+    def test_half_step_at_centered_origin_is_noop(self, width):
+        text = _a4_rect(width, 20, *centered_origin(width, 20))
+        result, report = center_pcb_text(text)
+        assert not report.changed
+        assert result == text
 
 
 # --------------------------------------------------------------------------
@@ -1459,3 +1505,202 @@ class TestSurfaceStripsSurviveCentering:
             "wires": [],
             "surface_strips": self.STRIPS,
         }
+
+
+# --------------------------------------------------------------------------
+# Curved and footprint-owned outlines (Issue #12156)
+# --------------------------------------------------------------------------
+# The command used to measure the outline with a scan of its own that read
+# only the stored points of each top-level graphic: a circle's centre and one
+# rim point, an arc's start/mid/end, and nothing drawn inside a footprint.  A
+# round board was therefore placed off-centre, or left on a sheet it does not
+# fit.  It now measures with the shared ``board_outline_bounds``, as
+# ``kct pcb page-fit`` does.
+
+
+def _outline_pcb(body: str) -> str:
+    """The issue's reproducer board on an A4 sheet, with *body* as its outline."""
+    return f"""(kicad_pcb (version 20240108) (generator "test")
+ (general (thickness 1.6))
+ (paper "A4")
+ (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+ (setup (pad_to_mask_clearance 0))
+ (net 0 "")
+{body})
+"""
+
+
+_EDGE = '(stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts")'
+
+CIRCLE_50 = f" (gr_circle (center 110 110) (end 135 110) {_EDGE})\n"
+CIRCLE_200 = f" (gr_circle (center 110 110) (end 210 110) {_EDGE})\n"
+SQUARE_200 = f" (gr_rect (start 10 10) (end 210 210) {_EDGE})\n"
+#: A 180 mm circle about (110, 110) with its right side cut flat at x = 164:
+#: the chord is 54 mm from the centre and reaches 72 mm either side of it.
+FLAT_SIDED_180 = (
+    f" (gr_arc (start 164 38) (mid 20 110) (end 164 182) {_EDGE})\n"
+    f" (gr_line (start 164 182) (end 164 38) {_EDGE})\n"
+)
+#: A 50 mm square that exists only as a graphic inside a footprint.
+FOOTPRINT_SQUARE_50 = f""" (footprint "Lib:Outline" (layer "F.Cu") (at 60 50)
+  (fp_rect (start -25 -25) (end 25 25) {_EDGE}))
+"""
+#: 200 x 100 mm as drawn, 100 x 200 mm on the board: too tall for A4.
+FOOTPRINT_ROTATED_200 = f""" (footprint "Lib:Outline" (layer "F.Cu") (at 150 110 90)
+  (fp_rect (start -100 -50) (end 100 50) {_EDGE}))
+"""
+
+A3_USABLE = (10.0, 10.0, 410.0, 252.0)
+
+#: body, outline bounds as authored, sheet chosen, outline bounds once centered
+OUTLINE_CASES = [
+    pytest.param(CIRCLE_50, (85, 85, 135, 135), "A4", (123.5, 62.5, 173.5, 112.5), id="circle-50"),
+    pytest.param(CIRCLE_200, (10, 10, 210, 210), "A3", (110, 31, 310, 231), id="circle-200"),
+    pytest.param(
+        FLAT_SIDED_180, (20, 20, 164, 200), "A3", (138, 41, 282, 221), id="flat-sided-circle-180"
+    ),
+    pytest.param(
+        FOOTPRINT_SQUARE_50,
+        (35, 25, 85, 75),
+        "A4",
+        (123.5, 62.5, 173.5, 112.5),
+        id="footprint-square-50",
+    ),
+    pytest.param(
+        FOOTPRINT_ROTATED_200,
+        (100, 10, 200, 210),
+        "A3",
+        (160, 31, 260, 231),
+        id="footprint-rotated-200x100",
+    ),
+]
+
+
+class TestCurvedAndFootprintOutlines:
+    @pytest.mark.parametrize(("body", "before", "paper", "after"), OUTLINE_CASES)
+    def test_sheet_choice_and_position(self, body, before, paper, after):
+        new_text, report = center_pcb_text(_outline_pcb(body))
+
+        assert report.bbox_before == pytest.approx(before)
+        assert (report.paper_before, report.paper_after) == ("A4", paper)
+        assert f'(paper "{paper}")' in new_text
+        assert report.usable_area == (A3_USABLE if paper == "A3" else usable_area(A4_W, A4_H))
+        # Where the outline really is afterwards, measured from the moved text.
+        moved = edge_cuts_bbox(new_text)
+        assert moved == pytest.approx(after)
+        assert report.bbox_after == pytest.approx(after)
+        x0, y0, x1, y1 = report.usable_area
+        assert x0 <= moved[0] and y0 <= moved[1] and moved[2] <= x1 and moved[3] <= y1
+        assert (moved[0] + moved[2]) / 2 == pytest.approx((x0 + x1) / 2)
+        assert (moved[1] + moved[3]) / 2 == pytest.approx((y0 + y1) / 2)
+
+    @pytest.mark.parametrize(("body", "before", "paper", "after"), OUTLINE_CASES)
+    def test_second_run_is_noop(self, body, before, paper, after):
+        first, r1 = center_pcb_text(_outline_pcb(body))
+        second, r2 = center_pcb_text(first)
+        assert r1.changed
+        assert not r2.changed
+        assert second == first
+
+    def test_round_board_gets_the_sheet_and_place_of_a_square_of_its_extent(self):
+        _, circle = center_pcb_text(_outline_pcb(CIRCLE_200))
+        _, square = center_pcb_text(_outline_pcb(SQUARE_200))
+        assert circle.paper_after == square.paper_after == "A3"
+        assert circle.bbox_after == square.bbox_after
+        assert (circle.dx_mm, circle.dy_mm) == (square.dx_mm, square.dy_mm)
+
+    @pytest.mark.parametrize("paper", ["keep", "A4"])
+    def test_round_board_too_tall_for_the_sheet_is_refused(self, paper):
+        # 200 mm across, against the 155 mm of usable height on A4.
+        with pytest.raises(ValueError, match=r"200 x 200 mm\) does not fit"):
+            center_pcb_text(_outline_pcb(CIRCLE_200), paper=paper)
+
+    def test_circle_is_written_centered(self, tmp_path: Path):
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(_outline_pcb(CIRCLE_50))
+        report = center_on_sheet(pcb)
+        assert (report.dx_mm, report.dy_mm) == (38.5, -22.5)
+        assert "(gr_circle (center 148.5 87.5) (end 173.5 87.5)" in pcb.read_text()
+
+    def test_footprint_outline_moves_with_its_footprint(self):
+        new_text, report = center_pcb_text(_outline_pcb(FOOTPRINT_SQUARE_50))
+        assert (report.dx_mm, report.dy_mm) == (88.5, 37.5)
+        assert "(at 148.5 87.5)" in new_text
+        assert "(fp_rect (start -25 -25) (end 25 25)" in new_text  # footprint-relative
+
+    def test_cli_reports_the_round_board_at_its_full_size(self, tmp_path: Path, capsys):
+        from kicad_tools.cli import main
+
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(_outline_pcb(CIRCLE_200))
+        original = pcb.read_bytes()
+
+        assert main(["pcb", "center-on-sheet", str(pcb), "--dry-run"]) == 0
+
+        out = capsys.readouterr().out
+        assert "[200 x 200 mm]" in out
+        assert "Paper: A4 -> A3" in out
+        assert pcb.read_bytes() == original
+
+
+#: An otherwise centrable 30 x 20 mm board carrying one Edge.Cuts graphic the
+#: shared bounds refuse, and the message the refusal gives.
+MALFORMED_OUTLINES = [
+    pytest.param(
+        f' (gr_text "REV A" (at 110 110) (layer "Edge.Cuts"))\n'
+        f" (gr_rect (start 100 100) (end 130 120) {_EDGE})\n",
+        "Unsupported Edge.Cuts geometry: gr_text",
+        id="text-on-edge-cuts",
+    ),
+    pytest.param(
+        f" (gr_rect (start 100 100) (end 130 120) {_EDGE})\n"
+        f" (gr_arc (start 100 100) (mid 115 100) (end 130 100) {_EDGE})\n",
+        "Malformed Edge.Cuts gr_arc: collinear arc points",
+        id="collinear-arc",
+    ),
+]
+
+
+class TestMalformedOutlineIsRefused:
+    """A board whose outline cannot be measured is left exactly as it was."""
+
+    @pytest.mark.parametrize(("body", "message"), MALFORMED_OUTLINES)
+    def test_no_partial_measurement(self, body, message):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            center_pcb_text(_outline_pcb(body))
+
+    @pytest.mark.parametrize("fmt", ["text", "json"])
+    @pytest.mark.parametrize(("body", "message"), MALFORMED_OUTLINES)
+    def test_cli_exits_1_without_writing(self, tmp_path: Path, capsys, fmt, body, message):
+        from kicad_tools.cli import main
+
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(_outline_pcb(body))
+        original = pcb.read_bytes()
+
+        assert main(["pcb", "center-on-sheet", str(pcb), "--format", fmt]) == 1
+
+        captured = capsys.readouterr()
+        if fmt == "json":
+            assert json.loads(captured.out) == {"error": message}
+            assert captured.err == ""
+        else:
+            assert captured.out == "" and f"Error: {message}" in captured.err
+        assert "Traceback" not in captured.err
+        assert pcb.read_bytes() == original
+        assert [p.name for p in tmp_path.iterdir()] == [pcb.name]
+
+    @pytest.mark.parametrize(("body", "message"), MALFORMED_OUTLINES)
+    def test_cli_creates_no_output_copy(self, tmp_path: Path, capsys, body, message):
+        from kicad_tools.cli import main
+
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(_outline_pcb(body))
+        original = pcb.read_bytes()
+        out = tmp_path / "centered.kicad_pcb"
+
+        assert main(["pcb", "center-on-sheet", str(pcb), "-o", str(out)]) == 1
+
+        assert f"Error: {message}" in capsys.readouterr().err
+        assert pcb.read_bytes() == original
+        assert [p.name for p in tmp_path.iterdir()] == [pcb.name]

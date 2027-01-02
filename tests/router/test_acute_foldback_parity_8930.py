@@ -48,6 +48,8 @@ import pytest
 
 pytest.importorskip("shapely")
 
+from kicad_tools.core.layers import resolve_via_type  # noqa: E402
+from kicad_tools.core.types import copper_layers_in_span  # noqa: E402
 from kicad_tools.explain.checks.acid_trap import (  # noqa: E402
     ANGLE_FLOAT_EPS_DEG,
     ANGLE_TOLERANCE_DEG,
@@ -67,7 +69,7 @@ from kicad_tools.router.acute_foldback import (  # noqa: E402
     gating_corner_keys,
 )
 from kicad_tools.router.layers import Layer  # noqa: E402
-from kicad_tools.router.primitives import Segment  # noqa: E402
+from kicad_tools.router.primitives import Segment, Via  # noqa: E402
 from kicad_tools.schema.pcb import PCB  # noqa: E402
 from kicad_tools.schema.pcb import Segment as BoardSegment  # noqa: E402
 from kicad_tools.validate.rules import sharp_trace_corner as rule_side  # noqa: E402
@@ -83,6 +85,7 @@ _ROUTER_NET = {"SIG": SIG_NET, "OTHER": OTHER_NET}
 _ROUTER_LAYER = {
     "F.Cu": Layer.F_CU,
     "In1.Cu": Layer.IN1_CU,
+    "In2.Cu": Layer.IN2_CU,
     "B.Cu": Layer.B_CU,
 }
 
@@ -99,8 +102,10 @@ J_FAR: Point = (150.0, 10.0)
 class Disc:
     """Pad/via copper, as plain numbers both sides are built from.
 
-    ``kind`` is ``"via"`` (through via, circular), ``"smd"`` (rect pad on
-    ``layer``) or ``"thru"`` (through-hole pad on ``*.Cu``).
+    ``kind`` is ``"via"`` (circular, drilled between the two layers of
+    ``span`` -- a through via unless a partial span makes it blind or
+    buried), ``"smd"`` (rect pad on ``layer``) or ``"thru"`` (through-hole
+    pad on ``*.Cu``).
     """
 
     kind: str
@@ -109,6 +114,7 @@ class Disc:
     size: tuple[float, float]
     net: str = "SIG"
     layer: str = "F.Cu"
+    span: tuple[str, str] = ("F.Cu", "B.Cu")
 
 
 @dataclass(frozen=True)
@@ -301,6 +307,43 @@ CASES: tuple[Case, ...] = (
         layer="B.Cu",
         discs=(Disc("smd", *J, (1.6, 1.6)),),
     ),
+    # -- partial-span vias: copper on every layer between their two ends ---
+    # (Issue #12158: neither side may read the pair as "these two layers".)
+    Case(
+        "inner_layer_blind_via_passing_through_buries",
+        (leg(0, 5.0), leg(45, 3.0)),
+        layer="In1.Cu",
+        discs=(Disc("via", *J, (0.65, 0.65), span=("F.Cu", "In2.Cu")),),
+    ),
+    Case(
+        "inner_layer_blind_via_stopping_short_does_not_bury",
+        (leg(0, 5.0), leg(45, 3.0)),
+        layer="In1.Cu",
+        discs=(Disc("via", *J, (0.65, 0.65), span=("B.Cu", "In2.Cu")),),
+    ),
+    Case(
+        "inner_layer_buried_via_end_layer_buries",
+        (leg(0, 5.0), leg(45, 3.0)),
+        layer="In2.Cu",
+        discs=(Disc("via", *J, (0.65, 0.65), span=("In1.Cu", "In2.Cu")),),
+    ),
+    Case(
+        "front_layer_buried_via_does_not_bury",
+        (leg(0, 5.0), leg(45, 3.0)),
+        discs=(Disc("via", *J, (0.65, 0.65), span=("In1.Cu", "In2.Cu")),),
+    ),
+    Case(
+        "back_layer_blind_via_from_front_does_not_bury",
+        (leg(0, 5.0), leg(45, 3.0)),
+        layer="B.Cu",
+        discs=(Disc("via", *J, (0.65, 0.65), span=("F.Cu", "In2.Cu")),),
+    ),
+    Case(
+        "inner_layer_branch_junction_on_blind_via_buried",
+        (leg(0, 4.0), leg(45, 4.0), leg(180, 4.0)),
+        layer="In1.Cu",
+        discs=(Disc("via", *J, (0.65, 0.65), span=("F.Cu", "In2.Cu")),),
+    ),
     # -- branch (degree-3) junctions ---------------------------------------
     Case(
         "branch_junction_open_acute_wedge",
@@ -375,9 +418,10 @@ def _board_text(case: Case) -> str:
         net = _NET_NUMBER[d.net]
         name = d.net
         if d.kind == "via":
+            keyword = resolve_via_type(d.span)[0] or ""
             parts.append(
-                f"(via (at {_f(d.x)} {_f(d.y)}) (size {_f(d.size[0])}) (drill 0.3) "
-                f'(layers "F.Cu" "B.Cu") (net {net}))'
+                f"(via {keyword} (at {_f(d.x)} {_f(d.y)}) (size {_f(d.size[0])}) (drill 0.3) "
+                f'(layers "{d.span[0]}" "{d.span[1]}") (net {net}))'
             )
             continue
         if d.kind == "smd":
@@ -396,8 +440,8 @@ def _board_text(case: Case) -> str:
         )
     return (
         '(kicad_pcb (version 20240108) (generator "test")\n'
-        '  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (31 "B.Cu" signal) '
-        '(44 "Edge.Cuts" user))\n'
+        '  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) '
+        '(31 "B.Cu" signal) (44 "Edge.Cuts" user))\n'
         '  (net 0 "") (net 1 "SIG") (net 2 "OTHER")\n  ' + "".join(parts) + "\n)\n"
     )
 
@@ -416,11 +460,28 @@ def router_segments(case: Case) -> list[Segment]:
     ]
 
 
+def _via_disc_layers(d: Disc) -> frozenset[Layer]:
+    """A via's disc layers, derived as ``Autorouter._foldback_copper_discs`` does."""
+    via = Via(
+        x=d.x,
+        y=d.y,
+        drill=0.3,
+        diameter=d.size[0],
+        layers=(_ROUTER_LAYER[d.span[0]], _ROUTER_LAYER[d.span[1]]),
+        net=_ROUTER_NET[d.net],
+        span_type=resolve_via_type(d.span)[0],
+    )
+    return frozenset(copper_layers_in_span(*via.drilled_layers))
+
+
 def router_discs(case: Case) -> list[CopperDisc]:
     outer = frozenset({Layer.F_CU, Layer.B_CU})
     out = []
     for d in case.discs:
-        layers = outer if d.kind in ("via", "thru") else frozenset({_ROUTER_LAYER[d.layer]})
+        if d.kind == "via":
+            layers = _via_disc_layers(d)
+        else:
+            layers = outer if d.kind == "thru" else frozenset({_ROUTER_LAYER[d.layer]})
         out.append(
             CopperDisc(
                 x=d.x,
@@ -715,6 +776,11 @@ class TestTableIsNotVacuous:
             ("via_buried", "via_beside_vertex_not_buried"),
             ("smd_pad_buried", "other_net_pad_does_not_bury"),
             ("inner_layer_through_via_buries", "inner_layer_open_wedge"),
+            (
+                "inner_layer_blind_via_passing_through_buries",
+                "inner_layer_blind_via_stopping_short_does_not_bury",
+            ),
+            ("inner_layer_buried_via_end_layer_buries", "front_layer_buried_via_does_not_bury"),
             ("angle_89_0_upper_bound", "open_wedge_88_9"),
             ("angle_89_0_upper_bound_at_x150", "open_wedge_88_9_at_x150"),
             ("angle_89_1_above_upper_bound", "open_wedge_88_9"),
