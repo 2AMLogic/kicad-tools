@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
 from kicad_tools.core.layers import COPPER_LAYER_ORDER, via_spans_layer
+from kicad_tools.core.pad_islands import find_pad_islands
 from kicad_tools.geometry.copper import PAD_FALLBACK_ERODE, pad_size_box
 from kicad_tools.router.net_class import is_ground_rail_name, is_power_rail_name
 
@@ -1005,7 +1006,7 @@ class NetStatusAnalyzer:
         if self.strict:
             return self._contact_islands(net_number, pad_ids)
         graph = self._build_connectivity_graph_legacy(net_number, pad_infos)
-        return self._find_islands(graph, pad_ids)
+        return find_pad_islands(graph, pad_ids)
 
     def _contact_islands(
         self,
@@ -2081,45 +2082,3 @@ class NetStatusAnalyzer:
             True if point is inside polygon
         """
         return _core_point_in_polygon(point[0], point[1], polygon, boundary_inside=False)
-
-    def _find_islands(
-        self,
-        graph: dict[str, set[str]],
-        pads: list[str],
-    ) -> list[list[str]]:
-        """Find disconnected islands in the legacy proximity graph.
-
-        Args:
-            graph: Adjacency list
-            pads: List of pad names
-
-        Returns:
-            List of islands (connected components)
-        """
-        visited: set[str] = set()
-        islands: list[list[str]] = []
-
-        for pad in pads:
-            if pad in visited:
-                continue
-
-            island: list[str] = []
-            queue = [pad]
-
-            while queue:
-                current = queue.pop(0)
-                if current in visited:
-                    continue
-                visited.add(current)
-
-                if current in pads:
-                    island.append(current)
-
-                for neighbor in graph.get(current, set()):
-                    if neighbor not in visited:
-                        queue.append(neighbor)
-
-            if island:
-                islands.append(sorted(island))
-
-        return islands

@@ -203,7 +203,7 @@ def test_strict_islands_keep_query_and_status_order(tmp_path: Path, monkeypatch,
     def fail_search(*args, **kwargs):
         pytest.fail("Strict connectivity already has copper components")
 
-    monkeypatch.setattr(NetStatusAnalyzer, "_find_islands", fail_search)
+    monkeypatch.setattr(NetStatusAnalyzer, "_build_connectivity_graph_legacy", fail_search)
     lone = ["J1.1"]
     first = ["J1.2", "J1.3", "J1.4", "J1.5", "J1.6"]
     # Physical ID __pad:0:10 sorts before __pad:0:6, regardless of display name.

@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 from kicad_tools._shapely import has_shapely as _has_shapely
 from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
 from kicad_tools.core.geometry import require_finite_track
+from kicad_tools.core.pad_islands import find_pad_islands
 from kicad_tools.geometry.copper import (
     PAD_FALLBACK_ERODE,
     pad_copper_outline,
@@ -436,7 +437,7 @@ class ConnectivityValidator:
             graph = self._build_connectivity_graph_legacy(net_number)
 
             # Check if all pads are connected
-            islands = self._find_islands(graph, pads)
+            islands = find_pad_islands(graph, pads)
 
             if len(islands) <= 1:
                 connected_count += 1
@@ -1866,53 +1867,6 @@ class ConnectivityValidator:
             for a, p in enumerate(pads_in_zone):
                 for other in pads_in_zone[a + 1 :]:
                     connect(p, other)
-
-    def _find_islands(
-        self,
-        graph: dict[str, set[str]],
-        pads: list[str],
-    ) -> list[list[str]]:
-        """Find disconnected islands in connectivity graph.
-
-        Uses BFS to find connected components among the given pads.
-
-        Args:
-            graph: Adjacency list of pad connectivity
-            pads: List of pad IDs to check
-
-        Returns:
-            List of islands, each island is a list of connected pads
-        """
-        visited: set[str] = set()
-        islands: list[list[str]] = []
-
-        for pad in pads:
-            if pad in visited:
-                continue
-
-            # BFS to find all connected pads
-            island: list[str] = []
-            queue = [pad]
-
-            while queue:
-                current = queue.pop(0)
-                if current in visited:
-                    continue
-                visited.add(current)
-
-                # Only include pads from our list
-                if current in pads:
-                    island.append(current)
-
-                # Add neighbors
-                for neighbor in graph.get(current, set()):
-                    if neighbor not in visited:
-                        queue.append(neighbor)
-
-            if island:
-                islands.append(sorted(island))
-
-        return islands
 
     def _create_issue(
         self,
