@@ -280,8 +280,11 @@ class ReportDataCollector:
         tht_count = sum(1 for mt in mount_types if mt == "through_hole")
         other_count = total_fp - smd_count - tht_count
 
-        # Board dimensions via Edge.Cuts parsing (same pattern as ManufacturingAudit)
-        board_width, board_height = self._get_board_dimensions(pcb)
+        try:
+            board_width, board_height = pcb.board_size
+        except ValueError as exc:
+            logger.warning("Cannot measure board outline for report: %s", exc)
+            board_width, board_height = 0.0, 0.0
 
         # Net count consistency (issue #2731): use NetStatusAnalyzer.total_nets
         # so the report agrees with `kct net-status` and the pipeline route
@@ -1259,38 +1262,6 @@ class ReportDataCollector:
         path = output_dir / f"{name}.json"
         _write_json(path, _make_envelope(data, self.pcb_path))
         files[name] = path
-
-    def _get_board_dimensions(self, pcb: Any) -> tuple[float, float]:
-        """Get board dimensions (width, height) in mm from Edge.Cuts.
-
-        Skips circle elements (mounting hole cutouts) whose ``start``
-        coordinates are parser artifacts (typically ``(0, 0)``).
-        """
-        min_x = min_y = float("inf")
-        max_x = max_y = float("-inf")
-
-        for item in pcb.graphic_items:
-            if item.layer != "Edge.Cuts":
-                continue
-            # Skip circles — their start/end don't represent board outline
-            gtype = getattr(item, "graphic_type", None)
-            if gtype == "circle":
-                continue
-            if hasattr(item, "start"):
-                min_x = min(min_x, item.start[0])
-                min_y = min(min_y, item.start[1])
-                max_x = max(max_x, item.start[0])
-                max_y = max(max_y, item.start[1])
-            if hasattr(item, "end"):
-                min_x = min(min_x, item.end[0])
-                min_y = min(min_y, item.end[1])
-                max_x = max(max_x, item.end[0])
-                max_y = max(max_y, item.end[1])
-
-        if min_x != float("inf"):
-            return (max_x - min_x, max_y - min_y)
-
-        return (0.0, 0.0)
 
     @staticmethod
     def _severity_breakdown(reports: list[Any]) -> dict[str, int]:

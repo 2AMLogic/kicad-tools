@@ -3596,7 +3596,7 @@ class _FloorPcb:
         self.vias = vias
         self.segments = []  # -> min trace width falls back to the 0.15 default
         self.copper_layers = ["F.Cu", "B.Cu"]
-        self.graphic_items = []  # -> board size falls back to the 100x100 default
+        self.board_size = (0.0, 0.0)  # No outline, so audit uses the 100x100 default
         self.setup = None  # -> min clearance falls back to the 0.2 default
 
 
