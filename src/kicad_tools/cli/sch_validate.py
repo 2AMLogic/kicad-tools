@@ -344,7 +344,7 @@ def check_missing_values(schematic_path: str) -> list[ValidationIssue]:
                 sch = Schematic.load(node.path)
                 for sym in sch.symbols:
                     # Skip power symbols
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         continue
 
                     # Check for missing value
@@ -467,11 +467,9 @@ def check_no_connect_on_input_pins(schematic_path: str) -> list[ValidationIssue]
                 if not nc_points:
                     continue
 
+                # ``sch.symbols`` holds no power symbols: this model keeps
+                # them apart in ``sch.power_symbols``.
                 for sym in sch.symbols:
-                    # Skip power symbols -- their pins are always power_in/power_out
-                    if sym.symbol_def.lib_id.startswith("power:"):
-                        continue
-
                     for pin in sym.symbol_def.pins:
                         if pin.pin_type != "input":
                             continue
@@ -1014,7 +1012,7 @@ def check_duplicate_references(schematic_path: str) -> list[ValidationIssue]:
                 sheet_path = node.get_path_string()
                 for sym_index, sym in enumerate(sch.symbols):
                     # Skip power symbols -- they reuse refs like #PWR01
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         continue
 
                     ref = sym.instance_reference(node.instance_path)
@@ -1645,9 +1643,6 @@ def check_boot0_pulldown(
                 # Skip switches/buttons (legitimate for entering bootloader)
                 if _is_switch_or_button(conn_lib_id):
                     continue
-                # Skip power symbols
-                if conn_lib_id.startswith("power:"):
-                    continue
                 # Skip pins that are themselves BOOT0-named
                 if _is_boot0_pin(conn_pin_name):
                     continue
@@ -1705,10 +1700,6 @@ def check_pin_net_semantic_mismatch(
 
                 for ref, entry in pin_map.items():
                     lib_id: str = entry.get("lib_id", "")
-
-                    # Skip power symbols
-                    if lib_id.startswith("power:"):
-                        continue
 
                     # Skip passive components
                     if _is_passive_component(lib_id):
@@ -2220,8 +2211,8 @@ def check_power_pin_polarity(
     detects VCC and GND pins on the *same* net -- polarity errors involve a
     single pin on a net whose polarity contradicts the pin name.
 
-    Power symbols (``lib_id`` starting with ``power:``) are skipped since
-    they define nets rather than consume them.
+    Power symbols are not in the pin map, since they define nets rather
+    than consume them.
     """
     issues: list[ValidationIssue] = []
 
@@ -2234,12 +2225,6 @@ def check_power_pin_polarity(
                 sheet_path = node.get_path_string()
 
                 for ref, entry in pin_map.items():
-                    lib_id: str = entry.get("lib_id", "")
-
-                    # Skip power symbols -- they define nets, not consume them
-                    if lib_id.startswith("power:"):
-                        continue
-
                     pins_data: dict[str, dict] = entry.get("pins", {})
 
                     for pin_num, pin_info in pins_data.items():
@@ -2343,8 +2328,7 @@ def check_fully_unconnected_components(
     of its pin positions.  Such components are almost always placement errors.
 
     Exclusions (to avoid false positives):
-    - Power symbols (``lib_id`` starts with ``power:``) -- already skipped by
-      ``resolve_pin_map``
+    - Power symbols -- already skipped by ``resolve_pin_map``
     - DNP symbols
     - Graphical-only symbols (``in_bom=no`` and ``on_board=no``)
     - Symbols whose library pins are all typed ``no_connect``
@@ -2402,7 +2386,7 @@ def check_fully_unconnected_components(
                         continue
                     ref_values[ref] = sym.value or "?"
 
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         skip_refs.add(ref)
                     if sym.dnp:
                         skip_refs.add(ref)
@@ -2688,7 +2672,7 @@ def check_symbol_footprint_pin_mismatch(
 
                 for sym in sch.symbols:
                     # Skip power symbols
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         continue
 
                     # Skip DNP
@@ -2782,8 +2766,7 @@ def check_lib_symbols_mismatch(schematic_path: str, lib_manager=None) -> list[Va
     ``lib_symbols``, downstream consumers such as ERC, pin-map, and other
     validate checks silently fail because ``get_lib_symbol()`` returns ``None``.
 
-    Power symbols (``lib_id`` starting with ``power:``) are skipped because
-    KiCad handles them separately.
+    Power symbols are skipped because KiCad handles them separately.
     """
     issues: list[ValidationIssue] = []
 
@@ -2804,7 +2787,7 @@ def check_lib_symbols_mismatch(schematic_path: str, lib_manager=None) -> list[Va
 
                 for sym in sch.symbols:
                     # Skip power symbols
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         continue
 
                     if sym.lib_id and sym.lib_id not in defined_lib_ids:
@@ -3155,7 +3138,7 @@ def check_bom_variety(schematic_path: str) -> list[ValidationIssue]:
                 sch = Schematic.load(node.path)
                 for sym in sch.symbols:
                     # Skip power symbols
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         continue
 
                     # Skip DNP
@@ -3284,7 +3267,7 @@ def check_value_consistency(schematic_path: str) -> list[ValidationIssue]:
                 sch = Schematic.load(node.path)
                 for sym in sch.symbols:
                     # Skip power symbols
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         continue
 
                     # Skip DNP

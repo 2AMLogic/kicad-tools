@@ -140,7 +140,7 @@ def check_symbol_connections(
     for symbol in schematic.symbols:
         # Skip power symbols -- they are handled as net-name sources
         # inside the wire graph, not as components to check.
-        if symbol.lib_id.startswith("power:"):
+        if schematic.is_power_symbol(symbol):
             continue
 
         # Apply filter
@@ -277,7 +277,7 @@ def check_mid_wire_attachments(
     """
     pin_coords: set[Coord] = set()
     for symbol in schematic.symbols:
-        if symbol.lib_id.startswith("power:"):
+        if schematic.is_power_symbol(symbol):
             continue
         lib_sym = _resolve_lib_symbol(schematic, symbol.lib_id, lib_manager)
         if not lib_sym:

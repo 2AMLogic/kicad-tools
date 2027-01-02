@@ -6,11 +6,29 @@ with the same ``_variant`` builder as ``test_bom_virtual_parts`` (#7615).
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
+
 import pytest
 
+from kicad_tools.cli import (
+    sch_add_no_connect,
+    sch_check_connections,
+    sch_find_unconnected,
+    sch_list_labels,
+    sch_pin_map,
+    sch_preflight,
+    sch_reconnect_pin,
+    sch_validate,
+)
+from kicad_tools.cli.runner import find_kicad_cli
 from kicad_tools.cli.sch_fix_annotation import _extract_all_symbols, _is_power_symbol
 from kicad_tools.cli.sch_footprint_common import iter_missing_footprint_symbols
+from kicad_tools.operations.netlist import export_netlist
+from kicad_tools.schema import Schematic as SchemaSchematic
 from kicad_tools.schema.bom import extract_bom
+from kicad_tools.schema.label import PowerSymbol as LabelPowerSymbol
 from kicad_tools.schematic.models.elements import PowerSymbol
 from kicad_tools.schematic.models.schematic import Schematic as ParserSchematic
 from kicad_tools.sexp import parse_string
@@ -189,3 +207,194 @@ def test_hash_rule_needs_missing_entry():
     assert is_power_symbol("Graphic:Missing", "#LOGO1", lookup=lookup)
     # No lookup: presence is unknown, the ``#`` convention still applies.
     assert is_power_symbol("Graphic:Logo", "#LOGO1")
+
+
+# --- ``kct sch`` commands use the shared predicate too (#12108) ------------
+#
+# KiCad's netlist does not depend on which library a power symbol comes from,
+# so neither may the schematic commands. Each schematic below is copied with
+# nothing changed but that library name: stock ``power:``, the
+# ``kicad_tools_pwr:`` that ``Schematic.add_pwr_symbol`` writes, and a project
+# library.
+
+REPO = Path(__file__).resolve().parents[1]
+POWER_SHEET = REPO / "tests/fixtures/project_archive_10108/power.kicad_sch"
+POWER_LIBS = ("power", "kicad_tools_pwr", "mylib")
+RENAMED_LIBS = POWER_LIBS[1:]
+RENAMED_SCHEMATICS = (
+    "tests/fixtures/project_archive_10108/power.kicad_sch",
+    "tests/fixtures/sheet_qualified_lvs/root_sq.kicad_sch",
+    "boards/01-voltage-divider/output/voltage_divider.kicad_sch",
+    # Power symbols on labelled stubs: where ``connections``, ``validate`` and
+    # ``add-no-connect`` used to take them for floating parts.
+    "examples/08-label-based-schematic/label_based_mcu.kicad_sch",
+)
+SCH_COMMANDS = {
+    "labels": (sch_list_labels.main, ["--type", "power"]),
+    "pin-map": (sch_pin_map.main, []),
+    "connections": (sch_check_connections.main, ["-v"]),  # the symbol and pin counts
+    "unconnected": (sch_find_unconnected.main, []),
+    "add-no-connect": (sch_add_no_connect.main, ["--auto", "--dry-run"]),
+    "preflight": (sch_preflight.main, []),
+    # ERC is KiCad's own report and names the library; ``project_instances``
+    # still reads raw text (out of scope for #12108).
+    "validate": (sch_validate.main, ["--skip", "erc", "--skip", "project_instances"]),
+}
+
+
+def _renamed(tmp_path: Path, schematic: Path, lib: str) -> Path:
+    """Copy *schematic*'s sheets into ``tmp_path/<lib>``, renaming only the
+    power symbols' library from ``power:`` to ``<lib>:``."""
+    dest = tmp_path / lib
+    dest.mkdir()
+    for sheet in schematic.parent.glob("*.kicad_sch"):
+        (dest / sheet.name).write_text(sheet.read_text().replace('"power:', f'"{lib}:'))
+    return dest / schematic.name
+
+
+def _sch_output(capsys, command: str, path: Path) -> str:
+    """What ``kct sch <command>`` prints for *path*, library name aside."""
+    main, extra = SCH_COMMANDS[command]
+    try:
+        code = main([str(path), *extra])
+    except SystemExit as exc:  # ``validate`` and ``preflight`` exit on findings
+        code = exc.code
+    text = f"exit {code}\n{capsys.readouterr().out}".replace(str(path.parent), "DIR")
+    # Board 01 already mixes ``kicad_tools_pwr:`` in with ``power:``.
+    text = re.sub(rf"\b({'|'.join(RENAMED_LIBS)}):", "power:", text)
+    # Table columns and rules are sized to the longest ``lib_id``.
+    return re.sub(r"-{3,}", "---", re.sub(r" +", " ", text))
+
+
+@pytest.mark.parametrize("schematic", RENAMED_SCHEMATICS)
+@pytest.mark.parametrize("command", sorted(SCH_COMMANDS))
+def test_sch_command_output_independent_of_power_library(tmp_path, capsys, command, schematic):
+    stock, *renamed = (
+        _sch_output(capsys, command, _renamed(tmp_path, REPO / schematic, lib))
+        for lib in POWER_LIBS
+    )
+    for lib, output in zip(RENAMED_LIBS, renamed, strict=True):
+        assert output == stock, f"{lib}: differs from power:"
+
+
+@pytest.mark.parametrize(
+    ("schematic", "net"),
+    [
+        ("boards/01-voltage-divider/output/voltage_divider.kicad_sch", "VIN"),
+        ("boards/04-stm32-devboard/output/stm32_devboard.kicad_sch", "+3.3V"),
+    ],
+)
+def test_labels_lists_generated_power_symbols_on_committed_boards(capsys, schematic, net):
+    """Both boards carry a ``kicad_tools_pwr:`` symbol ``labels`` used to omit."""
+    sch_list_labels.main([str(REPO / schematic), "--type", "power", "--format", "json"])
+    labels = json.loads(capsys.readouterr().out)
+    assert f"kicad_tools_pwr:{net}" in {label["lib_id"] for label in labels}
+    assert net in {label["text"] for label in labels}
+
+
+def _reconnect_r1(tmp_path: Path, lib: str) -> Path:
+    path = _renamed(tmp_path, POWER_SHEET, lib)
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "NEWNET"]
+    assert sch_reconnect_pin.main(argv) == 0
+    return path
+
+
+@pytest.mark.parametrize("lib", POWER_LIBS)
+def test_reconnect_pin_removes_the_old_power_symbol_of_any_library(tmp_path, capsys, lib):
+    """R1.1 moves to NEWNET; R2.1, which the request never named, stays on VCC.
+
+    The ``power:`` prefix test left another library's VCC symbol on the stub,
+    put the NEWNET label on top of it, and so renamed the whole VCC net.
+    """
+    path = _reconnect_r1(tmp_path, lib)
+    assert "Remove orphaned power symbol VCC" in capsys.readouterr().out
+
+    sch = SchemaSchematic.load(path)
+    power = [(s.value, s.position) for s in sch.symbols if sch.is_power_symbol(s)]
+    assert sorted(value for value, _ in power) == ["GND", "GND", "VCC"]
+    assert [pos for value, pos in power if value == "VCC"] == [(127.0, 40.64)]
+    assert [(lbl.text, lbl.position) for lbl in sch.global_labels] == [("NEWNET", (101.6, 40.64))]
+
+    pin_map = sch_pin_map.resolve_pin_map(sch)
+    assert pin_map["R1"]["pins"]["1"]["net"] == "NEWNET"
+    assert pin_map["R2"]["pins"]["1"]["net"] == "VCC"
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("lib", POWER_LIBS)
+def test_reconnect_pin_keeps_other_pins_on_their_net_in_kicad_netlist(tmp_path, lib):
+    path = _reconnect_r1(tmp_path, lib)
+    netlist = export_netlist(path, tmp_path / "out.net", fallback=False)
+    nets = {
+        (ref, pin): netlist.get_net_by_pin(ref, pin).name
+        for ref in ("R1", "R2")
+        for pin in ("1", "2")
+    }
+    assert nets == {
+        ("R1", "1"): "NEWNET",
+        ("R1", "2"): "GND",
+        ("R2", "1"): "VCC",
+        ("R2", "2"): "GND",
+    }
+
+
+def test_reconnect_pin_reads_the_net_from_the_symbol_value(tmp_path, capsys):
+    """A power symbol drives the net named by its Value, not by its library
+    symbol: reconnecting to that net is a no-op."""
+    path = _renamed(tmp_path, POWER_SHEET, "power")
+    text = path.read_text()
+    assert text.count('(property "Value" "VCC"') == 3  # definition + two placements
+    path.write_text(text.replace('(property "Value" "VCC"', '(property "Value" "VBUS"'))
+    before = path.read_text()
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "VBUS"]
+    assert sch_reconnect_pin.main(argv) == 0
+    assert "Pin already connected to VBUS" in capsys.readouterr().out
+    assert path.read_text() == before
+
+
+def test_schematic_is_power_symbol_reads_the_library_flag(tmp_path):
+    sch = SchemaSchematic.load(_renamed(tmp_path, POWER_SHEET, "mylib"))
+    by_ref = {s.reference: s for s in sch.symbols}
+    assert {ref for ref, s in by_ref.items() if sch.is_power_symbol(s)} == {
+        "#PWR01",
+        "#PWR02",
+        "#PWR03",
+        "#PWR04",
+    }
+    # The embedded definition decides, not the ``#`` reference or the library.
+    flagless = tmp_path / "flagless.kicad_sch"
+    flagless.write_text(sch.path.read_text().replace('"mylib:VCC" (power)', '"mylib:VCC"'))
+    sch = SchemaSchematic.load(flagless)
+    assert {s.reference for s in sch.symbols if sch.is_power_symbol(s)} == {"#PWR02", "#PWR04"}
+
+
+def test_lib_symbol_lookup_matches_get_lib_symbol_and_follows_edits(tmp_path):
+    sch = SchemaSchematic.load(_renamed(tmp_path, POWER_SHEET, "power"))
+    lookup = sch.lib_symbol_lookup
+    for name in ("power:VCC", "power:GND", "local:R", "R_1_1", "power:+5V"):
+        assert lookup(name) is sch.get_lib_symbol(name)
+    assert lookup("power:+5V") is None
+
+    sch.embed_lib_symbol(sch_reconnect_pin._make_power_lib_sym("+5V"))
+    assert sch.lib_symbol_lookup("power:+5V") is sch.get_lib_symbol("power:+5V") is not None
+
+    sch.lib_symbols.remove(sch.get_lib_symbol("power:+5V"))
+    sch.invalidate_cache()
+    assert sch.lib_symbol_lookup("power:+5V") is None
+
+
+def test_label_power_symbol_takes_a_lookup():
+    doc = parse_string(
+        '(kicad_sch (lib_symbols (symbol "mylib:VCC" (power)) (symbol "mylib:Logo"))'
+        ' (symbol (lib_id "mylib:VCC") (at 10 20 0) (property "Reference" "PWR7")'
+        ' (property "Value" "VBUS"))'
+        ' (symbol (lib_id "mylib:Logo") (at 0 0 0) (property "Reference" "#LOGO1")))'
+    )
+    lookup = lookup_from_nodes(doc.find("lib_symbols").find_all("symbol"))
+    flagged, logo = doc.find_children("symbol")
+    parsed = LabelPowerSymbol.from_symbol_sexp(flagged, lookup)
+    assert parsed is not None
+    assert (parsed.lib_id, parsed.value, parsed.position) == ("mylib:VCC", "VBUS", (10.0, 20.0))
+    assert LabelPowerSymbol.from_symbol_sexp(logo, lookup) is None
+    # Without a lookup only the stock prefixes and a ``#`` reference identify one.
+    assert LabelPowerSymbol.from_symbol_sexp(flagged) is None

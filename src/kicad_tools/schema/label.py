@@ -10,6 +10,7 @@ import uuid as uuid_mod
 from dataclasses import dataclass
 
 from kicad_tools.sexp import SExp
+from kicad_tools.sexp.power import LibSymbolLookup, is_power_symbol
 
 
 def label_net_name(text: str, sheet_path: str | None = None) -> str:
@@ -226,24 +227,34 @@ class PowerSymbol:
     value: str = ""  # The net name (GND, +5V, etc.)
 
     @classmethod
-    def from_symbol_sexp(cls, sexp: SExp) -> PowerSymbol | None:
+    def from_symbol_sexp(
+        cls, sexp: SExp, lookup: LibSymbolLookup | None = None
+    ) -> PowerSymbol | None:
         """
         Try to parse a power symbol from a symbol S-expression.
 
-        Returns None if this is not a power symbol.
+        Returns None if this is not a power symbol, as decided by the shared
+        :func:`kicad_tools.sexp.power.is_power_symbol`. Pass *lookup* (for a
+        loaded sheet, ``Schematic.lib_symbol_lookup``) so the embedded
+        definition's ``(power)`` flag is honoured and power symbols from any
+        library are recognised (#12108); without it only the stock library
+        prefixes and a ``#`` reference identify one.
         """
         lib_id = ""
         if lid := sexp.find("lib_id"):
             lib_id = lid.get_string(0) or ""
 
-        # Power symbols typically have lib_id starting with "power:"
-        if not lib_id.startswith("power:"):
+        props: dict[str | None, str] = {}
+        for prop in sexp.find_all("property"):
+            props.setdefault(prop.get_string(0), prop.get_string(1) or "")
+        value = props.get("Value", "")
+
+        if not is_power_symbol(lib_id, props.get("Reference", ""), lookup=lookup, placed=sexp):
             return None
 
         pos = (0.0, 0.0)
         rot = 0.0
         uuid = ""
-        value = ""
 
         if at := sexp.find("at"):
             pos = (at.get_float(0) or 0, at.get_float(1) or 0)
@@ -251,10 +262,5 @@ class PowerSymbol:
 
         if uuid_node := sexp.find("uuid"):
             uuid = uuid_node.get_string(0) or ""
-
-        for prop in sexp.find_all("property"):
-            if prop.get_string(0) == "Value":
-                value = prop.get_string(1) or ""
-                break
 
         return cls(lib_id=lib_id, position=pos, rotation=rot, uuid=uuid, value=value)

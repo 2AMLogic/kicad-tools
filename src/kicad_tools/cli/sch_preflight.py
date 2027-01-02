@@ -90,7 +90,7 @@ def check_footprint_library_resolution(schematic_path: str) -> list[ValidationIs
             try:
                 sch = Schematic.load(node.path)
                 for sym in sch.symbols:
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         continue
                     if sym.dnp:
                         continue
@@ -204,7 +204,7 @@ def check_pin_pad_count(schematic_path: str) -> list[ValidationIssue]:
                             pass
 
                 for sym in sch.symbols:
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         continue
                     if sym.dnp:
                         continue
@@ -298,7 +298,7 @@ def check_generic_values(schematic_path: str) -> list[ValidationIssue]:
             try:
                 sch = Schematic.load(node.path)
                 for sym in sch.symbols:
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         continue
                     if sym.dnp:
                         continue
@@ -346,7 +346,7 @@ def check_power_flags(schematic_path: str) -> list[ValidationIssue]:
             try:
                 sch = Schematic.load(node.path)
                 for sym in sch.symbols:
-                    if sym.lib_id.startswith("power:"):
+                    if sch.is_power_symbol(sym):
                         has_power_symbols = True
                         if "PWR_FLAG" in sym.lib_id:
                             has_pwr_flag = True

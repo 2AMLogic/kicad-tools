@@ -131,7 +131,7 @@ def build_wire_graph(
         mid_wire_connectors.add(coord)
 
     for sym_sexp in schematic.sexp.find_children("symbol"):
-        ps = PowerSymbol.from_symbol_sexp(sym_sexp)
+        ps = PowerSymbol.from_symbol_sexp(sym_sexp, schematic.lib_symbol_lookup)
         if ps:
             coord = to_coord(*ps.position)
             net_name = ps.value or ps.lib_id.split(":", 1)[-1]
@@ -277,7 +277,7 @@ def find_open_mid_wire_attachments(
         )
 
     for sym_sexp in schematic.sexp.find_children("symbol"):
-        ps = PowerSymbol.from_symbol_sexp(sym_sexp)
+        ps = PowerSymbol.from_symbol_sexp(sym_sexp, schematic.lib_symbol_lookup)
         if not ps:
             continue
         p = to_coord(*ps.position)

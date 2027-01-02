@@ -34,6 +34,7 @@ from kicad_tools.cli.sch_json import add_format_flag, record, run_with_json_summ
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
 from kicad_tools.schema import LibraryManager, Schematic
 from kicad_tools.schema.instances import build_instance_path, find_project_name
+from kicad_tools.schema.label import PowerSymbol
 from kicad_tools.schema.library import LibrarySymbol
 from kicad_tools.schematic.grid import snap_to_grid
 from kicad_tools.sexp import SExp
@@ -101,14 +102,10 @@ def _find_power_symbols_at_point(
     point: tuple[float, float],
     tolerance: float = POINT_TOLERANCE,
 ) -> list[SExp]:
-    """Find power symbols (lib_id starting with 'power:') placed at *point*."""
+    """Find power symbols, from any library, placed at *point*."""
     matches = []
     for sym_sexp in schematic.sexp.find_children("symbol"):
-        lid = sym_sexp.find("lib_id")
-        if not lid:
-            continue
-        lib_id_str = lid.get_string(0) or ""
-        if not lib_id_str.startswith("power:"):
+        if PowerSymbol.from_symbol_sexp(sym_sexp, schematic.lib_symbol_lookup) is None:
             continue
         at = sym_sexp.find("at")
         if not at:
@@ -282,13 +279,14 @@ def _make_power_lib_sym(name: str) -> LibrarySymbol:
 
 
 def _get_power_symbol_name(sym_sexp: SExp) -> str:
-    """Extract the power net name from a power symbol S-expression."""
+    """Net a power symbol drives: its Value, else its library symbol name."""
+    for prop in sym_sexp.find_all("property"):
+        if prop.get_string(0) == "Value":
+            if value := prop.get_string(1):
+                return value
+            break
     lid = sym_sexp.find("lib_id")
-    if lid:
-        lib_id_str = lid.get_string(0) or ""
-        if lib_id_str.startswith("power:"):
-            return lib_id_str[6:]
-    return ""
+    return (lid.get_string(0) or "").split(":", 1)[-1] if lid else ""
 
 
 def _get_label_text(lbl_sexp: SExp) -> str:

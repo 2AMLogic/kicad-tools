@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kicad_tools.sexp import SExp
+from kicad_tools.sexp.power import LibSymbolLookup
+from kicad_tools.sexp.power import is_power_symbol as _is_power_symbol
 
 from ..core.schematic_uuids import UuidMinter, pin_uuid
 from ..core.sexp_file import load_schematic, save_schematic
@@ -138,6 +140,7 @@ class Schematic:
         self._labels: list[Label] | None = None
         self._hierarchical_labels: list[HierarchicalLabel] | None = None
         self._sheets: list[SheetInstance] | None = None
+        self._lib_symbol_index: dict[str | None, SExp] | None = None
         # Deterministic UUIDs for added elements (Issue #6076); built lazily
         # so it reserves every UUID in the document at first use.
         self._uuid_minter: UuidMinter | None = None
@@ -315,6 +318,39 @@ class Schematic:
                 if sym_name == lib_id:
                     return sym
         return None
+
+    @property
+    def lib_symbol_lookup(self) -> LibSymbolLookup:
+        """Indexed form of :meth:`get_lib_symbol`, for per-symbol queries.
+
+        :meth:`get_lib_symbol` walks the whole ``lib_symbols`` section on
+        every call, which is too slow to repeat for each placed symbol of a
+        large sheet. This returns the same answers from an index built on
+        first use and dropped by :meth:`invalidate_cache`; code that edits
+        ``lib_symbols`` through :attr:`sexp` must call that, as for every
+        other cached view.
+        """
+        if self._lib_symbol_index is None:
+            index: dict[str | None, SExp] = {}
+            if lib_syms := self.lib_symbols:
+                for sym in lib_syms.find_all("symbol"):
+                    index.setdefault(sym.get_string(0), sym)
+            self._lib_symbol_index = index
+        return self._lib_symbol_index.get
+
+    def is_power_symbol(self, sym: SymbolInstance) -> bool:
+        """True when placed symbol *sym* is a power symbol (#12108).
+
+        The shared :func:`kicad_tools.sexp.power.is_power_symbol` predicate
+        applied to this schematic's embedded definitions: the library
+        ``(power)`` flag decides, so power symbols from any library count
+        (``power:``, the ``kicad_tools_pwr:`` symbols kicad-tools writes, a
+        project library), not only those whose ``lib_id`` starts with
+        ``power:``.
+        """
+        return _is_power_symbol(
+            sym.lib_id, sym.reference, lookup=self.lib_symbol_lookup, placed=sym._sexp
+        )
 
     def get_lib_symbol_resolved(self, lib_id: str) -> LibrarySymbol | None:
         """Return a :class:`LibrarySymbol` with extends chains resolved.
@@ -760,6 +796,7 @@ class Schematic:
                 return  # Already embedded
 
         lib_syms.append(lib_sym.to_sexp_node())
+        self._lib_symbol_index = None
 
     def replace_lib_symbol(self, old_name: str, lib_sym: LibrarySymbol) -> bool:
         """Replace an existing library symbol definition in ``lib_symbols``.
@@ -812,6 +849,7 @@ class Schematic:
                     break
 
         lib_syms.append(lib_sym.to_sexp_node())
+        self._lib_symbol_index = None
         return replaced
 
     def find_nearest_connection_point(
@@ -934,6 +972,7 @@ class Schematic:
         self._labels = None
         self._hierarchical_labels = None
         self._sheets = None
+        self._lib_symbol_index = None
 
     def __repr__(self) -> str:
         path_str = str(self._path) if self._path else "unsaved"
