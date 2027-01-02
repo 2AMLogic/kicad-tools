@@ -51,7 +51,7 @@ uv run kct board-metrics /tmp/board00-staging/00-simple-led
 step "Assert plane-net completion (no floating pads, #4531)"
 # Raw total_unconnected_pads gate: a floating power/plane pad passes
 # DRC/LVS/router "N/N nets" but is electrically broken, and
-# blocking_incomplete_count would name-exclude it.
+# blocking_incomplete_count excludes advisory plane and pour nets.
 uv run python scripts/ci/check_net_status.py \
   /tmp/board00-ci/simple_led_routed.kicad_pcb
 

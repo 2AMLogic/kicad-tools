@@ -37,25 +37,20 @@ from typing import TYPE_CHECKING, Callable, Protocol
 
 import numpy as np
 
+from kicad_tools.core.geometry import rotate_pad_offset
 from kicad_tools.optim.components import Component, FunctionalCluster, Spring
 from kicad_tools.optim.config import PlacementConfig
 from kicad_tools.optim.geometry import Polygon, Vector2D
 from kicad_tools.optim.placement import PlacementOptimizer
 from kicad_tools.performance import PerformanceConfig
+from kicad_tools.placement.cpp_backend import is_cpp_available, placement_cpp
 
 if TYPE_CHECKING:
     from kicad_tools.acceleration.backend import ArrayBackend
     from kicad_tools.placement.decoupling import SupplyPin
     from kicad_tools.schema.pcb import PCB
 
-# Try to import C++ fitness evaluator
-_PLACEMENT_CPP_AVAILABLE = False
-try:
-    from kicad_tools.placement import placement_cpp
-
-    _PLACEMENT_CPP_AVAILABLE = True
-except ImportError:
-    placement_cpp = None  # type: ignore[assignment]
+_PLACEMENT_CPP_AVAILABLE = is_cpp_available()
 
 __all__ = [
     "EvolutionaryPlacementOptimizer",
@@ -345,14 +340,10 @@ def _evaluate_fitness_worker_python(
             x, y, rotation = orig_x, orig_y, orig_rot
 
         # Compute absolute pin positions based on position and rotation
-        cos_r = math.cos(math.radians(rotation))
-        sin_r = math.sin(math.radians(rotation))
-
         pin_positions = []
         for ox, oy, pin_num in pin_offsets:
-            pin_x = x + ox * cos_r - oy * sin_r
-            pin_y = y + ox * sin_r + oy * cos_r
-            pin_positions.append((pin_x, pin_y, pin_num))
+            dx, dy = rotate_pad_offset(ox, oy, rotation)
+            pin_positions.append((x + dx, y + dy, pin_num))
 
         comp_state[ref] = (x, y, rotation, width, height, pin_positions)
 

@@ -1462,9 +1462,8 @@ def classify_stuck_nets_from_pcb(
     # zone is still a fill problem).  These are routed to POUR_DISCONTINUOUS in
     # the second pass below rather than dropped.
     #
-    # Issue #6327: a ``power``-typed net (name heuristic only) with NO zone is
-    # NOT pour-carried -- nothing but routed copper can connect it (board 05
-    # ``VM``), so it falls through to the signal-failure pass below.
+    # A rail without a zone or pour classification (board 05 ``VM``) needs
+    # routed copper and falls through to the signal-failure pass (#6327).
     pour_carried_names: set[str] = set(analysis.advisory_incomplete_names)
     pour_carried_names.update(
         n.net_name for n in analysis.nets if n.is_plane_net and n.status == "incomplete"
@@ -1476,10 +1475,7 @@ def classify_stuck_nets_from_pcb(
     for net in analysis.nets:
         if net.net_name in excluded_nets:
             continue
-        # ``plane`` nets always have a zone, so they are pour-carried and
-        # handled by the second pass.  Zone-less ``power`` nets are admitted
-        # here (issue #6327) -- NetStatus.is_advisory_incomplete would treat
-        # them as pour residuals regardless of zones, so it is not consulted.
+        # Plane nets always have a zone and go to the second pass.
         if net.net_type not in ("signal", "power"):
             continue
         if net.status != "incomplete":

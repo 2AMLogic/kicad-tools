@@ -220,9 +220,17 @@ NET_CLASS_PATTERNS: dict[NetClass, list[str]] = {
 #   ``VBUS_FUSED``, ``VOUT_PRE`` -- or as a trailing word (``SENSOR_VDD``,
 #   ``USB_VBUS``);  ``PWR``/``POWER`` only as the whole name, because
 #   ``PWR_LED``/``POWER_GOOD`` are signals;
+# * a hyphen between two words separates them just like ``_`` does
+#   (``VDD-USB``, ``GND-ISO``, ``VBUS-DET``; issues #12104, #12154).  Any
+#   other hyphen is a sign or a polarity mark and is kept: ``-12V``,
+#   ``PWR_-12V``, ``USB_D-``.  A ``/`` inside a label separates words too:
+#   KiCad 6+ writes it ``{slash}`` (``+5V{slash}USB``), and a name that
+#   leads with ``+`` is one label, not a sheet path (``+5V/USB``).  Any
+#   other ``A/B`` is still read as net ``B`` on sheet ``A`` (#5815);
 # * a qualifier word that names a *signal derived from* a rail -- ``_SENSE``,
 #   ``_DET``, ``_EN``, ``_FB``, ``_PG`` ... (:data:`_SIGNAL_QUALIFIERS`) --
-#   makes the name a signal: ``VBUS_DET``, ``VIN_SENSE``, ``3V3_EN``.
+#   makes the name a signal: ``VBUS_DET``, ``VIN_SENSE``, ``3V3_EN``,
+#   ``VSS_SENSE``.
 #   ``+``-led names are exempt (``+`` is KiCad's power-symbol convention).
 #
 # Regulator compensation pins (``VCAP1``, ``VREG_1V2``, ``UCAP``) are
@@ -330,7 +338,7 @@ _SIGNAL_QUALIFIERS: frozenset[str] = frozenset(
     }
 )  # fmt: skip
 
-#: For the VCC/VDD/VEE supply families a trailing word usually names what the
+#: For the VCC/VDD/VEE/VSS supply families a trailing word usually names what the
 #: supply *feeds* (``VDD_ADC``, ``AVDD_ADC``, ``VCC_REF``, ``VDD_MON``), not a
 #: signal derived from it, so only these control/telemetry words make such a
 #: name a signal (``VDD_EN``, ``VCC_PG``, ``VDD_SENSE``).
@@ -338,7 +346,7 @@ _SUPPLY_FAMILY_SIGNAL_QUALIFIERS: frozenset[str] = _SIGNAL_QUALIFIERS - {
     "ADC", "REF", "MON", "DIV", "SET", "ADJ", "SEL", "INT",
 }  # fmt: skip
 
-_SUPPLY_FAMILY_RE = re.compile(r"^(?:A|D|P|IO)?V(?:CC|DD|EE)", re.IGNORECASE)
+_SUPPLY_FAMILY_RE = re.compile(r"^(?:A|D|P|IO)?V(?:CC|DD|EE|SS)", re.IGNORECASE)
 
 _POWER_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p, re.IGNORECASE)
@@ -380,7 +388,9 @@ _GROUND_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
         # GND family as a leading word: GND, GNDA, GNDD, GNDPWR, AGND, PGND,
         # GND_ISO
         r"^(?:A|D|P|S|C)?GND[A-Z0-9]*(?:_[A-Z0-9]+)*$",
-        r"^(?:VSS[A-Z0-9]*|GROUND|EARTH|CHASSIS)$",
+        # VSS family as a leading word: VSS, VSSA, VSS_1, VSS_USB
+        r"^VSS[A-Z0-9]*(?:_[A-Z0-9]+)*$",
+        r"^(?:GROUND|EARTH|CHASSIS)$",
         # Trailing word: SHIELD_GND, MCU_VSS
         r"_(?:A|D|P|S|C)?(?:GND|VSS)$",
     )
@@ -399,6 +409,31 @@ def _rail_base_name(net_name: str) -> str | None:
     if not base or _AUTO_NET_NAME_RE.match(base):
         return None
     return base
+
+
+_WORD_SEPARATOR_RE = re.compile(r"(?<=[A-Z0-9])[-/](?=[A-Z0-9])", re.IGNORECASE)
+
+
+def _rail_match_name(net_name: str) -> str | None:
+    """:func:`_rail_base_name` with word-separating ``-`` and ``/`` written as ``_``.
+
+    ``VDD-USB`` -> ``VDD_USB``.  A hyphen that does not sit between two words
+    is a sign or a polarity mark (``-12V``, ``PWR_-12V``, ``USB_D-``) and
+    stays.
+
+    A ``/`` inside a label separates its words too.  KiCad 6+ writes it as
+    ``{slash}``: ``+5V{slash}USB`` -> ``+5V_USB``.  A literal ``/`` is a sheet
+    path separator (``MCU/+5V`` is ``+5V`` on sheet ``MCU``, with or without
+    a leading ``/``), except in a name that leads with ``+``: that is KiCad's
+    power-label convention, not a sheet name, so ``+5V/USB`` is one label.
+    """
+    base = _rail_base_name(net_name)
+    if base is None:
+        return None
+    name = net_name.strip()
+    if name.startswith("+"):
+        base = name
+    return _WORD_SEPARATOR_RE.sub("_", base.replace("{slash}", "/"))
 
 
 def is_unconnected_net_name(net_name: str) -> bool:
@@ -421,8 +456,10 @@ def is_ground_rail_name(net_name: str) -> bool:
 
     See the module comment above :data:`POWER_PIN_TYPES` for the rules.
     """
-    base = _rail_base_name(net_name)
+    base = _rail_match_name(net_name)
     if base is None:
+        return False
+    if base.upper().startswith("VSS") and _has_signal_qualifier(base):
         return False
     return any(rx.search(base) for rx in _GROUND_RAIL_NAME_RES)
 
@@ -430,15 +467,13 @@ def is_ground_rail_name(net_name: str) -> bool:
 def is_power_rail_name(net_name: str) -> bool:
     """Name-only heuristic: does *net_name* look like a (non-ground) power rail?
 
-    ``+3V3``, ``/+5V``, ``VBUS``, ``VDD_CORE``, ``3V3_MCU``, ``P3V3``,
+    ``+3V3``, ``/+5V``, ``VBUS``, ``VDD_CORE``, ``VDD-USB``, ``3V3_MCU``, ``P3V3``,
     ``VOUT_PRE`` -> True;
     ``USB_D+``, ``ISENSE_A+``, ``/PG_3V3``, ``TRIGGER_5V``, ``VBUS_DET``,
     ``unconnected-(U11-D+-Pad2)``, ``GND`` -> False.
     """
-    base = _rail_base_name(net_name)
-    if base is None:
-        return False
-    if any(rx.search(base) for rx in _GROUND_RAIL_NAME_RES):
+    base = _rail_match_name(net_name)
+    if base is None or is_ground_rail_name(net_name):
         return False
     if not base.startswith("+") and _has_signal_qualifier(base):
         return False

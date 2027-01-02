@@ -11,6 +11,8 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+from kicad_tools.core.geometry import rotate_pad_offset
+
 __all__ = ["Vector2D", "Polygon"]
 
 
@@ -115,17 +117,19 @@ class Polygon:
     def from_footprint_bounds(
         cls, x: float, y: float, width: float, height: float, rotation: float = 0.0
     ) -> Polygon:
-        """Create rotated rectangle for a component footprint."""
-        # Create centered rectangle
+        """Create rotated rectangle for a component footprint.
+
+        ``rotation`` is the KiCad footprint angle, so the corners turn the way
+        the footprint's pads do (``rotate_pad_offset``).
+        """
         hw, hh = width / 2, height / 2
-        corners = [
-            Vector2D(-hw, -hh),
-            Vector2D(hw, -hh),
-            Vector2D(hw, hh),
-            Vector2D(-hw, hh),
-        ]
-        # Rotate and translate
-        return cls(vertices=[v.rotated(rotation) + Vector2D(x, y) for v in corners])
+        corners = ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh))
+        return cls(
+            vertices=[
+                Vector2D(x + dx, y + dy)
+                for dx, dy in (rotate_pad_offset(cx, cy, rotation) for cx, cy in corners)
+            ]
+        )
 
     def edges(self) -> Iterator[tuple[Vector2D, Vector2D]]:
         """Iterate over edges as (start, end) pairs."""

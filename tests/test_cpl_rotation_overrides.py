@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,7 +15,12 @@ from kicad_tools.export.assembly import (
     profile_rotation_corrections,
     review_cpl_rotations,
 )
-from kicad_tools.export.pnp import PlacementData, export_pnp
+from kicad_tools.export.pnp import (
+    PlacementData,
+    export_pnp,
+    extract_placements,
+    footprint_lcsc,
+)
 from kicad_tools.export.rotation_overrides import (
     SIDECAR_NAME,
     RotationOverridesError,
@@ -24,6 +30,7 @@ from kicad_tools.export.rotation_overrides import (
     parse_rotation_overrides,
     resolve_rotation_correction,
 )
+from kicad_tools.schema.bom import extract_bom_from_pcb
 from kicad_tools.schema.pcb import PCB
 
 # The three parts from the issue plus a stock SOT-23 (shipped-table +180), an
@@ -200,6 +207,71 @@ def test_lcsc_from_bom_map_beats_missing_footprint_property(board, tmp_path):
 def test_footprint_without_lcsc_is_left_alone(board, tmp_path):
     overrides = parse_rotation_overrides(b"by_lcsc:\n  C1: 90\n", tmp_path / SIDECAR_NAME)
     assert _cpl(board, rotation_overrides=overrides)["R1"] == 0.0
+
+
+# The footprint fallback names the same part as the PCB BOM reader (issue #12135).
+# C51118 on SOT-23-5 is a shipped 270° catalog entry; an unlisted part falls
+# back to the footprint's 180° default.
+_ALIAS_PROPS = (("JLCPCB", "C99999999"), ("LCSC", "C51118"))
+
+
+def _alias_board(tmp_path: Path, *props: tuple[str, str]) -> Path:
+    """A board whose one SOT-23-5 carries *props*, in this order."""
+    text = "".join(f'(property "{name}" "{value}")' for name, value in props)
+    path = tmp_path / "aliases.kicad_pcb"
+    path.write_text(
+        _PCB[: _PCB.index("  (footprint")]
+        + '(footprint "Package_TO_SOT_SMD:SOT-23-5" (layer "F.Cu") (at 10 10 0) (attr smd) '
+        '(property "Reference" "U1") (property "Value" "AP2112K-3.3") '
+        + text
+        + '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask"))))'
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    "props, expected",
+    [
+        (_ALIAS_PROPS, "C51118"),  # the last populated alias wins, as for the BOM
+        (_ALIAS_PROPS[::-1], "C99999999"),
+        ((("JLCPCB", "C51118"), ("LCSC", "")), "C51118"),  # a trailing blank alias cannot clobber
+        ((("LCSC", " "), ("JLCPCB", " C99999999 ")), "C99999999"),
+    ],
+    ids=["lcsc-last", "jlcpcb-last", "trailing-blank", "blank-then-padded"],
+)
+def test_footprint_lcsc_selects_the_part_the_pcb_bom_reports(tmp_path, props, expected):
+    board = _alias_board(tmp_path, *props)
+    assert footprint_lcsc(PCB.load(board).footprints[0]) == expected
+    # The BOM reader picks the same alias; the CPL adapter also trims it.
+    assert extract_bom_from_pcb(board).items[0].lcsc.strip() == expected
+
+
+@pytest.mark.parametrize(
+    "fp, expected",
+    [
+        (SimpleNamespace(properties={"LCSC": 51118}), "51118"),  # a non-string value
+        (SimpleNamespace(properties={"LCSC": " C51118 "}), "C51118"),
+        (SimpleNamespace(properties=None), ""),
+        (SimpleNamespace(), ""),  # no properties at all
+    ],
+    ids=["int-value", "padded", "none", "missing"],
+)
+def test_footprint_lcsc_adapts_footprint_like_objects(fp, expected):
+    assert footprint_lcsc(fp) == expected
+
+
+def test_conflicting_aliases_take_the_catalog_rotation_of_the_bom_part(tmp_path):
+    board = _alias_board(tmp_path, *_ALIAS_PROPS)
+    footprints = PCB.load(board).footprints
+
+    assert [p.lcsc for p in extract_placements(footprints)] == ["C51118"]
+    assert _cpl(board)["U1"] == 270.0
+
+    # An explicit BOM part still wins over the footprint's own aliases.
+    overrides = parse_rotation_overrides(b"by_lcsc:\n  C777: 90\n", tmp_path / SIDECAR_NAME)
+    parts = {"U1": "C777"}
+    assert [p.lcsc for p in extract_placements(footprints, lcsc_by_reference=parts)] == ["C777"]
+    assert _cpl(board, rotation_overrides=overrides, lcsc_by_reference=parts)["U1"] == 90.0
 
 
 # --------------------------------------------------------------------------

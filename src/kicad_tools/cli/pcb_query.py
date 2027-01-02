@@ -37,6 +37,7 @@ from typing import Any
 
 from kicad_tools.analysis.net_status import NetStatusAnalyzer, build_zone_net_map
 from kicad_tools.schema import PCB
+from kicad_tools.schema.pcb import Arc, Segment, _trace_length
 
 
 def cmd_summary(pcb: PCB, args):
@@ -288,7 +289,10 @@ def cmd_net(pcb: PCB, args):
         print(f"Available: {', '.join(available)}...", file=sys.stderr)
         sys.exit(1)
 
+    # Select straight segments and copper arcs by the resolved net number;
+    # looking the name up again can pick a different net when names repeat.
     segments = list(pcb.segments_in_net(net.number))
+    arcs = list(pcb.arcs_in_net(net.number))
     vias = list(pcb.vias_in_net(net.number))
 
     # Find connected pads
@@ -298,15 +302,11 @@ def cmd_net(pcb: PCB, args):
             if pad.net_number == net.number:
                 pads.append((fp.reference, pad.number))
 
-    # Calculate trace length
-    import math
-
-    trace_length = sum(
-        math.sqrt((s.end[0] - s.start[0]) ** 2 + (s.end[1] - s.start[1]) ** 2) for s in segments
-    )
+    # Calculate trace length (arcs by swept length)
+    trace_length = _trace_length(segments, arcs)
 
     # Get layers used
-    layers = sorted({s.layer for s in segments})
+    layers = sorted({t.layer for t in (*segments, *arcs)})
 
     # Zone connectivity
     zone_net_map = build_zone_net_map(pcb)
@@ -457,30 +457,26 @@ def cmd_padmap(pcb: PCB, args):
 def cmd_traces(pcb: PCB, args):
     """Show trace statistics."""
     segments = pcb.segments
+    arcs = pcb.arcs
 
     if args.layer:
         segments = list(pcb.segments_on_layer(args.layer))
+        arcs = list(pcb.arcs_on_layer(args.layer))
 
-    # Group by layer
-    by_layer = {}
+    # Group straight segments and copper arcs by layer
+    by_layer: dict[str, tuple[list[Segment], list[Arc]]] = {}
     for seg in segments:
-        if seg.layer not in by_layer:
-            by_layer[seg.layer] = []
-        by_layer[seg.layer].append(seg)
+        by_layer.setdefault(seg.layer, ([], []))[0].append(seg)
+    for arc in arcs:
+        by_layer.setdefault(arc.layer, ([], []))[1].append(arc)
 
-    # Calculate stats
-    import math
-
-    stats = {}
-    for layer, segs in by_layer.items():
-        lengths = [
-            math.sqrt((s.end[0] - s.start[0]) ** 2 + (s.end[1] - s.start[1]) ** 2) for s in segs
-        ]
-        widths = {s.width for s in segs}
+    # Calculate stats ("count" stays the number of straight segments)
+    stats: dict[str, dict[str, Any]] = {}
+    for layer, (segs, layer_arcs) in by_layer.items():
         stats[layer] = {
             "count": len(segs),
-            "total_length": sum(lengths),
-            "widths": sorted(widths),
+            "total_length": _trace_length(segs, layer_arcs),
+            "widths": sorted({t.width for t in (*segs, *layer_arcs)}),
         }
 
     if args.format == "json":

@@ -347,6 +347,52 @@ def test_pth_and_npth_holes_clip_too(tmp_path: Path):
     assert _hole_findings(path) == []
 
 
+@pytest.mark.parametrize(
+    ("pad", "layer", "crossing", "clear"),
+    [
+        (
+            '(pad "1" np_thru_hole oval (at 0 0) (size 2.4 0.8) (drill oval 2.4 0.8)'
+            ' (layers "F.Mask"))',
+            "B.SilkS",
+            (0.9, -2, 0.9, 2),
+            (-2, 0.9, 2, 0.9),
+        ),
+        (
+            '(pad "1" thru_hole oval (at 0 0 90) (size 3.6 1.2)'
+            ' (drill oval 2.4 0.8 (offset 0.4 0)) (layers "*.Cu" "B.Mask"))',
+            "F.SilkS",
+            (-2, 0.9, 2, 0.9),
+            (0.55, -2, 0.55, 2),
+        ),
+    ],
+    ids=["npth", "rotated-pth"],
+)
+def test_slot_overlap_is_detected_and_clipped_once(tmp_path, pad, layer, crossing, clear):
+    from kicad_tools.manufacturers import get_profile
+
+    # One line crosses the rounded end. The other clears the narrow side
+    # of the slot, even where it passes over the plated pad's copper.
+    lines = _line(*crossing, layer=layer) + _line(*clear, layer=layer, uid="keep")
+    path = _write(tmp_path, _fp(pad + lines, ref="H1"))
+    _, keep = _silk_nodes(path)
+    rules = get_profile("jlcpcb").get_design_rules(layers=4)
+    (hit,) = check_silk_hole_overlap(PCB.load(path), rules).violations
+    assert (hit.rule_id, hit.severity, hit.layer) == ("silk_hole_overlap", "error", layer)
+    assert hit.items[1] == "H1 pad 1 hole"
+
+    result = _clip(path)
+    (fix,) = result.fixes
+    assert (fix.element_type, fix.action, fix.pieces) == ("fp_line", "trimmed", 2)
+    assert result.residual == []
+    saved = _silk_nodes(path)
+    assert len(saved) == 3 and keep in saved
+    assert not check_silk_hole_overlap(PCB.load(path), rules).violations
+
+    once = path.read_bytes()
+    assert _clip(path).fixes == []
+    assert path.read_bytes() == once
+
+
 def test_positive_clearance_is_honoured(tmp_path: Path):
     from shapely.geometry import Point
 

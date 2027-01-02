@@ -1,5 +1,6 @@
 """Imported copper arcs retain their geometry, identity and measurement population."""
 
+import json
 import math
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from kicad_tools.analysis.net_status import NetStatusAnalyzer
 from kicad_tools.analysis.routing_quality import compute_routing_quality
 from kicad_tools.analysis.trace_length import TraceLengthAnalyzer
 from kicad_tools.benchmark.external.metrics import measure_copper
+from kicad_tools.cli.pcb_query import main as pcb_query
 from kicad_tools.schema import PCB, Arc
 from kicad_tools.sexp import parse_string
 
@@ -248,6 +250,68 @@ def test_pcb_summary_and_routing_status_include_curved_copper():
     assert routed["trace_length_mm"] == pytest.approx(5 * math.pi)
     assert routed["nets_with_traces"] == {1}
     assert routed["unrouted_pads"] == []
+
+
+def test_pcb_queries_measure_mixed_arc_segment_via_path(tmp_path, capsys):
+    pcb = board(
+        ARC,
+        pad("J1", 10, 10),
+        pad("J2", 15, 2, "B.Cu"),
+        '(via (at 15 5) (size .6) (drill .3) (layers "F.Cu" "B.Cu") (net 1))',
+        '(segment (start 15 5) (end 15 2) (width .25) (layer "B.Cu") (net 1))',
+    )
+    path = tmp_path / "mixed.kicad_pcb"
+    pcb.save(path)
+
+    def query(*args):
+        pcb_query([str(path), *args])
+        return capsys.readouterr().out
+
+    arc_layer = {"segments": 0, "total_length_mm": 15.71, "widths_mm": [0.25]}
+    segment_layer = {"segments": 1, "total_length_mm": 3.0, "widths_mm": [0.25]}
+    assert json.loads(query("traces", "--format", "json")) == {
+        "F.Cu": arc_layer,
+        "B.Cu": segment_layer,
+    }
+    assert json.loads(query("traces", "--layer", "B.Cu", "--format", "json")) == {
+        "B.Cu": segment_layer
+    }
+    # Straight segments stay a separate count; via travel adds no length.
+    assert "Total: 1 segments, 18.71 mm" in query("traces")
+    net = json.loads(query("net", "SIG", "--format", "json"))
+    assert (net["segments"], net["vias"], net["trace_length_mm"]) == (1, 1, 18.71)
+    assert net["layers"] == ["B.Cu", "F.Cu"]
+    assert net["trace_length_mm"] == pcb.summary()["trace_length_mm"]
+    text = query("net", "SIG")
+    assert "Trace segments: 1" in text
+    assert "Total length: 18.71 mm" in text
+    assert "Layers: B.Cu, F.Cu" in text
+
+
+def test_pcb_net_query_selects_tracks_by_resolved_net_number(tmp_path, capsys):
+    # Two nets share a name: ``net 2`` must measure net 2, not whichever net
+    # a second lookup of its name finds first.
+    path = tmp_path / "same_name.kicad_pcb"
+    path.write_text(
+        HEADER.replace('"OTHER"', '"SIG"')
+        + '(segment (start 0 0) (end 10 0) (width .2) (layer "F.Cu") (net 1))'
+        + ARC.replace("F.Cu", "B.Cu").replace("(net 1)", "(net 2)")
+        + '(segment (start 20 10) (end 20 13) (width .3) (layer "B.Cu") (net 2))'
+        + ")"
+    )
+
+    def net(selector):
+        pcb_query([str(path), "net", selector, "--format", "json"])
+        return json.loads(capsys.readouterr().out)
+
+    by_number = net("2")
+    assert (by_number["number"], by_number["name"]) == (2, "SIG")
+    assert (by_number["segments"], by_number["trace_length_mm"]) == (1, 18.71)
+    assert by_number["layers"] == ["B.Cu"]
+    by_name = net("SIG")
+    assert by_name["number"] == 1
+    assert (by_name["segments"], by_name["trace_length_mm"]) == (1, 10.0)
+    assert by_name["layers"] == ["F.Cu"]
 
 
 def test_normal_serialization_is_canonical_while_pcb_save_preserves_source():
