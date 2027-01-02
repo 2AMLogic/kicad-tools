@@ -28,6 +28,8 @@ DEFAULT_LIBRARY = "Fiducial"
 DEFAULT_KEEPOUT_MM = 2.0
 DEFAULT_EDGE_MARGIN_MM = 3.0
 _GRID_STEP_MM = 0.5
+#: Gap between Edge.Cuts endpoints that still counts as joined (``PCB.get_board_outline``).
+_JOIN_TOLERANCE_MM = 0.01
 #: Minimum spacing between two fiducials on one side (mm).
 _MIN_SPACING_MM = 5.0
 #: Corner search order: three of four corners is an L (asymmetric, non-collinear).
@@ -174,6 +176,51 @@ def _primary_outline(pcb):
     return Polygon(outline).buffer(0)
 
 
+def _laminate(pcb, board):
+    """Solid board material inside ``board``, the primary outline (board-relative mm).
+
+    ``board_material_geometry`` measures every Edge.Cuts contour and is used
+    whenever it resolves. It refuses a contour with a small closure gap, a
+    duplicated or overlapping one, and ``fp_curve``. A lone outline then serves
+    as is; any other contour has its whole area removed, joining gaps at the
+    schema's 0.01 mm tolerance, so an opening is never taken for laminate.
+
+    Raises:
+        ValueError: if a contour besides the outline is open, which leaves no
+            way to tell which side of it is board.
+    """
+    from shapely import get_parts  # type: ignore[import-untyped]
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import unary_union  # type: ignore[import-untyped]
+
+    from kicad_tools.analysis.layout_quality import board_material_geometry
+    from kicad_tools.core.board_outline import board_outline_segments
+    from kicad_tools.core.outline_tessellation import DEFAULT_MAX_ERROR_MM
+
+    material = board_material_geometry(pcb)
+    if material is not None:
+        return material
+
+    outline, error = pcb.get_board_outline_tessellated()
+    rim = Polygon(outline).exterior.buffer(_JOIN_TOLERANCE_MM + error + DEFAULT_MAX_ERROR_MM)
+    ox, oy = pcb._board_origin
+    edges = (
+        LineString([(ax - ox, ay - oy), (bx - ox, by - oy)])
+        for (ax, ay), (bx, by) in board_outline_segments(pcb._sexp)
+    )
+    others = [edge for edge in edges if not rim.covers(edge)]
+    if not others:
+        return board
+    # Strokes half the tolerance wide bridge the gaps; a closed contour's stroke is a ring.
+    strokes = get_parts(unary_union([edge.buffer(_JOIN_TOLERANCE_MM / 2) for edge in others]))
+    if any(not stroke.interiors for stroke in strokes):
+        raise ValueError(
+            "Edge.Cuts has an open contour besides the board outline; close or remove it "
+            "so fiducials can be kept off board cutouts"
+        )
+    return board.difference(unary_union([Polygon(stroke.exterior) for stroke in strokes]))
+
+
 def eligible_sites(pcb, obstacles, keepout: float, edge_margin: float) -> list[tuple[float, float]]:
     """Every grid site a fiducial centre may occupy, in grid order (board-relative mm).
 
@@ -182,24 +229,19 @@ def eligible_sites(pcb, obstacles, keepout: float, edge_margin: float) -> list[t
     misses every geometry in ``obstacles`` (the caller's copper, courtyard, ink,
     rule-area and other-fiducial model; see :func:`_build_obstacles`).
 
-    The laminate is ``board_material_geometry``, which measures every Edge.Cuts
-    contour, so the rim around a cutout is inset like the outer edge and no
-    site lands in an opening (Issue #12150). When that function refuses the
-    outline -- one the schema closes across a small gap, or a curve it cannot
-    measure -- the single primary outline is used as before.
+    The laminate (:func:`_laminate`) excludes every cutout, so the rim around
+    one is inset like the outer edge and no site lands in an opening
+    (Issue #12150).
 
     Raises:
-        ValueError: if the board has no closed outline or nothing is left after
-            the inset.
+        ValueError: if the board has no closed outline, another contour is
+            open, or nothing is left after the inset.
     """
     from shapely.geometry import Point
     from shapely.strtree import STRtree  # type: ignore[import-untyped]
 
-    from kicad_tools.analysis.layout_quality import board_material_geometry
-
     board = _primary_outline(pcb)
-    material = board_material_geometry(pcb)
-    inner = (board if material is None else material).buffer(-edge_margin)
+    inner = _laminate(pcb, board).buffer(-edge_margin)
     if inner.is_empty:
         raise ValueError(f"board is too small for an edge margin of {edge_margin} mm")
     tree = STRtree(obstacles) if obstacles else None

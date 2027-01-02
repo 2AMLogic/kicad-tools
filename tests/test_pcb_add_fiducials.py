@@ -300,6 +300,118 @@ def test_small_closure_gap_keeps_the_single_outline_behaviour(tmp_path):
     assert [f.position for f in _fids(other)] == expected
 
 
+def test_gapped_rounded_outline_is_still_a_lone_outline(tmp_path):
+    """Arc corners and a 5 um gap: no edge may be mistaken for a second contour."""
+    from kicad_tools.analysis.layout_quality import board_material_geometry
+
+    k = 5 * (1 - 0.5**0.5)
+    lines = [((5, 0), (55, 0)), ((60, 5), (60, 35)), ((55, 40), (5, 40)), ((0, 35), (0, 5.005))]
+    arcs = [
+        ((55, 0), (60 - k, k), (60, 5)),
+        ((60, 35), (60 - k, 40 - k), (55, 40)),
+        ((5, 40), (k, 40 - k), (0, 35)),
+        ((0, 5), (k, k), (5, 0)),
+    ]
+    text = "".join(
+        f"(gr_line (start {a} {b}) (end {c} {d}) "
+        '(stroke (width 0.1) (type default)) (layer "Edge.Cuts"))\n'
+        for (a, b), (c, d) in lines
+    ) + "".join(
+        f"(gr_arc (start {a} {b}) (mid {c:.6f} {d:.6f}) (end {e} {f}) "
+        '(stroke (width 0.1) (type default)) (layer "Edge.Cuts"))\n'
+        for (a, b), (c, d), (e, f) in arcs
+    )
+    p = _write(tmp_path, f'(kicad_pcb (version 20240108) (generator "test") (net 0 "") {text})')
+    pcb = PCB.load(p)
+    assert board_material_geometry(pcb) is None
+    assert eligible_sites(pcb, [], 2.0, 3.0)
+
+
+def _edge_rect(x0, y0, x1, y1, gap=0.0) -> str:
+    """Four Edge.Cuts lines around a rectangle, the last stopping ``gap`` mm short."""
+    pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0 + gap)]
+    return "\n".join(
+        f"(gr_line (start {ax} {ay}) (end {bx} {by}) "
+        '(stroke (width 0.1) (type default)) (layer "Edge.Cuts"))'
+        for (ax, ay), (bx, by) in zip(pts, pts[1:], strict=False)
+    )
+
+
+_STRAY_LINE = (
+    '(gr_line (start 115 90) (end 120 90) (stroke (width 0.1) (type default)) (layer "Edge.Cuts"))'
+)
+_GAPPED_OUTER = ("(end 100 80)", "(end 100 80.005)")  # last outer edge stops 5 um short
+_BIG_CUTOUT = _edge_rect(102, 82, 114, 94)  # wide enough to hold a whole 3 mm margin
+
+
+@pytest.mark.parametrize(
+    "extra,gapped_outer,openings",
+    [
+        pytest.param(_CUTOUT_RECT, True, [(102, 82, 108, 88)], id="gapped-outer"),
+        pytest.param(_BIG_CUTOUT, True, [(102, 82, 114, 94)], id="gapped-outer-12mm-opening"),
+        pytest.param(_CUTOUT_CIRCLE, True, [(103, 83, 107, 87)], id="gapped-outer-circle"),
+        pytest.param(
+            _edge_rect(102, 82, 114, 94, gap=0.005), False, [(102, 82, 114, 94)], id="gapped-cutout"
+        ),
+        pytest.param(_BIG_CUTOUT * 2, False, [(102, 82, 114, 94)], id="duplicated-cutout"),
+        pytest.param(
+            _edge_rect(102, 82, 110, 90) + _edge_rect(106, 82.5, 114, 90.5),
+            False,
+            [(102, 82, 110, 90), (106, 82.5, 114, 90.5)],
+            id="overlapping-cutouts",
+        ),
+    ],
+)
+def test_sites_clear_a_cutout_the_material_scan_refuses(tmp_path, extra, gapped_outer, openings):
+    """Without resolved material, the primary outline alone put FID1 in the opening."""
+    from shapely.geometry import Point, box
+
+    from kicad_tools.analysis.layout_quality import board_material_geometry
+
+    text = _cutout_board(extra)
+    if gapped_outer:
+        assert text.count(_GAPPED_OUTER[0]) == 1
+        text = text.replace(*_GAPPED_OUTER)
+    p = _write(tmp_path, text)
+    assert board_material_geometry(PCB.load(p)) is None
+    assert run_add_fiducials(p, sides="front") == 0
+    sites = [f.position for f in _fids(p)]
+    assert len(sites) == 3
+    for x, y in sites:
+        assert _sheet_rim((x, y)) >= 3.0
+        for opening in openings:
+            assert box(*opening).distance(Point(x + 100, y + 80)) >= 3.0
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param(_CUTOUT_RECT + _STRAY_LINE, id="stray-line"),
+        pytest.param(_edge_rect(102, 82, 114, 94, gap=0.05), id="cutout-gap-beyond-tolerance"),
+    ],
+)
+def test_open_contour_beside_the_outline_fails_without_writing(tmp_path, capsys, extra):
+    p = _write(tmp_path, _cutout_board(extra))
+    before = p.read_text()
+    assert run_add_fiducials(p, sides="front", output_format="json") == 1
+    assert "open contour" in json.loads(capsys.readouterr().out)["error"]
+    assert p.read_text() == before
+
+
+@pytest.mark.parametrize("outer", ["duplicated", "open"])
+def test_cutout_is_not_taken_for_the_board_when_the_outer_edge_is_unusable(tmp_path, outer):
+    """``get_board_outline`` then returns the opening, the only closed contour left."""
+    text = _cutout_board(_BIG_CUTOUT)
+    if outer == "duplicated":
+        text = _cutout_board(_BIG_CUTOUT + _edge_rect(100, 80, 130, 100))
+    else:
+        text = text.replace("(end 100 80)", "(end 100 80.5)")
+    p = _write(tmp_path, text)
+    before = p.read_text()
+    assert run_add_fiducials(p, sides="front") == 1
+    assert p.read_text() == before
+
+
 @pytest.mark.parametrize("owner", ["board", "footprint"])
 @pytest.mark.parametrize(
     "layers,restrictions,blocked_layers",
