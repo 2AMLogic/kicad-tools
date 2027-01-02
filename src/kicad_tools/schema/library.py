@@ -1535,27 +1535,3 @@ class LibraryManager:
                 return self.libraries[lib_name].get_symbol(sym_name)
 
         return None
-
-    def get_pin_positions(
-        self,
-        lib_id: str,
-        instance_pos: tuple[float, float],
-        instance_rot: float = 0,
-        mirror: str = "",
-    ) -> dict[str, tuple[float, float]]:
-        """
-        Get all pin positions for a symbol instance.
-
-        Args:
-            lib_id: Library ID (e.g., "chorus-revA:TPA3116D2")
-            instance_pos: Symbol position in schematic
-            instance_rot: Symbol rotation in degrees
-            mirror: Mirror mode
-
-        Returns:
-            Dict mapping pin number to (x, y) position
-        """
-        sym = self.get_symbol(lib_id)
-        if not sym:
-            return {}
-        return sym.get_all_pin_positions(instance_pos, instance_rot, mirror)
