@@ -33,6 +33,7 @@ from pathlib import Path
 
 from kicad_tools.core.sexp_file import load_pcb, save_pcb
 from kicad_tools.schema.pcb import (
+    PCB,
     _is_footprint_tag,
     footprint_node_frame,
     keep_footprint_texts_upright,
@@ -172,7 +173,6 @@ def cmd_flip(sexp: SExp, args) -> bool:
     if not args.dry_run:
         from kicad_tools.recovery.applicator import StrategyApplicator
         from kicad_tools.recovery.types import Action, Difficulty, ResolutionStrategy, StrategyType
-        from kicad_tools.schema.pcb import PCB
 
         # Reuse the complete KiCad-verified transform (#4560), including
         # geometric mirroring, absolute pad angles, mask/paste and cosmetics.
@@ -195,38 +195,39 @@ def cmd_flip(sexp: SExp, args) -> bool:
 
 def cmd_update_value(sexp: SExp, args) -> bool:
     """Update component value."""
-    fp = find_footprint_sexp(sexp, args.reference)
-    if not fp:
+    pcb = PCB(sexp)
+    fp = pcb._find_by_reference_field(args.reference)
+    if fp is None:
         print(f"Error: Footprint '{args.reference}' not found", file=sys.stderr)
         return False
 
-    # Find value fp_text
-    for fp_text in fp.find_children("fp_text"):
-        if fp_text.get_string(0) == "value":
-            old_value = fp_text.get_string(1) or ""
+    # ``update_footprint_value`` reports success even when the footprint has
+    # no value field to write, so that case is refused here.
+    if not any(text.text_type == "value" for text in fp.texts):
+        print("Error: Footprint has no value text", file=sys.stderr)
+        return False
 
-            print(f"Updating {args.reference} value:")
-            print(f"  From: {old_value}")
-            print(f"  To:   {args.value}")
+    print(f"Updating {args.reference} value:")
+    print(f"  From: {fp.value}")
+    print(f"  To:   {args.value}")
 
-            if not args.dry_run:
-                fp_text.set_value(1, args.value)
+    if not args.dry_run and not pcb.update_footprint_value(args.reference, args.value):
+        print(f"Error: Could not update the value of '{args.reference}'", file=sys.stderr)
+        return False
 
-            return True
-
-    print("Error: Footprint has no value text", file=sys.stderr)
-    return False
+    return True
 
 
 def cmd_rename(sexp: SExp, args) -> bool:
     """Rename component reference."""
+    pcb = PCB(sexp)
+
     # Check if new reference already exists
-    if find_footprint_sexp(sexp, args.new_reference):
+    if pcb._find_by_reference_field(args.new_reference) is not None:
         print(f"Error: Reference '{args.new_reference}' already exists", file=sys.stderr)
         return False
 
-    fp = find_footprint_sexp(sexp, args.old_reference)
-    if not fp:
+    if pcb._find_by_reference_field(args.old_reference) is None:
         print(f"Error: Footprint '{args.old_reference}' not found", file=sys.stderr)
         return False
 
@@ -234,54 +235,41 @@ def cmd_rename(sexp: SExp, args) -> bool:
     print(f"  From: {args.old_reference}")
     print(f"  To:   {args.new_reference}")
 
-    if not args.dry_run:
-        # Update fp_text reference
-        for fp_text in fp.find_children("fp_text"):
-            if fp_text.get_string(0) == "reference":
-                fp_text.set_value(1, args.new_reference)
-                break
+    if not args.dry_run and not pcb.update_footprint_reference(
+        args.old_reference, args.new_reference
+    ):
+        print(
+            f"Error: Could not rename '{args.old_reference}' to '{args.new_reference}'",
+            file=sys.stderr,
+        )
+        return False
 
     return True
 
 
 def cmd_delete_traces(sexp: SExp, args) -> bool:
     """Delete all traces on a net."""
-    # Find net number by name
-    net_number = None
-    for child in sexp.iter_children():
-        if child.tag == "net" and child.get_string(1) == args.net:
-            net_number = child.get_int(0)
-            break
+    pcb = PCB(sexp)
 
-    if net_number is None:
+    # ``strip_traces`` removes nothing for an unknown net and does not
+    # complain, so that case is refused here.
+    net = pcb.get_net_by_name(args.net)
+    if net is None:
         print(f"Error: Net '{args.net}' not found", file=sys.stderr)
         return False
 
-    # Collect segments and vias to delete
-    # Note: We must iterate over sexp.children (not sexp.values) and delete
-    # from sexp.children, because sexp.values is a computed property that
-    # returns a new list each time - deleting from it has no effect.
-    segments_to_delete = []
-    vias_to_delete = []
+    if args.dry_run:
+        # ``strip_traces`` has no preview mode; the parsed board holds the
+        # per-net membership it filters on.
+        segments = sum(1 for _ in pcb.segments_in_net(net.number))
+        vias = sum(1 for _ in pcb.vias_in_net(net.number))
+    else:
+        removed = pcb.strip_traces(nets=[args.net])
+        segments, vias = removed["segments"], removed["vias"]
 
-    for i, child in enumerate(sexp.children):
-        if child.name == "segment":
-            if net := child.find_child("net"):
-                if net.get_int(0) == net_number:
-                    segments_to_delete.append(i)
-        elif child.name == "via":
-            if net := child.find_child("net"):
-                if net.get_int(0) == net_number:
-                    vias_to_delete.append(i)
-
-    print(f"Deleting traces on net '{args.net}' (#{net_number}):")
-    print(f"  Segments: {len(segments_to_delete)}")
-    print(f"  Vias:     {len(vias_to_delete)}")
-
-    if not args.dry_run:
-        # Delete in reverse order to preserve indices
-        for i in sorted(segments_to_delete + vias_to_delete, reverse=True):
-            del sexp.children[i]
+    print(f"Deleting traces on net '{args.net}' (#{net.number}):")
+    print(f"  Segments: {segments}")
+    print(f"  Vias:     {vias}")
 
     return True
 

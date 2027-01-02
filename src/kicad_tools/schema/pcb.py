@@ -81,6 +81,25 @@ def _is_footprint_tag(tag: str | None) -> bool:
     return tag in FOOTPRINT_TAGS
 
 
+def _net_ref_number(net: SExp) -> int | None:
+    """Return the number in a ``(net ...)`` child, or ``None`` if it is a name.
+
+    Only a bare integer atom is a net number.  A quoted ``"12"`` is the name of
+    a net called 12 (#8550), which ``SExp.get_int`` would coerce to net 12.
+    """
+    value = net.get_value(0)
+    return value if isinstance(value, int) else None
+
+
+def _set_field_text(field: SExp, text: str) -> None:
+    """Write the text of an ``fp_text`` or ``property`` node, always quoted.
+
+    KiCad refuses a board whose field text is a bare number, so a value of 330
+    must be saved as ``"330"`` (#3802).
+    """
+    field.children[1:2] = [SExp.quoted_atom(text)]
+
+
 # Hausdorff bound for the tessellated Edge.Cuts chains emitted by
 # ``PCB.get_board_outline_segments`` (Issue #9689).  Below the helper's own
 # 0.0001 mm default and below the router's 100 nm slack, so the certified
@@ -1441,9 +1460,7 @@ class Pad:
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
-            # Only a bare integer atom is a net number; quoted "12" is a name (#8550).
-            first_val = net.get_value(0)
-            first_int = first_val if isinstance(first_val, int) else None
+            first_int = _net_ref_number(net)
             if first_int is not None:
                 # Traditional format: (net N "name")
                 pad.net_number = first_int
@@ -2646,7 +2663,7 @@ class Segment:
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
-            first_int = net.get_int(0)
+            first_int = _net_ref_number(net)
             if first_int is not None:
                 # Traditional format: (net N "name") or (net N)
                 seg.net_number = first_int
@@ -2936,7 +2953,7 @@ class Via:
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
-            first_int = net.get_int(0)
+            first_int = _net_ref_number(net)
             if first_int is not None:
                 # Traditional format: (net N "name") or (net N)
                 via.net_number = first_int
@@ -3247,7 +3264,7 @@ class Zone:
         # Basic properties — handles both (net N "name") and (net "name") formats.
         # KiCad 9 may emit (net "name") without a numeric net number.
         if net := index.get("net"):
-            first_int = net.get_int(0)
+            first_int = _net_ref_number(net)
             if first_int is not None:
                 zone.net_number = first_int
             else:
@@ -6982,12 +6999,12 @@ class PCB:
             reference was not found or the new reference already exists.
         """
         # Check that the old reference exists
-        fp = self.get_footprint(old_reference)
+        fp = self._find_by_reference_field(old_reference)
         if not fp:
             return False
 
         # Check for collision with existing reference
-        if old_reference != new_reference and self.get_footprint(new_reference):
+        if old_reference != new_reference and self._find_by_reference_field(new_reference):
             return False
 
         # Update the S-expression tree
@@ -6995,19 +7012,18 @@ class PCB:
             if not _is_footprint_tag(child.tag):
                 continue
 
-            fp_ref = self._get_footprint_reference(child)
-            if fp_ref != old_reference:
+            if self._read_reference_field(child) != old_reference:
                 continue
 
             # Update KiCad 7 format: fp_text with type "reference"
             for fp_text in child.find_all("fp_text"):
                 if fp_text.get_string(0) == "reference":
-                    fp_text.set_value(1, new_reference)
+                    _set_field_text(fp_text, new_reference)
 
             # Update KiCad 8+ format: property with name "Reference"
             for prop in child.find_all("property"):
                 if prop.get_string(0) == "Reference":
-                    prop.set_value(1, new_reference)
+                    _set_field_text(prop, new_reference)
 
             # Update parsed footprint object
             fp.reference = new_reference
@@ -7040,7 +7056,7 @@ class PCB:
             reference was not found.
         """
         # Check that the reference exists
-        fp = self.get_footprint(reference)
+        fp = self._find_by_reference_field(reference)
         if not fp:
             return False
 
@@ -7049,19 +7065,18 @@ class PCB:
             if not _is_footprint_tag(child.tag):
                 continue
 
-            fp_ref = self._get_footprint_reference(child)
-            if fp_ref != reference:
+            if self._read_reference_field(child) != reference:
                 continue
 
             # Update KiCad 7 format: fp_text with type "value"
             for fp_text in child.find_all("fp_text"):
                 if fp_text.get_string(0) == "value":
-                    fp_text.set_value(1, new_value)
+                    _set_field_text(fp_text, new_value)
 
             # Update KiCad 8+ format: property with name "Value"
             for prop in child.find_all("property"):
                 if prop.get_string(0) == "Value":
-                    prop.set_value(1, new_value)
+                    _set_field_text(prop, new_value)
 
             # Update parsed footprint object
             fp.value = new_value
@@ -7181,8 +7196,26 @@ class PCB:
 
         return count
 
+    def _find_by_reference_field(self, reference: str) -> Footprint | None:
+        """Find the footprint whose reference field reads *reference*.
+
+        A footprint with no reference field parses with an empty reference, so
+        :meth:`get_footprint` finds it under ``""``.  An edit must not: there
+        is no field to rename, and nothing named that footprint (#12106).
+        """
+        for fp in self._footprints:
+            if fp.reference == reference and (
+                reference or any(text.text_type == "reference" for text in fp.texts)
+            ):
+                return fp
+        return None
+
     def _get_footprint_reference(self, fp_sexp: SExp) -> str:
         """Extract reference designator from footprint S-expression."""
+        return self._read_reference_field(fp_sexp) or ""
+
+    def _read_reference_field(self, fp_sexp: SExp) -> str | None:
+        """Read a footprint node's reference field; ``None`` if it has none."""
         # Try KiCad 7 format first (fp_text)
         for fp_text in fp_sexp.find_all("fp_text"):
             if fp_text.get_string(0) == "reference":
@@ -7193,7 +7226,7 @@ class PCB:
             if prop.get_string(0) == "Reference":
                 return prop.get_string(1) or ""
 
-        return ""
+        return None
 
     def _set_text_visibility(self, text_sexp: SExp, visible: bool) -> None:
         """Set visibility on a text S-expression node."""
@@ -9412,7 +9445,7 @@ class PCB:
             if not net_node:
                 return 0
             # Numeric dialect: ``(net 5)`` — read the id directly.
-            num = net_node.get_int(0)
+            num = _net_ref_number(net_node)
             if num is not None:
                 return num
             # Name-based dialect: ``(net "GND")`` — resolve via the header table.
@@ -9818,8 +9851,7 @@ class PCB:
                 # Number-only ``(net N)`` pads get ``net_name`` filled in memory
                 # by ``_fixup_net_numbers``; only a node with a name atom can
                 # disagree (issue #7519).
-                # A quoted numeric-looking name is a name, not a number (#8550).
-                numbered = net_node is not None and isinstance(net_node.get_value(0), int)
+                numbered = net_node is not None and _net_ref_number(net_node) is not None
                 name_idx = 1 if numbered else 0
                 if net_node is None or net_node.get_string(name_idx) is not None:
                     fields.append("net_name")
