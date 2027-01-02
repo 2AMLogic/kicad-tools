@@ -14,15 +14,14 @@ from kicad_tools.cli.stitch_cmd import (
     FilledPolygon,
     PadInfo,
     TrackSegment,
-    _check_dogleg_path_clearance,
-    _check_multileg_path_clearance,
+    _check_stub_path_clearance,
     _stub_layer,
     calculate_dogleg_via_position,
     calculate_via_position,
 )
 
 #: An L-shaped stub: (0, 0) -> (0, 1) -> (1, 1).
-_DOGLEG = (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+_DOGLEG = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
 _MULTILEG = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 2.0)]
 _HALF = 0.1
 _CLEARANCE = 0.2
@@ -34,8 +33,8 @@ def _crossing_track(layer: str) -> TrackSegment:
 
 
 def _dogleg_clear(stub_layer, tracks=(), vias=(), pads=(), fills=None) -> bool:
-    return _check_dogleg_path_clearance(
-        *_DOGLEG,
+    return _check_stub_path_clearance(
+        _DOGLEG,
         _HALF,
         list(tracks),
         list(vias),
@@ -47,7 +46,7 @@ def _dogleg_clear(stub_layer, tracks=(), vias=(), pads=(), fills=None) -> bool:
 
 
 def _multileg_clear(stub_layer, tracks=(), vias=(), pads=()) -> bool:
-    return _check_multileg_path_clearance(
+    return _check_stub_path_clearance(
         _MULTILEG, _HALF, list(tracks), list(vias), list(pads), _CLEARANCE, stub_layer=stub_layer
     )
 

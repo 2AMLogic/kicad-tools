@@ -2967,59 +2967,6 @@ def calculate_via_stub(
     return None
 
 
-def _check_dogleg_path_clearance(
-    pad_x: float,
-    pad_y: float,
-    intermediate_x: float,
-    intermediate_y: float,
-    via_x: float,
-    via_y: float,
-    trace_half_width: float,
-    other_net_tracks: list[TrackSegment],
-    other_net_vias: list[tuple[float, float, float, int]],
-    other_net_pads: list[tuple[float, float, float, int]],
-    clearance: float,
-    other_net_filled_polygons: list[FilledPolygon] | None = None,
-    other_net_track_index: TrackSpatialIndex[TrackSegment] | None = None,
-    *,
-    stub_layer: str | None = None,
-    other_net_pad_bboxes: list[PadBBox] | None = None,
-) -> bool:
-    """Check if a dog-leg (L-shaped) trace path has adequate clearance.
-
-    The path consists of two segments:
-    1. Pad center -> intermediate point (first leg)
-    2. Intermediate point -> via center (second leg)
-
-    ``other_net_track_index`` (Issue #5240) is an optional prebuilt
-    :class:`~kicad_tools.router.track_index.TrackSpatialIndex` over
-    ``other_net_tracks``; it only narrows which segments reach the exact
-    distance test below, so the verdict is unchanged.
-
-    ``stub_layer`` (Issue #6428, see :func:`_stub_layer`): the layer the
-    stub is emitted on.  When set, only other-net tracks on that layer are
-    tested; ``None`` tests tracks on every layer.  Vias, pads and fills are
-    never filtered.
-
-    ``other_net_pad_bboxes`` (Issue #6683): shape-aware pads from
-    :func:`find_all_pad_bboxes`; when given they replace the circle model.
-
-    Returns True if path is clear, False if there's a conflict.
-    """
-    return _check_stub_path_clearance(
-        [(pad_x, pad_y), (intermediate_x, intermediate_y), (via_x, via_y)],
-        trace_half_width,
-        other_net_tracks,
-        other_net_vias,
-        other_net_pads,
-        clearance,
-        other_net_filled_polygons,
-        other_net_track_index,
-        stub_layer=stub_layer,
-        other_net_pad_bboxes=other_net_pad_bboxes,
-    )
-
-
 def _check_stub_path_clearance(
     points: Sequence[tuple[float, float]],
     trace_half_width: float,
@@ -3035,11 +2982,27 @@ def _check_stub_path_clearance(
 ) -> bool:
     """Clearance of every leg of a pad-to-via stub polyline.
 
-    Generalises :func:`_check_dogleg_path_clearance` to any number of legs
-    (Issue #6823: a straight stub is one leg, a doglegged one two).  Each
-    leg is tested against other-net tracks (layer-filtered by
-    ``stub_layer``), vias, pads (shape-aware when ``other_net_pad_bboxes``
-    is given) and filled polygons.  Returns True if every leg clears.
+    The one copper checker for every stitch strategy: a straight stub is one
+    leg, a doglegged one two (Issue #6823), an extended escape two or three.
+    Each leg is tested against other-net tracks, vias, pads and filled
+    polygons.  Keep-outs are not copper; callers that honour them also call
+    :func:`_keepouts_allow_path`.
+
+    ``other_net_track_index`` (Issue #5240) is an optional prebuilt
+    :class:`~kicad_tools.router.track_index.TrackSpatialIndex` over
+    ``other_net_tracks``; it only narrows which segments reach the exact
+    distance test below, so the verdict is unchanged.
+
+    ``stub_layer`` (Issue #6428, see :func:`_stub_layer`): the layer the
+    stub is emitted on.  When set, only other-net tracks on that layer are
+    tested; ``None`` tests tracks on every layer.  Vias, pads and copper
+    fills are never filtered; a keep-out rule area among the fills applies
+    only on the layers it covers (Issue #8587).
+
+    ``other_net_pad_bboxes`` (Issue #6683): shape-aware pads from
+    :func:`find_all_pad_bboxes`; when given they replace the circle model.
+
+    Returns True if every leg clears, False if there's a conflict.
     """
     if other_net_filled_polygons is None:
         other_net_filled_polygons = []
@@ -3638,88 +3601,6 @@ def calculate_dogleg_via_position(
     return None
 
 
-def _check_multileg_path_clearance(
-    points: list[tuple[float, float]],
-    trace_half_width: float,
-    other_net_tracks: list[TrackSegment],
-    other_net_vias: list[tuple[float, float, float, int]],
-    other_net_pads: list[tuple[float, float, float, int]],
-    clearance: float,
-    other_net_track_index: TrackSpatialIndex[TrackSegment] | None = None,
-    *,
-    stub_layer: str | None = None,
-    other_net_pad_bboxes: list[PadBBox] | None = None,
-    keepouts: Sequence[KeepoutPolygon] = (),
-) -> bool:
-    """Check if a multi-segment trace path has adequate clearance.
-
-    The path consists of segments between consecutive points in the list.
-
-    ``other_net_track_index`` (Issue #5240) is an optional prebuilt
-    :class:`~kicad_tools.router.track_index.TrackSpatialIndex` over
-    ``other_net_tracks``; it only narrows which segments reach the exact
-    distance test below, so the verdict is unchanged.
-
-    ``stub_layer`` (Issue #6428, see :func:`_stub_layer`): the layer the
-    stub is emitted on.  When set, only other-net tracks on that layer are
-    tested; ``None`` tests tracks on every layer.  Vias and pads are never
-    filtered.
-
-    ``other_net_pad_bboxes`` (Issue #6683): shape-aware pads from
-    :func:`find_all_pad_bboxes`; when given they replace the circle model.
-
-    Returns True if path is clear, False if there's a conflict.
-    """
-    for i in range(len(points) - 1):
-        leg_sx, leg_sy = points[i]
-        leg_ex, leg_ey = points[i + 1]
-
-        # Check against other-net track segments
-        if other_net_track_index is None:
-            leg_track_candidates: list[TrackSegment] = other_net_tracks
-        else:
-            leg_track_candidates = other_net_track_index.near_segment(
-                leg_sx, leg_sy, leg_ex, leg_ey, trace_half_width + clearance
-            )
-        for seg in leg_track_candidates:
-            if stub_layer is not None and seg.layer != stub_layer:
-                continue
-            dist = segment_to_segment_distance(
-                leg_sx,
-                leg_sy,
-                leg_ex,
-                leg_ey,
-                seg.start_x,
-                seg.start_y,
-                seg.end_x,
-                seg.end_y,
-            )
-            min_dist = trace_half_width + seg.width / 2 + clearance
-            if dist < min_dist:
-                return False
-
-        # Check against other-net vias
-        for ovx, ovy, ov_size, _onet in other_net_vias:
-            dist = point_to_segment_distance(ovx, ovy, leg_sx, leg_sy, leg_ex, leg_ey)
-            min_dist = trace_half_width + ov_size / 2 + clearance
-            if dist < min_dist:
-                return False
-
-        # Check against other-net pads (Issue #6683: shape-aware)
-        if _pad_conflict(
-            leg_sx,
-            leg_sy,
-            leg_ex,
-            leg_ey,
-            trace_half_width + clearance,
-            other_net_pads,
-            other_net_pad_bboxes,
-        ):
-            return False
-
-    return _keepouts_allow_path(points, trace_half_width, stub_layer, keepouts)
-
-
 def _keepouts_allow_path(
     points: Sequence[tuple[float, float]],
     half_width: float,
@@ -3910,6 +3791,23 @@ def calculate_extended_escape_position(
     # Issue #4432: same-net fill containment gate (see calculate_via_position).
     same_net_fill_gate = _same_net_fill_on_layer(same_net_filled_polygons, same_net_fill_layer)
 
+    stub_layer = _stub_layer(pad)
+
+    def _escape_path_clear(points: list[tuple[float, float]]) -> bool:
+        # Copper first, then track keep-outs (Issue #8587).  This strategy
+        # is not given other-net fills.
+        return _check_stub_path_clearance(
+            points,
+            trace_half_width,
+            other_net_tracks,
+            other_net_vias,
+            other_net_pads,
+            clearance,
+            other_net_track_index=other_net_track_index,
+            stub_layer=stub_layer,
+            other_net_pad_bboxes=other_net_pad_bboxes,
+        ) and _keepouts_allow_path(points, trace_half_width, stub_layer, keepouts)
+
     # Analyze nearby other-net pads to find escape channels
     nearby_pads = [
         (px, py)
@@ -4099,18 +3997,7 @@ def calculate_extended_escape_position(
                     ]
 
                     if trace_width > 0:
-                        if not _check_multileg_path_clearance(
-                            path_points,
-                            trace_half_width,
-                            other_net_tracks,
-                            other_net_vias,
-                            other_net_pads,
-                            clearance,
-                            other_net_track_index,
-                            stub_layer=_stub_layer(pad),
-                            other_net_pad_bboxes=other_net_pad_bboxes,
-                            keepouts=keepouts,
-                        ):
+                        if not _escape_path_clear(path_points):
                             continue
                         # Issue #9846: keep every emitted leg out of the
                         # same-net slit band (the annulus check in
@@ -4169,18 +4056,7 @@ def calculate_extended_escape_position(
                     ]
 
                     if trace_width > 0:
-                        if not _check_multileg_path_clearance(
-                            path_points,
-                            trace_half_width,
-                            other_net_tracks,
-                            other_net_vias,
-                            other_net_pads,
-                            clearance,
-                            other_net_track_index,
-                            stub_layer=_stub_layer(pad),
-                            other_net_pad_bboxes=other_net_pad_bboxes,
-                            keepouts=keepouts,
-                        ):
+                        if not _escape_path_clear(path_points):
                             continue
                         # Issue #9846: keep every emitted leg out of the
                         # same-net slit band (the annulus check in
@@ -4249,18 +4125,7 @@ def calculate_extended_escape_position(
                         ]
 
                         if trace_width > 0:
-                            if not _check_multileg_path_clearance(
-                                path_points,
-                                trace_half_width,
-                                other_net_tracks,
-                                other_net_vias,
-                                other_net_pads,
-                                clearance,
-                                other_net_track_index,
-                                stub_layer=_stub_layer(pad),
-                                other_net_pad_bboxes=other_net_pad_bboxes,
-                                keepouts=keepouts,
-                            ):
+                            if not _escape_path_clear(path_points):
                                 continue
                             # Issue #9846: keep every emitted leg out of the
                             # same-net slit band (the annulus check in
