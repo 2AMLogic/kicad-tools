@@ -1703,8 +1703,8 @@ class DRCChecker:
         For each net whose class declares a
         :attr:`~kicad_tools.router.rules.NetClassRouting.target_ampacity`,
         the rule derives the IPC-2221 minimum trace width via
-        :func:`kicad_tools.physics.ampacity.width_for_current` — the same
-        function and copper-weight / layer split
+        :func:`kicad_tools.physics.ampacity.required_trace_width_mm` — the
+        same function
         :func:`kicad_tools.manufacturers.dru_generator.generate_dru` uses,
         so the check and the emitted ``.kicad_dru`` rule agree — and
         flags any routed segment narrower than that floor.

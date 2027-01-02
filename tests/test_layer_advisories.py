@@ -15,16 +15,18 @@ that surface silent ``kct route`` footguns:
   signal-eligible.
 
 The Tier-2 required-width number is asserted to equal the post-route
-ampacity DRC's number (both call ``width_for_current`` with the identical
-``inner_copper_oz`` / ``layer="internal"`` shape), and the drift-prevention
-contract (no warnings when the map declares neither pour nets nor
-``target_ampacity``) is pinned so the guards stay silent on ordinary boards.
+ampacity DRC's reported number, and the drift-prevention contract (no
+warnings when the map declares neither pour nets nor ``target_ampacity``) is
+pinned so the guards stay silent on ordinary boards.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from kicad_tools.core.types import CopperLayer
 from kicad_tools.manufacturers import get_profile
+from kicad_tools.physics.ampacity import required_trace_width_mm
 from kicad_tools.router.layer_advisories import (
     AmpacityLayerConflict,
     PlaneLayerSignalViolation,
@@ -144,8 +146,16 @@ def test_tier2_conflict_fires_and_number_matches_drc():
     assert conflict.current_a == 15.0
 
     # The route-time required internal width must equal the post-route DRC's
-    # required width to the last digit (same width_for_current call shape).
-    drc_required = AmpacityRule({"HV_HICUR": 15.0})._required_width_mm(15.0, rules, external=False)
+    # reported width to the last digit. Running the rule (rather than the
+    # shared calculation) also catches the rule selecting the wrong layer.
+    segment = SimpleNamespace(
+        net_name="HV_HICUR", layer="In1.Cu", width=0.2, start=(0.0, 0.0), end=(1.0, 0.0)
+    )
+    results = AmpacityRule({"HV_HICUR": 15.0}).check(
+        SimpleNamespace(segments=[segment], zones=[]), rules
+    )
+    (finding,) = results.errors
+    drc_required = finding.required_value
     assert conflict.required_internal_width_mm == drc_required
 
     # The message carries the DRC-consistent number and copper weight.
@@ -183,7 +193,7 @@ def test_tier2_silent_when_trace_width_satisfies_requirement():
     # If the class's trace_width already meets the internal requirement, the
     # router will lay conforming copper -> no conflict.
     rules = _mfr_rules()
-    required = AmpacityRule({"HV_HICUR": 15.0})._required_width_mm(15.0, rules, external=False)
+    required = required_trace_width_mm(15.0, rules, external=False)
     ncm = {
         "HV_HICUR": NetClassRouting(
             name="HV_HICUR", target_ampacity=15.0, trace_width=required + 1.0

@@ -168,8 +168,8 @@ from kicad_tools.physics.ampacity import (
     RailSpan,
     ViaRowSharing,
     adiabatic_fusing_current,
+    required_trace_width_mm,
     via_row_current_sharing,
-    width_for_current,
 )
 from kicad_tools.physics.constants import copper_thickness_from_oz
 from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
@@ -851,25 +851,6 @@ class PathAmpacityRule(DRCRule):
     def _is_external_layer(layer: str) -> bool:
         return layer in _EXTERNAL_LAYERS
 
-    def _required_width_mm(
-        self,
-        current_a: float,
-        design_rules: DesignRules,
-        *,
-        external: bool,
-    ) -> float:
-        if external:
-            return width_for_current(
-                current_a,
-                copper_weight_oz=design_rules.outer_copper_oz,
-                layer="external",
-            )
-        return width_for_current(
-            current_a,
-            copper_weight_oz=design_rules.inner_copper_oz,
-            layer="internal",
-        )
-
     def check(self, pcb: PCB, design_rules: DesignRules) -> DRCResults:
         """Check declared current paths against the routed board.
 
@@ -1038,7 +1019,7 @@ class PathAmpacityRule(DRCRule):
 
                 required_width_mm = required_cache.get(external)
                 if required_width_mm is None:
-                    required_width_mm = self._required_width_mm(
+                    required_width_mm = required_trace_width_mm(
                         thermal.current_a, design_rules, external=external
                     )
                     required_cache[external] = required_width_mm
@@ -1628,7 +1609,7 @@ class PathAmpacityRule(DRCRule):
             external = self._is_external_layer(layer)
             required = required_cache.get(external)
             if required is None:
-                required = self._required_width_mm(current_a, design_rules, external=external)
+                required = required_trace_width_mm(current_a, design_rules, external=external)
                 required_cache[external] = required
             derated, tolerance, source = self._screen_width(width, bindings)
             weight_oz = self._copper_weight_oz(design_rules, external=external)
@@ -2464,7 +2445,7 @@ class PathAmpacityRule(DRCRule):
         segment = ref if kind == "track" else ref.span
         layer = getattr(segment, "layer", "F.Cu")
         external = self._is_external_layer(layer)
-        required = self._required_width_mm(current_a, design_rules, external=external)
+        required = required_trace_width_mm(current_a, design_rules, external=external)
         for segment, span, t0, t1 in self._case_credit_spans(element, design_rules, wire_areas):
             width = getattr(segment, "width", 0.0)
             effective = width + span.credit_mm

@@ -13617,7 +13617,7 @@ def _warn_layer_selection_advisories(args, layer_stack, *, is_auto: bool) -> Non
     * **Tier 2** (any ``--layers`` that routes signal on inner layers): a
       ``target_ampacity`` net whose required internal-copper width is
       unroutable, predicting the post-route ampacity DRC failure at route
-      time. Uses the exact ``width_for_current`` call shape the DRC uses.
+      time. Uses the same ``required_trace_width_mm`` the DRC uses.
 
     A pure no-op when the net-class-map declares neither pour nets nor
     ``target_ampacity`` (drift-prevention contract).

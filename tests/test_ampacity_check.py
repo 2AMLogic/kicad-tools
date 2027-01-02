@@ -16,13 +16,13 @@ flagged (3 < 6.29) and the same net routed at >= 6.3 mm must pass.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
 
 from kicad_tools.manufacturers import DesignRules
-from kicad_tools.physics.ampacity import width_for_current
+from kicad_tools.physics.ampacity import required_trace_width_mm, width_for_current
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.ampacity_specs import derive_ampacity_specs
 from kicad_tools.validate.rules.ampacity import AmpacityRule
@@ -216,34 +216,57 @@ class TestAmpacityRule:
 class TestCheckDruAgreement:
     """The check's required width must equal the DRU generator's width.
 
-    Both call ``width_for_current`` with the identical copper-weight /
-    layer split, so for a given (net, copper-weight, layer) the check's
-    ``required_value`` and the DRU generator's emitted min-width agree.
+    Both call ``required_trace_width_mm``, so for a given (net,
+    copper-weight, layer) the check's ``required_value`` and the DRU
+    generator's emitted min-width agree.
     """
 
-    def test_check_required_width_matches_dru_external(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("layer", "layer_class"), [("F.Cu", "external"), ("In1.Cu", "internal")]
+    )
+    def test_check_required_width_matches_dru(
+        self, tmp_path: Path, layer: str, layer_class: str
+    ) -> None:
         from kicad_tools.manufacturers.dru_generator import generate_dru
         from kicad_tools.router.rules import NetClassRouting
 
-        design_rules = _design_rules_2oz()
+        # Unequal foils, so picking the wrong copper weight changes the width.
+        design_rules = replace(_design_rules_2oz(), inner_copper_oz=0.5)
         nc = NetClassRouting(name="POWER", target_ampacity=15.0)
 
-        # DRU-emitted external width for this class.
+        # DRU-emitted width for this class on this layer class.
         dru_text = generate_dru(design_rules, net_classes=[nc])
         lines = dru_text.splitlines()
-        # Find the external rule block, then the following track_width
+        # Find the layer's rule block, then the following track_width
         # constraint line: (constraint track_width (min X.XXXXmm)).
         idx = next(
-            i for i, line in enumerate(lines) if "Ampacity Min Width (POWER, external)" in line
+            i
+            for i, line in enumerate(lines)
+            if f"Ampacity Min Width (POWER, {layer_class})" in line
         )
         constraint_line = next(line for line in lines[idx:] if "track_width" in line)
-        dru_width = float(constraint_line.split("min ")[1].split("mm")[0])
+        dru_width = constraint_line.split("min ")[1].split("mm")[0]
 
         # The check's derived required width for the same inputs.
         rule = AmpacityRule(specs={"POWER": 15.0})
-        pcb = _write_pcb(tmp_path, _pcb_with_segment(0.5, "F.Cu", net="POWER"))
+        pcb = _write_pcb(tmp_path, _pcb_with_segment(0.5, layer, net="POWER"))
         results = rule.check(pcb, design_rules)
         assert len(results.errors) == 1
         check_width = results.errors[0].required_value
 
-        assert check_width == pytest.approx(dru_width, abs=1e-4)
+        # Independent expectation: both could agree on a wrong foil/constant.
+        expected = width_for_current(
+            15.0,
+            copper_weight_oz={"external": 2.0, "internal": 0.5}[layer_class],
+            layer=layer_class,
+        )
+        assert check_width == expected
+        assert dru_width == f"{expected:.4f}"
+
+
+def test_required_trace_width_rejects_absent_foil() -> None:
+    """Layer eligibility is the caller's job; the calculation never guesses."""
+    rules = replace(_design_rules_2oz(), inner_copper_oz=0.0)
+    assert required_trace_width_mm(15.0, rules, external=True) > 0
+    with pytest.raises(ValueError, match="copper_weight_oz must be positive"):
+        required_trace_width_mm(15.0, rules, external=False)

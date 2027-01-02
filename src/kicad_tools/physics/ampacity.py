@@ -210,6 +210,33 @@ def width_for_current(
     return float(width_mils * _MM_PER_MIL)
 
 
+def required_trace_width_mm(
+    current_a: float,
+    design_rules: DesignRules,
+    *,
+    external: bool,
+) -> float:
+    """Minimum trace width (mm) for a current on one layer class of a profile.
+
+    The single profile-to-solver mapping behind the ampacity DRC rules, the
+    generated ``.kicad_dru`` rules, the export skip warning and the routing
+    advisory, so they agree on the width (Issue #12398): outer copper uses
+    ``outer_copper_oz`` and the external constant, inner copper uses
+    ``inner_copper_oz`` and the internal one, both at the default rise.
+
+    Whether the layer class exists is the caller's decision: a profile without
+    inner copper (``inner_copper_oz == 0``) raises ``ValueError`` for
+    ``external=False``, as :func:`width_for_current` does.
+    """
+    if external:
+        return width_for_current(
+            current_a, copper_weight_oz=design_rules.outer_copper_oz, layer="external"
+        )
+    return width_for_current(
+        current_a, copper_weight_oz=design_rules.inner_copper_oz, layer="internal"
+    )
+
+
 #: Via barrel plating thickness assumed by :func:`via_barrel_current_capacity`
 #: (mm). 20 um is the IPC-6012 Class 2 *average* barrel plating requirement
 #: (what most fabs build to by default); Class 3 is 25 um average, and the
