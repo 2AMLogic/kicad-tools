@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -1975,6 +1976,62 @@ class TestZeroFillZoneConnectivity:
         pcb_file.write_text(DISCONTINUOUS_FILL_ZONE_PCB)
         return pcb_file
 
+    @pytest.mark.parametrize("other_fill", [False, True], ids=["no-zone", "other-net-fill"])
+    def test_legacy_skips_fill_grouping_on_routed_net(
+        self, fully_routed_pcb: Path, other_fill: bool
+    ) -> None:
+        """Only fill on this net can add bonds beyond the track endpoints (#12096)."""
+        from kicad_tools.schema.pcb import Zone
+
+        analyzer = NetStatusAnalyzer(fully_routed_pcb, strict=False)
+        if other_fill:
+            analyzer.pcb.zones.append(
+                Zone(1, "VCC", "F.Cu", filled_polygons=[[(0, 0), (40, 0), (0, 40)]])
+            )
+
+        with patch.object(analyzer, "_build_fill_island_groups") as group_fills:
+            gnd = analyzer.analyze_nets(["GND"]).get_net("GND")
+        group_fills.assert_not_called()
+        assert gnd is not None
+        assert gnd.island_count == 1
+        assert not gnd.is_plane_net
+        assert not gnd.fill_bonded_pads
+
+    def test_legacy_skips_fill_grouping_on_empty_plane(self, zero_fill_pcb: Path) -> None:
+        analyzer = NetStatusAnalyzer(zero_fill_pcb, strict=False)
+        with patch.object(analyzer, "_build_fill_island_groups") as group_fills:
+            gnd = analyzer.analyze().get_net("GND")
+        group_fills.assert_not_called()
+        assert gnd is not None
+        assert gnd.is_plane_net and not gnd.has_filled_zone
+        assert gnd.island_count == 2
+        assert not gnd.fill_bonded_pads
+
+    @pytest.mark.parametrize("fallback", [False, True], ids=["shapely", "boundary"])
+    def test_legacy_missing_outline(
+        self, discontinuous_fill_pcb: Path, fallback: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only the boundary fallback needs a rectangle across the gap (#12096)."""
+        analyzer = NetStatusAnalyzer(discontinuous_fill_pcb, strict=False)
+        zone = analyzer.pcb.zones[0]
+        zone.polygon.clear()
+        if fallback:
+            monkeypatch.setattr("kicad_tools._shapely.has_shapely", lambda: False)
+
+        with patch.object(
+            analyzer, "_bounding_box_polygon", wraps=analyzer._bounding_box_polygon
+        ) as box:
+            gnd = analyzer.analyze().get_net("GND")
+        assert gnd is not None
+        if fallback:
+            box.assert_called_once_with(zone.filled_polygons)
+            assert gnd.island_count == 1
+            assert not gnd.fill_bonded_pads
+        else:
+            box.assert_not_called()
+            assert gnd.island_count == 2
+            assert [pad.full_name for pad in gnd.fill_bonded_pads] == ["C1.2"]
+
     def test_zero_fill_zone_is_not_connectivity(self, zero_fill_pcb: Path):
         """Pads inside a zero-fill zone boundary must NOT report complete.
 
@@ -2117,6 +2174,15 @@ class TestDisjointZoneIslandConnectivity:
         pcb_file = tmp_path / "disjoint_track_bridged.kicad_pcb"
         pcb_file.write_text(DISJOINT_ISLANDS_BOTH_PADS_TRACK_BRIDGED_PCB)
         return pcb_file
+
+    def test_legacy_fill_bonds_use_each_fragment_layer(self, disjoint_open_pcb: Path) -> None:
+        """Both pads are on F.Cu, but only the second has fill on that layer."""
+        analyzer = NetStatusAnalyzer(disjoint_open_pcb, strict=False)
+        analyzer.pcb.zones[0].filled_polygon_layers = ["B.Cu", "F.Cu"]
+
+        gnd = analyzer.analyze().get_net("GND")
+        assert gnd is not None
+        assert [pad.full_name for pad in gnd.fill_bonded_pads] == ["C2.2"]
 
     def test_disjoint_pad_bearing_islands_are_not_complete(self, disjoint_open_pcb: Path):
         """Two same-zone, pad-bearing islands with NO copper bridge must open.

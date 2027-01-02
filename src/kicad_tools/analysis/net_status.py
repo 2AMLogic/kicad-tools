@@ -42,7 +42,7 @@ from kicad_tools.core.layers import COPPER_LAYER_ORDER, via_spans_layer
 from kicad_tools.geometry.copper import PAD_FALLBACK_ERODE, pad_size_box
 
 if TYPE_CHECKING:
-    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.schema.pcb import PCB, Zone
     from kicad_tools.validate.connectivity import ConnectivityValidator
     from kicad_tools.validate.copper_contact import CopperItem
 
@@ -1125,46 +1125,10 @@ class NetStatusAnalyzer:
         """Legacy (``strict=False``) endpoint-proximity connectivity graph."""
         graph: dict[str, set[str]] = defaultdict(set)
         pad_positions = {p.connectivity_id: p.position for p in pad_infos}
-        pad_layers = {p.connectivity_id: p.layers for p in pad_infos}
 
         # Get segments and vias for this net
         segments = [*self.pcb.segments_in_net(net_number), *self.pcb.arcs_in_net(net_number)]
         vias = list(self.pcb.vias_in_net(net_number))
-
-        # Get zones for this net with their layers, filled polygons, and boundaries
-        # We track both filled_polygons (actual copper) AND boundary polygon (zone outline)
-        # because vias at pad positions may be in thermal clearance cutouts of filled
-        # polygons but still within the zone boundary (and thus connected to the zone).
-        #
-        # IMPORTANT (Issue #3482): the boundary polygon only implies connectivity
-        # when the zone actually produced filled copper. A zone with fill enabled
-        # but zero filled polygons (e.g. fully shadowed by a higher-priority zone,
-        # or carved away entirely by clearances) contributes NO copper, so its
-        # boundary must not mark pads/vias as connected. The boundary heuristic
-        # (Issue #479) exists solely for thermal-relief cutouts INSIDE filled
-        # copper, which presupposes the zone has at least one filled polygon.
-        net_zones: list[tuple[str, list[list[tuple[float, float]]]]] = []
-        zone_boundaries: list[tuple[str, list[tuple[float, float]]]] = []
-        for zone in self.pcb.zones:
-            if zone.net_number == net_number:
-                # Zero-fill zones provide no electrical connectivity at all
-                # (Issue #3482): skip both boundary and copper collection.
-                if not zone.filled_polygons:
-                    continue
-                # Collect boundary polygon (zone outline) for via-in-zone checking.
-                # If no boundary polygon exists, use the convex hull of filled
-                # polygons as a fallback boundary so that pad-in-zone checks
-                # still work when kicad-cli omits the outline for filled zones.
-                if zone.polygon:
-                    zone_boundaries.append((zone.layer, zone.polygon))
-                else:
-                    # Use the bounding box of all filled polygon vertices as a
-                    # conservative fallback boundary.
-                    fallback = self._bounding_box_polygon(zone.filled_polygons)
-                    if fallback:
-                        zone_boundaries.append((zone.layer, fallback))
-                # Collect filled polygons for copper overlap checks
-                net_zones.append((zone.layer, zone.filled_polygons))
 
         # Build segment components for reuse
         segment_components = self._build_segment_components(segments)
@@ -1263,13 +1227,11 @@ class NetStatusAnalyzer:
         self._apply_zone_connectivity(
             net_number,
             graph,
+            pad_infos,
             pad_positions,
-            pad_layers,
             vias,
             segments,
             segment_components,
-            net_zones,
-            zone_boundaries,
         )
 
         return graph
@@ -1296,13 +1258,11 @@ class NetStatusAnalyzer:
         self,
         net_number: int,
         graph: dict[str, set[str]],
+        pad_infos: list[PadInfo],
         pad_positions: dict[str, tuple[float, float]],
-        pad_layers: dict[str, list[str]],
         vias: list,
         segments: list,
         segment_components: list[set[int]],
-        net_zones: list[tuple[str, list[list[tuple[float, float]]]]],
-        zone_boundaries: list[tuple[str, list[tuple[float, float]]]],
     ) -> None:
         """Wire zone/pour copper into the graph, one group per fill island.
 
@@ -1314,23 +1274,36 @@ class NetStatusAnalyzer:
         boundary-polygon bulk-connect (one global zone component) to preserve
         pre-#3914 behaviour on core-only installs.
         """
-        groups = self._build_fill_island_groups(
-            net_number, pad_positions, pad_layers, vias, segments, segment_components
-        )
-        if groups is not None:
-            # Issue #6315: remember which pads the fill really bonds, so a
-            # consumer can tell the plane's island from a pad-only island.
-            for group in groups:
-                self._fill_bonded_ids.update(group)
-        if groups is None:
-            legacy = self._legacy_zone_connected_pads(
+        # A zero-fill zone still identifies a plane, but provides no copper
+        # (#3482). Skip fill geometry on nets with no poured copper (#12096).
+        filled_zones = [
+            zone
+            for zone in self.pcb.zones
+            if zone.net_number == net_number and zone.filled_polygons
+        ]
+        if not filled_zones:
+            return
+
+        from kicad_tools._shapely import has_shapely
+
+        pad_layers = {p.connectivity_id: p.layers for p in pad_infos}
+        if has_shapely():
+            groups = self._build_fill_island_groups(
+                net_number,
+                filled_zones,
                 pad_positions,
                 pad_layers,
                 vias,
                 segments,
                 segment_components,
-                net_zones,
-                zone_boundaries,
+            )
+            # Issue #6315: remember which pads the fill really bonds, so a
+            # consumer can tell the plane's island from a pad-only island.
+            for group in groups:
+                self._fill_bonded_ids.update(group)
+        else:
+            legacy = self._legacy_zone_connected_pads(
+                filled_zones, pad_positions, pad_layers, vias, segments, segment_components
             )
             groups = [legacy] if legacy else []
 
@@ -1344,12 +1317,13 @@ class NetStatusAnalyzer:
     def _build_fill_island_groups(
         self,
         net_number: int,
+        filled_zones: list[Zone],
         pad_positions: dict[str, tuple[float, float]],
         pad_layers: dict[str, list[str]],
         vias: list,
         segments: list,
         segment_components: list[set[int]],
-    ) -> list[set[str]] | None:
+    ) -> list[set[str]]:
         """Group this net's pads by the poured copper island they overlap.
 
         Legacy (``strict=False``) mode only.  Strict mode uses the shared
@@ -1401,15 +1375,8 @@ class NetStatusAnalyzer:
         chain-touches-fill path recovers it, matching KiCad's zone-aware
         connectivity (kicad-cli reports 0 unconnected for exactly this case).
 
-        Returns ``None`` when ``shapely`` is unavailable (the caller then uses
-        the legacy boundary-based fallback); otherwise a list of pad-id groups,
-        one per bonded fill island.
+        Returns a list of pad-id groups, one per bonded fill island.
         """
-        from kicad_tools._shapely import has_shapely
-
-        if not has_shapely():
-            return None
-
         cv = self._connectivity_geometry()
 
         # Board-frame eroded copper box per pad on this net.  Reuse the
@@ -1475,10 +1442,7 @@ class NetStatusAnalyzer:
             chain_seg_indices.append(chain)
 
         groups: list[set[str]] = []
-        for zone in self.pcb.zones:
-            if zone.net_number != net_number or not zone.filled_polygons:
-                continue
-
+        for zone in filled_zones:
             n_fragments = len(zone.filled_polygons)
             regions: list[Any | None] = []
             fill_layers: list[str] = []
@@ -1774,13 +1738,12 @@ class NetStatusAnalyzer:
 
     def _legacy_zone_connected_pads(
         self,
+        filled_zones: list[Zone],
         pad_positions: dict[str, tuple[float, float]],
         pad_layers: dict[str, list[str]],
         vias: list,
         segments: list,
         segment_components: list[set[int]],
-        net_zones: list[tuple[str, list[list[tuple[float, float]]]]],
-        zone_boundaries: list[tuple[str, list[tuple[float, float]]]],
     ) -> set[str]:
         """Legacy boundary-based zone connectivity (shapely-absent fallback).
 
@@ -1790,12 +1753,16 @@ class NetStatusAnalyzer:
         interconnected.  This is only used when ``shapely`` is unavailable and
         the hole-aware per-island model cannot run.
         """
-        boundary_bboxes = [
-            (layer, boundary, self._polygon_bbox(boundary)) for layer, boundary in zone_boundaries
-        ]
-        filled_bboxes = [
-            (layer, polys, [self._polygon_bbox(p) for p in polys]) for layer, polys in net_zones
-        ]
+        # The outline includes thermal-relief cutouts around pads and vias
+        # (#479). When KiCad omits it, use the rectangle enclosing all fills.
+        boundary_bboxes = []
+        filled_bboxes = []
+        for zone in filled_zones:
+            polys = zone.filled_polygons
+            boundary = zone.polygon or self._bounding_box_polygon(polys)
+            if boundary:
+                boundary_bboxes.append((zone.layer, boundary, self._polygon_bbox(boundary)))
+            filled_bboxes.append((zone.layer, polys, [self._polygon_bbox(p) for p in polys]))
 
         zone_connection_points: set[tuple[float, float]] = set()
 
