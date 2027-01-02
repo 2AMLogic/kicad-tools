@@ -13,8 +13,8 @@ Covers:
 - ``pcb/center_sheet.py``: ``translate_pcb_text`` (``_iter_child_blocks``
   tag-string comparison)
 - ``pcb/editor.py``: ``PCBEditor._parse_footprints``
-- ``reasoning/state.py``: ``PCBState._parse_pcb`` (component parsing) and
-  ``PCBState._estimate_bounds_from_components`` (bounding-box fallback)
+- ``reasoning/state.py``: ``PCBState.from_pcb`` (component parsing and the
+  bounding-box fallback; it reads through ``PCB.load`` since issue #12151)
 - ``silkscreen/generator.py``: ``SilkscreenGenerator.ensure_ref_des_visible``
 """
 

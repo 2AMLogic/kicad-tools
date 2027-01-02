@@ -6,12 +6,15 @@ The interpreter bridges the gap between:
 - Precise PCB modifications (add segment from A to B on layer L)
 
 It uses the existing kicad-tools infrastructure:
-- PCBEditor for modifications
+- PCBEditor for placement and zones
+- PCB, the shared board model, for adding and removing tracks and vias
 - Router for pathfinding (A* with obstacle avoidance)
 - DRC for verification
 """
 
+import math
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 from ..pcb.editor import PCBEditor
@@ -19,7 +22,9 @@ from ..router.grid import RoutingGrid
 from ..router.layers import Layer, LayerStack
 from ..router.pathfinder import Router
 from ..router.primitives import Pad, Route, Segment
+from ..router.primitives import Via as RouterVia
 from ..router.rules import DesignRules
+from ..schema.pcb import PCB, Via
 from .commands import (
     AddViaCommand,
     Command,
@@ -30,7 +35,7 @@ from .commands import (
     PlaceComponentCommand,
     RouteNetCommand,
 )
-from .state import PadState, PCBState, TraceState
+from .state import PadState, PCBState, TraceState, ViaState, ZoneState
 from .vocabulary import NetType, RoutingPriority, SpatialRegion
 
 
@@ -51,7 +56,7 @@ class ObstacleGridBuilder:
 
     This populates the grid with:
     - All component pads as obstacles (except for routing net)
-    - Existing traces as obstacles
+    - Existing traces and vias as obstacles
     - Zones/keepouts as blocked regions
     """
 
@@ -107,6 +112,10 @@ class ObstacleGridBuilder:
         for trace in self.state.traces:
             self._add_trace_to_grid(grid, trace)
 
+        # Add existing vias as obstacles
+        for via in self.state.vias:
+            self._add_via_to_grid(grid, via)
+
         # Add zones as keepouts (except for their own net)
         for zone in self.state.zones:
             if zone.net:
@@ -115,24 +124,24 @@ class ObstacleGridBuilder:
 
         return grid
 
-    def _pad_state_to_pad(self, pad_state: PadState) -> Pad:
-        """Convert PadState to router Pad."""
-        # Map layer string to Layer enum
-        layer = self._layer_from_string(pad_state.layer)
-
+    @classmethod
+    def _pad_state_to_pad(cls, pad_state: PadState) -> Pad:
+        """Use the same copper geometry for obstacles and route endpoints."""
         return Pad(
             x=pad_state.x,
             y=pad_state.y,
             width=pad_state.width,
             height=pad_state.height,
+            rotation=pad_state.rotation,
             net=pad_state.net_id,
             net_name=pad_state.net,
-            layer=layer,
+            layer=cls._layer_from_string(pad_state.layer),
             ref=pad_state.ref,
             through_hole=pad_state.through_hole,
         )
 
-    def _layer_from_string(self, layer_str: str) -> Layer:
+    @staticmethod
+    def _layer_from_string(layer_str: str) -> Layer:
         """Convert layer string to Layer enum."""
         layer_map = {
             "F.Cu": Layer.F_CU,
@@ -163,6 +172,25 @@ class ObstacleGridBuilder:
         # Create a minimal route to use the grid's mark_route method
         route = Route(net=trace.net_id, net_name=trace.net)
         route.segments.append(seg)
+        grid.mark_route(route)
+
+    def _add_via_to_grid(self, grid: RoutingGrid, via: ViaState) -> None:
+        """Add an existing via to the grid as an obstacle on every layer."""
+        route = Route(net=via.net_id, net_name=via.net)
+        route.vias.append(
+            RouterVia(
+                x=via.x,
+                y=via.y,
+                drill=via.drill,
+                diameter=via.size,
+                layers=(
+                    self._layer_from_string(via.layers[0]),
+                    self._layer_from_string(via.layers[1]),
+                ),
+                net=via.net_id,
+                net_name=via.net,
+            )
+        )
         grid.mark_route(route)
 
     def _add_zone_to_grid(self, grid: RoutingGrid, zone) -> None:
@@ -207,6 +235,13 @@ class InterpreterConfig:
     zone_clearance: float = 0.3
 
 
+def _via_is(via: Via, size: float, drill: float) -> bool:
+    """Whether ``via`` has this size and drill, to KiCad's 1 nm resolution."""
+    return math.isclose(via.size, size, abs_tol=1e-6) and math.isclose(
+        via.drill, drill, abs_tol=1e-6
+    )
+
+
 class CommandInterpreter:
     """Interprets and executes PCB commands.
 
@@ -223,6 +258,13 @@ class CommandInterpreter:
     ):
         self.pcb_path = Path(pcb_path)
         self.editor = PCBEditor(str(pcb_path))
+        if self.editor.doc is None:
+            raise FileNotFoundError(f"PCB file not found: {self.pcb_path}")
+        # Tracks and vias are added and removed through the shared PCB model.
+        # It refers to each net the way this board does, by number or (KiCad
+        # 10) by name, so copper keeps its net on a board with no net table.
+        # It edits the tree the editor saves.
+        self.pcb = PCB(self.editor.doc, self.pcb_path)
         self.config = config or InterpreterConfig()
         self.regions = regions or []
 
@@ -294,6 +336,39 @@ class CommandInterpreter:
         self._routing_grid = None
         self._router = None
 
+    def _to_board(self, x: float, y: float) -> tuple[float, float]:
+        """Convert a sheet position to the board-relative one ``PCB`` works in.
+
+        The state, the routing grid and every command use sheet coordinates.
+        """
+        ox, oy = self.pcb.board_origin
+        return (x - ox, y - oy)
+
+    def _add_track(
+        self, net: str, path: list[tuple[float, float]], width: float, layer: str
+    ) -> float:
+        """Add a track for ``net`` along a sheet-coordinate path; return its length in mm."""
+        points = [self._to_board(x, y) for x, y in path]
+        self.pcb.add_trace(
+            points[0], points[-1], width=width, layer=layer, net=net, waypoints=points[1:-1]
+        )
+        return sum(math.dist(a, b) for a, b in pairwise(path))
+
+    def _add_via(
+        self, net: str, position: tuple[float, float], size: float, drill: float
+    ) -> Via | None:
+        """Add a through via for ``net`` at a sheet position.
+
+        Returns ``None`` when the via was added.  The board keeps one via per
+        net and place, so if ``net`` already has one there nothing is added
+        and that via is returned.
+        """
+        x, y = self._to_board(*position)
+        if self.pcb.add_via(x, y, size=size, drill=drill, net=net) is not None:
+            return None
+        existing = self.pcb.find_vias(x, y, net=net)
+        return next((via for via in existing if _via_is(via, size, drill)), existing[0])
+
     def execute(self, command: Command) -> CommandResult:
         """Execute a command and return the result."""
         try:
@@ -320,6 +395,11 @@ class CommandInterpreter:
                 message=f"Execution error: {str(e)}",
                 details={"exception": str(e)},
             )
+        finally:
+            # Also after a failure: a route can stop with some copper added.
+            if isinstance(command, RouteNetCommand | DeleteTraceCommand | AddViaCommand):
+                self.state.sync_copper(self.pcb)
+                self._invalidate_routing_cache()
 
     # =========================================================================
     # Placement Execution
@@ -433,6 +513,18 @@ class CommandInterpreter:
                 message=f"Could not find pads for net {cmd.net}",
             )
 
+        # The router tells nets apart by id alone, so copper of another net that
+        # shares this one's would not be an obstacle to it.
+        shared = self._net_sharing_id(cmd.net, {pad.net_id for pad in pads})
+        if shared is not None:
+            return CommandResult(
+                success=False,
+                command_type=CommandType.ROUTE_NET,
+                message=(
+                    f"Cannot route {cmd.net}: the board gives it the same net number as {shared}"
+                ),
+            )
+
         # Determine trace parameters
         trace_width = cmd.trace_width or self.config.trace_width
 
@@ -483,11 +575,13 @@ class CommandInterpreter:
                 connected.add(best_edge[1])
                 unconnected.remove(best_edge[1])
 
+        reused_vias: list[dict] = []
+
         # Route each MST edge using A* or simple routing
         if self.config.use_astar:
             # Use A* pathfinding
             successful_routes, failed_routes, total_length, vias_added = self._route_with_astar(
-                cmd, pads, pad_positions, edges, trace_width, avoid_bounds
+                cmd, pads, pad_positions, edges, trace_width, avoid_bounds, reused_vias
             )
         else:
             # Fallback to simple L-routing
@@ -497,27 +591,31 @@ class CommandInterpreter:
 
         self.modifications.append(f"Routed {cmd.net}: {successful_routes}/{len(edges)} connections")
 
-        # Invalidate routing cache after modifications
-        self._invalidate_routing_cache()
+        details: dict = {}
+        reused_note = ""
+        if reused_vias:
+            details["reused_vias"] = reused_vias
+            reused_note = f"; kept {len(reused_vias)} existing via(s) of another size or drill"
 
         if failed_routes:
             # Build diagnostic details
-            details = {
-                "failed_routes": [
-                    {
-                        "source": d.source_pad,
-                        "target": d.target_pad,
-                        "reason": d.reason,
-                        "blocking_net": d.blocking_net,
-                        "suggestions": d.suggestions,
-                    }
-                    for d in failed_routes
-                ]
-            }
+            details["failed_routes"] = [
+                {
+                    "source": d.source_pad,
+                    "target": d.target_pad,
+                    "reason": d.reason,
+                    "blocking_net": d.blocking_net,
+                    "suggestions": d.suggestions,
+                }
+                for d in failed_routes
+            ]
             return CommandResult(
                 success=successful_routes > 0,
                 command_type=CommandType.ROUTE_NET,
-                message=f"Partially routed {cmd.net}: {successful_routes}/{len(edges)} connections",
+                message=(
+                    f"Partially routed {cmd.net}: {successful_routes}/{len(edges)} connections"
+                    f"{reused_note}"
+                ),
                 details=details,
                 trace_length=total_length,
                 vias_added=vias_added,
@@ -526,7 +624,11 @@ class CommandInterpreter:
         return CommandResult(
             success=True,
             command_type=CommandType.ROUTE_NET,
-            message=f"Routed {cmd.net}: {len(edges)} connections, {total_length:.1f}mm total",
+            message=(
+                f"Routed {cmd.net}: {len(edges)} connections, {total_length:.1f}mm total"
+                f"{reused_note}"
+            ),
+            details=details,
             trace_length=total_length,
             vias_added=vias_added,
         )
@@ -539,8 +641,12 @@ class CommandInterpreter:
         edges: list[tuple[int, int]],
         trace_width: float,
         avoid_bounds: list[tuple[float, float, float, float]],
+        reused_vias: list[dict],
     ) -> tuple[int, list[RoutingDiagnostic], float, int]:
         """Route MST edges using A* pathfinding.
+
+        ``reused_vias`` collects the vias the net already had where the route
+        needed one, when their size or drill is not the configured one.
 
         Returns:
             (successful_routes, failed_diagnostics, total_length, vias_added)
@@ -581,29 +687,28 @@ class CommandInterpreter:
             if route and route.segments:
                 # Route found - add tracks to PCB
                 for seg in route.segments:
-                    path = [(seg.x1, seg.y1), (seg.x2, seg.y2)]
-                    tracks = self.editor.add_track(
+                    total_length += self._add_track(
                         cmd.net,
-                        path,
-                        width=trace_width,
-                        layer=seg.layer.kicad_name,
+                        [(seg.x1, seg.y1), (seg.x2, seg.y2)],
+                        trace_width,
+                        seg.layer.kicad_name,
                     )
-                    if tracks:
-                        for t in tracks:
-                            length = (
-                                (t.end.x - t.start.x) ** 2 + (t.end.y - t.start.y) ** 2
-                            ) ** 0.5
-                            total_length += length
 
                 # Add vias
                 for via in route.vias:
-                    self.editor.add_via(
-                        position=(via.x, via.y),
-                        net_name=cmd.net,
-                        size=self.config.via_size,
-                        drill=self.config.via_drill,
+                    existing = self._add_via(
+                        cmd.net, (via.x, via.y), self.config.via_size, self.config.via_drill
                     )
-                    vias_added += 1
+                    if existing is None:
+                        vias_added += 1
+                    elif not _via_is(existing, self.config.via_size, self.config.via_drill):
+                        reused_vias.append(
+                            {
+                                "position": (via.x, via.y),
+                                "size": existing.size,
+                                "drill": existing.drill,
+                            }
+                        )
 
                 # Mark route on grid for subsequent routing
                 grid.mark_route(route)
@@ -654,21 +759,10 @@ class CommandInterpreter:
             if path:
                 # Add tracks
                 layer = cmd.prefer_layer or "F.Cu"
-                tracks = self.editor.add_track(
-                    cmd.net,
-                    path,
-                    width=trace_width,
-                    layer=layer,
-                )
-
-                if tracks:
-                    successful_routes += 1
-                    for t in tracks:
-                        length = ((t.end.x - t.start.x) ** 2 + (t.end.y - t.start.y) ** 2) ** 0.5
-                        total_length += length
-
-                    if via_used:
-                        vias_added += 1
+                total_length += self._add_track(cmd.net, path, trace_width, layer)
+                successful_routes += 1
+                if via_used:
+                    vias_added += 1
             else:
                 failed_routes.append(
                     RoutingDiagnostic(
@@ -683,27 +777,7 @@ class CommandInterpreter:
 
     def _pad_state_to_router_pad(self, pad_state: PadState) -> Pad:
         """Convert PadState to router Pad."""
-        layer_map = {
-            "F.Cu": Layer.F_CU,
-            "B.Cu": Layer.B_CU,
-            "In1.Cu": Layer.IN1_CU,
-            "In2.Cu": Layer.IN2_CU,
-            "In3.Cu": Layer.IN3_CU,
-            "In4.Cu": Layer.IN4_CU,
-        }
-        layer = layer_map.get(pad_state.layer, Layer.F_CU)
-
-        return Pad(
-            x=pad_state.x,
-            y=pad_state.y,
-            width=pad_state.width,
-            height=pad_state.height,
-            net=pad_state.net_id,
-            net_name=pad_state.net,
-            layer=layer,
-            ref=pad_state.ref,
-            through_hole=pad_state.through_hole,
-        )
+        return ObstacleGridBuilder._pad_state_to_pad(pad_state)
 
     def _generate_routing_diagnostic(
         self,
@@ -799,6 +873,17 @@ class CommandInterpreter:
             blocking_net=blocking_net,
             suggestions=suggestions,
         )
+
+    def _net_sharing_id(self, net_name: str, net_ids: set[int]) -> str | None:
+        """The name of another net with copper under one of ``net_ids``, if any."""
+        items: list[PadState | TraceState | ViaState | ZoneState] = [
+            pad for comp in self.state.components.values() for pad in comp.pads
+        ]
+        items += [*self.state.traces, *self.state.vias, *self.state.zones]
+        for item in items:
+            if item.net and item.net != net_name and item.net_id in net_ids:
+                return item.net
+        return None
 
     def _get_net_pads(self, net_name: str) -> list[PadState]:
         """Get all pads belonging to a net."""
@@ -1014,30 +1099,9 @@ class CommandInterpreter:
 
     def _delete_net_routing(self, net_name: str) -> int:
         """Delete all traces and vias for a net."""
-        if not self.editor.doc:
-            return 0
-
-        net_num = self.editor.get_net_number(net_name)
-        if net_num == 0:
-            return 0
-
-        deleted = 0
-        to_remove = []
-
-        for child in self.editor.doc.children:
-            # Skip atoms (non-list nodes)
-            if child.is_atom:
-                continue
-            if child.name in ("segment", "via"):
-                net_node = child.find("net")
-                if net_node and int(net_node.get_first_atom()) == net_num:
-                    to_remove.append(child)
-
-        for node in to_remove:
-            self.editor.doc.children.remove(node)
-            deleted += 1
-
-        return deleted
+        segments = [seg for seg in self.pcb.segments if seg.net_name == net_name]
+        vias = [via for via in self.pcb.vias if via.net_name == net_name]
+        return self.pcb.remove_segments(segments) + self.pcb.remove_vias(vias)
 
     def _delete_traces_near(
         self,
@@ -1047,51 +1111,16 @@ class CommandInterpreter:
         net: str | None = None,
         layer: str | None = None,
     ) -> int:
-        """Delete traces within radius of a point."""
-        if not self.editor.doc:
-            return 0
-
-        net_num = self.editor.get_net_number(net) if net else None
-        deleted = 0
-        to_remove = []
-
-        for child in self.editor.doc.children:
-            # Skip atoms
-            if child.is_atom:
-                continue
-            if child.name == "segment":
-                # Check net
-                if net_num:
-                    seg_net = child.find("net")
-                    if seg_net and int(seg_net.get_first_atom()) != net_num:
-                        continue
-
-                # Check layer
-                if layer:
-                    seg_layer = child.find("layer")
-                    if seg_layer and str(seg_layer.get_first_atom()) != layer:
-                        continue
-
-                # Check distance
-                start = child.find("start")
-                end = child.find("end")
-                if start and end:
-                    s_atoms = start.get_atoms()
-                    e_atoms = end.get_atoms()
-                    sx = float(s_atoms[0]) if s_atoms else 0
-                    sy = float(s_atoms[1]) if len(s_atoms) > 1 else 0
-                    ex = float(e_atoms[0]) if e_atoms else 0
-                    ey = float(e_atoms[1]) if len(e_atoms) > 1 else 0
-
-                    # Check if segment passes near point
-                    if self._point_near_segment(x, y, sx, sy, ex, ey, radius):
-                        to_remove.append(child)
-
-        for node in to_remove:
-            self.editor.doc.children.remove(node)
-            deleted += 1
-
-        return deleted
+        """Delete traces within radius of a sheet-coordinate point."""
+        px, py = self._to_board(x, y)
+        near = [
+            seg
+            for seg in self.pcb.segments
+            if (not net or seg.net_name == net)
+            and (not layer or seg.layer == layer)
+            and self._point_near_segment(px, py, *seg.start, *seg.end, radius)
+        ]
+        return self.pcb.remove_segments(near)
 
     def _point_near_segment(
         self,
@@ -1125,15 +1154,33 @@ class CommandInterpreter:
 
     def _execute_via(self, cmd: AddViaCommand) -> CommandResult:
         """Execute a via command."""
+        if cmd.net not in self.state.nets:
+            return CommandResult(
+                success=False,
+                command_type=CommandType.ADD_VIA,
+                message=f"Net {cmd.net} not found",
+            )
+
         size = cmd.size or self.config.via_size
         drill = cmd.drill or self.config.via_drill
 
-        self.editor.add_via(
-            position=cmd.position,
-            net_name=cmd.net,
-            size=size,
-            drill=drill,
-        )
+        existing = self._add_via(cmd.net, cmd.position, size, drill)
+        if existing is not None:
+            where = f"{cmd.net} already has a via at ({cmd.position[0]:.1f}, {cmd.position[1]:.1f})"
+            if _via_is(existing, size, drill):
+                return CommandResult(
+                    success=True,
+                    command_type=CommandType.ADD_VIA,
+                    message=f"{where}; nothing added",
+                )
+            return CommandResult(
+                success=False,
+                command_type=CommandType.ADD_VIA,
+                message=(
+                    f"{where} with size {existing.size:g} mm and drill {existing.drill:g} mm, "
+                    f"not {size:g}/{drill:g} mm; nothing added"
+                ),
+            )
 
         self.modifications.append(
             f"Added via for {cmd.net} at ({cmd.position[0]:.1f}, {cmd.position[1]:.1f})"

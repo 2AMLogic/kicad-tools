@@ -11,10 +11,10 @@ This module extracts and represents PCB state in a form that:
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..core.layers import kicad_read_via_layers, via_node_type
+from ..core.geometry import rotate_pad_offset
 from ..drc.report import DRCReport
-from ..schema.pcb import _find_all_footprints
-from ..sexp import SExp, parse_file
+from ..schema.pcb import PCB, Pad, Segment, Via, Zone
+from ..schema.physical_identity import footprint_keys
 
 
 @dataclass
@@ -31,6 +31,7 @@ class PadState:
     width: float  # Pad width
     height: float  # Pad height
     through_hole: bool = False
+    rotation: float = 0.0  # Absolute board angle in degrees, unlike the local pad offset
 
     @property
     def name(self) -> str:
@@ -212,6 +213,78 @@ class BoardOutline:
         )
 
 
+def _net_state(number: int, name: str) -> NetState:
+    """Classify a net by its name and give it a routing priority."""
+    name_lower = name.lower()
+    is_power = any(p in name_lower for p in ["+", "vcc", "vdd", "3v3", "5v", "12v"])
+    is_ground = any(g in name_lower for g in ["gnd", "vss", "ground"])
+    is_clock = any(c in name_lower for c in ["clk", "clock", "mclk", "bclk", "lrclk"])
+
+    if is_ground:
+        priority = 1  # Ground first
+    elif is_power:
+        priority = 2  # Then power
+    elif is_clock:
+        priority = 3  # Then clocks
+    else:
+        priority = 10  # Everything else
+
+    return NetState(
+        name=name,
+        net_id=number,
+        is_power=is_power,
+        is_ground=is_ground,
+        is_clock=is_clock,
+        priority=priority,
+    )
+
+
+def _outline(pcb: PCB, components: dict[str, ComponentState]) -> BoardOutline:
+    """The bounding box of the board outline, in sheet coordinates.
+
+    A board with no Edge.Cuts geometry, or with Edge.Cuts geometry the shared
+    outline reader cannot read, gets the box around its components and pads
+    plus a 5 mm margin.
+    """
+    width, height = (0.0, 0.0) if pcb.outline_error else pcb.board_size
+    if width or height:
+        x, y = pcb.board_origin
+        return BoardOutline(
+            points=[(x, y), (x + width, y), (x + width, y + height), (x, y + height)],
+            width=width,
+            height=height,
+            center_x=x + width / 2,
+            center_y=y + height / 2,
+        )
+
+    points = [comp.position for comp in components.values()]
+    points += [pad.position for comp in components.values() for pad in comp.pads]
+    if not points:
+        return BoardOutline.from_points([])
+    xs, ys = zip(*points, strict=True)
+    margin = 5.0
+    return BoardOutline.from_points(
+        [
+            (min(xs) - margin, min(ys) - margin),
+            (max(xs) + margin, min(ys) - margin),
+            (max(xs) + margin, max(ys) + margin),
+            (min(xs) - margin, max(ys) + margin),
+        ]
+    )
+
+
+def _net_name(nets: dict[str, NetState], item: Pad | Segment | Via | Zone) -> str:
+    """The name of ``item``'s net, adding to ``nets`` one the board's table omits.
+
+    A pad, track or via numbered 0 is on no net even if the file names one.
+    """
+    if item.net_number == 0 and not isinstance(item, Zone):
+        return ""
+    if item.net_name and item.net_name not in nets:
+        nets[item.net_name] = _net_state(item.net_number, item.net_name)
+    return item.net_name
+
+
 @dataclass
 class PCBState:
     """Complete state of a PCB for reasoning.
@@ -253,109 +326,85 @@ class PCBState:
 
     @classmethod
     def from_pcb(cls, pcb_path: str | Path, drc_report: DRCReport | None = None) -> "PCBState":
-        """Load state from a KiCad PCB file."""
+        """Load state from a KiCad PCB file.
+
+        The file is read by :meth:`PCB.load`, the loader the rest of the package
+        uses, so a board that stores its nets by name (KiCad 10), with or
+        without a net table, loads here as it does everywhere else.
+
+        ``PCB`` reports positions relative to the board origin. This state, and
+        the editor that writes commands back, work in sheet coordinates, so the
+        origin is added back to every position.
+        """
         path = Path(pcb_path)
-        doc = parse_file(path)
-        return cls._parse_pcb(doc, str(path), drc_report)
+        pcb = PCB.load(path)
+        ox, oy = pcb.board_origin
 
-    @classmethod
-    def _parse_pcb(cls, doc: SExp, source_file: str, drc_report: DRCReport | None) -> "PCBState":
-        """Parse PCB document into state."""
-        # Parse nets
-        net_map: dict[int, str] = {}
-        nets: dict[str, NetState] = {}
+        nets = {net.name: _net_state(net.number, net.name) for net in pcb.nets.values()}
 
-        for net_node in doc.find_all("net"):
-            atoms = net_node.get_atoms()
-            if len(atoms) >= 2:
-                net_id = int(atoms[0])
-                net_name = str(atoms[1])
-                net_map[net_id] = net_name
+        # Copper layers end with ".Cu" (F.Cu, B.Cu, In1.Cu), which Edge.Cuts does not.
+        layers = [layer.name for layer in pcb.layers.values() if layer.name.endswith(".Cu")]
 
-                # Classify net type
-                name_lower = net_name.lower()
-                is_power = any(p in name_lower for p in ["+", "vcc", "vdd", "3v3", "5v", "12v"])
-                is_ground = any(g in name_lower for g in ["gnd", "vss", "ground"])
-                is_clock = any(c in name_lower for c in ["clk", "clock", "mclk", "bclk", "lrclk"])
-
-                # Set priority based on type
-                if is_ground:
-                    priority = 1  # Ground first
-                elif is_power:
-                    priority = 2  # Then power
-                elif is_clock:
-                    priority = 3  # Then clocks
-                else:
-                    priority = 10  # Everything else
-
-                nets[net_name] = NetState(
-                    name=net_name,
-                    net_id=net_id,
-                    is_power=is_power,
-                    is_ground=is_ground,
-                    is_clock=is_clock,
-                    priority=priority,
-                )
-
-        # Parse layers from (layers ...) block
-        # KiCad format: (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) ...)
-        # Each layer node has: name=layer_number, atoms=[layer_name, type, ...]
-        layers = []
-        layers_block = doc.get("layers")
-        if layers_block:
-            for child in layers_block.children:
-                if not child.is_atom:
-                    # Each layer is like (0 "F.Cu" signal) or (31 "B.Cu" signal)
-                    # The layer name is the first atom (e.g., "F.Cu")
-                    atoms = child.get_atoms()
-                    if len(atoms) >= 1:
-                        layer_name = str(atoms[0])
-                        # Copper layers end with ".Cu" (e.g., F.Cu, B.Cu, In1.Cu)
-                        # Must use endswith to avoid matching Edge.Cuts
-                        if layer_name.endswith(".Cu"):
-                            layers.append(layer_name)
-
-        if not layers:
-            layers = ["F.Cu", "B.Cu"]  # Default 2-layer
-
-        # Parse components and pads
         components: dict[str, ComponentState] = {}
+        # A blank or repeated reference must not drop a footprint's pads from
+        # the routing grid. Use the same physical keys as the routing loader.
+        footprints = pcb.footprints
+        for ref, fp in zip(footprint_keys(footprints), footprints, strict=True):
+            x, y = fp.position[0] + ox, fp.position[1] + oy
+            pads: list[PadState] = []
+            for pad in fp.pads:
+                dx, dy = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
+                name = _net_name(nets, pad)
+                if name:
+                    nets[name].pads.append((ref, pad.number))
+                pads.append(
+                    PadState(
+                        ref=ref,
+                        number=pad.number,
+                        x=x + dx,
+                        y=y + dy,
+                        net=name,
+                        net_id=pad.net_number,
+                        layer=pad.layers[0] if pad.layers else "F.Cu",
+                        width=pad.size[0],
+                        height=pad.size[1],
+                        rotation=pad.rotation,
+                        through_hole=pad.type == "thru_hole"
+                        or any("*.Cu" in layer for layer in pad.layers),
+                    )
+                )
+            components[ref] = ComponentState(
+                ref=ref,
+                footprint=fp.name,
+                x=x,
+                y=y,
+                rotation=fp.rotation,
+                layer=fp.layer,
+                pads=pads,
+                value=fp.value,
+            )
 
-        for fp_node in _find_all_footprints(doc):
-            comp = cls._parse_footprint(fp_node, net_map, nets)
-            if comp:
-                components[comp.ref] = comp
-
-        # Parse traces
-        traces: list[TraceState] = []
-        for seg_node in doc.find_all("segment"):
-            trace = cls._parse_segment(seg_node, net_map)
-            if trace:
-                traces.append(trace)
-                # Add to net
-                if trace.net in nets:
-                    nets[trace.net].traces.append(trace)
-
-        # Parse vias
-        vias: list[ViaState] = []
-        for via_node in doc.find_all("via"):
-            via = cls._parse_via(via_node, net_map)
-            if via:
-                vias.append(via)
-                if via.net in nets:
-                    nets[via.net].vias.append(via)
-
-        # Parse zones
         zones: list[ZoneState] = []
-        for zone_node in doc.find_all("zone"):
-            zone = cls._parse_zone(zone_node, net_map)
-            if zone:
-                zones.append(zone)
+        for zone in pcb.zones:
+            bounds = (0.0, 0.0, 0.0, 0.0)
+            if zone.polygon:
+                xs, ys = zip(*zone.polygon, strict=True)
+                bounds = (
+                    min(xs) + ox,
+                    min(ys) + oy,
+                    max(xs) + ox,
+                    max(ys) + oy,
+                )
+            zones.append(
+                ZoneState(
+                    net=_net_name(nets, zone),
+                    net_id=zone.net_number,
+                    layer=zone.layer or "F.Cu",
+                    priority=zone.priority,
+                    bounds=bounds,
+                )
+            )
 
-        # Parse board outline
-        outline = cls._parse_outline(doc)
-
-        # Parse violations from DRC report
         violations: list[ViolationState] = []
         if drc_report:
             for v in drc_report.violations:
@@ -373,419 +422,66 @@ class PCBState:
                     )
                 )
 
-        return cls(
-            outline=outline,
-            layers=layers,
+        state = cls(
+            outline=_outline(pcb, components),
+            layers=layers or ["F.Cu", "B.Cu"],
             components=components,
             nets=nets,
-            traces=traces,
-            vias=vias,
+            traces=[],
+            vias=[],
             zones=zones,
             violations=violations,
-            source_file=source_file,
+            source_file=str(path),
         )
+        state.sync_copper(pcb)
+        return state
 
-    @classmethod
-    def _parse_footprint(
-        cls, fp_node: SExp, net_map: dict[int, str], nets: dict[str, NetState]
-    ) -> ComponentState | None:
-        """Parse a footprint node."""
-        # Get reference
-        ref = None
-        value = ""
+    def sync_copper(self, pcb: PCB) -> None:
+        """Make the tracks and vias here those ``pcb`` has now.
 
-        for fp_text in fp_node.find_all("fp_text"):
-            atoms = fp_text.get_atoms()
-            if len(atoms) >= 2:
-                text_type = str(atoms[0])
-                text_value = str(atoms[1])
-                if text_type == "reference":
-                    ref = text_value
-                elif text_type == "value":
-                    value = text_value
-
-        # Try property nodes (newer format)
-        if ref is None:
-            for prop in fp_node.find_all("property"):
-                atoms = prop.get_atoms()
-                if len(atoms) >= 2 and str(atoms[0]) == "Reference":
-                    ref = str(atoms[1])
-                    break
-
-        if ref is None:
-            return None
-
-        # Get position
-        at_node = fp_node.get("at")
-        x, y, rotation = 0.0, 0.0, 0.0
-        if at_node:
-            atoms = at_node.get_atoms()
-            x = float(atoms[0]) if len(atoms) > 0 else 0
-            y = float(atoms[1]) if len(atoms) > 1 else 0
-            rotation = float(atoms[2]) if len(atoms) > 2 else 0
-
-        # Get layer
-        layer_node = fp_node.get("layer")
-        layer = str(layer_node.get_first_atom()) if layer_node else "F.Cu"
-
-        # Get footprint name
-        fp_name = str(fp_node.get_first_atom()) if fp_node.get_atoms() else ""
-
-        # Parse pads
-        pads: list[PadState] = []
-        import math
-
-        # KiCad applies the footprint orientation as a NEGATED angle vs standard
-        # CCW math (verified vs pcbnew 10.0.1, issue #3739); matches
-        # PCB.get_pad_position / core.geometry.rotate_pad_offset.
-        rot_rad = math.radians(-rotation)
-        cos_r, sin_r = math.cos(rot_rad), math.sin(rot_rad)
-
-        for pad_node in fp_node.find_all("pad"):
-            pad = cls._parse_pad(pad_node, ref, x, y, cos_r, sin_r, net_map, nets)
-            if pad:
-                pads.append(pad)
-
-        return ComponentState(
-            ref=ref,
-            footprint=fp_name,
-            x=x,
-            y=y,
-            rotation=rotation,
-            layer=layer,
-            pads=pads,
-            value=value,
-        )
-
-    @classmethod
-    def _parse_pad(
-        cls,
-        pad_node: SExp,
-        ref: str,
-        comp_x: float,
-        comp_y: float,
-        cos_r: float,
-        sin_r: float,
-        net_map: dict[int, str],
-        nets: dict[str, NetState],
-    ) -> PadState | None:
-        """Parse a pad node."""
-        atoms = pad_node.get_atoms()
-        if len(atoms) < 2:
-            return None
-
-        pad_num = str(atoms[0])
-        pad_type = str(atoms[1])
-
-        # Get position relative to component
-        at_node = pad_node.find("at")
-        if not at_node:
-            return None
-
-        at_atoms = at_node.get_atoms()
-        rel_x = float(at_atoms[0]) if len(at_atoms) > 0 else 0
-        rel_y = float(at_atoms[1]) if len(at_atoms) > 1 else 0
-
-        # Rotate to absolute position
-        abs_x = comp_x + (rel_x * cos_r - rel_y * sin_r)
-        abs_y = comp_y + (rel_x * sin_r + rel_y * cos_r)
-
-        # Get size
-        size_node = pad_node.find("size")
-        width, height = 0.5, 0.5
-        if size_node:
-            size_atoms = size_node.get_atoms()
-            width = float(size_atoms[0]) if len(size_atoms) > 0 else 0.5
-            height = float(size_atoms[1]) if len(size_atoms) > 1 else width
-
-        # Get net
-        net_node = pad_node.find("net")
-        net_id = 0
-        net_name = ""
-        if net_node:
-            net_atoms = net_node.get_atoms()
-            net_id = int(net_atoms[0]) if len(net_atoms) > 0 else 0
-            net_name = net_map.get(net_id, "")
-
-        # Get layer(s)
-        layer = "F.Cu"
-        layers_node = pad_node.find("layers")
-        through_hole = False
-        if layers_node:
-            layer_atoms = layers_node.get_atoms()
-            if layer_atoms:
-                layer = str(layer_atoms[0])
-            if any("*.Cu" in str(a) for a in layer_atoms):
-                through_hole = True
-
-        if pad_type == "thru_hole":
-            through_hole = True
-
-        # Add pad to net
-        if net_name and net_name in nets:
-            nets[net_name].pads.append((ref, pad_num))
-
-        return PadState(
-            ref=ref,
-            number=pad_num,
-            x=abs_x,
-            y=abs_y,
-            net=net_name,
-            net_id=net_id,
-            layer=layer,
-            width=width,
-            height=height,
-            through_hole=through_hole,
-        )
-
-    @classmethod
-    def _parse_segment(cls, seg_node: SExp, net_map: dict[int, str]) -> TraceState | None:
-        """Parse a segment (trace) node."""
-        start_node = seg_node.find("start")
-        end_node = seg_node.find("end")
-        if not (start_node and end_node):
-            return None
-
-        start_atoms = start_node.get_atoms()
-        end_atoms = end_node.get_atoms()
-
-        x1 = float(start_atoms[0]) if len(start_atoms) > 0 else 0
-        y1 = float(start_atoms[1]) if len(start_atoms) > 1 else 0
-        x2 = float(end_atoms[0]) if len(end_atoms) > 0 else 0
-        y2 = float(end_atoms[1]) if len(end_atoms) > 1 else 0
-
-        width_node = seg_node.find("width")
-        width = float(width_node.get_first_atom()) if width_node else 0.2
-
-        layer_node = seg_node.find("layer")
-        layer = str(layer_node.get_first_atom()) if layer_node else "F.Cu"
-
-        net_node = seg_node.find("net")
-        net_id = int(net_node.get_first_atom()) if net_node else 0
-        net_name = net_map.get(net_id, "")
-
-        uuid_node = seg_node.find("uuid")
-        uuid = str(uuid_node.get_first_atom()) if uuid_node else ""
-
-        return TraceState(
-            net=net_name,
-            net_id=net_id,
-            x1=x1,
-            y1=y1,
-            x2=x2,
-            y2=y2,
-            width=width,
-            layer=layer,
-            uuid=uuid,
-        )
-
-    @classmethod
-    def _parse_via(cls, via_node: SExp, net_map: dict[int, str]) -> ViaState | None:
-        """Parse a via node."""
-        at_node = via_node.find("at")
-        if not at_node:
-            return None
-
-        at_atoms = at_node.get_atoms()
-        x = float(at_atoms[0]) if len(at_atoms) > 0 else 0
-        y = float(at_atoms[1]) if len(at_atoms) > 1 else 0
-
-        size_node = via_node.find("size")
-        size = float(size_node.get_first_atom()) if size_node else 0.6
-
-        drill_node = via_node.find("drill")
-        drill = float(drill_node.get_first_atom()) if drill_node else 0.3
-
-        net_node = via_node.find("net")
-        net_id = int(net_node.get_first_atom()) if net_node else 0
-        net_name = net_map.get(net_id, "")
-
-        layers_node = via_node.find("layers")
-        layers = ("F.Cu", "B.Cu")
-        if layers_node:
-            layer_atoms = layers_node.get_atoms()
-            if len(layer_atoms) >= 2:
-                # Issue #6614: a keyword-less via is a through via to KiCad,
-                # whatever its pair says.
-                read, _ = kicad_read_via_layers(
-                    (str(layer_atoms[0]), str(layer_atoms[1])), via_node_type(via_node)
-                )
-                layers = (read[0], read[-1])
-
-        uuid_node = via_node.find("uuid")
-        uuid = str(uuid_node.get_first_atom()) if uuid_node else ""
-
-        return ViaState(
-            net=net_name,
-            net_id=net_id,
-            x=x,
-            y=y,
-            size=size,
-            drill=drill,
-            layers=layers,
-            uuid=uuid,
-        )
-
-    @classmethod
-    def _parse_zone(cls, zone_node: SExp, net_map: dict[int, str]) -> ZoneState | None:
-        """Parse a zone node."""
-        net_node = zone_node.find("net")
-        net_id = int(net_node.get_first_atom()) if net_node else 0
-        net_name = net_map.get(net_id, "")
-
-        layer_node = zone_node.find("layer")
-        layer = str(layer_node.get_first_atom()) if layer_node else "F.Cu"
-
-        priority_node = zone_node.find("priority")
-        priority = int(priority_node.get_first_atom()) if priority_node else 0
-
-        # Get bounding box from polygon points
-        bounds = (0.0, 0.0, 0.0, 0.0)
-        polygon = zone_node.find("polygon")
-        if polygon:
-            pts = polygon.find("pts")
-            if pts:
-                xs, ys = [], []
-                for xy in pts.find_all("xy"):
-                    atoms = xy.get_atoms()
-                    if len(atoms) >= 2:
-                        xs.append(float(atoms[0]))
-                        ys.append(float(atoms[1]))
-                if xs and ys:
-                    bounds = (min(xs), min(ys), max(xs), max(ys))
-
-        return ZoneState(
-            net=net_name,
-            net_id=net_id,
-            layer=layer,
-            priority=priority,
-            bounds=bounds,
-        )
-
-    @classmethod
-    def _parse_outline(cls, doc: SExp) -> BoardOutline:
-        """Parse board outline from Edge.Cuts layer.
-
-        Handles gr_rect, gr_line, and gr_poly elements on the Edge.Cuts layer.
-        Falls back to estimating bounds from component positions if no outline found.
+        Whoever edits ``pcb`` calls this, so that the next route sees copper
+        added since the state was loaded and not copper that is gone.
         """
-        points: list[tuple[float, float]] = []
+        ox, oy = pcb.board_origin
+        self.traces = []
+        self.vias = []
+        for net in self.nets.values():
+            net.traces = []
+            net.vias = []
 
-        # Handle gr_rect elements (common for rectangular boards)
-        for gr_rect in doc.find_all("gr_rect"):
-            layer_node = gr_rect.find("layer")
-            if layer_node and str(layer_node.get_first_atom()) == "Edge.Cuts":
-                start = gr_rect.find("start")
-                end = gr_rect.find("end")
-                if start and end:
-                    s_atoms = start.get_atoms()
-                    e_atoms = end.get_atoms()
-                    if len(s_atoms) >= 2 and len(e_atoms) >= 2:
-                        x1, y1 = float(s_atoms[0]), float(s_atoms[1])
-                        x2, y2 = float(e_atoms[0]), float(e_atoms[1])
-                        # Add all 4 corners of the rectangle
-                        points.extend(
-                            [
-                                (x1, y1),
-                                (x2, y1),
-                                (x2, y2),
-                                (x1, y2),
-                            ]
-                        )
+        for seg in pcb.segments:
+            trace = TraceState(
+                net=_net_name(self.nets, seg),
+                net_id=seg.net_number,
+                x1=seg.start[0] + ox,
+                y1=seg.start[1] + oy,
+                x2=seg.end[0] + ox,
+                y2=seg.end[1] + oy,
+                width=seg.width,
+                layer=seg.layer,
+                uuid=seg.uuid,
+            )
+            self.traces.append(trace)
+            if trace.net in self.nets:
+                self.nets[trace.net].traces.append(trace)
 
-        # Handle gr_line elements (for non-rectangular or complex outlines)
-        for gr_line in doc.find_all("gr_line"):
-            layer_node = gr_line.find("layer")
-            if layer_node and str(layer_node.get_first_atom()) == "Edge.Cuts":
-                start = gr_line.find("start")
-                end = gr_line.find("end")
-                if start and end:
-                    s_atoms = start.get_atoms()
-                    e_atoms = end.get_atoms()
-                    if len(s_atoms) >= 2:
-                        points.append((float(s_atoms[0]), float(s_atoms[1])))
-                    if len(e_atoms) >= 2:
-                        points.append((float(e_atoms[0]), float(e_atoms[1])))
-
-        # Handle gr_poly elements (polygon outlines)
-        for gr_poly in doc.find_all("gr_poly"):
-            layer_node = gr_poly.find("layer")
-            if layer_node and str(layer_node.get_first_atom()) == "Edge.Cuts":
-                pts = gr_poly.find("pts")
-                if pts:
-                    for xy in pts.find_all("xy"):
-                        atoms = xy.get_atoms()
-                        if len(atoms) >= 2:
-                            points.append((float(atoms[0]), float(atoms[1])))
-
-        # Handle gr_arc elements (arc outlines - extract start/mid/end points)
-        for gr_arc in doc.find_all("gr_arc"):
-            layer_node = gr_arc.find("layer")
-            if layer_node and str(layer_node.get_first_atom()) == "Edge.Cuts":
-                for node_name in ["start", "mid", "end"]:
-                    node = gr_arc.find(node_name)
-                    if node:
-                        atoms = node.get_atoms()
-                        if len(atoms) >= 2:
-                            points.append((float(atoms[0]), float(atoms[1])))
-
-        # Deduplicate points
-        unique_points = list(set(points))
-
-        # If no outline elements found, estimate from component positions
-        if not unique_points:
-            unique_points = cls._estimate_bounds_from_components(doc)
-
-        return BoardOutline.from_points(unique_points)
-
-    @classmethod
-    def _estimate_bounds_from_components(cls, doc: SExp) -> list[tuple[float, float]]:
-        """Estimate board bounds from component positions when no outline is defined.
-
-        Adds a 5mm margin around the component bounding box.
-        """
-        xs: list[float] = []
-        ys: list[float] = []
-
-        for fp_node in _find_all_footprints(doc):
-            at_node = fp_node.get("at")
-            if at_node:
-                atoms = at_node.get_atoms()
-                if len(atoms) >= 2:
-                    xs.append(float(atoms[0]))
-                    ys.append(float(atoms[1]))
-
-            # Also include pad positions for more accurate bounds
-            for pad_node in fp_node.find_all("pad"):
-                pad_at = pad_node.find("at")
-                if pad_at:
-                    pad_atoms = pad_at.get_atoms()
-                    if len(pad_atoms) >= 2:
-                        # Pad positions are relative to footprint, so we need
-                        # the footprint position to calculate absolute position
-                        if at_node:
-                            fp_atoms = at_node.get_atoms()
-                            if len(fp_atoms) >= 2:
-                                fp_x, fp_y = float(fp_atoms[0]), float(fp_atoms[1])
-                                pad_rel_x, pad_rel_y = (
-                                    float(pad_atoms[0]),
-                                    float(pad_atoms[1]),
-                                )
-                                xs.append(fp_x + pad_rel_x)
-                                ys.append(fp_y + pad_rel_y)
-
-        if xs and ys:
-            margin = 5.0  # 5mm margin around components
-            min_x, max_x = min(xs) - margin, max(xs) + margin
-            min_y, max_y = min(ys) - margin, max(ys) + margin
-            return [
-                (min_x, min_y),
-                (max_x, min_y),
-                (max_x, max_y),
-                (min_x, max_y),
-            ]
-
-        return []
+        for pcb_via in pcb.vias:
+            # ``PCB`` has already widened a via with no blind/buried/micro
+            # keyword to the through span KiCad reads (issue #6614).
+            span = pcb_via.layers if len(pcb_via.layers) >= 2 else ["F.Cu", "B.Cu"]
+            via = ViaState(
+                net=_net_name(self.nets, pcb_via),
+                net_id=pcb_via.net_number,
+                x=pcb_via.position[0] + ox,
+                y=pcb_via.position[1] + oy,
+                size=pcb_via.size,
+                drill=pcb_via.drill,
+                layers=(span[0], span[-1]),
+                uuid=pcb_via.uuid,
+            )
+            self.vias.append(via)
+            if via.net in self.nets:
+                self.nets[via.net].vias.append(via)
 
     # =========================================================================
     # Query Methods

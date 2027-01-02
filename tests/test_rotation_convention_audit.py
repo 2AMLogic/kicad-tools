@@ -25,7 +25,7 @@ The negative control still asserts the two sign conventions differ at
 Affected sites covered by this module (one test class each):
 
     1. ``cli.placement_cmd._estimate_routability`` (line 943)
-    2. ``reasoning.state.ComponentState._parse_*`` (lines 436, 485-486)
+    2. ``reasoning.state.PCBState.from_pcb``
     3. ``router.io.route_pcb`` (line 2244)
     4. ``router.adaptive.AdaptiveAutorouter._add_component_to_router`` (line 181)
     5. ``optim.place_route.PlaceRouteOptimizer._load_components_into_router`` (line 303)
@@ -278,15 +278,14 @@ class TestEstimateRoutabilityRotation:
 
 
 # ---------------------------------------------------------------------------
-# Site 4: reasoning.state.ComponentState._parse_* (line 436)
+# Site 4: reasoning.state.PCBState.from_pcb
 # ---------------------------------------------------------------------------
 
 
 class TestReasoningStatePadRotation:
-    """``PCBState.from_pcb`` parses footprints via ``_parse_footprint``
-    which precomputes ``cos_r, sin_r`` at line 436 from the footprint
-    rotation and passes them to ``_parse_pad`` (lines 485-486) which
-    applies the forward local->world transform.
+    """``PCBState.from_pcb`` places each pad with
+    ``core.geometry.rotate_pad_offset``, the forward local->world
+    transform, applied to the footprint rotation ``PCB.load`` read.
 
     Verify the resulting ``PadState.x/y`` match the canonical world
     position.

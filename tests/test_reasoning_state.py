@@ -920,7 +920,7 @@ class TestBoardOutlineParsing:
 
 
 class TestViaLayerSpanParsing:
-    """Issue #6614: ``_parse_via`` records the span KiCad reads."""
+    """Issue #6614: the state records the layer span KiCad reads for a via."""
 
     @pytest.mark.parametrize(
         "via_kw,pair,expected",
@@ -933,12 +933,25 @@ class TestViaLayerSpanParsing:
             ("buried ", '"In1.Cu" "In2.Cu"', ("In1.Cu", "In2.Cu")),
         ],
     )
-    def test_parse_via_reads_kicad_span(self, via_kw, pair, expected):
-        from kicad_tools.sexp import parse_string
-
-        node = parse_string(
-            f"(via {via_kw}(at 1 2) (size 0.6) (drill 0.3) (layers {pair}) (net 2) (uuid u))"
+    def test_parse_via_reads_kicad_span(self, tmp_path, via_kw, pair, expected):
+        pcb_file = tmp_path / "via_span.kicad_pcb"
+        pcb_file.write_text(
+            f"""(kicad_pcb
+            (version 20240108)
+            (layers
+                (0 "F.Cu" signal)
+                (1 "In1.Cu" signal)
+                (2 "In2.Cu" signal)
+                (31 "B.Cu" signal)
+            )
+            (net 0 "")
+            (net 2 "OTHER")
+            (via {via_kw}(at 1 2) (size 0.6) (drill 0.3) (layers {pair}) (net 2) (uuid u))
+        )"""
         )
-        via = PCBState._parse_via(node, {2: "OTHER"})
-        assert via is not None
+
+        (via,) = PCBState.from_pcb(pcb_file).vias
+
         assert via.layers == expected
+        assert via.net == "OTHER"
+        assert (via.x, via.y, via.size, via.drill) == (1.0, 2.0, 0.6, 0.3)
