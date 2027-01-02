@@ -88,7 +88,7 @@ def test_physical_delta_moves_only_target_and_retains_authored_labels(ref, kind)
         (p[1], p[2], p[3]) for p in pads_before[2:]
     ]
     assert all(p.ref == ref for p in loop.router.all_pads)
-    assert any((p.x, p.y, p.layer) != (x, y, layer) for p, x, y, layer in pads_before[:2])
+    assert any((p.x, p.y, p.layer) != (x, y, layer) for p, x, y, layer, _ in pads_before[:2])
     diff = loop._build_placement_diff()
     assert len(diff) == 1
     assert diff[0].ref == ref and diff[0].component_id == keys[0]

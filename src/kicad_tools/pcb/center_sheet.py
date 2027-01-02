@@ -607,11 +607,17 @@ def center_pcb_text(
     cur_cx = (min_x + max_x) / 2
     cur_cy = (min_y + max_y) / 2
 
-    # Snap the delta ONCE to the grid, in exact integer nanometres; every
-    # coordinate then shifts by this identical delta (true rigid translation).
     grid_nm = round(grid * _NM_PER_MM)
-    dx_nm = round(round((target_cx - cur_cx) * _NM_PER_MM / grid_nm)) * grid_nm
-    dy_nm = round(round((target_cy - cur_cy) * _NM_PER_MM / grid_nm)) * grid_nm
+
+    def snap_delta(delta_mm: float) -> int:
+        # An outline center can be on a half nanometre. Count those units
+        # before dividing so a residual +/-0.5 step is exact and Python's
+        # ties-to-even rounding gives zero on the next run.
+        twice_delta_nm = round(2 * delta_mm * _NM_PER_MM)
+        return round(twice_delta_nm / (2 * grid_nm)) * grid_nm
+
+    dx_nm = snap_delta(target_cx - cur_cx)
+    dy_nm = snap_delta(target_cy - cur_cy)
 
     report = CenterReport(
         paper_before=cur_name,

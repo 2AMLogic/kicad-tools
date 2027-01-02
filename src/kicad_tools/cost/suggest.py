@@ -565,14 +565,12 @@ class PartSuggester:
             SuggestionResult with suggestions for each component
         """
         suggestions = []
-        groups = bom.grouped()
+        # Unpopulated (DNP) references are dropped one by one before grouping,
+        # so a DNP part can neither hide a fitted sibling nor lend it an LCSC number.
+        groups = bom.grouped(include_dnp=False)
 
         for group in groups:
-            # Skip DNP items and items that already have LCSC numbers
-            if group.items and group.items[0].dnp:
-                continue
-
-            # Get first item for reference info
+            # The first fitted reference names the suggestion
             first_item = group.items[0]
 
             suggestion = self.suggest_for_component(

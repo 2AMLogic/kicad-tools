@@ -121,26 +121,6 @@ def _find_all_footprints(doc: SExp) -> list[SExp]:
     ]
 
 
-# Default regex for detecting power/ground net names.
-# Matches names like GND, +3V3, +5V, VCC, VDD, VBUS, or names starting with '+'.
-_DEFAULT_POWER_NET_PATTERN = re.compile(
-    r"^(\+|GND|GNDA|GNDPWR|VCC|VDD|VBUS|VSS|V[0-9])",
-    re.IGNORECASE,
-)
-
-
-def _is_power_net(name: str, pattern: re.Pattern[str] | None = None) -> bool:
-    """Return True if *name* looks like a power or ground net.
-
-    Uses *pattern* if provided, otherwise falls back to the built-in
-    heuristic ``_DEFAULT_POWER_NET_PATTERN``.
-    """
-    if not name:
-        return False
-    pat = pattern if pattern is not None else _DEFAULT_POWER_NET_PATTERN
-    return pat.search(name) is not None
-
-
 # Copper-deduplication support (issue #4175).
 #
 # ``route-auto`` (and any completion-loop caller) re-solves the same corridor
@@ -2812,6 +2792,20 @@ class Arc(Segment):
         node.name = "arc"
         node.children.insert(1, SExp.list("mid", self.mid[0] + offset[0], self.mid[1] + offset[1]))
         return node
+
+
+def _trace_length(segments: Iterable[Segment], arcs: Iterable[Arc]) -> float:
+    """Centerline length in mm of straight segments plus copper arcs.
+
+    Arcs contribute their swept length, never the chord. Via travel is not
+    copper trace length and is not part of this total.
+    """
+    total = 0.0
+    for seg in segments:
+        dx = seg.end[0] - seg.start[0]
+        dy = seg.end[1] - seg.start[1]
+        total += math.sqrt(dx * dx + dy * dy)
+    return total + sum(arc.length for arc in arcs)
 
 
 @dataclass
@@ -6844,16 +6838,9 @@ class PCB:
 
     def total_trace_length(self, layer: str | None = None) -> float:
         """Calculate total trace length in mm."""
-        import math
-
-        total = 0.0
-        for seg in self._segments:
-            if layer is None or seg.layer == layer:
-                dx = seg.end[0] - seg.start[0]
-                dy = seg.end[1] - seg.start[1]
-                total += math.sqrt(dx * dx + dy * dy)
-        total += sum(arc.length for arc in self._arcs if layer is None or arc.layer == layer)
-        return total
+        if layer is None:
+            return _trace_length(self._segments, self._arcs)
+        return _trace_length(self.segments_on_layer(layer), self.arcs_on_layer(layer))
 
     def summary(self) -> dict:
         """Get board summary statistics.
@@ -9285,9 +9272,13 @@ class PCB:
                            even when they match other filters.  Defaults to
                            ``False`` for backward compatibility; the CLI
                            defaults to excluding power nets.
-            power_pattern: Optional compiled regex overriding the built-in
-                           power-net heuristic used when *exclude_power* is
-                           ``True``.
+            power_pattern: Optional compiled regex that replaces the default
+                           power-net test used when *exclude_power* is
+                           ``True``.  The default is the shared rail-name
+                           rules in ``router/net_class.py``: a net is kept
+                           when ``is_power_rail_name``,
+                           ``is_ground_rail_name`` or ``classify_from_name``
+                           (``POWER`` / ``GROUND``) recognises it.
             remove_orphan_vias: If True, remove vias that no longer connect
                                 to any remaining segment on either of their
                                 layers after layer-filtered stripping.
@@ -9433,11 +9424,30 @@ class PCB:
             # Convert back to sheet-absolute coordinates.
             return (cx_nm / _NM_PER_MM + ox_region, cy_nm / _NM_PER_MM + oy_region)
 
-        # Build set of power-net numbers for exclusion
+        # Build set of power-net numbers for exclusion.  Without a caller's
+        # ``power_pattern`` the shared rail-name rules decide, so this command
+        # keeps no name list of its own (issue #12154).  Imported here because
+        # the router package imports this module.
         power_net_numbers: set[int] = set()
         if exclude_power:
+            from ..router.net_class import (
+                NetClass,
+                classify_from_name,
+                is_ground_rail_name,
+                is_power_rail_name,
+            )
+
+            def _is_power_net(name: str) -> bool:
+                if power_pattern is not None:
+                    return power_pattern.search(name) is not None
+                return (
+                    is_power_rail_name(name)
+                    or is_ground_rail_name(name)
+                    or classify_from_name(name) in (NetClass.POWER, NetClass.GROUND)
+                )
+
             for net_num, net in self._nets.items():
-                if _is_power_net(net.name, power_pattern):
+                if net.name and _is_power_net(net.name):
                     power_net_numbers.add(net_num)
 
         def _net_num_from_child(child: SExp) -> int:

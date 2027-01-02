@@ -163,6 +163,12 @@ job rebuilds from a clean checkout and asserts the guard reports the
 backend as available, so a forgotten version bump or stale `.so` will fail
 CI rather than silently regress production.
 
+The placement extension has the same guard: `BUILD_VERSION` in
+`src/kicad_tools/placement/cpp/src/bindings.cpp` and
+`_REQUIRED_CPP_BUILD_VERSION` in `src/kicad_tools/placement/cpp_backend.py`.
+Bump both when a change under `placement/cpp/` alters the binding surface or
+the computed results.
+
 ### How the build verifies itself (Issue #4589)
 
 `kct build-native` verifies the extension it just installed by running

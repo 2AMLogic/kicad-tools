@@ -145,5 +145,10 @@ NB_MODULE(placement_cpp, m) {
 
     // Version info
     m.def("version", []() { return "2.1.0"; });
+    // Bump together with _REQUIRED_CPP_BUILD_VERSION in
+    // placement/cpp_backend.py whenever a change here alters results or the
+    // binding surface. An extension with another number (or none) is rejected.
+    // 1: fitness pins turn the way KiCad turns pads (issue #12115).
+    m.attr("BUILD_VERSION") = 1;
     m.def("is_available", []() { return true; });
 }

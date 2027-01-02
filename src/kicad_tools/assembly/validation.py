@@ -318,15 +318,13 @@ class AssemblyValidator:
         client = self._get_client()
         results: list[PartValidationResult] = []
 
-        # Group BOM and collect LCSC numbers
-        groups = bom.grouped()
+        # Group the fitted parts and collect LCSC numbers. Unpopulated (DNP)
+        # references are dropped one by one before grouping, so a DNP part can
+        # neither hide a fitted sibling nor lend it a quantity or an LCSC number.
+        groups = bom.grouped(include_dnp=False)
         valid_lcsc_parts = []
 
         for group in groups:
-            # Skip DNP items
-            if group.items and group.items[0].dnp:
-                continue
-
             if group.lcsc:
                 lcsc_upper = group.lcsc.upper()
                 # Normalize: add C prefix if missing
@@ -341,10 +339,6 @@ class AssemblyValidator:
 
         # Validate each group
         for group in groups:
-            # Skip DNP items
-            if group.items and group.items[0].dnp:
-                continue
-
             result = self._validate_group(group, quantity, parts_map)
             results.append(result)
 

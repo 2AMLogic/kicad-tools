@@ -25,6 +25,7 @@ from ..clearance_shapes import KVia as _KVia
 from ..clearance_shapes import hole_gap as _kernel_hole_gap
 from ..spatial import Bounds, candidate_pairs
 from ..violations import DRCResults, DRCViolation
+from .annular_ring import via_ring_or_nominal_mm
 from .base import DRC_TOLERANCE, DRCRule
 from .clearance import _transform_pad_position
 
@@ -154,7 +155,8 @@ class DimensionRules(DRCRule):
     - Minimum trace width
     - Minimum via drill diameter
     - Minimum via outer diameter
-    - Minimum annular ring (via outer - via drill) / 2
+    - Minimum annular ring: the narrowest copper around the drill on any layer
+      the via's barrel crosses
     - Drill-to-drill clearance (hole edge to hole edge)
     - Minimum plated slot length relative to drill width, when specified
     """
@@ -353,8 +355,10 @@ class DimensionRules(DRCRule):
                     )
                 )
 
-            # Check annular ring: (outer diameter - drill) / 2
-            annular_ring = (via.size - via.drill) / 2
+            # Check annular ring: the narrowest copper around the drill on any
+            # layer the barrel crosses (Issue #12138), not the front layer's
+            # size alone.
+            annular_ring = via_ring_or_nominal_mm(via, pcb)
             if annular_ring + DRC_TOLERANCE < min_annular:
                 results.add(
                     DRCViolation(

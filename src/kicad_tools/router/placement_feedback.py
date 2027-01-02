@@ -192,7 +192,7 @@ class _TrialInFlight:
     delta: PlacementDelta
     strategy: ResolutionStrategy
     placement: dict[str, _FootprintState]
-    router_pads: list[tuple[Any, float, float, Any]]
+    router_pads: list[tuple[Any, float, float, Any, Any]]
     pad_nets: _PadNetSnapshot | None
     routes: list[Route]
     cosmetics: _CosmeticSnapshot | None = None
@@ -2403,15 +2403,25 @@ class PlacementDeltaFeedbackLoop(PlacementFeedbackLoop):
             return list(pads)
         return list(getattr(self.router, "pads", {}).values())
 
-    def _snapshot_router_pads(self) -> list[tuple[Any, float, float, Any]]:
-        """Capture each router Pad's ``(x, y, layer)`` for atomic restore.
+    def _snapshot_router_pads(self) -> list[tuple[Any, float, float, Any, Any]]:
+        """Capture each router Pad's ``(x, y, layer, authored_layers)`` for atomic restore.
 
         Issue #4560: the mirror delta swaps an SMD pad's routing layer
         (``F_CU <-> B_CU``), so a revert that restored only positions would
-        leave the router grid routing to phantom back-side pads.  ``layer`` is
-        ``None`` for pad doubles without the attribute (restore skips it).
+        leave the router grid routing to phantom back-side pads.  It swaps the
+        authored layer names too (Issue #12183).  Either is ``None`` for pad
+        doubles without the attribute (restore skips it).
         """
-        return [(pad, pad.x, pad.y, getattr(pad, "layer", None)) for pad in self._router_pads()]
+        return [
+            (
+                pad,
+                pad.x,
+                pad.y,
+                getattr(pad, "layer", None),
+                getattr(pad, "authored_layers", None),
+            )
+            for pad in self._router_pads()
+        ]
 
     def _invalidate_router_pad_geometry(self) -> None:
         """Drop pathfinder caches derived from Pad geometry after an in-place edit.
@@ -2490,13 +2500,15 @@ class PlacementDeltaFeedbackLoop(PlacementFeedbackLoop):
                 self.pcb.assign_net_to_footprint_pad(snapshot.reference, pad_number, net_name)
         apply_router_pad_net_bindings(self.router, snapshot.router_bindings)
 
-    def _restore_router_pads(self, snapshot: list[tuple[Any, float, float, Any]]) -> None:
+    def _restore_router_pads(self, snapshot: list[tuple[Any, float, float, Any, Any]]) -> None:
         """Restore router Pad state captured by :meth:`_snapshot_router_pads`."""
-        for pad, x, y, layer in snapshot:
+        for pad, x, y, layer, authored_layers in snapshot:
             pad.x = x
             pad.y = y
             if layer is not None:
                 pad.layer = layer
+            if authored_layers is not None:
+                pad.authored_layers = authored_layers
         self._invalidate_router_pad_geometry()
 
     def _clearance_violation_count(self) -> int | None:
@@ -2739,8 +2751,10 @@ class PlacementDeltaFeedbackLoop(PlacementFeedbackLoop):
           VERTICAL axis through the footprint anchor (``x -> 2*cx - x``, ``y``
           unchanged -- the absolute-frame image of KiCad's left/right flip,
           pinned by the ``tests/fixtures/mirror_flip`` golden) and swap SMD pad
-          routing layers ``F_CU <-> B_CU``.  Through-hole pads mirror position
-          only (they span all layers).  Inner-layer SMD pads do not exist.
+          routing layers ``F_CU <-> B_CU``.  Through-hole pads keep their
+          routing layer (they span all layers).  Every pad's authored layer
+          names swap sides exactly as the PCB footprint's pads do (#12183).
+          Inner-layer SMD pads do not exist.
         * ``reorder_pins`` (#5536) -> re-bind the declared swap group's pads on
           the target ref to their new nets (``pad.net``/``pad.net_name`` plus
           the ``Autorouter.nets`` membership the router derives connectivity
@@ -2808,15 +2822,22 @@ class PlacementDeltaFeedbackLoop(PlacementFeedbackLoop):
                     apply_router_pad_net_bindings(self.router, bindings)
             elif delta.kind == "mirror":
                 from kicad_tools.router.layers import Layer
+                from kicad_tools.schema.pcb import _flip_side_layer
 
                 fp = self._find_footprint(delta.target_key)
                 if fp is None:
                     return
                 cx = fp.position[0]
+                copper_layers = getattr(fp, "_copper_layer_count", 2)
                 for pad in pads:
                     if not is_target(pad):
                         continue
                     pad.x = 2.0 * cx - pad.x
+                    authored = getattr(pad, "authored_layers", None)
+                    if authored:
+                        pad.authored_layers = tuple(
+                            _flip_side_layer(name, copper_layers) for name in authored
+                        )
                     if getattr(pad, "through_hole", False):
                         continue
                     layer = getattr(pad, "layer", None)
