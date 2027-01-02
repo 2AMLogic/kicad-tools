@@ -34,9 +34,8 @@ from .gerber import MANUFACTURER_PRESETS, GerberConfig, GerberExporter
 from .pnp import (
     PlacementData,
     PnPExportConfig,
+    PnPFormatter,
     _aux_origin_of,
-    count_rotation_corrections,
-    export_pnp,
     extract_placements,
     extract_tht_exclusions,
     get_pnp_formatter,
@@ -786,19 +785,8 @@ class AssemblyPackage:
         if self.config.smt_only:
             footprints = [fp for fp in footprints if fp.reference in self._smt_factory_refs]
 
-        # Qualify bare CPL names to match the BOM's lib:name form (issue #8569).
-        overrides = getattr(self, "_cpl_footprint_overrides", None) or {}
-        if overrides:
-            import copy
-
-            patched = []
-            for fp in footprints:
-                new_name = overrides.get(fp.reference)
-                if new_name:
-                    fp = copy.copy(fp)
-                    fp.name = new_name
-                patched.append(fp)
-            footprints = patched
+        # Bare CPL names ship in the BOM's lib:name form (issue #8569).
+        package_names = getattr(self, "_cpl_footprint_overrides", None) or {}
 
         # Resolve per-footprint rotation corrections from manufacturer profile
         rotation_corrections = self._get_rotation_corrections()
@@ -817,34 +805,33 @@ class AssemblyPackage:
             effective = get_pnp_formatter(self.fab_family, pnp_config).config
             pnp_config = replace(effective, exclude_tht=False)
         aux_origin = _aux_origin_of(pcb.setup)
-        pnp_csv = export_pnp(
+        # The rows are built once and shared by the CSV, the review and the
+        # counts below, so none of them can resolve a placement differently
+        # (issue #12144).
+        formatter, placements, review = _cpl_rows(
             footprints,
             self.fab_family,
             pnp_config,
-            rotation_corrections=rotation_corrections,
-            aux_origin=aux_origin,
-            rotation_overrides=rotation_overrides,
-            lcsc_by_reference=lcsc_by_ref,
+            rotation_corrections,
+            rotation_overrides,
+            aux_origin,
+            lcsc_by_ref,
+            package_names,
         )
+        pnp_csv = formatter.format(placements)
 
         # Record the THT hand-solder set excluded from the CPL.  Use the
         # formatter's *effective* config so manufacturer defaults
         # (fab-specific exclude_tht) are honoured when no explicit
         # pnp_config was supplied.
         if result is not None:
-            result.rotation_corrections_applied = count_rotation_corrections(
-                footprints,
-                self.fab_family,
-                pnp_config,
-                rotation_corrections=rotation_corrections,
-                rotation_overrides=rotation_overrides,
-                lcsc_by_reference=lcsc_by_ref,
+            # The review also lists explicit 0-degree matches; only a shifted
+            # row counts as corrected.
+            result.rotation_corrections_applied = sum(
+                1 for entry in review.applied if entry["degrees"] != 0
             )
-            effective_config = get_pnp_formatter(
-                self.fab_family, pnp_config, rotation_overrides=rotation_overrides
-            ).config
             result.tht_excluded = extract_tht_exclusions(
-                footprints, effective_config, aux_origin=aux_origin
+                footprints, formatter.config, aux_origin, package_names
             )
             if result.tht_excluded:
                 logger.info(
@@ -852,21 +839,9 @@ class AssemblyPackage:
                     len(result.tht_excluded),
                     ", ".join(p.reference for p in result.tht_excluded),
                 )
-            # Issue #7260: the CPL rows' facts, from the same placement
-            # filters export_pnp applies (callers never re-parse the CSV).
-            formatter = get_pnp_formatter(
-                self.fab_family, pnp_config, rotation_corrections, rotation_overrides
-            )
-            placements = formatter.filter_placements(
-                extract_placements(footprints, formatter.config, aux_origin, lcsc_by_ref)
-            )
-            result.rotation_review = review_rotations(
-                placements,
-                formatter.apply_transforms,
-                rotation_corrections,
-                rotation_overrides,
-                formatter.catalog_corrections,
-            )
+            # Issue #7260: the CPL rows' facts, from the rows the CSV was
+            # written from (callers never re-parse the CSV).
+            result.rotation_review = review
             result.pnp_placement_count = len(placements)
             sides = {p.layer for p in placements}
             result.pnp_layers = [
@@ -1087,6 +1062,39 @@ def resolve_pnp_config(
     return None
 
 
+def _cpl_rows(
+    footprints: list[Footprint],
+    fab_family: str,
+    pnp_config: PnPExportConfig | None,
+    rotation_corrections: dict[str, float] | None,
+    rotation_overrides: RotationOverrides | None,
+    aux_origin: tuple[float, float],
+    lcsc_by_reference: dict[str, str] | None,
+    package_names: dict[str, str] | None,
+) -> tuple[PnPFormatter, list[PlacementData], RotationReview]:
+    """Build the CPL's rows once, with the review of how each was resolved.
+
+    The export and its re-derivation in ``kct readiness`` both take their
+    placement set from here (issue #12144), so a retained CPL is checked
+    against the rows the export wrote: the same filters, package names, centre
+    lookup and correction sources.
+    """
+    formatter = get_pnp_formatter(fab_family, pnp_config, rotation_corrections, rotation_overrides)
+    placements = formatter.filter_placements(
+        extract_placements(
+            footprints, formatter.config, aux_origin, lcsc_by_reference, package_names
+        )
+    )
+    review = review_rotations(
+        placements,
+        formatter.apply_transforms,
+        rotation_corrections,
+        rotation_overrides,
+        formatter.catalog_corrections,
+    )
+    return formatter, placements, review
+
+
 def review_cpl_rotations(
     pcb: str | Path,
     manufacturer: str = "jlcpcb",
@@ -1109,15 +1117,15 @@ def review_cpl_rotations(
         lcsc_by_reference: LCSC numbers (typically read from the shipped BOM);
             the footprint's own LCSC property is the fallback.
         footprint_names: Reference -> footprint name as written in the CPL, so
-            glob matching sees the same form the export used.
+            glob matching sees the same form the export used.  A declared
+            centre still matches the PCB's own footprint name first, as in the
+            export (issue #12144).
         pnp_config: Explicit PnP config; ``None`` takes the fab's defaults.
         overrides_path: Explicit sidecar; ``None`` auto-discovers next to *pcb*.
 
     Raises:
         RotationOverridesError: the sidecar is unreadable or invalid.
     """
-    import copy
-
     from ..manufacturers import get_fab_family
     from ..schema.pcb import PCB
 
@@ -1127,35 +1135,17 @@ def review_cpl_rotations(
     sidecar = Path(overrides_path) if overrides_path else discover_rotation_overrides(pcb_path)
     overrides = load_rotation_overrides(sidecar) if sidecar is not None else None
     board = PCB.load(str(pcb_path))
-    footprints = list(board.footprints)
-    if footprint_names:
-        patched = []
-        for fp in footprints:
-            name = footprint_names.get(fp.reference)
-            if (
-                name
-                and name != fp.name
-                and not (overrides and fp.name in overrides.centers_by_footprint_mm)
-            ):
-                fp = copy.copy(fp)
-                fp.name = name
-            patched.append(fp)
-        footprints = patched
-
-    corrections = profile_rotation_corrections(manufacturer)
-    formatter = get_pnp_formatter(fab_family, pnp_config, corrections, overrides)
-    placements = formatter.filter_placements(
-        extract_placements(
-            footprints, formatter.config, _aux_origin_of(board.setup), lcsc_by_reference
-        )
-    )
-    return review_rotations(
-        placements,
-        formatter.apply_transforms,
-        corrections,
+    _formatter, _placements, review = _cpl_rows(
+        list(board.footprints),
+        fab_family,
+        pnp_config,
+        profile_rotation_corrections(manufacturer),
         overrides,
-        formatter.catalog_corrections,
+        _aux_origin_of(board.setup),
+        lcsc_by_reference,
+        footprint_names,
     )
+    return review
 
 
 def create_assembly_package(

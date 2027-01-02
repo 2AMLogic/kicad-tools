@@ -35,6 +35,9 @@ class PlacementData:
     rotation: float  # degrees
     layer: str  # F.Cu or B.Cu
     lcsc: str = ""  # LCSC part number, when known (issue #9322)
+    # ``centers_by_footprint_mm`` key whose centre placed x/y; "" when the
+    # footprint origin or the THT pad centroid did (issue #12144).
+    center_key: str = ""
 
 
 def footprint_lcsc(fp: object) -> str:
@@ -138,16 +141,7 @@ class PnPFormatter(ABC):
 
         rotation = (placement.rotation + fp_correction + self.config.rotation_offset) % 360
 
-        return PlacementData(
-            reference=placement.reference,
-            value=placement.value,
-            footprint=placement.footprint,
-            x=x,
-            y=y,
-            rotation=rotation,
-            layer=placement.layer,
-            lcsc=placement.lcsc,
-        )
+        return replace(placement, x=x, y=y, rotation=rotation)
 
     def filter_placements(self, placements: list[PlacementData]) -> list[PlacementData]:
         """Filter placements based on config."""
@@ -444,8 +438,12 @@ def _pos_frame_xy(
     fp: Footprint,
     config: PnPExportConfig,
     aux_origin: tuple[float, float] | None,
+    center: tuple[float, float] | None,
 ) -> tuple[float, float]:
-    """Footprint origin in KiCad's ``pcb export pos`` frame (Y up).
+    """Placement point in KiCad's ``pcb export pos`` frame (Y up).
+
+    *center* is the declared centre in the footprint's library frame; ``None``
+    places the footprint origin, or the pad centroid of a through-hole part.
 
     Matches ``kicad-cli pcb export pos`` with ``--use-drill-file-origin``
     when ``config.use_aux_origin`` is set (the frame the package's Gerbers
@@ -462,7 +460,6 @@ def _pos_frame_xy(
     # and is the correct fallback.
     sheet_pos = getattr(fp, "sheet_position", None)
     xa, ya = sheet_pos if sheet_pos is not None else fp.position
-    center = config.centers_by_footprint_mm.get(fp.name)
     if center is None:
         dx, dy = _tht_centroid_offset(fp)
     else:
@@ -479,11 +476,46 @@ def _pos_frame_xy(
     return xa, -ya
 
 
+def _placement(
+    fp: Footprint,
+    config: PnPExportConfig,
+    aux_origin: tuple[float, float] | None,
+    lcsc_by_reference: dict[str, str],
+    package_names: dict[str, str],
+) -> PlacementData:
+    """One CPL row: the package name it ships under and the centre that places it.
+
+    The row is labelled, and its rotation matched, by the package name the CPL
+    ships (the BOM's ``lib:name`` when that qualifies a bare PCB name, issue
+    #8569).  The centre is a property of the footprint on the board, so it is
+    looked up by the exact PCB name first and only then by the package name
+    (issue #12144): two footprints shipped under one package name keep their
+    own calibrations.
+    """
+    package = package_names.get(fp.reference) or fp.name
+    centers = config.centers_by_footprint_mm
+    center_key = next((name for name in (fp.name, package) if name in centers), None)
+    center = None if center_key is None else centers[center_key]
+    x, y = _pos_frame_xy(fp, config, aux_origin, center)
+    return PlacementData(
+        reference=fp.reference,
+        value=fp.value,
+        footprint=package,
+        x=x,
+        y=y,
+        rotation=fp.rotation,
+        layer=fp.layer,
+        lcsc=lcsc_by_reference.get(fp.reference) or footprint_lcsc(fp),
+        center_key=center_key or "",
+    )
+
+
 def extract_placements(
     footprints: list[Footprint],
     config: PnPExportConfig | None = None,
     aux_origin: tuple[float, float] | None = None,
     lcsc_by_reference: dict[str, str] | None = None,
+    package_names: dict[str, str] | None = None,
 ) -> list[PlacementData]:
     """
     Extract placement data from PCB footprints.
@@ -499,12 +531,16 @@ def extract_placements(
         lcsc_by_reference: LCSC numbers from the BOM (reference -> part), which
             win over the footprint's own property so the CPL keys on the same
             part the BOM orders (issue #9322)
+        package_names: Package name the CPL ships per reference, where it
+            differs from the PCB footprint name (issue #8569).  A declared
+            centre still matches the PCB name first (issue #12144)
 
     Returns:
         List of PlacementData for assembly
     """
     config = config or PnPExportConfig()
     lcsc_by_reference = lcsc_by_reference or {}
+    package_names = package_names or {}
     placements = []
     for fp in footprints:
         # Skip footprints excluded from position files
@@ -519,19 +555,7 @@ def extract_placements(
         if config.exclude_tht and is_through_hole_footprint(fp):
             continue
 
-        x, y = _pos_frame_xy(fp, config, aux_origin)
-        placements.append(
-            PlacementData(
-                reference=fp.reference,
-                value=fp.value,
-                footprint=fp.name,
-                x=x,
-                y=y,
-                rotation=fp.rotation,
-                layer=fp.layer,
-                lcsc=lcsc_by_reference.get(fp.reference) or footprint_lcsc(fp),
-            )
-        )
+        placements.append(_placement(fp, config, aux_origin, lcsc_by_reference, package_names))
 
     return placements
 
@@ -549,6 +573,7 @@ def extract_tht_exclusions(
     footprints: list[Footprint],
     config: PnPExportConfig | None = None,
     aux_origin: tuple[float, float] | None = None,
+    package_names: dict[str, str] | None = None,
 ) -> list[PlacementData]:
     """Return the through-hole placements the CPL's THT filter drops.
 
@@ -567,6 +592,7 @@ def extract_tht_exclusions(
             False (or config is None), no parts are excluded from the
             CPL, so this returns an empty list.
         aux_origin: Aux axis origin (sheet mm), as for :func:`extract_placements`
+        package_names: Package name per reference, as for :func:`extract_placements`
 
     Returns:
         PlacementData for each excluded THT component, in natural
@@ -575,6 +601,7 @@ def extract_tht_exclusions(
     config = config or PnPExportConfig()
     if not config.exclude_tht:
         return []
+    package_names = package_names or {}
 
     excluded = []
     for fp in footprints:
@@ -585,19 +612,7 @@ def extract_tht_exclusions(
         if not is_through_hole_footprint(fp):
             continue
 
-        x, y = _pos_frame_xy(fp, config, aux_origin)
-        excluded.append(
-            PlacementData(
-                reference=fp.reference,
-                value=fp.value,
-                footprint=fp.name,
-                x=x,
-                y=y,
-                rotation=fp.rotation,
-                layer=fp.layer,
-                lcsc=footprint_lcsc(fp),
-            )
-        )
+        excluded.append(_placement(fp, config, aux_origin, {}, package_names))
 
     return sorted(excluded, key=lambda p: _ref_sort_key(p.reference))
 
