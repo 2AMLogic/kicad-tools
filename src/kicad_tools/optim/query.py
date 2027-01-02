@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -340,7 +341,12 @@ def find_best_position(
     return suggestions[:num_suggestions]
 
 
-def process_json_request(session: PlacementSession, request: str | dict) -> str:
+def process_json_request(
+    session: PlacementSession,
+    request: str | dict,
+    *,
+    commit: Callable[[], object] | None = None,
+) -> str:
     """
     Process a JSON API request and return JSON response.
 
@@ -371,6 +377,8 @@ def process_json_request(session: PlacementSession, request: str | dict) -> str:
     Args:
         session: Active placement session
         request: JSON string or dictionary
+        commit: Handler for the commit action. Defaults to session.commit,
+            which updates the PCB in memory without saving it to disk.
 
     Returns:
         JSON response string
@@ -447,7 +455,9 @@ def process_json_request(session: PlacementSession, request: str | dict) -> str:
             return json.dumps({"success": True, "result": {"undone": success}})
 
         elif action == "commit":
-            session.commit()
+            if commit is None:
+                commit = session.commit
+            commit()
             return json.dumps({"success": True, "result": {"committed": True}})
 
         elif action == "rollback":
