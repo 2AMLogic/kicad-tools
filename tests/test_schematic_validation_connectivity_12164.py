@@ -1,0 +1,147 @@
+"""Schematic validation uses the netlist's connectivity (issue #12164).
+
+``Schematic.validate_power_nets()`` built its own copy of the schematic's
+connections. The copy ignored labels and joined a pin to any wire crossing it,
+so it disagreed with ``extract_netlist()`` and with KiCad in both directions.
+``Schematic.validate()`` shared the crossing rule. The layouts below were
+checked against ``kicad-cli sch erc`` (10.0.8): only the crossing one reports
+an unconnected pin and an undriven power net.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from kicad_tools.schematic.models import Schematic
+from kicad_tools.schematic.models.elements import Junction, Label, PowerSymbol, Wire
+from kicad_tools.schematic.models.pin import Pin
+from kicad_tools.schematic.models.symbol import SymbolDef, SymbolInstance
+
+ROOT = Path(__file__).resolve().parents[1]
+
+RAIL = "+3.3V"
+
+
+def _place(sch: Schematic, ref: str, x: float, y: float, pin_name: str, pin_type: str) -> None:
+    """Place a one-pin part whose pin connects at ``(x, y)``."""
+    pin = Pin(name=pin_name, number="1", x=0, y=0, angle=0, length=0, pin_type=pin_type)
+    sym_def = SymbolDef(lib_id=f"test:{ref}", name=ref, raw_sexp="", pins=[pin])
+    sch.symbols.append(
+        SymbolInstance(symbol_def=sym_def, x=x, y=y, rotation=0, reference=ref, value=ref)
+    )
+
+
+def _rail(sch: Schematic, x: float, *ys: float) -> None:
+    """Draw a vertical rail through ``ys`` with a power symbol at each end."""
+    sch.wires.extend(Wire(x, a, x, b) for a, b in zip(ys, ys[1:], strict=False))
+    for y in (ys[0], ys[-1]):
+        ref = f"#PWR{len(sch.power_symbols) + 1:02d}"
+        sch.power_symbols.append(PowerSymbol(f"power:{RAIL}", x, y, 0, ref))
+
+
+def _output_at_rail(layout: str, pin_type: str = "power_out") -> Schematic:
+    """Return U1 with its only pin at (100, 100) and a +3.3V rail nearby.
+
+    ``layout`` is the one thing that varies: how the rail meets the pin.
+    """
+    sch = Schematic("Output at rail")
+    _place(sch, "U1", 100, 100, "VO", pin_type)
+    if layout == "crossing":
+        _rail(sch, 100, 90, 110)
+    elif layout == "junction":
+        _rail(sch, 100, 90, 110)
+        sch.junctions.append(Junction(100, 100))
+    elif layout == "wire_ends":
+        _rail(sch, 100, 90, 100, 110)
+    elif layout == "label":
+        sch.wires.append(Wire(100, 100, 110, 100))
+        sch.labels.append(Label(RAIL, 110, 100))
+        _rail(sch, 130, 90, 110)
+    else:  # pragma: no cover - guards the parametrize lists below
+        raise ValueError(layout)
+    return sch
+
+
+def _power_findings(sch: Schematic) -> list[tuple[str, str]]:
+    return [(issue.net, issue.issue_type) for issue in sch.validate_power_nets()]
+
+
+def _unconnected(sch: Schematic) -> list[dict]:
+    return [issue for issue in sch.validate() if issue["type"].startswith("unconnected")]
+
+
+@pytest.mark.parametrize("layout", ["junction", "wire_ends", "label"])
+def test_connected_output_is_clean_in_the_netlist_and_both_validators(layout):
+    """A junction, a wire end or a shared label each connect the output."""
+    sch = _output_at_rail(layout)
+
+    assert sch.get_net_for_pin("U1", "1") == RAIL
+    assert _power_findings(sch) == []
+    assert _unconnected(sch) == []
+
+
+def test_wire_crossing_an_output_leaves_the_pin_and_rail_reported():
+    """A wire passing over a pin without ending on it does not connect it."""
+    sch = _output_at_rail("crossing")
+
+    assert sch.get_net_for_pin("U1", "1") is None
+    assert _power_findings(sch) == [(RAIL, "not_driven")]
+    (finding,) = _unconnected(sch)
+    assert finding["type"] == "unconnected_power_pin"
+    assert finding["severity"] == "error"
+    assert finding["location"] == (100, 100)
+    assert "VO" in finding["message"] and "U1" in finding["message"]
+
+
+def test_wire_crossing_a_signal_pin_is_an_unconnected_pin():
+    sch = _output_at_rail("crossing", pin_type="input")
+
+    (finding,) = _unconnected(sch)
+    assert finding["type"] == "unconnected_pin"
+    assert finding["severity"] == "error"
+
+
+def _labelled_supply_pin(sch: Schematic) -> None:
+    """Place U2 with a power input fed by a +3.3V label partway along its wire."""
+    _place(sch, "U2", 150, 100, "VDD", "power_in")
+    sch.wires.append(Wire(150, 100, 130, 100))
+    sch.labels.append(Label(RAIL, 140, 100))
+
+
+def test_part_supplied_through_a_label_is_driven():
+    """A regulator and a load that share only a net label are one power net."""
+    sch = _output_at_rail("label")
+    _labelled_supply_pin(sch)
+
+    assert sch.get_net_for_pin("U2", "1") == RAIL
+    assert _power_findings(sch) == []
+    assert _unconnected(sch) == []
+
+
+def test_label_does_not_hide_a_rail_with_no_driver():
+    """A labelled supply still needs a power output somewhere on the net."""
+    sch = Schematic("No driver")
+    _labelled_supply_pin(sch)
+    assert _power_findings(sch) == [("(unconnected)", "undriven_input")]
+
+    _rail(sch, 170, 90, 110)
+    assert _power_findings(sch) == [(RAIL, "not_driven")]
+
+
+def test_committed_board_schematics_have_no_power_findings():
+    """KiCad's ERC reports no power problem on these; neither may we."""
+    listed = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "boards/*.kicad_sch"], cwd=ROOT, text=True
+    )
+    paths = [name for name in listed.split("\0") if name]
+    assert paths, "no committed board schematics found"
+
+    findings = {
+        name: found
+        for name in paths
+        if (found := _power_findings(Schematic.load(str(ROOT / name))))
+    }
+    assert findings == {}
