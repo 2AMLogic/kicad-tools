@@ -392,6 +392,15 @@ def test_anchor_hole_side_is_not_exposure_gated():
     assert len(check_tht_smd_spacing(board(anchor, small)).violations) == 1
 
 
+@pytest.mark.parametrize("tenting", ["", UNTENTED], ids=["default-tented", "exposed"])
+@pytest.mark.parametrize("drill", ["nan", "inf", "-inf"])
+def test_non_finite_via_drill_is_rejected_regardless_of_tenting(drill, tenting):
+    hole = ring(0, uuid="v", drill=drill, size=1.9, tenting=tenting)
+    pcb = board(hole, smd_at(0.95, 1.5))
+    with pytest.raises(ValueError, match="via drill must be finite"):
+        check_tht_smd_spacing(pcb)
+
+
 def test_only_anchor_and_exposed_vias_build_outlines_and_references():
     """A tented fan-out via participates in neither comparison (Issue #12233)."""
     from shapely.geometry import Point

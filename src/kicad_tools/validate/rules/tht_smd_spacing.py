@@ -269,9 +269,11 @@ def check_tht_smd_spacing(
     for via in pcb.vias:
         if any(layer not in layers for layer in via.layers):
             continue
+        if not math.isfinite(via.drill):
+            raise ValueError(f"THT/SMD via drill must be finite, got {via.drill!r}")
         first, last = sorted(layers.index(layer) for layer in via.layers)
         span = set(layers[first : last + 1])
-        # A NaN drill never qualifies as an anchor. Tenting gates only the annulus.
+        # Tenting gates only the annulus. A tented anchor still counts as a hole.
         is_anchor = via.drill >= via_drill_mm - TOLERANCE
         exposed_layers = []
         for layer in sorted(span):
