@@ -47,7 +47,11 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools._shapely import has_shapely as _has_shapely
-from kicad_tools.core.geometry import point_to_segment_distance, rotate_pad_offset
+from kicad_tools.core.geometry import (
+    point_to_segment_distance,
+    rotate_pad_offset,
+    segment_to_segment_distance,
+)
 
 if TYPE_CHECKING:
     from kicad_tools.sexp import SExp
@@ -710,11 +714,6 @@ def point_segment_distance(
     )
 
 
-def _orientation(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> float:
-    """Signed area of the triangle ``p, q, r`` (positive = counter-clockwise)."""
-    return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-
-
 def segment_centerline_distance(
     a_start: tuple[float, float],
     a_end: tuple[float, float],
@@ -723,34 +722,16 @@ def segment_centerline_distance(
 ) -> float:
     """Exact minimum distance between two closed 2-D segments.
 
-    Segments that cross (or touch) return ``0.0``; otherwise the minimum is
-    always attained at one of the four endpoint-to-segment distances, which
-    is the standard closed-form result for convex sets.
+    Segments that cross, touch or overlap return ``0.0``, and a zero-length
+    segment is treated as a point.  Delegates to
+    :func:`kicad_tools.core.geometry.segment_to_segment_distance`.
 
     This is the analytic equivalent of
     ``LineString(a).distance(LineString(b))``, evaluated without constructing
     shapely objects — the connectivity extractor calls it on every segment
-    pair, and it is also exact for the degenerate zero-length case (where a
-    "segment" is a point).
+    pair.
     """
-    # A *proper* crossing (each segment strictly straddles the other's
-    # supporting line) is the one configuration whose minimum distance is
-    # NOT attained at an endpoint, so it needs its own test.  Every
-    # improper contact — touching, T-shaped, collinear overlap — puts an
-    # endpoint of one segment on the other, which the endpoint minimum
-    # below already reports as 0.
-    o1 = _orientation(a_start, a_end, b_start)
-    o2 = _orientation(a_start, a_end, b_end)
-    o3 = _orientation(b_start, b_end, a_start)
-    o4 = _orientation(b_start, b_end, a_end)
-    if o1 * o2 < 0 and o3 * o4 < 0:
-        return 0.0
-    return min(
-        point_segment_distance(b_start, a_start, a_end),
-        point_segment_distance(b_end, a_start, a_end),
-        point_segment_distance(a_start, b_start, b_end),
-        point_segment_distance(a_end, b_start, b_end),
-    )
+    return segment_to_segment_distance(*a_start, *a_end, *b_start, *b_end)
 
 
 def segments_copper_touch(
