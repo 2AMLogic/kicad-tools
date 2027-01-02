@@ -9,6 +9,7 @@ from __future__ import annotations
 import uuid as uuid_mod
 from dataclasses import dataclass, field
 
+from kicad_tools.schema.pcb import _sexp_text_hidden
 from kicad_tools.sexp import SExp
 
 
@@ -90,10 +91,7 @@ class SymbolProperty:
             pos = (at.get_float(0) or 0, at.get_float(1) or 0)
             rot = at.get_float(2) or 0
 
-        # Check visibility in effects
-        visible = True
-        if (effects := sexp.find("effects")) and effects.find("hide"):
-            visible = False
+        visible = not _sexp_text_hidden(sexp, prefix=2)
 
         return cls(name=name, value=value, position=pos, rotation=rot, visible=visible)
 
