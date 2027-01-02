@@ -251,6 +251,106 @@ class TestPopulationEvaluationWithRouting:
         assert len(evaluator.calls) == 10
 
 
+def _candidates(refs: list[str]) -> list[Individual]:
+    """Five fixed candidates, enough to trigger threads when parallel is on."""
+    return [
+        Individual(
+            positions={
+                ref: (20.0 + 7.0 * i + 4.0 * k, 30.0 + 5.0 * i * k) for i, ref in enumerate(refs)
+            },
+            rotations={ref: 90.0 * ((i + k) % 4) for i, ref in enumerate(refs)},
+        )
+        for k in range(5)
+    ]
+
+
+class TestSerialAndThreadedScoring:
+    """Both in-process paths score candidates with the same calculation."""
+
+    @staticmethod
+    def _evaluate(parallel: bool, evaluator, component_count: int):
+        """Score the candidates and return (optimizer, scores)."""
+        config = EvolutionaryConfig(parallel=parallel, max_workers=2)
+        opt = EvolutionaryPlacementOptimizer(
+            Polygon.rectangle(50, 50, 100, 80), config, routing_evaluator=evaluator
+        )
+        refs = [f"U{i}" for i in range(component_count)]
+        for i, ref in enumerate(refs):
+            x, y = 15.0 + 20.0 * i, 25.0 + 10.0 * i
+            opt.add_component(
+                Component(
+                    ref=ref,
+                    x=x,
+                    y=y,
+                    width=8.0,
+                    height=4.0,
+                    pins=[Pin(number="1", x=x + 3.0, y=y + 1.0, net=1, net_name="NET1")],
+                )
+            )
+        for ref1, ref2 in zip(refs, refs[1:], strict=False):
+            opt.add_spring(Spring(comp1_ref=ref1, pin1_num="1", comp2_ref=ref2, pin2_num="1"))
+
+        population = _candidates(refs)
+        opt._evaluate_population(population)
+        return opt, [ind.fitness for ind in population]
+
+    @pytest.mark.parametrize("completion_rate", [0.24, None], ids=["success", "failure"])
+    def test_same_scores_for_multiple_components(self, completion_rate):
+        scores = {}
+        for parallel in (False, True):
+            evaluator = MagicMock(spec=RoutingEvaluator)
+            if completion_rate is None:
+                evaluator.evaluate_routability.side_effect = RuntimeError("routing failed")
+            else:
+                evaluator.evaluate_routability.return_value = completion_rate
+            _, scores[parallel] = self._evaluate(parallel, evaluator, component_count=4)
+            assert evaluator.evaluate_routability.call_count == 5
+
+        assert scores[True] == scores[False]
+        # The candidates differ, so equal lists also show order is kept.
+        assert len(set(scores[False])) == 5
+
+    @pytest.mark.parametrize("component_count", [0, 1])
+    @pytest.mark.parametrize(
+        ("parallel", "expected_score", "expected_calls"),
+        [(False, 6000.0, 0), (True, 2200.0, 5)],
+        ids=["serial", "threaded"],
+    )
+    def test_small_placement_policy(
+        self, component_count, parallel, expected_score, expected_calls
+    ):
+        """Serial skips the evaluator below two components; threaded calls it."""
+        evaluator = _MockRoutingEvaluator(completion_rate=0.24)
+        _, scores = self._evaluate(parallel, evaluator, component_count)
+        assert scores == pytest.approx([expected_score] * 5)
+        assert len(evaluator.calls) == expected_calls
+
+    @pytest.mark.parametrize("parallel", [False, True], ids=["serial", "threaded"])
+    def test_live_placement_unchanged(self, parallel):
+        opt, _ = self._evaluate(parallel, _MockRoutingEvaluator(0.5), component_count=3)
+        for i, comp in enumerate(opt.components):
+            x, y = 15.0 + 20.0 * i, 25.0 + 10.0 * i
+            assert (comp.x, comp.y, comp.rotation) == (x, y, 0.0)
+            assert (comp.pins[0].x, comp.pins[0].y) == pytest.approx((x + 3.0, y + 1.0))
+
+    def test_threads_never_move_live_components(self):
+        """Live state stays put during threaded scoring, not only afterwards."""
+        seen = []
+
+        class _Observer:
+            def evaluate_routability(self, positions, rotations):
+                comp = opt.components[0]
+                seen.append((comp.x, comp.y, comp.rotation, comp.pins[0].x, comp.pins[0].y))
+                return 0.5
+
+        opt = _make_optimizer(
+            routing_evaluator=_Observer(),
+            config=EvolutionaryConfig(parallel=True, max_workers=2),
+        )
+        opt._evaluate_population(_candidates(["U1", "R1"]))
+        assert seen == [(30.0, 40.0, 0.0, 30.0, 40.0)] * 5
+
+
 class TestOptimizeWithRouting:
     """Integration: full optimization with routing evaluator."""
 

@@ -798,24 +798,9 @@ class EvolutionaryPlacementOptimizer:
                 comp.update_pin_positions()
 
         try:
-            # Calculate objectives
-            wire_length = self._total_wire_length()
-            conflicts = self._count_conflicts()
-            boundary_violations = self._count_boundary_violations()
-            routability = self._estimate_routability()
-            alignment = self._count_pin_alignments()
-
-            # Weighted sum (higher = better)
-            fitness = (
-                1000.0
-                - wire_length * self.config.wire_length_weight
-                - conflicts * self.config.conflict_weight
-                - boundary_violations * self.config.boundary_violation_weight
-                + routability * self.config.routability_weight
-                + alignment * self.config.pin_alignment_weight
+            return self._score_placement(
+                self.components, self._component_map, self._estimate_routability()
             )
-
-            return fitness
 
         finally:
             # Restore original positions
@@ -847,118 +832,45 @@ class EvolutionaryPlacementOptimizer:
                 comp.rotation = ind.rotations.get(ref, comp.rotation)
                 comp.update_pin_positions()
 
-        # --- compute objectives on copies ---
-
-        # Wire length
-        wire_length = 0.0
-        for spring in self.springs:
-            comp1 = component_map_copy.get(spring.comp1_ref)
-            comp2 = component_map_copy.get(spring.comp2_ref)
-            if not comp1 or not comp2:
-                continue
-            pin1 = next((p for p in comp1.pins if p.number == spring.pin1_num), None)
-            pin2 = next((p for p in comp2.pins if p.number == spring.pin2_num), None)
-            if not pin1 or not pin2:
-                continue
-            dx = pin2.x - pin1.x
-            dy = pin2.y - pin1.y
-            wire_length += math.sqrt(dx * dx + dy * dy)
-
-        # Conflicts (AABB overlap)
-        conflicts = 0
-        n = len(components_copy)
-        for i in range(n):
-            c1 = components_copy[i]
-            hw1, hh1 = c1.width / 2, c1.height / 2
-            for j in range(i + 1, n):
-                c2 = components_copy[j]
-                hw2, hh2 = c2.width / 2, c2.height / 2
-                if abs(c1.x - c2.x) < (hw1 + hw2) and abs(c1.y - c2.y) < (hh1 + hh2):
-                    conflicts += 1
-
-        # Boundary violations
-        boundary_violations = 0
-        for comp in components_copy:
-            if not self.board_outline.contains_point(Vector2D(comp.x, comp.y)):
-                boundary_violations += 1
-
-        # Routability
-        if self.routing_evaluator is not None:
-            positions_dict: dict[str, tuple[float, float]] = {}
-            rotations_dict: dict[str, float] = {}
-            for comp in components_copy:
-                positions_dict[comp.ref] = (comp.x, comp.y)
-                rotations_dict[comp.ref] = comp.rotation
-            try:
-                completion_rate = self.routing_evaluator.evaluate_routability(
-                    positions_dict, rotations_dict
-                )
-                routability = max(0.0, min(1.0, completion_rate)) * 100.0
-            except Exception:
-                routability = self._estimate_routability_spacing_from(components_copy)
-        else:
-            routability = self._estimate_routability_spacing_from(components_copy)
-
-        # Pin alignments
-        aligned_pins = 0
-        total_pin_pairs = 0
-        tolerance = self.config.pin_alignment_tolerance
-        for spring in self.springs:
-            comp1 = component_map_copy.get(spring.comp1_ref)
-            comp2 = component_map_copy.get(spring.comp2_ref)
-            if not comp1 or not comp2:
-                continue
-            pin1 = next((p for p in comp1.pins if p.number == spring.pin1_num), None)
-            pin2 = next((p for p in comp2.pins if p.number == spring.pin2_num), None)
-            if not pin1 or not pin2:
-                continue
-            total_pin_pairs += 1
-            dx = abs(pin2.x - pin1.x)
-            dy = abs(pin2.y - pin1.y)
-            if dx < tolerance or dy < tolerance:
-                aligned_pins += 1
-        alignment = (aligned_pins / total_pin_pairs * 100.0) if total_pin_pairs > 0 else 0.0
-
-        # Weighted sum (higher = better)
-        fitness = (
-            1000.0
-            - wire_length * self.config.wire_length_weight
-            - conflicts * self.config.conflict_weight
-            - boundary_violations * self.config.boundary_violation_weight
-            + routability * self.config.routability_weight
-            + alignment * self.config.pin_alignment_weight
+        # Unlike the serial path, the evaluator is consulted even for zero or
+        # one component.
+        return self._score_placement(
+            components_copy, component_map_copy, self._routability_of(components_copy)
         )
 
-        return fitness
+    def _score_placement(
+        self,
+        components: list[Component],
+        component_map: dict[str, Component],
+        routability: float,
+    ) -> float:
+        """Weighted fitness of already-positioned components (higher = better).
 
-    @staticmethod
-    def _estimate_routability_spacing_from(components: list[Component]) -> float:
-        """Spacing-based routability proxy computed from a component list.
-
-        Thread-safe variant of ``_estimate_routability_spacing`` that
-        operates on an explicitly-provided component list rather than
-        reading from ``self.components``.
+        Reads component state only from the arguments, so threads can score
+        separate copies concurrently. The caller supplies ``routability``
+        (0--100) because the serial and threaded paths treat placements with
+        fewer than two components differently.
         """
-        n = len(components)
-        if n < 2:
-            return 100.0
-        total_spacing = 0.0
-        count = 0
-        for i in range(n):
-            for j in range(i + 1, n):
-                dx = components[i].x - components[j].x
-                dy = components[i].y - components[j].y
-                total_spacing += math.sqrt(dx * dx + dy * dy)
-                count += 1
-        avg_spacing = total_spacing / count if count > 0 else 0
-        return min(100.0, avg_spacing * 5.0)
+        return (
+            1000.0
+            - self._total_wire_length(component_map) * self.config.wire_length_weight
+            - self._count_conflicts(components) * self.config.conflict_weight
+            - self._count_boundary_violations(components) * self.config.boundary_violation_weight
+            + routability * self.config.routability_weight
+            + self._count_pin_alignments(component_map) * self.config.pin_alignment_weight
+        )
 
-    def _total_wire_length(self) -> float:
-        """Compute total wire length from spring connections."""
+    def _total_wire_length(self, component_map: dict[str, Component] | None = None) -> float:
+        """Compute total wire length from spring connections.
+
+        Uses the current placement unless ``component_map`` is given.
+        """
+        if component_map is None:
+            component_map = self._component_map
         total = 0.0
         for spring in self.springs:
-            comp1 = self._component_map.get(spring.comp1_ref)
-            comp2 = self._component_map.get(spring.comp2_ref)
+            comp1 = component_map.get(spring.comp1_ref)
+            comp2 = component_map.get(spring.comp2_ref)
 
             if not comp1 or not comp2:
                 continue
@@ -975,21 +887,24 @@ class EvolutionaryPlacementOptimizer:
 
         return total
 
-    def _count_pin_alignments(self) -> float:
+    def _count_pin_alignments(self, component_map: dict[str, Component] | None = None) -> float:
         """
         Count pin alignment score (routing efficiency metric).
 
         Returns a score from 0-100 based on the percentage of connected
         pin pairs that are horizontally or vertically aligned.
         Aligned pins are easier to route with straight traces.
+        Uses the current placement unless ``component_map`` is given.
         """
+        if component_map is None:
+            component_map = self._component_map
         aligned_pins = 0
         total_pin_pairs = 0
         tolerance = self.config.pin_alignment_tolerance
 
         for spring in self.springs:
-            comp1 = self._component_map.get(spring.comp1_ref)
-            comp2 = self._component_map.get(spring.comp2_ref)
+            comp1 = component_map.get(spring.comp1_ref)
+            comp2 = component_map.get(spring.comp2_ref)
 
             if not comp1 or not comp2:
                 continue
@@ -1010,22 +925,25 @@ class EvolutionaryPlacementOptimizer:
 
         return (aligned_pins / total_pin_pairs * 100.0) if total_pin_pairs > 0 else 0.0
 
-    def _count_conflicts(self) -> int:
+    def _count_conflicts(self, components: list[Component] | None = None) -> int:
         """
         Count component overlaps (courtyard conflicts).
 
-        Uses axis-aligned bounding box overlap detection.
+        Uses axis-aligned bounding box overlap detection on the current
+        placement unless ``components`` is given.
         """
+        if components is None:
+            components = self.components
         conflicts = 0
-        n = len(self.components)
+        n = len(components)
 
         for i in range(n):
-            comp1 = self.components[i]
+            comp1 = components[i]
             # Get AABB for comp1
             hw1, hh1 = comp1.width / 2, comp1.height / 2
 
             for j in range(i + 1, n):
-                comp2 = self.components[j]
+                comp2 = components[j]
                 hw2, hh2 = comp2.width / 2, comp2.height / 2
 
                 # AABB overlap check
@@ -1037,10 +955,15 @@ class EvolutionaryPlacementOptimizer:
 
         return conflicts
 
-    def _count_boundary_violations(self) -> int:
-        """Count components that are outside board boundary."""
+    def _count_boundary_violations(self, components: list[Component] | None = None) -> int:
+        """Count components that are outside board boundary.
+
+        Uses the current placement unless ``components`` is given.
+        """
+        if components is None:
+            components = self.components
         violations = 0
-        for comp in self.components:
+        for comp in components:
             if not self.board_outline.contains_point(Vector2D(comp.x, comp.y)):
                 violations += 1
         return violations
@@ -1059,55 +982,39 @@ class EvolutionaryPlacementOptimizer:
 
         Returns a score from 0-100 where higher is better.
         """
-        if not self.components:
+        # Fewer than two components need no routing, so skip the evaluator.
+        if len(self.components) < 2:
             return 100.0
 
-        n = len(self.components)
-        if n < 2:
-            return 100.0
+        return self._routability_of(self.components)
 
-        # Use routing evaluator when available
-        if self.routing_evaluator is not None:
-            return self._evaluate_routability_via_router()
+    def _routability_of(self, components: list[Component]) -> float:
+        """Routability score (0--100) of an explicit component list.
 
-        return self._estimate_routability_spacing()
-
-    def _evaluate_routability_via_router(self) -> float:
-        """Evaluate routability using the configured routing evaluator.
-
-        Builds position/rotation dicts from current component state and
-        delegates to the routing evaluator.  The result (0.0--1.0
-        completion rate) is scaled to 0--100 to match the fitness
-        function's expected range.
-
-        Returns:
-            Routability score from 0 to 100.
+        Passes component positions and rotations to the routing evaluator
+        when one is configured, clamping its completion rate to 0.0--1.0
+        before scaling. Uses the spacing proxy when there is no evaluator
+        or the evaluator raises.
         """
-        positions: dict[str, tuple[float, float]] = {}
-        rotations: dict[str, float] = {}
-        for comp in self.components:
-            positions[comp.ref] = (comp.x, comp.y)
-            rotations[comp.ref] = comp.rotation
+        if self.routing_evaluator is None:
+            return self._estimate_routability_spacing(components)
 
+        positions = {comp.ref: (comp.x, comp.y) for comp in components}
+        rotations = {comp.ref: comp.rotation for comp in components}
         try:
             completion_rate = self.routing_evaluator.evaluate_routability(positions, rotations)
-            # Clamp to [0, 1] and scale to [0, 100]
             return max(0.0, min(1.0, completion_rate)) * 100.0
         except Exception:
-            # Fall back to spacing proxy on routing failure
-            return self._estimate_routability_spacing()
+            return self._estimate_routability_spacing(components)
 
-    def _estimate_routability_spacing(self) -> float:
-        """Spacing-based routability proxy (original implementation).
+    @staticmethod
+    def _estimate_routability_spacing(components: list[Component]) -> float:
+        """Spacing-based routability proxy (0--100).
 
-        Computes average pairwise Euclidean distance between components
-        and scales linearly.  Used as fallback when no routing evaluator
-        is configured.
-
-        Returns:
-            Routability score from 0 to 100.
+        Scales the average pairwise distance between components linearly:
+        more spacing means better routability, up to a point.
         """
-        n = len(self.components)
+        n = len(components)
         if n < 2:
             return 100.0
 
@@ -1115,19 +1022,12 @@ class EvolutionaryPlacementOptimizer:
         count = 0
         for i in range(n):
             for j in range(i + 1, n):
-                dx = self.components[i].x - self.components[j].x
-                dy = self.components[i].y - self.components[j].y
-                dist = math.sqrt(dx * dx + dy * dy)
-                total_spacing += dist
+                dx = components[i].x - components[j].x
+                dy = components[i].y - components[j].y
+                total_spacing += math.sqrt(dx * dx + dy * dy)
                 count += 1
 
-        avg_spacing = total_spacing / count if count > 0 else 0
-
-        # More spacing = better routability (up to a point)
-        # Normalize to ~0-100 range
-        routability_score = min(100.0, avg_spacing * 5.0)
-
-        return routability_score
+        return min(100.0, total_spacing / count * 5.0)
 
     def _tournament_select(self, population: list[Individual]) -> Individual:
         """Select individual using tournament selection."""
