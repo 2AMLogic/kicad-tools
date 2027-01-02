@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import math
+import random
+from itertools import combinations
 from pathlib import Path
 
 import pytest
@@ -25,6 +27,8 @@ from kicad_tools.manufacturers.fabrication_overrides import (
 from kicad_tools.manufacturers.project_generator import build_project_rules
 from kicad_tools.router.mfr_limits import get_mfr_limits
 from kicad_tools.schema.pcb import PCB
+from kicad_tools.validate.rules import dimensions
+from kicad_tools.validate.rules.base import DRC_TOLERANCE
 from kicad_tools.validate.rules.dimensions import DimensionRules
 
 VIA_DRILL = 0.2
@@ -36,9 +40,12 @@ def _rules(mfr: str = "jlcpcb", layers: int = 6):
     return get_profile(mfr).get_design_rules(layers=layers)
 
 
-def _via(x: float, net: int = 1, kind: str = "", layers: str = '"F.Cu" "B.Cu"') -> str:
+def _via(
+    x: float, net: int = 1, kind: str = "", layers: str = '"F.Cu" "B.Cu"', y: float = 10.0
+) -> str:
     return (
-        f"(via {kind} (at {x:.4f} 10) (size 0.5) (drill {VIA_DRILL}) (layers {layers}) (net {net}))"
+        f"(via {kind} (at {x:.4f} {y:.4f}) (size 0.5) (drill {VIA_DRILL}) "
+        f"(layers {layers}) (net {net}))"
     )
 
 
@@ -404,3 +411,193 @@ def test_routing_aware_placement_keeps_drill_margin(tmp_path, capsys):
     assert result["message"] == "DRC violations: 1 errors"
     assert result["converged"] is False
     assert status == 1
+
+
+# --- Pair search (Issue #12105) ----------------------------------------------
+# The rule measures only the pairs whose drill boxes come within the largest
+# resolved requirement.  ``_checked`` holds a layout to the ordered result of
+# the same rule measuring every pair.
+
+
+def _every_pair(bounds, margin):
+    return combinations(range(len(bounds)), 2)
+
+
+def _checked(monkeypatch, pcb: PCB, rules, floor: float | None = None):
+    """Hole findings, once the whole ordered result matches an every-pair run."""
+    searched = DimensionRules(floor).check(pcb, rules)
+    with monkeypatch.context() as patch:
+        patch.setattr(dimensions, "candidate_pairs", _every_pair)
+        exhaustive = DimensionRules(floor).check(pcb, rules)
+    assert searched.violations == exhaustive.violations
+    return [v for v in searched.violations if v.rule_id == "hole_to_hole_clearance"]
+
+
+def _measured(monkeypatch, pcb: PCB, rules, floor: float | None = None) -> int:
+    """How many exact distances one check computes."""
+    calls = []
+    edge_distance = dimensions._edge_distance
+
+    def counting(a, b):
+        calls.append((a.item, b.item))
+        return edge_distance(a, b)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dimensions, "_edge_distance", counting)
+        DimensionRules(floor).check(pcb, rules)
+    return len(calls)
+
+
+@pytest.mark.parametrize("rotation", [0, 45, 90, 135])
+def test_rotated_slot_ends_are_searched(tmp_path, monkeypatch, rotation):
+    # A 0.6 x 3.0 mm slot reaches 1.5 mm from its centre along its axis and
+    # 0.3 mm across it.  Of eight vias 2.0 mm out, one per 45 degrees, only
+    # the two off its ends are 0.4 mm from it.  A box around the pad centre,
+    # or around the unrotated slot, stops short of them.
+    ring = [
+        _via(20 + 2.0 * math.cos(math.radians(a)), y=20 + 2.0 * math.sin(math.radians(a)))
+        for a in range(0, 360, 45)
+    ]
+    slot = _pad("J1", 20, drill="(drill oval 0.6 3.0)", y=20, rotation=rotation)
+    findings = _checked(monkeypatch, _board(tmp_path, slot, *ring), _rules())
+    assert [v.actual_value for v in findings] == [pytest.approx(0.4, abs=1e-3)] * 2
+    assert {v.items[1] for v in findings} == {"J1-1:A"}
+
+
+def test_project_floor_above_the_profile_widens_the_search(tmp_path, monkeypatch):
+    # 0.7 mm gaps clear every profile figure (0.5 mm at most).  They fail only
+    # the 0.75 mm project minimum, which the search then has to reach.
+    pcb = _board(
+        tmp_path,
+        _via(10),
+        _via(10 + VIA_DRILL + 0.7),
+        _via(50),
+        _pad("J1", 30),
+        _pad("J2", 30 + PAD_DRILL + 0.7),
+        _pad("J3", 50 + (VIA_DRILL + PAD_DRILL) / 2 + 0.7),
+    )
+    assert _checked(monkeypatch, pcb, _rules()) == []
+    assert _checked(monkeypatch, pcb, _rules(), floor=0.5) == []  # echoes the profile scalar
+    findings = _checked(monkeypatch, pcb, _rules(), floor=0.75)
+    assert [v.items for v in findings] == [("A", "A"), ("A", "J3-1:A"), ("J1-1:A", "J2-1:A")]
+    for finding in findings:
+        assert finding.required_value == 0.75
+        assert finding.actual_value == pytest.approx(0.7)
+        assert "project minimum" in finding.message
+
+
+@pytest.mark.parametrize(
+    ("builder", "mfr", "layers"), [(_mixed_pair, "jlcpcb", 6), (_via_pair, "pcbway", 4)]
+)
+@pytest.mark.parametrize(
+    ("steps", "expected"),
+    # One step below 0.5 mm the comparison turns on float rounding, so only
+    # the every-pair match is asserted there.
+    [(-3, 1), (-2, 1), (-1, None), (0, 0), (1, 0), (2, 0), (3, 0)],
+)
+def test_gaps_around_the_tolerance_match_every_pair(
+    tmp_path, monkeypatch, builder, mfr, layers, steps, expected
+):
+    # Side-by-side holes are the tightest case for the search: their boxes are
+    # exactly the drill gap apart.  Both pairs carry their profile's largest
+    # requirement, 0.5 mm, so the steps cross the failure threshold
+    # (0.5 mm - tolerance) and then the search margin (0.5 mm + tolerance).
+    pcb = builder(tmp_path, 0.5 + steps * DRC_TOLERANCE)
+    findings = _checked(monkeypatch, pcb, _rules(mfr, layers))
+    if expected is not None:
+        assert len(findings) == expected
+
+
+def test_net_relationship_and_shared_footprint_do_not_narrow_the_search(tmp_path, monkeypatch):
+    # Each pair is 0.1 mm apart.  Same-net and floating pairs fail like any
+    # other, and two pads of one footprint stay a warning.
+    pcb = _board(
+        tmp_path,
+        _via(10, 1),
+        _via(10.3, 1),
+        _via(20, 0),
+        _via(20.3, 0),
+        _via(30, 1),
+        _via(30.3, 2),
+        '(footprint "t:J1" (layer "F.Cu") (at 40 10) '
+        '(property "Reference" "J1" (at 0 0) (layer "F.SilkS")) '
+        '(pad "1" thru_hole circle (at 0 0) (size 1.2 1.2) (drill 0.8) (layers "*.Cu")) '
+        '(pad "2" thru_hole circle (at 0.9 0) (size 1.2 1.2) (drill 0.8) (layers "*.Cu")))',
+    )
+    findings = _checked(monkeypatch, pcb, _rules())
+    assert [(v.severity, v.nets, v.required_value) for v in findings] == [
+        ("error", ("A", "A"), 0.2),
+        ("error", ("", ""), 0.2),
+        ("error", ("A", "B"), 0.2),
+        ("warning", ("net:0", "net:0"), 0.45),
+    ]
+    assert [v.actual_value for v in findings] == [pytest.approx(0.1)] * 4
+
+
+def test_widely_spaced_vias_are_not_measured_pair_by_pair(tmp_path, monkeypatch):
+    # 144 vias on a 2 mm grid and one more 0.1 mm from the first: 10,440
+    # pairs, of which only that close one is near enough to measure.
+    grid = [_via(10 + 2 * col, y=10 + 2 * row) for row in range(12) for col in range(12)]
+    pcb = _board(tmp_path, *grid, _via(10.3))
+    assert _measured(monkeypatch, pcb, _rules()) == 1
+    (finding,) = _checked(monkeypatch, pcb, _rules())
+    assert finding.actual_value == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value"),
+    [
+        ("drill", 0.0),
+        ("drill", -0.2),
+        ("drill", math.inf),
+        ("position", (math.nan, 10.0)),
+        ("position", (math.inf, 10.0)),
+    ],
+)
+def test_hole_without_a_finite_positive_drill_keeps_every_pair(
+    tmp_path, monkeypatch, attribute, value
+):
+    # Five vias, four of them 5 mm apart.  One malformed hole takes the search
+    # out: all ten pairs are measured, and the close pair is still reported.
+    pcb = _board(tmp_path, *(_via(10 + 5 * n) for n in range(4)), _via(10.3))
+    setattr(pcb.vias[2], attribute, value)
+    assert _measured(monkeypatch, pcb, _rules()) == math.comb(5, 2)
+    assert ("A", "A") in [v.items for v in _checked(monkeypatch, pcb, _rules())]
+
+
+def test_infinite_requirement_keeps_every_pair(tmp_path, monkeypatch):
+    pcb = _board(tmp_path, *(_via(10 + 5 * n) for n in range(4)))
+    assert _measured(monkeypatch, pcb, _rules(), floor=math.inf) == math.comb(4, 2)
+    assert len(_checked(monkeypatch, pcb, _rules(), floor=math.inf)) == math.comb(4, 2)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_mixed_layouts_match_every_pair(tmp_path, monkeypatch, seed):
+    # Vias, round pads and slots at arbitrary rotations, crowded enough to
+    # fail and spread enough to prune.  A repeated reference stands in for
+    # one multi-pad footprint.
+    rng = random.Random(seed)
+    items = []
+    for _ in range(36):
+        x, y = rng.uniform(10, 22), rng.uniform(10, 22)
+        kind = rng.choice(["via", "pad", "slot"])
+        if kind == "via":
+            items.append(_via(x, rng.choice([0, 1, 2]), y=y))
+        else:
+            drill = (
+                f"(drill {PAD_DRILL})"
+                if kind == "pad"
+                else rng.choice([SLOT, "(drill oval 2.4 0.5)"])
+            )
+            ref = f"J{rng.randrange(6)}"
+            items.append(_pad(ref, x, rng.choice([1, 2]), drill, y, rng.choice([0, 30, 90, 225])))
+    pcb = _board(tmp_path, *items)
+    settings = [
+        (_rules(), None),
+        (_rules(), 0.75),
+        (_rules("pcbway", 4), None),
+        (_overridden(0.6), None),
+    ]
+    for rules, floor in settings:
+        assert _checked(monkeypatch, pcb, rules, floor)
+        assert _measured(monkeypatch, pcb, rules, floor) < math.comb(36, 2) / 2
