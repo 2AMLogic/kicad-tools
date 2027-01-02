@@ -163,6 +163,7 @@ def test_update_value_without_a_value_field_is_an_error(
         (("rename", "R9", "R77"), "Error: Footprint 'R9' not found\n"),
         (("update-value", "R9", "47k"), "Error: Footprint 'R9' not found\n"),
     ],
+    ids=["rename-onto-another", "rename-onto-itself", "rename-missing", "update-value-missing"],
 )
 def test_reference_errors_leave_the_board_alone(args, error, tmp_path, monkeypatch, capsys):
     board = _write(tmp_path, _board())
@@ -180,6 +181,7 @@ def test_reference_errors_leave_the_board_alone(args, error, tmp_path, monkeypat
         (("rename", "R1", "R77"), "Error: Could not rename 'R1' to 'R77'\n"),
         (("update-value", "R1", "47k"), "Error: Could not update the value of 'R1'\n"),
     ],
+    ids=["rename", "update-value"],
 )
 def test_an_edit_the_board_refuses_is_an_error(args, error, tmp_path, monkeypatch, capsys):
     """A footprint naming itself twice is found as R1 but cannot be edited as R1."""
@@ -234,6 +236,7 @@ def test_delete_traces_on_an_unknown_net_is_an_error(nets, dry_run, tmp_path, mo
         (("update-value", "R1", "47k"), "numbered"),
         *((("delete-traces", "GND"), nets) for nets in NET_DIALECTS),
     ],
+    ids=["rename", "update-value", *(f"delete-traces-{nets}" for nets in NET_DIALECTS)],
 )
 def test_dry_run_reports_what_the_real_run_does(args, nets, tmp_path, monkeypatch, capsys):
     board = _write(tmp_path, _board(nets=nets))
@@ -262,6 +265,7 @@ def test_dry_run_reports_what_the_real_run_does(args, nets, tmp_path, monkeypatc
         (cmd_update_value, {"reference": "R1", "value": "47k"}),
         (cmd_delete_traces, {"net": "GND"}),
     ],
+    ids=["rename", "update-value", "delete-traces"],
 )
 def test_dry_run_leaves_the_tree_alone(command, args, capsys):
     """Building the shared ``PCB`` on the caller's tree must not edit it."""
