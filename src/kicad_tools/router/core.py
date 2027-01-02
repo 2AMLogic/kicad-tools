@@ -97,6 +97,7 @@ from .algorithms.negotiated import (
     RIPUP_VICTIM_GEOMETRIC,
     RIPUP_VICTIM_REFUSED,
     EdgeFailureCallback,
+    collect_untracked_routes,
     report_edge_failure,
 )
 from .bus import BusGroup, BusRoutingConfig, BusRoutingMode
@@ -4715,13 +4716,7 @@ class Autorouter:
             Empty list when no escape pass has run or the caller has
             no escape routes to inject.
         """
-        if not self.routes:
-            return []
-        tracked_ids: set[int] = set()
-        for routes in net_routes.values():
-            for r in routes:
-                tracked_ids.add(id(r))
-        return [r for r in self.routes if id(r) not in tracked_ids]
+        return collect_untracked_routes(self.routes, net_routes)
 
     def _route_net_mesh(self, net: int) -> list[Route]:
         """Route a net with the mesh strategy (issue #4268 P1 / #4269 P2).

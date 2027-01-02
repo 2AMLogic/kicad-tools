@@ -558,6 +558,29 @@ def select_seg_seg_demotion_nets(
     return sorted(demoted)
 
 
+def collect_untracked_routes(
+    self_routes: list[Route],
+    net_routes: dict[int, list[Route]],
+) -> list[Route]:
+    """Return the routes in ``self_routes`` that no ``net_routes`` list holds.
+
+    Issue #12296: the one membership rule behind
+    ``_collect_extra_routes_for_revalidation`` on both
+    :class:`core.Autorouter` and :class:`two_phase.TwoPhaseRouter`.  The
+    result is the ``extra_routes`` input of the re-validation hooks
+    (Issue #3077).
+
+    Membership is object identity, not equality: distinct escape stubs can
+    have equal geometry.  Order and multiplicity of ``self_routes`` are
+    preserved because the hooks fingerprint ``extra_routes`` by its ordered
+    ids.
+    """
+    if not self_routes:
+        return []
+    tracked_ids = {id(route) for routes in net_routes.values() for route in routes}
+    return [route for route in self_routes if id(route) not in tracked_ids]
+
+
 def demote_seg_seg_finalize(
     net_routes: dict[int, list[Route]],
     neg_router: NegotiatedRouter,
