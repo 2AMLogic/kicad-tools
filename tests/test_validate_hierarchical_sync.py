@@ -11,11 +11,14 @@ sub-sheets are walked, mirroring the behaviour of ``pcb sync-netlist``.
 
 from __future__ import annotations
 
+import shutil
 import warnings
 from pathlib import Path
 
 import pytest
 
+import kicad_tools.schema.bom as bom_module
+import kicad_tools.validate.consistency as consistency_module
 from kicad_tools.validate.consistency import SchematicPCBChecker
 from kicad_tools.validate.netlist import NetlistValidator
 
@@ -291,3 +294,70 @@ class TestSchematicPCBCheckerHierarchical:
             "Expected a RuntimeWarning when SchematicPCBChecker is "
             "constructed with a Schematic object on a hierarchical schematic."
         )
+
+    def test_schematic_object_input_warns_once_per_check(
+        self, hierarchical_matching_pcb: Path
+    ) -> None:
+        """The root-only warning is raised once per check(), from check() (issue #12058)."""
+        from kicad_tools.schema.schematic import Schematic
+
+        sch = Schematic.load(HIERARCHICAL_ROOT_SCH)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            SchematicPCBChecker(sch, hierarchical_matching_pcb).check()
+
+        runtime_warns = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        assert len(runtime_warns) == 1, [str(w.message) for w in runtime_warns]
+        # Attributed to the checker module, so a filter keyed on it still matches.
+        assert Path(runtime_warns[0].filename) == Path(consistency_module.__file__)
+
+    def test_check_walks_the_hierarchy_once(
+        self, hierarchical_matching_pcb: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One check() extracts the hierarchical BOM once, not once per pass (issue #12058)."""
+        calls: list[tuple[str, bool]] = []
+        real_extract_bom = bom_module.extract_bom
+
+        def counting_extract_bom(schematic_path: str, hierarchical: bool = True):
+            calls.append((schematic_path, hierarchical))
+            return real_extract_bom(schematic_path, hierarchical=hierarchical)
+
+        monkeypatch.setattr(bom_module, "extract_bom", counting_extract_bom)
+
+        checker = SchematicPCBChecker(HIERARCHICAL_ROOT_SCH, hierarchical_matching_pcb)
+        result = checker.check()
+
+        assert calls == [(str(HIERARCHICAL_ROOT_SCH), True)]
+        # The one map still feeds both passes: the nested sheet's C2 is found
+        # (no component issue) and its footprint is compared (property issue).
+        assert result.component_issues == []
+        assert "C2" in {i.reference for i in result.property_issues}
+
+    def test_each_check_rereads_the_schematic(
+        self, hierarchical_matching_pcb: Path, tmp_path: Path
+    ) -> None:
+        """The component map is not cached on the checker (issue #12058).
+
+        A second check() on the same checker must see a sub-sheet edited on
+        disk since the first.
+        """
+        project = tmp_path / "project"
+        shutil.copytree(HIERARCHICAL_ROOT_SCH.parent, project)
+        nested = project / "nested.kicad_sch"
+
+        def c2_value_mismatches(result) -> list[tuple[str | None, str | None]]:
+            return [
+                (i.schematic_value, i.pcb_value)
+                for i in result.property_issues
+                if i.reference == "C2" and i.severity == "warning"
+            ]
+
+        checker = SchematicPCBChecker(project / "root.kicad_sch", hierarchical_matching_pcb)
+        assert c2_value_mismatches(checker.check()) == []
+
+        text = nested.read_text()
+        assert text.count('(property "Value" "10uF"') == 1
+        nested.write_text(text.replace('(property "Value" "10uF"', '(property "Value" "22uF"'))
+
+        assert c2_value_mismatches(checker.check()) == [("22uF", "10uF")]

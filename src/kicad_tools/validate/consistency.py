@@ -396,9 +396,14 @@ class SchematicPCBChecker:
         """
         issues: list[ConsistencyIssue] = []
 
-        issues.extend(self._check_components())
+        # One schematic walk (every sheet) feeds the component and property
+        # checks. It is collected per call, not kept on the instance, so a
+        # later check() sees a schematic that changed on disk.
+        sch_components = self._collect_schematic_components()
+
+        issues.extend(self._check_components(sch_components))
         issues.extend(self._check_nets())
-        issues.extend(self._check_properties())
+        issues.extend(self._check_properties(sch_components))
 
         return ConsistencyResult(issues=issues)
 
@@ -735,7 +740,7 @@ class SchematicPCBChecker:
                 "appear as extra. Pass a schematic path to enable "
                 "hierarchical traversal.",
                 RuntimeWarning,
-                stacklevel=3,
+                stacklevel=2,
             )
 
         for sym in self.schematic.symbols:
@@ -751,18 +756,22 @@ class SchematicPCBChecker:
         sheets = getattr(self.schematic, "sheets", None)
         return bool(sheets)
 
-    def _check_components(self) -> list[ConsistencyIssue]:
+    def _check_components(
+        self, sch_components: dict[str, dict[str, str]]
+    ) -> list[ConsistencyIssue]:
         """Check component consistency (missing/extra).
+
+        Args:
+            sch_components: The map from :meth:`_collect_schematic_components`.
+                It covers every sub-sheet when a path is known (issue #2625),
+                so hierarchical schematics aren't reported as having every
+                footprint extra.
 
         Returns:
             List of component-related consistency issues
         """
         issues: list[ConsistencyIssue] = []
 
-        # Walk all sub-sheets via extract_bom() when a path is known
-        # (issue #2625) so hierarchical schematics aren't reported as
-        # having every footprint extra.
-        sch_components = self._collect_schematic_components()
         sch_refs = set(sch_components.keys())
 
         pcb_refs = {
@@ -897,7 +906,8 @@ class SchematicPCBChecker:
             Returns empty dict if no schematic path is available
             (hierarchical traversal requires a path; callers passing a
             ``Schematic`` object without a path get root-only behaviour
-            and a warning is emitted upstream by ``_check_components``).
+            and a warning is emitted upstream, when ``check`` collects the
+            schematic components).
         """
         from kicad_tools.schematic.models import Schematic as ModelsSchematic
 
@@ -924,17 +934,21 @@ class SchematicPCBChecker:
             else None
         )
 
-    def _check_properties(self) -> list[ConsistencyIssue]:
+    def _check_properties(
+        self, sch_components: dict[str, dict[str, str]]
+    ) -> list[ConsistencyIssue]:
         """Check component property consistency (value, footprint).
+
+        Args:
+            sch_components: The map from :meth:`_collect_schematic_components`.
+                It covers every sub-sheet when a path is known, so values and
+                footprints from hierarchical designs are compared
+                (issue #2625).
 
         Returns:
             List of property-related consistency issues
         """
         issues: list[ConsistencyIssue] = []
-
-        # Walk all sub-sheets so values/footprints from hierarchical
-        # designs are compared (issue #2625).
-        sch_components = self._collect_schematic_components()
 
         pcb_components: dict[str, dict[str, str]] = {}
         for fp in self.pcb.footprints:
