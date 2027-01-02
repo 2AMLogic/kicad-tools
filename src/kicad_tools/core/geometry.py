@@ -2,7 +2,8 @@
 
 Provides efficient, pure-Python implementations of core geometric operations:
 point-to-segment distance, segment-to-segment distance, segment
-intersection testing, and the axis-aligned bounds of a rotated rectangle.
+intersection testing, arc length along a polyline, and the axis-aligned
+bounds of a rotated rectangle.
 
 All functions operate on raw coordinate scalars (floats or ints) for maximum
 performance on hot paths.  Module-specific wrappers that accept higher-level
@@ -73,6 +74,58 @@ def point_to_segment_distance(
     ry = apy - t * dy
 
     return math.sqrt(rx * rx + ry * ry)
+
+
+# ---------------------------------------------------------------------------
+# Arc length along a polyline
+# ---------------------------------------------------------------------------
+
+
+def cumulative_arc_lengths(points: Sequence[tuple[float, float]]) -> list[float]:
+    """Cumulative arc length at each vertex of a polyline.
+
+    The first entry is always ``0.0``, so an empty polyline and a single
+    point both give ``[0.0]``.
+    """
+    cum: list[float] = [0.0]
+    for i in range(1, len(points)):
+        (x0, y0), (x1, y1) = points[i - 1], points[i]
+        cum.append(cum[-1] + math.hypot(x1 - x0, y1 - y0))
+    return cum
+
+
+def arc_length_of_nearest_point(
+    points: Sequence[tuple[float, float]],
+    cum: Sequence[float],
+    p: tuple[float, float],
+) -> float:
+    """Arc length of the polyline point nearest ``p``.
+
+    Shared by the wire placer (``kct pcb reinforce``) and the rules that
+    check its output, so an anchor is placed and credited at the same
+    position along a leg (issue #12286).
+
+    The projection is clamped to each edge, an edge whose squared length is
+    at most ``1e-18`` counts as its start point, and the first edge wins a
+    tie.  A polyline with fewer than two points gives ``0.0``.
+
+    Args:
+        points: Polyline vertices.
+        cum: :func:`cumulative_arc_lengths` of ``points``.
+        p: Point to locate.
+    """
+    best_t, best_d = 0.0, float("inf")
+    for i in range(len(points) - 1):
+        (x0, y0), (x1, y1) = points[i], points[i + 1]
+        dx, dy = x1 - x0, y1 - y0
+        seg2 = dx * dx + dy * dy
+        u = 0.0
+        if seg2 > 1e-18:
+            u = max(0.0, min(1.0, ((p[0] - x0) * dx + (p[1] - y0) * dy) / seg2))
+        d = math.hypot(p[0] - (x0 + u * dx), p[1] - (y0 + u * dy))
+        if d < best_d:
+            best_d, best_t = d, cum[i] + u * math.sqrt(seg2)
+    return best_t
 
 
 # ---------------------------------------------------------------------------
