@@ -59,9 +59,10 @@ See :func:`build_pcb_router_factory` for the public entry point used by
 from __future__ import annotations
 
 import contextlib
-import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
+
+from kicad_tools.core.geometry import rotate_pad_offset
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -181,14 +182,9 @@ class PlacementRouterFactory:
             new_x, new_y = positions.get(off.ref, (comp_ref.base_x, comp_ref.base_y))
             new_rot = rotations.get(off.ref, comp_ref.base_rotation)
 
-            # base offsets are real board-frame pad positions; a footprint
-            # re-rotation rotates them by the NEGATED delta to match KiCad's
-            # pad world positions (verified vs pcbnew 10.0.1, issue #3739).
-            delta_rot = math.radians(-(new_rot - off.base_rotation))
-            cos_t = math.cos(delta_rot)
-            sin_t = math.sin(delta_rot)
-            rx = off.local_dx * cos_t - off.local_dy * sin_t
-            ry = off.local_dx * sin_t + off.local_dy * cos_t
+            # base offsets are real board-frame pad positions, so a footprint
+            # re-rotation turns them by the change in angle.
+            rx, ry = rotate_pad_offset(off.local_dx, off.local_dy, new_rot - off.base_rotation)
 
             pad = router.pads.get((off.ref, off.pin))
             if pad is None:

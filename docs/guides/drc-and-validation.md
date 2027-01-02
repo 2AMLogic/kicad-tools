@@ -848,6 +848,17 @@ oval pad leaves 0.05 mm of copper on the short axis, below OSH Park's
 slots. Only `annular_ring` lists unmeasured items.
 
 The `dimensions` category checks via rings with `dimension_annular_ring`.
+It measures a via the way `annular_ring` does (issue #12138). A via with a
+`padstack` is graded by the thinnest copper on any layer its barrel crosses:
+that includes the inner layers between the two a through via names, and
+leaves out layers beyond a blind via's span. A four-layer via that is 0.6 mm
+on both outer layers and 0.55 mm on the inner ones, drilled 0.3 mm, has a
+0.125 mm ring, not the 0.150 mm its top-level size suggests. The
+`min_annular_ring_mm` row of `kct audit` reads the same measurement and, like
+the two rules, passes a ring exactly at the minimum. A via whose padstack
+cannot be read is graded by its top-level size in `dimension_annular_ring` and
+the audit, and listed as unmeasured by `annular_ring`.
+
 Under `--mfr jlcpcb`, `annular_ring` uses the same via and pad minimums,
 so a ring below the minimum appears once per applicable rule ID. It runs only
 when the effective `--mfr` is exactly `jlcpcb`, and other manufacturers report

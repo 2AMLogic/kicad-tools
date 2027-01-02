@@ -42,7 +42,7 @@ from kicad_tools.erc.cross_sheet import (
     reattribute_wire_dangling_violations,
 )
 from kicad_tools.explain.checks.decoupling import _capacitance_farads
-from kicad_tools.router.net_class import is_ground_rail_name, is_power_rail_name
+from kicad_tools.router.net_class import _rail_label, is_ground_rail_name, is_power_rail_name
 from kicad_tools.schema import Schematic
 from kicad_tools.schema.hierarchy import HierarchyNode, build_hierarchy
 from kicad_tools.schematic.blocks.interface.debug import DebugHeader
@@ -2103,7 +2103,7 @@ def check_power_net_shorts(
 
 
 # Supplies that ``is_power_rail_name`` accepts but that are not *positive*
-# rails.  Matched on the sheet-local name.
+# rails.  Matched on ``_rail_label``, which keeps hyphens and ``/``.
 _NON_POSITIVE_SUPPLY_RE = re.compile(
     r"""
     # Negative supply by name: -12V, VEE, AVEE
@@ -2114,9 +2114,9 @@ _NON_POSITIVE_SUPPLY_RE = re.compile(
     | ^(?!(?:A|D|P|IO)?V(?:CC|DD|BUS)).*-\d+(?:\.\d+)?V
     # Match a whole zero-volt token (0V_ISO, 0.0V, PWR_0V0, V0P0).
     # Digits after V matter: 0V9 is a positive supply, like 0.9V.
-    | (?:^|[_\s-])(?:[+PV]?0+(?:\.0+)?V0*|[PV]0+P0+)[ADPS]?(?:[_\s-]|$)
+    | (?:^|[_\s/-])(?:[+PV]?0+(?:\.0+)?V0*|[PV]0+P0+)[ADPS]?(?:[_\s/-]|$)
     # Supply return: VIN_RTN, VIN-RTN, VIN RTN, VOUT_N, 12V_RET1
-    | [_\s-](?:RTN|RET|RETURN|NEG|N)\d*(?:[_\s-]|$)
+    | [_\s/-](?:RTN|RET|RETURN|NEG|N)\d*(?:[_\s/-]|$)
     """,
     re.IGNORECASE | re.VERBOSE,
 )
@@ -2129,10 +2129,10 @@ def _is_power_positive_net(net_name: str) -> bool:
     That function also accepts negative supplies and zero-volt returns.
     A ``GND``/``VSS`` pin can legitimately sit on those rails.
     """
-    if not is_power_rail_name(net_name):
+    label = _rail_label(net_name)
+    if label is None or not is_power_rail_name(net_name):
         return False
-    local_name = net_name.strip().rsplit("/", 1)[-1].strip()
-    return not _NON_POSITIVE_SUPPLY_RE.search(local_name)
+    return not _NON_POSITIVE_SUPPLY_RE.search(label)
 
 
 def _is_power_negative_net(net_name: str) -> bool:

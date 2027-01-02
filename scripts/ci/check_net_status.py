@@ -12,47 +12,31 @@ gate wires that assertion into every board's end-to-end job.
 
 CRITICAL: this gate uses the RAW, UNFILTERED connectivity counts
 -------------------------------------------------------------------
-``NetStatusResult.blocking_incomplete_count`` (and ``blocking_incomplete``)
-deliberately drop any net whose ``is_advisory_incomplete`` is ``True``
-(:mod:`kicad_tools.analysis.net_status`, ~lines 136-163).  That property
-returns ``True`` when ``net_type`` is ``"plane"`` or ``"power"`` -- and
-``net_type`` is derived PURELY FROM THE NET NAME (any name starting with
-``+``/``-``/``V`` or exactly ``GND``/``AGND``/``DGND``/``VCC``/``VDD``/``VSS``),
-NOT from whether the net actually has a zone or filled copper.  So the exact
-bug #4531 reports -- a net literally named ``VCC`` with ZERO connected pads
-and no reachable pour -- is classified advisory and would be SILENTLY EXCLUDED
-from ``blocking_incomplete_count``.  A gate built on that metric (the way
-``scripts/ci/check_board_05_blocking.py`` is) would NOT catch this regression.
+``NetStatusResult.blocking_incomplete_count`` excludes partially routed
+nets that have a copper zone or that the router classifies as pours.
+For example, the router expects a pour on ``VCC`` even when the board has
+no zone for it. A floating ``VCC`` pad can therefore escape that check
+(#4531). A power rail name alone no longer exempts a net (#12152).
 
-This gate therefore asserts on ``NetStatusResult.total_unconnected_pads`` --
-the raw pad-centric count, exactly the signal ``kct net-status``'s own CLI
-exit code already uses (``src/kicad_tools/cli/net_status_cmd.py``: nonzero exit
-whenever ``incomplete_count`` or ``unrouted_count`` is nonzero).  That exit
-code was simply never wired into CI, which is why the reporter's ``kct
-net-status`` repro surfaced the break immediately while every other signal
-missed it.
+This gate checks ``NetStatusResult.total_unconnected_pads`` so it catches
+floating pads on advisory nets and on entirely unrouted nets. By default
+``kct net-status`` also fails for both kinds of open connections.
 
 Connectivity model: STRICT (real copper geometry, matches KiCad)
 ----------------------------------------------------------------
 This gate runs ``NetStatusAnalyzer(..., strict=True)`` so connectivity is
 decided by real geometric copper contact (shapely polygon intersection),
 matching KiCad's connectivity engine / ``kicad-cli pcb drc`` (Issue #4176).
-The DEFAULT 0.01mm endpoint-proximity model UNDER-detects pad<->pour bonds and
+The legacy 0.01mm endpoint-proximity model UNDER-detects pad<->pour bonds and
 would report FALSE opens on genuinely poured-connected pads (board 06's
-GND/+1V2/VBUS_USB: 16 false opens under the default model, 0 under strict /
+GND/+1V2/VBUS_USB: 16 false opens under the legacy model, 0 under strict /
 kicad-cli).  strict mode is both sound (no false positives on pour-connected
 boards) and complete (a genuine float -- a pad with no copper reaching it --
 is unconnected under either model, so the #4531 J2.1-VCC break still fails).
 shapely is a CORE dependency (Issue #3824), so strict mode is always available.
 
-Note on board 05: the ``check_board_05_blocking.py`` gate has the SAME
-``blocking_incomplete_count`` blind spot described above (a floating pad on a
-net named e.g. ``PHASE_A``/``ISENSE_A+`` would not trip the "power" name
-pattern, so the gap is narrower there -- but a net renamed to start with
-``V``/``+``/``-`` or matching the power-name list would reproduce it).  Fixing
-that gate is OUT OF SCOPE for #4531 (its ``<= 11`` threshold is load-bearing
-for #3775/#3766/#3829); board 05 keeps its own dedicated gate and is NOT gated
-by this script.
+Board 05 has its own ``check_board_05_blocking.py`` gate, which checks
+``blocking_incomplete_count`` and therefore excludes advisory residuals.
 
 ``--known-open-nets NET[,NET...]``
 ----------------------------------
@@ -326,9 +310,8 @@ def check_pcb(
         f"{len(gated)} net(s) ({offending_names}) exceeds --max-unconnected="
         f"{max_unconnected}. This is the exact class of break #4531 gates: a pad "
         f"with no track and no reachable pour that passes DRC/LVS/router "
-        f"'N/N nets' but is electrically floating. NOTE: this gate uses the RAW "
-        f"total_unconnected_pads (NOT blocking_incomplete_count, which "
-        f"name-excludes power/plane nets -- the very bug class here). Either fix "
+        f"'N/N nets' but is electrically floating. This gate counts unconnected "
+        f"pads even on advisory plane and pour nets. Either fix "
         f"the routing (kct net-status names the pad) or, if a NEW net is a "
         f"legitimate designed open, add it to --known-open-nets with reviewer "
         f"sign-off." + (f" Also: {stranded_message}" if stranded_message else ""),
@@ -352,9 +335,8 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "Maximum allowed unconnected pads on nets NOT in --known-open-nets "
             f"before the gate fails (default: {DEFAULT_MAX_UNCONNECTED}). Uses "
-            "the RAW NetStatusResult.total_unconnected_pads, NOT "
-            "blocking_incomplete_count (which name-excludes power/plane nets -- "
-            "the #4531 bug class)."
+            "NetStatusResult.total_unconnected_pads, including pads on "
+            "advisory plane and pour nets."
         ),
     )
     parser.add_argument(

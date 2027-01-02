@@ -47,10 +47,12 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from kicad_tools.core.geometry import rotate_pad_offset
+
 if TYPE_CHECKING:
     from kicad_tools.optim.placement import PlacementOptimizer
     from kicad_tools.physics import CrosstalkAnalyzer, Stackup, TransmissionLine
-    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.schema.pcb import PCB, Footprint, Pad
 
 __all__ = [
     "SignalClass",
@@ -378,13 +380,9 @@ class PlacementSIAnalyzer:
         for fp in self.pcb.footprints:
             for pad in fp.pads:
                 if pad.net_name == net1:
-                    px = fp.position[0] + pad.position[0]
-                    py = fp.position[1] + pad.position[1]
-                    positions1.append((px, py))
+                    positions1.append(_pad_board_position(fp, pad))
                 elif pad.net_name == net2:
-                    px = fp.position[0] + pad.position[0]
-                    py = fp.position[1] + pad.position[1]
-                    positions2.append((px, py))
+                    positions2.append(_pad_board_position(fp, pad))
 
         if not positions1 or not positions2:
             # No overlap - return default "safe" values
@@ -693,6 +691,12 @@ def classify_nets(pcb: PCB) -> dict[str, NetClassification]:
     return classifications
 
 
+def _pad_board_position(footprint: Footprint, pad: Pad) -> tuple[float, float]:
+    """Board position of a pad, with the footprint's rotation applied."""
+    dx, dy = rotate_pad_offset(pad.position[0], pad.position[1], footprint.rotation)
+    return (footprint.position[0] + dx, footprint.position[1] + dy)
+
+
 def _compute_net_length(
     pcb: PCB, net_name: str, optimizer: PlacementOptimizer | None = None
 ) -> float:
@@ -716,10 +720,7 @@ def _compute_net_length(
         for fp in pcb.footprints:
             for pad in fp.pads:
                 if pad.net_name == net_name:
-                    # Compute absolute pad position
-                    px = fp.position[0] + pad.position[0]
-                    py = fp.position[1] + pad.position[1]
-                    pins.append((px, py))
+                    pins.append(_pad_board_position(fp, pad))
 
     if len(pins) < 2:
         return 0.0

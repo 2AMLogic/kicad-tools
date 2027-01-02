@@ -76,38 +76,14 @@ def run_fix_footprints_command(args) -> int:
 
 def run_fix_vias_command(args) -> int:
     """Handle fix-vias command."""
-    from ..fix_vias_cmd import main as fix_vias_main
+    from ..fix_vias_cmd import run
 
-    sub_argv = [args.pcb]
-    sub_argv.extend(["--mfr", _resolve_mfr(args.mfr, args.pcb)])
-    if args.layers is not None:
-        sub_argv.extend(["--layers", str(args.layers)])
-    if args.copper != 1.0:
-        sub_argv.extend(["--copper", str(args.copper)])
-    if args.drill:
-        sub_argv.extend(["--drill", str(args.drill)])
-    if args.diameter:
-        sub_argv.extend(["--diameter", str(args.diameter)])
-    if args.output:
-        sub_argv.extend(["-o", args.output])
-    if args.dry_run:
-        sub_argv.append("--dry-run")
-    if args.format != "text":
-        sub_argv.extend(["--format", args.format])
-    # Use global quiet flag
-    if getattr(args, "global_quiet", False):
-        sub_argv.append("--quiet")
-    if getattr(args, "skip_if_clearance_violation", False):
-        sub_argv.append("--skip-if-clearance-violation")
-    if getattr(args, "relocate_in_pad", False):
-        sub_argv.append("--relocate-in-pad")
-    if getattr(args, "even_if_supported", False):
-        sub_argv.append("--even-if-supported")
-    if getattr(args, "search_alternatives", False):
-        sub_argv.append("--search-alternatives")
-    for net in getattr(args, "nets", None) or []:
-        sub_argv.extend(["--net", net])
-    return fix_vias_main(sub_argv)
+    args.mfr = _resolve_mfr(args.mfr, args.pcb)
+    args.quiet = getattr(args, "global_quiet", False)
+    # The unified CLI historically treated zero sizes as unspecified.
+    args.drill = args.drill or None
+    args.diameter = args.diameter or None
+    return run(args)
 
 
 def run_fix_silkscreen_command(args) -> int:

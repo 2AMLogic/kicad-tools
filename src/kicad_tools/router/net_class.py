@@ -223,9 +223,12 @@ NET_CLASS_PATTERNS: dict[NetClass, list[str]] = {
 #   ``PWR``/``POWER`` only as the whole name, because
 #   ``PWR_LED``/``POWER_GOOD`` are signals;
 # * a space, or a hyphen between two words, separates them just like ``_``
-#   does (``VDD USB``, ``GND-USB``, ``VBUS-DET``; issue #12104).  Any other
-#   hyphen is a sign or a polarity mark and is kept: ``-12V``, ``PWR_-12V``,
-#   ``USB_D-``;
+#   does (``VDD USB``, ``VDD-USB``, ``GND-ISO``, ``VBUS-DET``; issues #12104,
+#   #12154).  Any other hyphen is a sign or a polarity mark and is kept:
+#   ``-12V``, ``PWR_-12V``, ``USB_D-``.  A ``/`` inside a label separates
+#   words too: KiCad 6+ writes it ``{slash}`` (``+5V{slash}USB``), and a name
+#   that leads with ``+`` is one label, not a sheet path (``+5V/USB``).  Any
+#   other ``A/B`` is still read as net ``B`` on sheet ``A`` (#5815);
 # * a ground word after the first word rules out a *power* rail, whatever
 #   leads the name: ``3.3V_GNDA`` is a ground, and ``VIN_GND_USB`` is neither;
 # * a qualifier word that names a *signal derived from* a rail -- ``_SENSE``,
@@ -402,7 +405,7 @@ _GROUND_RAIL_RE = re.compile(
 )
 
 
-_WORD_SEPARATOR_RE = re.compile(r"\s+|(?<=[A-Z0-9])-(?=[A-Z0-9])", re.IGNORECASE)
+_WORD_SEPARATOR_RE = re.compile(r"\s+|(?<=[A-Z0-9])[-/](?=[A-Z0-9])", re.IGNORECASE)
 
 
 def _rail_base_name(net_name: str) -> str | None:
@@ -419,15 +422,33 @@ def _rail_base_name(net_name: str) -> str | None:
     return base
 
 
-def _rail_match_name(net_name: str) -> str | None:
-    """:func:`_rail_base_name` with every word separator written as ``_``.
+def _rail_label(net_name: str) -> str | None:
+    """:func:`_rail_base_name` with a ``/`` that is part of the label kept.
 
-    ``VDD-USB`` and ``VDD USB`` -> ``VDD_USB``.  A hyphen that does not sit
-    between two words is a sign or a polarity mark (``-12V``, ``PWR_-12V``,
-    ``USB_D-``) and stays.
+    KiCad 6+ writes such a ``/`` as ``{slash}``: ``+5V{slash}USB`` ->
+    ``+5V/USB``.  A literal ``/`` is a sheet path separator (``MCU/+5V`` is
+    ``+5V`` on sheet ``MCU``, with or without a leading ``/``), except in a
+    name that leads with ``+``: that is KiCad's power-label convention, not a
+    sheet name, so ``+5V/USB`` is one label.
     """
     base = _rail_base_name(net_name)
-    return None if base is None else _WORD_SEPARATOR_RE.sub("_", base)
+    if base is None:
+        return None
+    name = net_name.strip()
+    if name.startswith("+"):
+        base = name
+    return base.replace("{slash}", "/")
+
+
+def _rail_match_name(net_name: str) -> str | None:
+    """:func:`_rail_label` with every word separator written as ``_``.
+
+    ``VDD-USB``, ``VDD USB`` and ``VDD{slash}USB`` -> ``VDD_USB``.  A hyphen
+    that does not sit between two words is a sign or a polarity mark
+    (``-12V``, ``PWR_-12V``, ``USB_D-``) and stays.
+    """
+    label = _rail_label(net_name)
+    return None if label is None else _WORD_SEPARATOR_RE.sub("_", label)
 
 
 def is_unconnected_net_name(net_name: str) -> bool:
@@ -469,6 +490,23 @@ def is_power_rail_name(net_name: str) -> bool:
     base = _rail_match_name(net_name)
     if base is None or _GROUND_WORD_RE.search(base):
         return False
+    return _reads_as_power(base)
+
+
+def is_supply_rail_name(net_name: str) -> bool:
+    """Name-only heuristic: is *net_name* a power or ground rail of any kind?
+
+    Also True for a name that leads like a power rail but contains a ground
+    word (``VIN_GND_USB``, ``+5V_GND_A``).  Its polarity is unknown, so neither
+    :func:`is_power_rail_name` nor :func:`is_ground_rail_name` accepts it, but
+    callers that protect supply copper must not treat it as a signal.
+    """
+    base = _rail_match_name(net_name)
+    return base is not None and (is_ground_rail_name(net_name) or _reads_as_power(base))
+
+
+def _reads_as_power(base: str) -> bool:
+    """Match a :func:`_rail_match_name` result against the power-rail patterns."""
     if not base.startswith("+") and _has_signal_qualifier(base):
         return False
     return any(rx.search(base) for rx in _POWER_RAIL_NAME_RES)

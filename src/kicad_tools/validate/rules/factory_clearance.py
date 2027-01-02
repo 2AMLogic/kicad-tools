@@ -68,10 +68,7 @@ def _hole_geometry(pad: Pad, footprint: Footprint, *, max_error_mm: float | None
 
     from .clearance import _transform_pad_position
 
-    width = height = pad.drill
-    node = pad._sexp_node.find("drill") if pad._sexp_node is not None else None
-    if node is not None and node.get_string(0) == "oval":
-        width, height = node.get_float(1) or 0, node.get_float(2) or 0
+    width, height = pad.drill_size or (pad.drill, pad.drill)
     if width <= 0 or height <= 0:
         return None
     radius = min(width, height) / 2

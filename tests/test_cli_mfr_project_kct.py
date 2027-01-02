@@ -43,19 +43,23 @@ class TestResolver:
         assert resolve_cli_manufacturer(None, pcb, consult_sidecar=False) == "jlcpcb"
 
 
-def _capture(monkeypatch, module: str, attr: str) -> list[list[str]]:
-    seen: list[list[str]] = []
+def _capture_mfr(monkeypatch, module: str) -> list[str]:
+    """Observe the resolved manufacturer at each command's dispatch boundary."""
+    seen: list[str] = []
+    entry = "run" if module == "fix_vias_cmd" else "main"
 
-    def fake(argv):
-        seen.append(list(argv))
+    def fake(args):
+        if entry == "run":
+            seen.append(args.mfr)
+        else:
+            seen.append(args[args.index("--mfr") + 1])
         return 0
 
-    monkeypatch.setattr(f"kicad_tools.cli.{module}.{attr}", fake)
+    monkeypatch.setattr(f"kicad_tools.cli.{module}.{entry}", fake)
     return seen
 
 
 CASES = [
-    # (argv builder, module, attr, runner import)
     ("fix-vias", "fix_vias_cmd"),
     ("fix-silkscreen", "fix_silkscreen_cmd"),
     ("fix-drc", "fix_drc_cmd"),
@@ -90,49 +94,45 @@ def _dispatch(argv: list[str]) -> int:
     return runner(args)
 
 
-def _mfr_of(sub_argv: list[str]) -> str:
-    return sub_argv[sub_argv.index("--mfr") + 1]
-
-
 @pytest.mark.parametrize(("command", "module"), CASES)
 def test_bare_run_picks_target_fab_and_flag_wins(command, module, pcb, monkeypatch, capsys):
     _kct(pcb.parent, "jlcpcb-tier1")
-    seen = _capture(monkeypatch, module, "main")
+    seen = _capture_mfr(monkeypatch, module)
 
     assert _dispatch([command, str(pcb)]) == 0
-    assert _mfr_of(seen[-1]) == "jlcpcb-tier1"
+    assert seen[-1] == "jlcpcb-tier1"
     assert "[INFO] auto-loaded fab profile: jlcpcb-tier1" in capsys.readouterr().err
 
     assert _dispatch([command, str(pcb), "--mfr", "jlcpcb"]) == 0
-    assert _mfr_of(seen[-1]) == "jlcpcb"
+    assert seen[-1] == "jlcpcb"
     assert "auto-loaded" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["fix-vias", "export", "audit", "pipeline"])
 def test_no_project_kct_keeps_jlcpcb(command, pcb, monkeypatch):
     module = dict(CASES)[command]
-    seen = _capture(monkeypatch, module, "main")
+    seen = _capture_mfr(monkeypatch, module)
     _dispatch([command, str(pcb)])
-    assert _mfr_of(seen[-1]) == "jlcpcb"
+    assert seen[-1] == "jlcpcb"
 
 
 def test_pipeline_and_export_accept_project_directory(tmp_path, monkeypatch):
     _kct(tmp_path, "jlcpcb-tier1")
     for command, module in (("pipeline", "pipeline_cmd"), ("export", "export_cmd")):
-        seen = _capture(monkeypatch, module, "main")
+        seen = _capture_mfr(monkeypatch, module)
         _dispatch([command, str(tmp_path)])
-        assert _mfr_of(seen[-1]) == "jlcpcb-tier1"
+        assert seen[-1] == "jlcpcb-tier1"
 
 
 def test_pipeline_ignores_fab_profile_sidecar(pcb, monkeypatch):
     _kct(pcb.parent, "jlcpcb")
     (pcb.parent / "fab_profile.json").write_text(json.dumps({"mfr": "jlcpcb-tier1"}))
-    seen = _capture(monkeypatch, "pipeline_cmd", "main")
+    seen = _capture_mfr(monkeypatch, "pipeline_cmd")
     _dispatch(["pipeline", str(pcb)])
-    assert _mfr_of(seen[-1]) == "jlcpcb"
-    seen = _capture(monkeypatch, "fix_vias_cmd", "main")
+    assert seen[-1] == "jlcpcb"
+    seen = _capture_mfr(monkeypatch, "fix_vias_cmd")
     _dispatch(["fix-vias", str(pcb)])
-    assert _mfr_of(seen[-1]) == "jlcpcb-tier1"
+    assert seen[-1] == "jlcpcb-tier1"
 
 
 def test_estimate_cost_resolves(pcb, monkeypatch, capsys):

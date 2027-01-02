@@ -848,6 +848,9 @@ class TestRailNameMatchers:
             "VCC-3V3",
             "VDDA-3.3V",
             "VBUS-5V",
+            # A "/" inside a label separates words (issue #12154).
+            "+5V/USB",
+            "/psu/+5V{slash}USB",
         ],
     )
     def test_positive_supply(self, net: str):
@@ -915,6 +918,11 @@ class TestRailNameMatchers:
             # The hyphen may be a sign here, so the polarity is unknown.
             "PWR-12V",
             "VOUT-5V",
+            # A "/" inside a label separates words (issue #12154).
+            "VIN{slash}RTN",
+            "/psu/VOUT{slash}N",
+            "0V{slash}ISO",
+            "+5V/RTN",
         ],
     )
     def test_negative_supply_or_return_is_neither(self, net: str):

@@ -831,30 +831,18 @@ def _run_relocate_in_pad(
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Main entry point for fix-vias command."""
-    parser = argparse.ArgumentParser(
-        description="Fix vias to meet manufacturer specifications",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-    # Resize vias to meet JLCPCB minimums
-    kct fix-vias board.kicad_pcb --mfr jlcpcb
-
-    # Specify sizes directly
-    kct fix-vias board.kicad_pcb --drill 0.3 --diameter 0.6
-
-    # Preview changes without applying
-    kct fix-vias board.kicad_pcb --mfr jlcpcb --dry-run
-        """,
+def add_arguments(parser: argparse.ArgumentParser, *, standalone: bool = False) -> None:
+    """Register fix-vias options. The unified CLI resolves the manufacturer and quiet flag."""
+    mfr_default_help = (
+        "jlcpcb" if standalone else "fab_profile.json, then project.kct target_fab, then jlcpcb"
     )
     parser.add_argument("pcb", help="Path to .kicad_pcb file")
     parser.add_argument(
         "--mfr",
         type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
-        default="jlcpcb",
-        help="Manufacturer to use for design rules (default: jlcpcb)",
+        default="jlcpcb" if standalone else None,
+        help=f"Manufacturer to use for design rules (default: {mfr_default_help})",
     )
     parser.add_argument(
         "--layers",
@@ -894,12 +882,13 @@ Examples:
         default="text",
         help="Output format (default: text)",
     )
-    parser.add_argument(
-        "-q",
-        "--quiet",
-        action="store_true",
-        help="Suppress progress output (for scripting)",
-    )
+    if standalone:
+        parser.add_argument(
+            "-q",
+            "--quiet",
+            action="store_true",
+            help="Suppress progress output (for scripting)",
+        )
     parser.add_argument(
         "--skip-if-clearance-violation",
         action="store_true",
@@ -922,6 +911,16 @@ Examples:
             "This is a distinct pass from via resizing."
         ),
     )
+    if not standalone:
+        # Before --relocate-pad-edge, kct accepted every prefix from --r
+        # through --relocate- for --relocate-in-pad. Keep those exact aliases.
+        prefix = "--relocate-"
+        parser.add_argument(
+            *(prefix[:n] for n in range(3, len(prefix) + 1)),
+            dest="relocate_in_pad",
+            action="store_true",
+            help=argparse.SUPPRESS,
+        )
     parser.add_argument(
         "--relocate-pad-edge",
         action="store_true",
@@ -948,13 +947,43 @@ Examples:
         dest="nets",
         metavar="NET",
         help=(
-            "Restrict --relocate-in-pad / --relocate-pad-edge to the given net name (repeatable). Default: all nets."
+            "Restrict --relocate-in-pad or --relocate-pad-edge to the named net "
+            "(repeatable, defaults to all nets). Use --net=-12V for names starting with a dash."
         ),
     )
 
-    args = parser.parse_args(argv)
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the standalone fix-vias parser."""
+    parser = argparse.ArgumentParser(
+        description="Fix vias to meet manufacturer specifications",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+    # Resize vias to meet JLCPCB minimums
+    kct fix-vias board.kicad_pcb --mfr jlcpcb
+
+    # Specify sizes directly
+    kct fix-vias board.kicad_pcb --drill 0.3 --diameter 0.6
+
+    # Preview changes without applying
+    kct fix-vias board.kicad_pcb --mfr jlcpcb --dry-run
+        """,
+    )
+    add_arguments(parser, standalone=True)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Main entry point for the standalone command."""
+    return run(build_parser().parse_args(argv))
+
+
+def run(args: argparse.Namespace) -> int:
+    """Repair vias using the options parsed by either entry point."""
     if args.even_if_supported and not args.relocate_in_pad:
-        parser.error("--even-if-supported requires --relocate-in-pad")
+        # Both entry points historically show the standalone usage for this error.
+        build_parser().error("--even-if-supported requires --relocate-in-pad")
 
     # Validate input file
     pcb_path = Path(args.pcb)

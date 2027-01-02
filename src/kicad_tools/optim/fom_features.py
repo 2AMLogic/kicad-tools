@@ -23,6 +23,8 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from kicad_tools.core.geometry import rotate_pad_offset
+
 if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB, Footprint, Pad, Segment, Via
 
@@ -132,19 +134,9 @@ def _pad_absolute_position(fp: Footprint, pad: Pad) -> tuple[float, float]:
     """Compute the pad's absolute (board-relative) position.
 
     Footprint pad coords are relative to the footprint origin and rotated by
-    the footprint's rotation. KiCad applies the orientation as a NEGATED angle
-    vs standard CCW math (verified vs pcbnew, issue #3739).  This helper
-    converts to board-relative coords.
+    the footprint's rotation.  This helper converts to board-relative coords.
     """
-    px, py = pad.position
-    if fp.rotation:
-        theta = math.radians(-fp.rotation)
-        cos_t = math.cos(theta)
-        sin_t = math.sin(theta)
-        rx = px * cos_t - py * sin_t
-        ry = px * sin_t + py * cos_t
-    else:
-        rx, ry = px, py
+    rx, ry = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
     return (fp.position[0] + rx, fp.position[1] + ry)
 
 

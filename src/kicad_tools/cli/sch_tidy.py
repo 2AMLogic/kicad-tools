@@ -61,6 +61,7 @@ from kicad_tools.schema.field_geometry import (
     field_offset_mm,
     placed_body_bbox,
 )
+from kicad_tools.schema.pcb import _sexp_text_hidden
 from kicad_tools.schema.symbol import SymbolInstance
 from kicad_tools.sexp import SExp
 
@@ -142,20 +143,6 @@ def _find_property_node(sym_sexp: SExp, name: str) -> SExp | None:
     return None
 
 
-def _is_hidden(prop_sexp: SExp) -> bool:
-    """Check whether a property is hidden.
-
-    Handles both the KiCad 8+ ``(effects ... (hide yes))`` list form and the
-    older bare-atom ``(effects ... hide)`` form.
-    """
-    effects = prop_sexp.find_child("effects")
-    if effects is None:
-        return False
-    if effects.find_child("hide") is not None:
-        return True
-    return any(c.is_atom and c.value == "hide" for c in effects.children)
-
-
 def plan_tidy(
     schematic: Schematic,
     threshold: float = 0.0,
@@ -205,7 +192,7 @@ def plan_tidy(
         plan = SymbolTidyPlan(reference=reference, lib_id=inst.lib_id, unit=inst.unit)
         for field_name in TIDY_FIELDS:
             prop = _find_property_node(sym_sexp, field_name)
-            if prop is None or _is_hidden(prop):
+            if prop is None or _sexp_text_hidden(prop, prefix=2):
                 continue
             at_node = prop.find_child("at")
             if at_node is None:

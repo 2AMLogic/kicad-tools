@@ -7,7 +7,9 @@ for traces, vias, and annular rings against manufacturer design rules.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import TYPE_CHECKING
 
 from kicad_tools.core.geometry import rotate_pad_offset, segment_to_segment_distance
@@ -21,7 +23,9 @@ from kicad_tools.manufacturers.base import (
 
 from ..clearance_shapes import KVia as _KVia
 from ..clearance_shapes import hole_gap as _kernel_hole_gap
+from ..spatial import Bounds, candidate_pairs
 from ..violations import DRCResults, DRCViolation
+from .annular_ring import via_ring_or_nominal_mm
 from .base import DRC_TOLERANCE, DRCRule
 from .clearance import _transform_pad_position
 
@@ -84,6 +88,40 @@ def _edge_distance(a: _DrillHole, b: _DrillHole) -> float:
     return _kernel_hole_gap(a.shape, b.shape)
 
 
+def _drill_bounds(hole: _DrillHole) -> Bounds:
+    """Box around the drilled area: the centre or slot axis, grown by the drill radius.
+
+    ``hole.shape`` cannot supply it: its copper diameter is zero, so its copper
+    box is the bare centre and leaves the drill radius out.
+    """
+    (x1, y1), (x2, y2) = hole.slot_axis or (hole.position, hole.position)
+    radius = hole.drill / 2
+    return (
+        min(x1, x2) - radius,
+        min(y1, y2) - radius,
+        max(x1, x2) + radius,
+        max(y1, y2) + radius,
+    )
+
+
+def _nearby_hole_pairs(drills: Sequence[_DrillHole], margin: float) -> Iterator[tuple[int, int]]:
+    """Index pairs whose drill edges may lie within ``margin``, in exhaustive order.
+
+    Two boxes more than ``margin`` apart along an axis hold drill edges more
+    than ``margin`` apart, so only such pairs are left out (Issue #12105).
+    :func:`_edge_distance` reads a drill that is not positive differently, and
+    a value that is not finite has no box, so either one keeps every pair.
+    """
+    bounds = [_drill_bounds(hole) for hole in drills]
+    if (
+        math.isfinite(margin)
+        and all(hole.drill > 0 for hole in drills)
+        and all(math.isfinite(value) for box in bounds for value in box)
+    ):
+        return candidate_pairs(bounds, margin)
+    return combinations(range(len(drills)), 2)
+
+
 def _pad_drill_hole(
     pad: Pad, position: tuple[float, float]
 ) -> tuple[float, str, _SlotAxis | None] | None:
@@ -117,7 +155,8 @@ class DimensionRules(DRCRule):
     - Minimum trace width
     - Minimum via drill diameter
     - Minimum via outer diameter
-    - Minimum annular ring (via outer - via drill) / 2
+    - Minimum annular ring: the narrowest copper around the drill on any layer
+      the via's barrel crosses
     - Drill-to-drill clearance (hole edge to hole edge)
     - Minimum plated slot length relative to drill width, when specified
     """
@@ -316,8 +355,10 @@ class DimensionRules(DRCRule):
                     )
                 )
 
-            # Check annular ring: (outer diameter - drill) / 2
-            annular_ring = (via.size - via.drill) / 2
+            # Check annular ring: the narrowest copper around the drill on any
+            # layer the barrel crosses (Issue #12138), not the front layer's
+            # size alone.
+            annular_ring = via_ring_or_nominal_mm(via, pcb)
             if annular_ring + DRC_TOLERANCE < min_annular:
                 results.add(
                     DRCViolation(
@@ -428,49 +469,49 @@ class DimensionRules(DRCRule):
                     )
                 )
 
-        # Check all pairs for clearance.
-        for i, first in enumerate(drills):
-            for second in drills[i + 1 :]:
-                pair = (
-                    first.pair_class if first.pair_class == second.pair_class else HOLE_PAIR_OTHER
-                )
-                required, source = requirements[pair]
-                edge_distance = _edge_distance(first, second)
+        # Check nearby pairs for clearance. A pair fails only with its edges
+        # closer than its own requirement, so the largest one bounds the search.
+        margin = max(0.0, *(required for required, _ in requirements.values())) + DRC_TOLERANCE
+        for i, j in _nearby_hole_pairs(drills, margin):
+            first, second = drills[i], drills[j]
+            pair = first.pair_class if first.pair_class == second.pair_class else HOLE_PAIR_OTHER
+            required, source = requirements[pair]
+            edge_distance = _edge_distance(first, second)
 
-                if edge_distance + DRC_TOLERANCE < required:
-                    # Downgrade to warning when both holes belong to the
-                    # same footprint (e.g. dense connector pads).  These
-                    # are intentional by design and should not block builds.
-                    same_footprint = first.footprint != "" and first.footprint == second.footprint
-                    severity = "warning" if same_footprint else "error"
-                    message_prefix = "(same-footprint) " if same_footprint else ""
-                    message_suffix = f" ({pair}, {source})" if pair_specific else ""
+            if edge_distance + DRC_TOLERANCE < required:
+                # Downgrade to warning when both holes belong to the
+                # same footprint (e.g. dense connector pads).  These
+                # are intentional by design and should not block builds.
+                same_footprint = first.footprint != "" and first.footprint == second.footprint
+                severity = "warning" if same_footprint else "error"
+                message_prefix = "(same-footprint) " if same_footprint else ""
+                message_suffix = f" ({pair}, {source})" if pair_specific else ""
 
-                    # Use midpoint as violation location
-                    mid_x = (first.position[0] + second.position[0]) / 2
-                    mid_y = (first.position[1] + second.position[1]) / 2
+                # Use midpoint as violation location
+                mid_x = (first.position[0] + second.position[0]) / 2
+                mid_y = (first.position[1] + second.position[1]) / 2
 
-                    results.add(
-                        DRCViolation(
-                            # Issue #4353: the emitted rule_id is
-                            # ``hole_to_hole_clearance`` (was
-                            # ``dimension_drill_clearance``) so the report
-                            # label matches the "Hole-to-hole clearance ..."
-                            # message text below.  The old id still parses via
-                            # the backwards-compat alias in
-                            # ``ViolationType.from_string``.
-                            rule_id="hole_to_hole_clearance",
-                            severity=severity,
-                            message=(
-                                f"{message_prefix}Hole-to-hole clearance "
-                                f"{edge_distance:.3f}mm < "
-                                f"minimum {required:.3f}mm{message_suffix}"
-                            ),
-                            location=(mid_x, mid_y),
-                            layer=None,  # Drills span multiple layers
-                            actual_value=edge_distance,
-                            required_value=required,
-                            items=(first.item, second.item),
-                            nets=(first.net, second.net),
-                        )
+                results.add(
+                    DRCViolation(
+                        # Issue #4353: the emitted rule_id is
+                        # ``hole_to_hole_clearance`` (was
+                        # ``dimension_drill_clearance``) so the report
+                        # label matches the "Hole-to-hole clearance ..."
+                        # message text below.  The old id still parses via
+                        # the backwards-compat alias in
+                        # ``ViolationType.from_string``.
+                        rule_id="hole_to_hole_clearance",
+                        severity=severity,
+                        message=(
+                            f"{message_prefix}Hole-to-hole clearance "
+                            f"{edge_distance:.3f}mm < "
+                            f"minimum {required:.3f}mm{message_suffix}"
+                        ),
+                        location=(mid_x, mid_y),
+                        layer=None,  # Drills span multiple layers
+                        actual_value=edge_distance,
+                        required_value=required,
+                        items=(first.item, second.item),
+                        nets=(first.net, second.net),
                     )
+                )
