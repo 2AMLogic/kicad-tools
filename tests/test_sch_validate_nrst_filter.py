@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from kicad_tools.cli.sch_validate import (
     _is_capacitor,
     _is_nrst_pin,
     _is_stm32,
-    _parse_capacitance,
     check_nrst_filter_cap,
 )
+from kicad_tools.explain.checks.decoupling import _capacitance_farads
 from tests._sch_sexp_builders import (
     make_lib_symbol as _make_lib_symbol,
 )
@@ -105,43 +107,43 @@ class TestIsStm32:
 
 
 class TestParseCapacitance:
-    """Test _parse_capacitance helper."""
+    """The NRST rule reads values with the shared parser (Issue #12094)."""
 
     def test_100nf(self):
-        val = _parse_capacitance("100n")
+        val = _capacitance_farads("100n")
         assert val is not None
         assert abs(val - 100e-9) < 1e-15
 
     def test_100nf_with_unit(self):
-        val = _parse_capacitance("100nF")
+        val = _capacitance_farads("100nF")
         assert val is not None
         assert abs(val - 100e-9) < 1e-15
 
     def test_1uf(self):
-        val = _parse_capacitance("1u")
+        val = _capacitance_farads("1u")
         assert val is not None
         assert abs(val - 1e-6) < 1e-15
 
     def test_0_1uf(self):
-        val = _parse_capacitance("0.1uF")
+        val = _capacitance_farads("0.1uF")
         assert val is not None
         assert abs(val - 100e-9) < 1e-15
 
     def test_10pf(self):
-        val = _parse_capacitance("10p")
+        val = _capacitance_farads("10p")
         assert val is not None
         assert abs(val - 10e-12) < 1e-20
 
     def test_1pf(self):
-        val = _parse_capacitance("1pF")
+        val = _capacitance_farads("1pF")
         assert val is not None
         assert abs(val - 1e-12) < 1e-20
 
     def test_empty(self):
-        assert _parse_capacitance("") is None
+        assert _capacitance_farads("") is None
 
     def test_unparseable(self):
-        assert _parse_capacitance("abc") is None
+        assert _capacitance_farads("abc") is None
 
 
 # ---------------------------------------------------------------------------
@@ -368,3 +370,36 @@ class TestCheckNrstFilterCap:
         issues = check_nrst_filter_cap(str(sch_file))
         warnings = [i for i in issues if i.severity == "warning" and i.category == "nrst_filter"]
         assert len(warnings) == 0
+
+    @pytest.mark.parametrize("cap_value", ["10uF", "10u", "4u7", "10μF", "10uF 25V", "1F"])
+    def test_out_of_range_whatever_the_spelling(self, tmp_path: Path, cap_value: str):
+        """A cap above 1uF warns however its value is written (Issue #12094)."""
+        sch_file = tmp_path / "test.kicad_sch"
+        sch_file.write_text(_make_nrst_schematic(cap_present=True, cap_value=cap_value))
+
+        issues = check_nrst_filter_cap(str(sch_file))
+        warnings = [i for i in issues if i.severity == "warning" and i.category == "nrst_filter"]
+        assert len(warnings) == 1
+        assert f"C1 ({cap_value})" in warnings[0].message
+        assert "outside the recommended 10nF-1uF range" in warnings[0].message
+
+    @pytest.mark.parametrize("cap_value", ["100n", ".1uF", "100nF 50V", "0u1"])
+    def test_in_range_whatever_the_spelling(self, tmp_path: Path, cap_value: str):
+        """100nF is in range however its value is written (Issue #12094)."""
+        sch_file = tmp_path / "test.kicad_sch"
+        sch_file.write_text(_make_nrst_schematic(cap_present=True, cap_value=cap_value))
+
+        issues = check_nrst_filter_cap(str(sch_file))
+        assert [i for i in issues if i.category == "nrst_filter"] == []
+
+    def test_bare_number_is_not_read_as_farads(self, tmp_path: Path):
+        """``0.1`` has no unit, so it gets no range warning (Issue #12094).
+
+        It used to be read as 0.1 F and reported as out of range.  The cap
+        still counts as present.
+        """
+        sch_file = tmp_path / "test.kicad_sch"
+        sch_file.write_text(_make_nrst_schematic(cap_present=True, cap_value="0.1"))
+
+        issues = check_nrst_filter_cap(str(sch_file))
+        assert [i for i in issues if i.category == "nrst_filter"] == []
