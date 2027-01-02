@@ -43,7 +43,7 @@ from pathlib import Path
 from kicad_tools.cli.sch_json import add_format_flag, record, run_with_json_summary
 from kicad_tools.cli.sch_wire_common import resolve_placed_pin, resolve_symbol_pins
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
-from kicad_tools.schema import LibraryManager, LibrarySymbol, Schematic
+from kicad_tools.schema import LibraryManager, LibrarySymbol, Schematic, SheetPin
 from kicad_tools.schema.instances import build_instance_path, find_project_name
 from kicad_tools.schema.wire import Wire
 from kicad_tools.schematic.grid import snap_to_grid
@@ -142,16 +142,20 @@ def _pt_eq(a: tuple[float, float], b: tuple[float, float], tol: float = 0.01) ->
 def _other_pin_positions(
     sch: Schematic, lib_manager: LibraryManager, target_pin: Point
 ) -> list[tuple[Point, str]]:
-    """Resolve placed units once, excluding pins already stacked on the target."""
-    positions = []
+    """Resolve symbol and sheet pins once, excluding any stacked on the target."""
+    found: list[tuple[Point, str]] = []
     for symbol in sch.symbols:
         pins = resolve_symbol_pins(symbol, lib_manager)
         if pins is None:
             continue
         for number, pos in pins.positions.items():
-            if not _pt_eq(pos, target_pin, tol=1e-6):
-                positions.append((pos, f"{symbol.reference}.{number}"))
-    return positions
+            found.append((pos, f"pin {symbol.reference}.{number}"))
+    # A sheet pin carries a net from its child sheet. Schematic.sheets omits them.
+    for sheet in sch.sexp.find_all("sheet"):
+        for node in sheet.find_all("pin"):
+            sheet_pin = SheetPin.from_sexp(node)
+            found.append((sheet_pin.position, f"sheet pin '{sheet_pin.name}'"))
+    return [(pos, name) for pos, name in found if not _pt_eq(pos, target_pin, tol=1e-6)]
 
 
 def _check_wire_path_crossings(
@@ -200,7 +204,7 @@ def _check_wire_path_crossings(
 
     for pos, name in other_pins:
         if path_wire.contains_point(pos):
-            warnings.append(f"Wire path touches pin {name} at ({pos[0]:.2f},{pos[1]:.2f})")
+            warnings.append(f"Wire path touches {name} at ({pos[0]:.2f},{pos[1]:.2f})")
 
     return warnings
 
