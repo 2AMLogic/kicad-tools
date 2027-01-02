@@ -650,9 +650,14 @@ def check_silkscreen_over_pads(
     For now, this checks footprint text that might overlap pads by
     checking if the text position is within the pad area.
 
+    When silk on exposed copper is graded as an error, a pad that declares
+    layers must have copper and a mask opening on the footprint's face, so a
+    paste-only stencil window is never reported (Issue #12197). Other profiles
+    treat every SMD pad as exposed.
+
     Args:
         pcb: The PCB to check
-        design_rules: Design rules (not currently used for this check)
+        design_rules: Supplies ``silk_exposed_copper_is_error``
 
     Returns:
         DRCResults containing any warnings
@@ -660,26 +665,25 @@ def check_silkscreen_over_pads(
     results = DRCResults(rules_checked=1)
     # Operator ruling 2026-11-20 (#9795, Issue #9798): silk on exposed pads
     # is an error under the jlcpcb profiles.
-    severity = (
-        "error" if bool(getattr(design_rules, "silk_exposed_copper_is_error", False)) else "warning"
-    )
+    error_grade = bool(getattr(design_rules, "silk_exposed_copper_is_error", False))
+    severity = "error" if error_grade else "warning"
 
     for footprint in pcb.footprints:
-        # Get exposed pads (SMD pads are always exposed)
-        exposed_pads = [pad for pad in footprint.pads if pad.type == "smd"]
+        side = "F" if footprint.layer == "F.Cu" else "B"
+        # A pad without declared layers says nothing about exposure: keep it.
+        exposed_pads = [
+            pad
+            for pad in footprint.pads
+            if pad.type == "smd"
+            and (not error_grade or not pad.layers or side in _exposed_pad_sides(pad))
+        ]
 
         if not exposed_pads:
             continue
 
-        # Determine silkscreen layer for this footprint side
-        if footprint.layer == "F.Cu":
-            silk_layer = ("F.SilkS", "F.Silkscreen")
-        else:
-            silk_layer = ("B.SilkS", "B.Silkscreen")
-
         # Check footprint text elements
         for fp_text in footprint.texts:
-            if fp_text.layer not in silk_layer:
+            if _silk_side(fp_text.layer) != side:
                 continue
             if fp_text.hidden:
                 continue
@@ -1627,10 +1631,12 @@ def check_silk_coverage(
 
 def _exposed_pad_sides(pad: Pad) -> tuple[str, ...]:
     """Outer sides where this pad has both copper and a mask opening."""
-    from ..mask_geometry import pad_mask_sides
-    from .clearance import _pad_on_layer
+    from kicad_tools.core.layers import pad_copper_layers
 
-    return tuple(side for side in pad_mask_sides(pad) if _pad_on_layer(pad, f"{side}.Cu"))
+    from ..mask_geometry import pad_mask_sides
+
+    copper = pad_copper_layers(pad.layers, ["F.Cu", "B.Cu"])
+    return tuple(side for side in pad_mask_sides(pad) if f"{side}.Cu" in copper)
 
 
 def _iter_pad_apertures(
