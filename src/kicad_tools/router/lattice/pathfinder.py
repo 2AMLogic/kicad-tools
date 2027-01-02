@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..layers import LayerStack
+from ..mfr_limits import tier_supports_via_in_pad
 from ..pairplan.gateway import Gateway, GatewaySite, fans_couple_off_pitch
 from ..pairplan.gateway import gateway_anchor_point as _gateway_anchor
 from ..pairplan.outcome import (
@@ -2944,24 +2945,8 @@ class LatticePathfinder:
 
     @property
     def _via_in_pad_allowed(self) -> bool:
-        """Whether the configured fab tier permits via-in-pad (else OFF).
-
-        Read from the real fab model exactly as the mesh engine
-        (``mesh/pathfinder.py``) and the grid escape router do:
-        ``rules.manufacturer`` -> ``MfrLimits.via_in_pad_supported`` (base
-        ``jlcpcb`` = False, ``jlcpcb-tier1`` = True).  With no manufacturer
-        configured the conservative default is False, so pad-site vias are
-        pruned and layer changes happen only after a clear escape stub.
-        """
-        mfr = self.rules.manufacturer
-        if not mfr:
-            return False
-        try:
-            from ..mfr_limits import get_mfr_limits
-
-            return bool(get_mfr_limits(mfr).via_in_pad_supported)
-        except Exception:
-            return False
+        """Tier gate for same-net pad-site vias (:func:`tier_supports_via_in_pad`)."""
+        return tier_supports_via_in_pad(self.rules.manufacturer)
 
     def _via_ok(
         self,

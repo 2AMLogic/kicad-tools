@@ -17,6 +17,7 @@ from kicad_tools.router.mfr_limits import (
     get_relaxation_tiers,
     resolve_clearance,
     resolve_min_trace_width,
+    tier_supports_via_in_pad,
 )
 
 
@@ -791,3 +792,40 @@ class TestResolveClearance:
         assert resolve_clearance("jlcpcb") == pytest.approx(0.127)
         assert resolve_clearance("jlcpcb") < 0.15
         assert resolve_clearance("oshpark") > 0.15
+
+
+class TestTierSupportsViaInPad:
+    """Issue #12377: the tier check shared by the lattice and mesh engines."""
+
+    def test_matches_the_flag_for_each_known_manufacturer(self):
+        for name, limits in MFR_LIMITS.items():
+            assert tier_supports_via_in_pad(name) is limits.via_in_pad_supported, name
+
+    @pytest.mark.parametrize(
+        ("manufacturer", "expected"),
+        [
+            ("JLCPCB-Tier1", True),
+            ("PCBWay", True),
+            ("seeed_fusion", False),
+            (None, False),
+            ("", False),
+            ("no-such-fab", False),
+        ],
+    )
+    def test_case_alias_and_fail_closed(self, manufacturer, expected):
+        assert tier_supports_via_in_pad(manufacturer) is expected
+
+    def test_lookup_exception_is_false(self, monkeypatch):
+        def boom(_name):
+            raise RuntimeError("lookup failed")
+
+        monkeypatch.setattr("kicad_tools.router.mfr_limits.get_mfr_limits", boom)
+        assert tier_supports_via_in_pad("jlcpcb-tier1") is False
+
+    def test_flag_is_not_layer_specific_eligibility(self):
+        """On 2 layers the tier flag is True but escape finds no process."""
+        from kicad_tools.router.via_in_pad_eligibility import resolve_process
+
+        assert tier_supports_via_in_pad("jlcpcb-tier1") is True
+        assert resolve_process("jlcpcb-tier1", 2) is None
+        assert resolve_process("jlcpcb-tier1", 4) is not None

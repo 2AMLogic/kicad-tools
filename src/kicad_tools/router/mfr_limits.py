@@ -50,9 +50,8 @@ class MfrLimits:
         via_in_pad_supported: Whether the manufacturer supports via-in-pad
             (vias drilled directly inside SMD pads, requiring filled and
             plated-over via processing).  Default ``False`` (conservative).
-            When ``True``, the escape router may place vias dead-centre on
-            fine-pitch SSOP/TSSOP pads to escape into an inner layer
-            instead of deferring those pins to the main router.
+            A catalog-level flag that ignores layer count; see
+            :func:`tier_supports_via_in_pad` for what it does not establish.
         cost_note: Optional human-readable note about cost implications of
             choosing this tier (e.g., "Capability Plus surcharge ~$30/order").
             Surfaced verbatim by ``--auto-mfr-tier`` escalation when this
@@ -567,6 +566,37 @@ def get_mfr_limits(manufacturer: str) -> MfrLimits:
     if suggestions:
         msg += f". Did you mean: {', '.join(suggestions)}?"
     raise ValueError(msg)
+
+
+def tier_supports_via_in_pad(manufacturer: str | None) -> bool:
+    """Whether the fab tier's catalog flag permits via-in-pad.
+
+    The tier check shared by the lattice and mesh engines: it reads
+    :attr:`MfrLimits.via_in_pad_supported` (``jlcpcb`` is False,
+    ``jlcpcb-tier1`` is True) and fails closed.
+
+    The flag says the process exists somewhere in the tier's catalog, not
+    that a given board can be ordered with it.  The grid escape router does
+    not use this check: it asks
+    :func:`kicad_tools.router.via_in_pad_eligibility.resolve_process` for an
+    orderable process at the board's copper-layer count.  The two differ for
+    ``jlcpcb-tier1`` on 2 layers, where this returns True but escape finds no
+    process (POFV needs 4+ layers).
+
+    Args:
+        manufacturer: Manufacturer name (case-insensitive, aliases OK),
+            or ``None``/empty when no manufacturer is configured.
+
+    Returns:
+        The tier's flag, or ``False`` when ``manufacturer`` is falsy or
+        unknown, or the lookup fails for any other reason.
+    """
+    if not manufacturer:
+        return False
+    try:
+        return bool(get_mfr_limits(manufacturer).via_in_pad_supported)
+    except Exception:
+        return False
 
 
 def resolve_edge_clearance(manufacturer: str | None) -> float | None:
