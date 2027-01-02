@@ -68,6 +68,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.core.geometry import arc_length_of_nearest_point, cumulative_arc_lengths
+
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
 
@@ -968,7 +970,7 @@ class ReinforcementIncompleteRule(DRCRule):
                 pts = rf._run_points(cand.run)
                 width = max((s.width for s in cand.run), default=0.0)
                 leg = _Leg(net, layer, pts, width, self._gauge(net, layer, pts))
-                leg.cum = rf._cumulative_arc(pts)
+                leg.cum = cumulative_arc_lengths(pts)
                 leg.max_end_shift_mm = self._recorded_end_shift(net, layer, pts)
                 legs.append(leg)
             for reason, position in unhandled.items():
@@ -1442,7 +1444,7 @@ class ReinforcementIncompleteRule(DRCRule):
                 continue
             a = _Anchor(
                 d.pos,
-                rf._arc_of_point(pts, cum, d.pos),
+                arc_length_of_nearest_point(pts, cum, d.pos),
                 d.via,
                 d.radius,
                 d.pad,
@@ -1476,7 +1478,7 @@ class ReinforcementIncompleteRule(DRCRule):
                 anchors.append(
                     _Anchor(
                         pos,
-                        rf._arc_of_point(pts, cum, pos),
+                        arc_length_of_nearest_point(pts, cum, pos),
                         via,
                         via.size / 2.0,
                         hole_control=f"generated drill {drill:.3f} mm +-{DRILL_TOLERANCE_MM:g} mm",
@@ -1494,7 +1496,7 @@ class ReinforcementIncompleteRule(DRCRule):
                 anchors.append(
                     _Anchor(
                         pos,
-                        rf._arc_of_point(pts, cum, pos),
+                        arc_length_of_nearest_point(pts, cum, pos),
                         None,
                         radius,
                         pad,
