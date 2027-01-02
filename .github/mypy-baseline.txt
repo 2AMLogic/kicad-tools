@@ -1269,7 +1269,6 @@ src/kicad_tools/validate/rules/silkscreen.py	assignment	Incompatible types in as
 src/kicad_tools/validate/rules/silkscreen.py	assignment	Incompatible types in assignment (expression has type "FootprintGraphic", variable has type "BoardGraphic")
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "end"
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "get_all_pin_positions"
-src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "global_labels"
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "no_connects"
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "start"
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "start"

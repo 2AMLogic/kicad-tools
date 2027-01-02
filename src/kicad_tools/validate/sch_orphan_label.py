@@ -20,17 +20,19 @@ Algorithm
 Given a list of schematics (typically the root + every child sheet),
 the rule:
 
-1. Builds a mapping ``label_name -> [(x_mm, y_mm, sheet, kind)]`` over
-   local labels, hierarchical labels, and global labels (global labels
-   are cross-sheet; their occurrences are pooled across all sheets).
-2. Builds a mapping ``label_name -> set of pins reached`` by walking
-   each label's coordinate position and following any wire that
-   touches it to the pin endpoints (using a simple flood-fill via
-   `_collect_label_pin_endpoints`).
-3. Reports any label whose name does not match a benign pattern
+1. Groups label positions by name: global labels are pooled across
+   every sheet, and a name that is global anywhere in the design is
+   judged only there.  Local and hierarchical labels form one group
+   per name per sheet placement.
+2. Walks each group's labels in order, following any wire that
+   touches a label to the pin endpoints (a simple flood-fill via
+   `_collect_label_pin_endpoints`), and stops the group at the second
+   distinct ``(reference, pin number)`` -- the label is then not an
+   orphan, whatever the remaining labels reach.
+3. Reports any group whose name does not match a benign pattern
    (e.g., looks like a power net or a generic ``Net-...`` net), is
-   attached to only one pin in the whole design, and is not silenced
-   by an explicit ``no_connect`` flag at the lone pin.
+   attached to only one pin, and is not silenced by an explicit
+   ``no_connect`` flag where that pin was first reached.
 
 The rule is conservative by design -- it only fires on **named** labels
 (``UART_TX`` etc.).  Default-named nets (``Net-(...)``) are categorized
@@ -111,45 +113,47 @@ def _is_intended_signal_name(label_name: str) -> bool:
 
 
 def _collect_label_positions(
-    schematic, sheet_path: str
+    schematic,
+    sheet_path: str,
+    global_positions: dict[str, list[tuple[float, float, str]]],
 ) -> dict[str, list[tuple[float, float, str]]]:
-    """Collect named label positions in a single schematic sheet.
+    """Collect the named label positions of one sheet placement.
+
+    Each label kind is read once.  Global labels are cross-sheet, so
+    they are appended to ``global_positions``, which the caller pools
+    across the whole design.
 
     Args:
         schematic: A :class:`kicad_tools.schema.Schematic` instance.
-        sheet_path: Path string identifying the sheet (used in
-            findings, not used for processing).
+        sheet_path: Path string identifying the sheet (recorded with
+            every occurrence).
+        global_positions: Design-wide mapping ``label_name ->
+            [(x_mm, y_mm, sheet_path)]`` of global labels, extended in
+            place.
 
     Returns:
-        Mapping ``label_name -> [(x_mm, y_mm, sheet_path)]`` for every
-        label occurrence in this sheet.  Labels of all three kinds
-        (local, hierarchical, global) are pooled into one dict.
+        Mapping ``label_name -> [(x_mm, y_mm, sheet_path)]`` for this
+        placement's local and hierarchical labels, pooled into one
+        group per name (local labels first).
     """
-    positions: dict[str, list[tuple[float, float, str]]] = {}
-    # Local labels (single-sheet scope, but still relevant -- a local
-    # label that connects to only one pin within its sheet is an
-    # orphan).
-    for lbl in schematic.labels:
-        text = getattr(lbl, "text", "") or ""
-        pos = getattr(lbl, "position", (0.0, 0.0))
-        if text:
-            positions.setdefault(text, []).append((pos[0], pos[1], sheet_path))
-    # Hierarchical labels -- always paired with a sheet-pin on the
-    # parent sheet.  Listed here for completeness; a single
-    # hierarchical label with a single pin counterpart is unusual but
-    # still a valid orphan signal.
-    for lbl in schematic.hierarchical_labels:
-        text = getattr(lbl, "text", "") or ""
-        pos = getattr(lbl, "position", (0.0, 0.0))
-        if text:
-            positions.setdefault(text, []).append((pos[0], pos[1], sheet_path))
-    # Global labels (cross-sheet scope).
-    for lbl in schematic.global_labels:
-        text = getattr(lbl, "text", "") or ""
-        pos = getattr(lbl, "position", (0.0, 0.0))
-        if text:
-            positions.setdefault(text, []).append((pos[0], pos[1], sheet_path))
-    return positions
+    local_positions: dict[str, list[tuple[float, float, str]]] = {}
+    for positions, labels in (
+        # Local labels (single-sheet scope).
+        (local_positions, schematic.labels),
+        # Hierarchical labels -- always paired with a sheet-pin on the
+        # parent sheet.  Listed here for completeness; a single
+        # hierarchical label with a single pin counterpart is unusual
+        # but still a valid orphan signal.
+        (local_positions, schematic.hierarchical_labels),
+        # Global labels (cross-sheet scope).
+        (global_positions, schematic.global_labels),
+    ):
+        for lbl in labels:
+            text = getattr(lbl, "text", "") or ""
+            pos = getattr(lbl, "position", (0.0, 0.0))
+            if text:
+                positions.setdefault(text, []).append((pos[0], pos[1], sheet_path))
+    return local_positions
 
 
 def _resolve_pin_positions(
@@ -256,6 +260,40 @@ def _collect_label_pin_endpoints(
     return reached
 
 
+def _lone_pin(
+    occurrences: list[tuple[float, float, str]],
+    per_sheet_wires: dict[str, list],
+    per_sheet_pins: dict[str, list[tuple[str, str, float, float]]],
+) -> tuple[str, str, float, float, str] | None:
+    """Return the only distinct pin a group of same-named labels reaches.
+
+    Two pins are the same when their ``(reference, pin number)`` match.
+    The search stops at the second distinct pin: the group is then not
+    an orphan, so its remaining labels are not walked.
+
+    Args:
+        occurrences: ``(x_mm, y_mm, sheet_path)`` of every label in the
+            group, in the order they are walked.
+        per_sheet_wires: Wires of each sheet, keyed by sheet path.
+        per_sheet_pins: Pin positions of each sheet, keyed by sheet path.
+
+    Returns:
+        ``(reference, pin_number, x_mm, y_mm, sheet_path)`` where the
+        pin was first reached, or ``None`` when the group reaches no
+        pin or more than one.
+    """
+    lone: tuple[str, str, float, float, str] | None = None
+    for x, y, sheet_path in occurrences:
+        for ref, pin_num, px, py in _collect_label_pin_endpoints(
+            (x, y), per_sheet_wires[sheet_path], per_sheet_pins[sheet_path]
+        ):
+            if lone is None:
+                lone = (ref, pin_num, px, py, sheet_path)
+            elif (ref, pin_num) != lone[:2]:
+                return None
+    return lone
+
+
 def find_orphan_labels(
     sheets: list[tuple[str, object]],
     lib_symbols: dict[str, object],
@@ -275,106 +313,50 @@ def find_orphan_labels(
         labels are detected.
     """
     # Pool global-label positions across all sheets; local and
-    # hierarchical labels stay per-sheet (single-sheet scope).
+    # hierarchical labels stay per sheet placement (single-sheet scope).
     global_positions: dict[str, list[tuple[float, float, str]]] = {}
-    per_sheet_label_positions: list[tuple[str, dict[str, list[tuple[float, float, str]]]]] = []
+    local_positions: list[dict[str, list[tuple[float, float, str]]]] = []
     per_sheet_pins: dict[str, list[tuple[str, str, float, float]]] = {}
     per_sheet_wires: dict[str, list] = {}
     per_sheet_no_connects: dict[str, list[tuple[float, float]]] = {}
 
     for sheet_path, sch in sheets:
-        local_pos = _collect_label_positions(sch, sheet_path)
-        per_sheet_label_positions.append((sheet_path, local_pos))
-        for gl in sch.global_labels:
-            text = getattr(gl, "text", "") or ""
-            pos = getattr(gl, "position", (0.0, 0.0))
-            if text:
-                global_positions.setdefault(text, []).append((pos[0], pos[1], sheet_path))
+        local_positions.append(_collect_label_positions(sch, sheet_path, global_positions))
         per_sheet_pins[sheet_path] = _resolve_pin_positions(sch, lib_symbols)
         per_sheet_wires[sheet_path] = list(sch.wires)
         per_sheet_no_connects[sheet_path] = [
             (nc.position[0], nc.position[1]) for nc in sch.no_connects
         ]
 
-    findings: list[OrphanLabelFinding] = []
+    # Globals first, then each placement's local groups in sheet order.
+    # A name that is global on any sheet -- even a later one -- is
+    # judged once by its design-wide group, so its local groups are
+    # dropped.
+    groups = list(global_positions.items())
+    for placement in local_positions:
+        groups.extend(item for item in placement.items() if item[0] not in global_positions)
 
-    # Tally pins reached per global label across the whole design.
-    for label_name, occurrences in global_positions.items():
+    findings: list[OrphanLabelFinding] = []
+    for label_name, occurrences in groups:
         if not _is_intended_signal_name(label_name):
             continue
-        reached: list[tuple[str, str, float, float, str]] = []
-        for x, y, sheet_path in occurrences:
-            pins = _collect_label_pin_endpoints(
-                (x, y),
-                per_sheet_wires[sheet_path],
-                per_sheet_pins[sheet_path],
+        lone = _lone_pin(occurrences, per_sheet_wires, per_sheet_pins)
+        if lone is None:
+            continue
+        ref, pin_num, px, py, sheet_path = lone
+        # Skip if this pin has an explicit no_connect flag.
+        if any(
+            _approx_eq(nx, px) and _approx_eq(ny, py)
+            for nx, ny in per_sheet_no_connects[sheet_path]
+        ):
+            continue
+        findings.append(
+            OrphanLabelFinding(
+                label_name=label_name,
+                sheet=sheet_path,
+                pin_ref=f"{ref}.{pin_num}",
+                position_mm=(px, py),
             )
-            for ref, pin_num, px, py in pins:
-                reached.append((ref, pin_num, px, py, sheet_path))
-        # Deduplicate by (ref, pin_num).
-        seen_pins: set[tuple[str, str]] = set()
-        unique = []
-        for ref, pin_num, px, py, sheet_path in reached:
-            key = (ref, pin_num)
-            if key in seen_pins:
-                continue
-            seen_pins.add(key)
-            unique.append((ref, pin_num, px, py, sheet_path))
-        if len(unique) == 1:
-            ref, pin_num, px, py, sheet_path = unique[0]
-            # Skip if this pin has an explicit no_connect flag.
-            no_connects = per_sheet_no_connects.get(sheet_path, [])
-            if any(_approx_eq(nx, px) and _approx_eq(ny, py) for nx, ny in no_connects):
-                continue
-            findings.append(
-                OrphanLabelFinding(
-                    label_name=label_name,
-                    sheet=sheet_path,
-                    pin_ref=f"{ref}.{pin_num}",
-                    position_mm=(px, py),
-                )
-            )
-
-    # Per-sheet check for local + hierarchical labels.  We compare
-    # within the sheet only -- a local label cannot reach pins on
-    # other sheets.
-    for sheet_path, local_pos in per_sheet_label_positions:
-        for label_name, occurrences in local_pos.items():
-            if label_name in global_positions:
-                # Already handled by the global pass.
-                continue
-            if not _is_intended_signal_name(label_name):
-                continue
-            reached_pins: list[tuple[str, str, float, float]] = []
-            for x, y, _ in occurrences:
-                reached_pins.extend(
-                    _collect_label_pin_endpoints(
-                        (x, y),
-                        per_sheet_wires[sheet_path],
-                        per_sheet_pins[sheet_path],
-                    )
-                )
-            # Deduplicate.
-            seen_pins = set()
-            unique_pins = []
-            for ref, pin_num, px, py in reached_pins:
-                key = (ref, pin_num)
-                if key in seen_pins:
-                    continue
-                seen_pins.add(key)
-                unique_pins.append((ref, pin_num, px, py))
-            if len(unique_pins) == 1:
-                ref, pin_num, px, py = unique_pins[0]
-                no_connects = per_sheet_no_connects.get(sheet_path, [])
-                if any(_approx_eq(nx, px) and _approx_eq(ny, py) for nx, ny in no_connects):
-                    continue
-                findings.append(
-                    OrphanLabelFinding(
-                        label_name=label_name,
-                        sheet=sheet_path,
-                        pin_ref=f"{ref}.{pin_num}",
-                        position_mm=(px, py),
-                    )
-                )
+        )
 
     return findings

@@ -13,7 +13,9 @@ exercised in isolation from the KiCad file format.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from kicad_tools.validate import sch_orphan_label as rule
 from kicad_tools.validate.sch_orphan_label import (
     OrphanLabelFinding,
     _is_intended_signal_name,
@@ -99,6 +101,26 @@ def _sheet(
         junctions=junctions or [],
         no_connects=no_connects or [],
     )
+
+
+def _stub(lib_symbols: dict, reference: str, pin: str, x: float, y: float):
+    """Place one pin at ``(x, y)`` wired to a label point 10 mm to its right.
+
+    Registers the symbol's library shim in ``lib_symbols`` and returns
+    ``(symbol, wire, label_position)``.
+    """
+    lib_id = f"Stub:{len(lib_symbols)}"
+    lib_symbols[lib_id] = _FakeLibSymbol({pin: (x, y)})
+    return _symbol(reference, lib_id), _wire(x, y, x + 10.0, y), (x + 10.0, y)
+
+
+def _find_recording_searches(sheets, lib_symbols):
+    """Run the rule; return ``(findings, label positions searched, in order)``."""
+    with patch.object(
+        rule, "_collect_label_pin_endpoints", wraps=rule._collect_label_pin_endpoints
+    ) as search:
+        findings = find_orphan_labels(sheets=sheets, lib_symbols=lib_symbols)
+    return findings, [call.args[0] for call in search.call_args_list]
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +300,211 @@ class TestOrphanLabelDetection:
         assert len(findings) == 1
         assert findings[0].kind == "error"
         assert isinstance(findings[0], OrphanLabelFinding)
+
+
+class TestScopesShareOneEarlyStoppingLoop:
+    """Global and per-placement groups stop at the second distinct pin.
+
+    Issue #12092: both scopes answer the same one-pin question, so each
+    group is walked only until a second distinct ``(reference, pin)``
+    is known.  Findings, their order and the pin location they report
+    are unchanged.
+    """
+
+    def test_later_global_shadows_earlier_local(self):
+        """A name that is global on a later sheet is never a local group."""
+        libs: dict = {}
+        u1, w1, local_at = _stub(libs, "U1", "1", 10.0, 10.0)
+        u2, w2, global_at = _stub(libs, "U2", "5", 30.0, 30.0)
+        first = _sheet(symbols=[u1], labels=[_label("SIG", *local_at)], wires=[w1])
+        later = _sheet(symbols=[u2], global_labels=[_label("SIG", *global_at)], wires=[w2])
+
+        findings, searched = _find_recording_searches(
+            [("a.kicad_sch", first), ("b.kicad_sch", later)], libs
+        )
+
+        assert findings == [
+            OrphanLabelFinding(
+                label_name="SIG", sheet="b.kicad_sch", pin_ref="U2.5", position_mm=(30.0, 30.0)
+            )
+        ]
+        assert searched == [global_at]
+
+    def test_repeated_placement_keeps_one_local_group_each(self):
+        """A sheet placed twice pools its globals and keeps two local groups."""
+        libs: dict = {}
+        u1, w1, local_at = _stub(libs, "U1", "1", 10.0, 10.0)
+        u2, w2, global_at = _stub(libs, "U2", "2", 10.0, 20.0)
+        child = _sheet(
+            symbols=[u1, u2],
+            labels=[_label("LOCAL_SIG", *local_at)],
+            global_labels=[_label("GLOBAL_SIG", *global_at)],
+            wires=[w1, w2],
+        )
+
+        findings, searched = _find_recording_searches(
+            [("root.kicad_sch", _sheet()), ("child.kicad_sch", child), ("child.kicad_sch", child)],
+            libs,
+        )
+
+        local = OrphanLabelFinding(
+            label_name="LOCAL_SIG",
+            sheet="child.kicad_sch",
+            pin_ref="U1.1",
+            position_mm=(10.0, 10.0),
+        )
+        assert findings == [
+            OrphanLabelFinding(
+                label_name="GLOBAL_SIG",
+                sheet="child.kicad_sch",
+                pin_ref="U2.2",
+                position_mm=(10.0, 20.0),
+            ),
+            local,
+            local,
+        ]
+        assert searched == [global_at, global_at, local_at, local_at]
+
+    def test_local_and_hierarchical_labels_share_a_group(self):
+        """Same-named local and hierarchical labels on a sheet are one group."""
+        libs: dict = {}
+        u1, w1, local_at = _stub(libs, "U1", "1", 10.0, 10.0)
+        j1, w2, hier_at = _stub(libs, "J1", "1", 10.0, 20.0)
+        j2, w3, unsearched_at = _stub(libs, "J2", "1", 10.0, 30.0)
+        sheet = _sheet(
+            symbols=[u1, j1, j2],
+            labels=[_label("BUS", *local_at)],
+            hierarchical_labels=[_label("BUS", *hier_at), _label("BUS", *unsearched_at)],
+            wires=[w1, w2, w3],
+        )
+
+        findings, searched = _find_recording_searches([("root.kicad_sch", sheet)], libs)
+
+        assert findings == []
+        assert searched == [local_at, hier_at]
+
+    def test_no_connect_counts_only_where_the_pin_was_first_reached(self):
+        """A repeat of the lone pin elsewhere neither adds a pin nor a flag."""
+        libs: dict = {}
+        u1_a, w1, first_at = _stub(libs, "U1", "1", 10.0, 10.0)
+        u1_b, w2, second_at = _stub(libs, "U1", "1", 50.0, 50.0)
+
+        def sheets(first_flags, second_flags):
+            return [
+                (
+                    "a.kicad_sch",
+                    _sheet(
+                        symbols=[u1_a],
+                        global_labels=[_label("SIG", *first_at)],
+                        wires=[w1],
+                        no_connects=first_flags,
+                    ),
+                ),
+                (
+                    "b.kicad_sch",
+                    _sheet(
+                        symbols=[u1_b],
+                        global_labels=[_label("SIG", *second_at)],
+                        wires=[w2],
+                        no_connects=second_flags,
+                    ),
+                ),
+            ]
+
+        findings, searched = _find_recording_searches(sheets([], [_no_connect(50.0, 50.0)]), libs)
+
+        assert findings == [
+            OrphanLabelFinding(
+                label_name="SIG", sheet="a.kicad_sch", pin_ref="U1.1", position_mm=(10.0, 10.0)
+            )
+        ]
+        assert searched == [first_at, second_at]
+
+        findings, searched = _find_recording_searches(sheets([_no_connect(10.0, 10.0)], []), libs)
+
+        assert findings == []
+        assert searched == [first_at, second_at]
+
+    def test_second_distinct_pin_stops_the_group(self):
+        """Labels after the second distinct pin are not searched."""
+        libs: dict = {}
+        u2a, w1, vm1 = _stub(libs, "U2", "4", 10.0, 10.0)
+        u2b, w2, vm2 = _stub(libs, "U2", "11", 10.0, 20.0)
+        u3, w3, vm3 = _stub(libs, "U3", "1", 10.0, 30.0)
+        u4, w4, vm4 = _stub(libs, "U4", "1", 10.0, 40.0)
+        u5, w5, next_at = _stub(libs, "U5", "7", 10.0, 50.0)
+        sheet = _sheet(
+            symbols=[u2a, u2b, u3, u4, u5],
+            global_labels=[
+                _label("VM", *vm1),
+                _label("VM", *vm2),
+                _label("VM", *vm3),
+                _label("VM", *vm4),
+                _label("NEXT_SIG", *next_at),
+            ],
+            wires=[w1, w2, w3, w4, w5],
+        )
+
+        findings, searched = _find_recording_searches([("root.kicad_sch", sheet)], libs)
+
+        assert findings == [
+            OrphanLabelFinding(
+                label_name="NEXT_SIG",
+                sheet="root.kicad_sch",
+                pin_ref="U5.7",
+                position_mm=(10.0, 50.0),
+            )
+        ]
+        assert searched == [vm1, vm2, next_at]
+
+    def test_two_pins_from_one_search_stop_the_group(self):
+        """One search that reaches two distinct pins already settles it."""
+        libs: dict = {}
+        u1, w1, first_at = _stub(libs, "U1", "1", 10.0, 10.0)
+        j1, _, _ = _stub(libs, "J1", "1", 30.0, 10.0)
+        u2, w3, later_at = _stub(libs, "U2", "1", 10.0, 20.0)
+        sheet = _sheet(
+            symbols=[u1, j1, u2],
+            global_labels=[_label("SIG", *first_at), _label("SIG", *later_at)],
+            # first_at is wired to U1.1 on its left and J1.1 on its right.
+            wires=[w1, _wire(20.0, 10.0, 30.0, 10.0), w3],
+        )
+
+        findings, searched = _find_recording_searches([("root.kicad_sch", sheet)], libs)
+
+        assert findings == []
+        assert searched == [first_at]
+
+    def test_global_labels_read_once_per_placement(self):
+        """``Schematic.global_labels`` reparses on every read; read it once."""
+        libs: dict = {}
+        u1, w1, at = _stub(libs, "U1", "1", 10.0, 10.0)
+        reads = []
+
+        class _CountingSheet(SimpleNamespace):
+            @property
+            def global_labels(self):
+                reads.append(self.name)
+                return [_label("SIG", *at)]
+
+        def counting_sheet(name):
+            return _CountingSheet(
+                name=name,
+                symbols=[u1],
+                labels=[],
+                hierarchical_labels=[],
+                wires=[w1],
+                junctions=[],
+                no_connects=[],
+            )
+
+        findings = find_orphan_labels(
+            sheets=[("a.kicad_sch", counting_sheet("a")), ("b.kicad_sch", counting_sheet("b"))],
+            lib_symbols=libs,
+        )
+
+        assert [f.label_name for f in findings] == ["SIG"]
+        assert reads == ["a", "b"]
 
 
 class TestDnpAndMissingLibSymbol:
