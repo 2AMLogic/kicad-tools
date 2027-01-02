@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING
 
 from kicad_tools.core.atomic_write import SourceChangedError
 from kicad_tools.core.sexp_file import save_pcb
-from kicad_tools.schema.pcb import _find_all_footprints
+from kicad_tools.schema.pcb import _find_all_footprints, _sexp_text_hidden
 from kicad_tools.sexp.parser import SExp, parse_string
 
 if TYPE_CHECKING:
@@ -130,6 +130,14 @@ FP_TEXT_TYPES = ("fp_text", "property")
 
 # Text element types at board level.
 GR_TEXT_TYPES = ("gr_text",)
+
+# Leading positional atoms of each text type -- the text of a ``gr_text``, the
+# kind and text of an ``fp_text``, the name and value of a ``property``.  The
+# schema's ``hide`` parser skips them, so a text reading ``"hide"`` is content
+# and not a flag.  The text repairs take visibility from that parser because
+# the checks do: a private reading here left visible text the checks report
+# unrepaired (Issue #12098).
+_TEXT_POSITIONAL_ATOMS = {"fp_text": 2, "property": 2, "gr_text": 1}
 
 
 @dataclass
@@ -1403,39 +1411,6 @@ class SilkscreenRepairer:
             width_node.set_atom(0, min_width_mm)
 
     @staticmethod
-    def _is_hidden(text_node: SExp) -> bool:
-        """Return True if a text node is hidden.
-
-        KiCad uses several conventions:
-        - ``(hide yes)`` sub-node on the text or property node
-        - A bare ``hide`` atom inside the ``effects`` node
-        - A ``(hide)`` sub-node inside ``effects``
-        """
-        # Check for (hide yes) sub-node directly on text node
-        hide_node = text_node.find("hide")
-        if hide_node is not None:
-            atom = hide_node.get_first_atom()
-            if atom is not None and str(atom) == "yes":
-                return True
-            # (hide) with no atoms is also considered hidden
-            if atom is None:
-                return True
-        # Check for bare "hide" atom among direct children
-        for child in text_node.children:
-            if child.is_atom and str(child.value) == "hide":
-                return True
-        # Check inside (effects ...) for bare "hide" atom or (hide) sub-node
-        effects = text_node.find("effects")
-        if effects is not None:
-            for child in effects.children:
-                if child.is_atom and str(child.value) == "hide":
-                    return True
-            hide_in_effects = effects.find("hide")
-            if hide_in_effects is not None:
-                return True
-        return False
-
-    @staticmethod
     def _get_font_size(text_node: SExp) -> tuple[float, float] | None:
         """Return (width, height) from a text node's font size, or None."""
         effects = text_node.find("effects")
@@ -1481,7 +1456,7 @@ class SilkscreenRepairer:
         if not self._is_silkscreen(text_node):
             return
 
-        if self._is_hidden(text_node):
+        if _sexp_text_hidden(text_node, prefix=_TEXT_POSITIONAL_ATOMS[str(text_node.name)]):
             return
 
         font_size = self._get_font_size(text_node)
@@ -1553,7 +1528,7 @@ class SilkscreenRepairer:
         if not self._is_silkscreen(text_node):
             return
 
-        if self._is_hidden(text_node):
+        if _sexp_text_hidden(text_node, prefix=_TEXT_POSITIONAL_ATOMS[str(text_node.name)]):
             return
 
         font = None

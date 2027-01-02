@@ -1529,35 +1529,52 @@ def _authored_thickness(font: SExp) -> float | None:
     return value if value is not None and value > 0 else None
 
 
-def _sexp_text_hidden(sexp: SExp, *, prefix: int) -> bool:
-    """Parse KiCad's ``hide`` token across item-level and ``effects`` children.
+def _iter_text_hide_directives(sexp: SExp, *, prefix: int) -> Iterator[tuple[SExp, int, bool]]:
+    """Yield ``(parent, index, hidden)`` for each ``hide`` token of a text item.
 
-    Matches KiCad's S-expression reader order: an unquoted bare ``hide`` atom,
-    ``(hide)``, or ``(hide yes)`` sets hidden to ``True``; ``(hide no)`` sets
-    it to ``False``.  Leading positional atoms (``prefix``) are skipped so a
-    text value of ``"hide"`` is never misread as the flag.
+    The walk follows KiCad's S-expression reader order across the item's own
+    children and those of its ``effects`` child: an unquoted bare ``hide``
+    atom, ``(hide)`` and ``(hide yes)`` hide the text, ``(hide no)`` shows it.
+    A later token overrides an earlier one, so the last value yielded is the
+    item's visibility.  Leading positional atoms (``prefix``: one for
+    ``gr_text``, two for ``fp_text`` and ``property``) are skipped and a
+    quoted atom is never a flag, so a text value of ``"hide"`` is content.
+
+    ``parent.children[index]`` is the token itself, which lets a writer remove
+    exactly what the reader recognised (Issue #12098).  Collect the walk before
+    editing, and delete in reverse order so earlier indices stay valid.
     """
-    hidden = False
 
-    def _scan(container: SExp, start: int) -> None:
-        nonlocal hidden
-        for child in container.children[start:]:
+    def _scan(container: SExp, start: int) -> Iterator[tuple[SExp, int, bool]]:
+        for index in range(start, len(container.children)):
+            child = container.children[index]
             if child.is_atom:
                 if child.value == "hide" and not child._originally_quoted:
-                    hidden = True
+                    yield container, index, True
             elif child.name == "hide":
                 if not child.children:
-                    hidden = True
+                    yield container, index, True
                 else:
                     val = child.get_string(0)
                     if val == "yes":
-                        hidden = True
+                        yield container, index, True
                     elif val == "no":
-                        hidden = False
+                        yield container, index, False
             elif container is sexp and child.name == "effects":
-                _scan(child, 0)
+                yield from _scan(child, 0)
 
-    _scan(sexp, prefix)
+    yield from _scan(sexp, prefix)
+
+
+def _sexp_text_hidden(sexp: SExp, *, prefix: int) -> bool:
+    """Whether KiCad's ``hide`` tokens leave a text item hidden.
+
+    The last token of :func:`_iter_text_hide_directives` is authoritative; a
+    text with none is visible.
+    """
+    hidden = False
+    for _parent, _index, flag in _iter_text_hide_directives(sexp, prefix=prefix):
+        hidden = flag
     return hidden
 
 
