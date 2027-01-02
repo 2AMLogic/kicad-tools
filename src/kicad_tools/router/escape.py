@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from .rules import DesignRules, NetClassRouting
 
 from kicad_tools.core.geometry import point_to_segment_distance
-from kicad_tools.core.types import copper_layers_in_span, copper_span_contains
+from kicad_tools.core.types import copper_layers_in_span
 
 from .layers import Layer, LayerType
 from .pad_geometry import pad_point_distance
@@ -235,38 +235,6 @@ class EscapeRoute:
     ring_index: int = 0
     # A pad-to-barrel stub has no outgoing track until the main search lands.
     requires_main_route: bool = False
-
-
-def escape_endpoint_copper_extent(escape: EscapeRoute) -> float | None:
-    """Width (mm) of the copper that actually exists at an escape endpoint.
-
-    Issue #5398: an escape endpoint is the open end of the escape
-    conductor -- a trace of ``Segment.width`` (KiCad renders a track with
-    round end caps, so the copper at the very end is a disc of that
-    diameter) and, for a via-in-pad rescue, the via's annular ring.  It is
-    NOT a copy of the escaped pad's metal: the pad sits at the *other* end
-    of the escape stub.
-
-    Returns:
-        The largest conductor width/diameter incident on
-        :attr:`EscapeRoute.escape_point`, or ``None`` when the escape
-        carries no committed geometry there (the caller then has to fall
-        back to the pad's own copper).
-    """
-    ex, ey = escape.escape_point
-    extent = 0.0
-    for seg in getattr(escape, "segments", None) or ():
-        if seg.layer != escape.escape_layer:
-            continue
-        for sx, sy in ((seg.x1, seg.y1), (seg.x2, seg.y2)):
-            # Only the disc contained in the real round end cap is metal.
-            extent = max(extent, float(seg.width) - 2 * math.hypot(sx - ex, sy - ey))
-    via = getattr(escape, "via", None)
-    if via is not None:
-        via_lo, via_hi = getattr(via, "drilled_layers", via.layers)
-        if copper_span_contains(via_lo, via_hi, escape.escape_layer):
-            extent = max(extent, float(via.diameter) - 2 * math.hypot(via.x - ex, via.y - ey))
-    return extent if extent > 0.0 else None
 
 
 def _escape_endpoint_connected_extents(pad: Pad, escape: EscapeRoute) -> dict[Layer, float]:

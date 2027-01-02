@@ -10,7 +10,11 @@ from types import SimpleNamespace
 import pytest
 from shapely.geometry import box
 
-from kicad_tools.router.escape import EscapeDirection, EscapeRoute, escape_endpoint_copper_extent
+from kicad_tools.router.escape import (
+    EscapeDirection,
+    EscapeRoute,
+    _escape_endpoint_connected_extents,
+)
 from kicad_tools.router.fixed_copper import FixedFill, FixedFillObstacles
 from kicad_tools.router.grid import RoutingGrid
 from kicad_tools.router.layers import Layer, LayerStack
@@ -67,7 +71,8 @@ def test_escape_extent_sees_barrel_on_bcu():
         escape_layer=Layer.B_CU,
         via=_via(),
     )
-    assert escape_endpoint_copper_extent(esc) == pytest.approx(0.6)
+    extents = _escape_endpoint_connected_extents(esc.pad, esc)
+    assert extents.get(Layer.B_CU) == pytest.approx(0.6)
 
 
 def test_kelvin_isolation_blocks_barrel_on_bcu():
@@ -191,7 +196,9 @@ def test_escape_extent_micro_not_on_bcu():
         escape_layer=Layer.B_CU,
         via=_via(is_micro=True),
     )
-    assert escape_endpoint_copper_extent(esc) != pytest.approx(0.6)
+    extents = _escape_endpoint_connected_extents(esc.pad, esc)
+    assert extents.get(Layer.IN1_CU) == pytest.approx(0.6)
+    assert extents.get(Layer.B_CU) is None
 
 
 def test_kelvin_isolation_micro_leaves_bcu_free():
