@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from kicad_tools.schema.pcb import Zone
 
 # Canonical copper layer ordering from top (front) to bottom (back).
 # KiCad supports up to 30 inner layers named In1.Cu .. In30.Cu.
@@ -86,6 +89,20 @@ def get_copper_layers(sexp: Any) -> list[str]:
     # Stable: entries that share a position keep their declaration order.
     positioned.sort(key=lambda entry: entry[0])
     return [name for _, name in positioned]
+
+
+def explicit_pour_layers(zone: Zone) -> list[str]:
+    """Return a pour's literal layer names once each, primary layer first.
+
+    The parser can copy the first ``layers`` entry into ``layer``. Preserve
+    declaration order and legacy names like ``VDD``. Keepout rules handle
+    wildcard selectors separately.
+    """
+    out: list[str] = []
+    for name in (zone.layer, *getattr(zone, "layers", ())):
+        if name and "*" not in name and "&" not in name and name not in out:
+            out.append(name)
+    return out
 
 
 def pad_copper_layers(layers: Iterable[str], copper: list[str]) -> frozenset[str]:

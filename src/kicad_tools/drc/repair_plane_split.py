@@ -77,7 +77,7 @@ from shapely.validation import make_valid  # type: ignore[import-untyped]
 
 from kicad_tools._shapely import require_shapely
 from kicad_tools.cli.repair_plane_split_options import DEFAULT_MAX_SPAN_MM, DEFAULT_MAX_TRANSFERS
-from kicad_tools.core.layers import via_spans_layer
+from kicad_tools.core.layers import explicit_pour_layers, via_spans_layer
 from kicad_tools.core.pcb_item_locks import BoardItemLocks
 from kicad_tools.router.board_clearance_rules import (
     BoardClearanceRules,
@@ -92,7 +92,6 @@ from kicad_tools.validate.rules.plane_split import (
     _Group,
     _Item,
     _keepout_covers,
-    _layers_of,
     collect_copper_items,
     keepout_geometry,
     zone_pieces,
@@ -759,7 +758,7 @@ class _Planner:
             outline = self.outline(zone)
             if net == 0 or outline is None:
                 continue
-            for layer in _layers_of(zone):
+            for layer in explicit_pour_layers(zone):
                 items = self.by_layer.get(layer, [])
                 near = [it for it in items if it.geom.intersects(outline)]
                 if not any(it.kind == "track" and it.net_number != net for it in near):
@@ -778,7 +777,7 @@ class _Planner:
         for index, zone in enumerate(self.pours):
             if self.resolve(zone.net_number, zone.net_name) == 0:
                 continue
-            for layer in _layers_of(zone):
+            for layer in explicit_pour_layers(zone):
                 counts[(index, layer)] = len(self.pieces(zone, layer))
         return counts
 
@@ -1755,7 +1754,7 @@ class _Planner:
         touched = unary_union([it.geom for it in (*via_items, *track_items, *stub_items)])
         touched = touched.buffer(1.0)
         for index, other in enumerate(self.pours):
-            for other_layer in _layers_of(other):
+            for other_layer in explicit_pour_layers(other):
                 if (index, other_layer) == (zone_index, layer):
                     continue
                 outline = self.outline(other)
