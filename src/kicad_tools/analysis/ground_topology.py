@@ -35,12 +35,10 @@ scan.
 
 Reuse strategy
 --------------
-Per-net copper / zone graph construction is **delegated** to
-:class:`kicad_tools.validate.connectivity.ConnectivityValidator` (its
-``_build_connectivity_graph`` and ``_get_net_pads`` methods are called
-twice, once per ground net).  No refactoring of the connectivity
-validator is required for Phase 2b; the per-net engine is already
-graph-shaped and the cross-net union step is the only new work.
+:class:`kicad_tools.validate.connectivity.ConnectivityValidator` identifies
+the pins wired to another pad through copper or zone fill on each ground.
+The bridge check needs only those names, so it avoids storing every pair
+of connected pads on large ground planes.
 """
 
 from __future__ import annotations
@@ -281,35 +279,16 @@ def _analyze_ground_topology_impl(pcb: PCB) -> list[GroundTopologyResult]:
             for a_name in sorted(analog_grounds.values())
         ]
 
-    # Build per-net connectivity graphs for every involved ground net.
-    # We delegate to ConnectivityValidator: it already handles segments,
-    # vias, zone-polygon containment and segment-chain transitive closure.
     from kicad_tools.validate.connectivity import ConnectivityValidator
 
     validator = ConnectivityValidator(pcb)
-
-    ground_graphs: dict[int, dict[str, set[str]]] = {}
-    for net_number in list(analog_grounds) + list(digital_grounds):
-        # Per-net zone tracking attribute that ``_build_connectivity_graph``
-        # writes to.  Reset before each call so state from a previous net
-        # does not leak.
-        validator._last_zone_connected_pads = set()
+    wired_pads: dict[int, set[str]] = {}
+    for net_number in (*analog_grounds, *digital_grounds):
         try:
-            physical_graph = validator._build_connectivity_graph(net_number)
-            logical_graph: dict[str, set[str]] = {}
-            for node, neighbors in physical_graph.items():
-                # This consumer only asks whether a logical bridge pin has
-                # an external neighbor. Preserve every occurrence's edges;
-                # never feed this display projection back into copper LVS.
-                binding = validator.pad_bindings.get(node)
-                logical = ".".join(binding) if binding is not None else node
-                logical_graph.setdefault(logical, set()).update(neighbors)
-            ground_graphs[net_number] = logical_graph
+            wired_pads[net_number] = validator._wired_pad_names(net_number)
         except Exception:  # noqa: BLE001
-            # If a single ground net's graph build fails, treat it as
-            # empty — bridges into that ground will be flagged unwired
-            # rather than crashing the whole audit.
-            ground_graphs[net_number] = {}
+            # Treat only the failed ground as unwired.
+            wired_pads[net_number] = set()
 
     # Pick the canonical digital-ground name to report against, even when
     # the board has multiple digital grounds (e.g. both GND and DGND).
@@ -324,7 +303,7 @@ def _analyze_ground_topology_impl(pcb: PCB) -> list[GroundTopologyResult]:
             analog_name=a_name,
             digital_canonical=digital_canonical,
             digital_net_numbers=digital_net_numbers,
-            ground_graphs=ground_graphs,
+            wired_pads=wired_pads,
         )
         results.append(result)
 
@@ -353,14 +332,14 @@ def _analyze_one_analog_ground(
     analog_name: str,
     digital_canonical: str,
     digital_net_numbers: set[int],
-    ground_graphs: dict[int, dict[str, set[str]]],
+    wired_pads: dict[int, set[str]],
 ) -> GroundTopologyResult:
     """Build a :class:`GroundTopologyResult` for one analog-ground net."""
     bridges = _collect_candidate_bridges(
         pcb=pcb,
         analog_net_number=analog_net_number,
         digital_net_numbers=digital_net_numbers,
-        ground_graphs=ground_graphs,
+        wired_pads=wired_pads,
     )
 
     wired = [b for b in bridges if b.is_wired]
@@ -388,7 +367,7 @@ def _collect_candidate_bridges(
     pcb: PCB,
     analog_net_number: int,
     digital_net_numbers: set[int],
-    ground_graphs: dict[int, dict[str, set[str]]],
+    wired_pads: dict[int, set[str]],
 ) -> list[BridgeInfo]:
     """Walk the PCB's footprints and return every recognised bridge candidate."""
     bridges: list[BridgeInfo] = []
@@ -435,14 +414,9 @@ def _collect_candidate_bridges(
             # Must touch BOTH grounds to be a bridge.
             continue
 
-        analog_wired = _pad_set_wired(
-            analog_pads,
-            ground_graphs.get(analog_net_number, {}),
-        )
-        digital_wired = _any_pad_wired_in_any_digital_ground(
-            digital_pads,
-            digital_net_numbers,
-            ground_graphs,
+        analog_wired = any(pad in wired_pads[analog_net_number] for pad in analog_pads)
+        digital_wired = any(
+            pad in wired_pads[net] for net in digital_net_numbers for pad in digital_pads
         )
 
         bridges.append(
@@ -479,48 +453,6 @@ def _classify_bridge_component(fp: object) -> str | None:
     if ref.upper().startswith("R") and _ZERO_OHM_VALUE_RE.match(value.strip()):
         return "zero_ohm"
     return None
-
-
-def _pad_set_wired(
-    bridge_pads: list[str],
-    graph: dict[str, set[str]],
-) -> bool:
-    """Return True when at least one bridge pad attaches to copper/zone.
-
-    A pad is "wired" when it has at least one neighbor in the per-net
-    connectivity graph — i.e. it is electrically reachable to another pad
-    on the same net through routed copper or zone fill.
-
-    A bridge whose pad has no graph neighbors is considered floating: no
-    routed copper, segment chain or zone polygon containment connected it
-    to any other pad on the same net.  Phase 2b reports such bridges with
-    a distinct "bridge present but not wired" advisory rather than
-    counting them toward the single-point bond.
-    """
-    if not graph:
-        return False
-    for pad_id in bridge_pads:
-        # Pad has at least one neighbor on its own net's graph.
-        neighbors = graph.get(pad_id)
-        if neighbors:
-            return True
-    return False
-
-
-def _any_pad_wired_in_any_digital_ground(
-    digital_pads: list[str],
-    digital_net_numbers: set[int],
-    ground_graphs: dict[int, dict[str, set[str]]],
-) -> bool:
-    """A bridge's digital pad may sit on any of several digital grounds.
-
-    Walk every digital ground net and consider the pad wired if any of
-    them reports a neighbor.
-    """
-    for net_number in digital_net_numbers:
-        if _pad_set_wired(digital_pads, ground_graphs.get(net_number, {})):
-            return True
-    return False
 
 
 def _build_advisory(
