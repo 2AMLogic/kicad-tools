@@ -8,32 +8,75 @@ Differential pairs (USB, Ethernet, LVDS, etc.) require:
 
 from __future__ import annotations
 
+import re
+from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from ..mistakes import (
-    Mistake,
-    MistakeCategory,
-    is_differential_pair_net,
-    trace_length,
-)
+from ...router.diffpair import DifferentialPairType, detect_differential_pairs
+from ..mistakes import Mistake, MistakeCategory, is_supply_net
 
 if TYPE_CHECKING:
     from ...schema.pcb import PCB
 
 
-# Maximum length mismatch for USB 2.0 high-speed (mm)
+# Maximum length mismatch for USB pairs (mm)
 MAX_USB_SKEW_MM = 2.0
 
 # Maximum length mismatch for general differential pairs (mm)
 MAX_GENERAL_SKEW_MM = 5.0
 
+# Match the last polarity token in the sheet-local name (DP_TXP, USB_DP1,
+# USB_D+_CONN). A bare substring like the DP in ADP_EN is insufficient.
+_LEGACY_POSITIVE = re.compile(
+    r"(?:.*[/_-])?(?:USB\d*)?(D[+P]|[TR]X[+P]|LVDS\+)\d*(?:[)_-][^/]*)?",
+    re.IGNORECASE,
+)
+
+
+def _find_differential_pairs(pcb: PCB) -> list[tuple[str, str, bool]]:
+    """Return positive name, negative name and USB flag for each complete pair."""
+    names = {number: net.name for number, net in pcb.nets.items()}
+    pairs = []
+    paired: set[str] = set()
+    for pair in detect_differential_pairs(names):
+        pos, neg = pair.positive.net_name, pair.negative.net_name
+        paired.update((pos, neg))
+        # VBUS+ and VBUS- are supply terminals.
+        if pair.positive.notation == "plus_minus" and is_supply_net(pair.name):
+            continue
+        is_usb = pair.pair_type in (DifferentialPairType.USB2, DifferentialPairType.USB3)
+        pairs.append((pos, neg, is_usb or pos.rsplit("/", 1)[-1].upper() == "D+"))
+
+    # Keep legacy spellings only for nets the router didn't pair. KiCad's
+    # Net-(J1-D+-PadA6) includes a pad ID that differs between polarities.
+    remaining: dict[str, list[str]] = defaultdict(list)
+    for name in names.values():
+        if name not in paired:
+            key = re.sub(r"-Pad\w+\)$", ")", name) if name.startswith("Net-(") else name
+            remaining[key].append(name)
+
+    for key, positives in remaining.items():
+        match = _LEGACY_POSITIVE.fullmatch(key)
+        if not match:
+            continue
+        # Change only the polarity, keeping the port, sheet and suffix intact.
+        token = match.group(1)
+        polarity = {"DP": "M", "TXP": "N", "RXP": "N"}.get(token.upper(), "-")
+        if token.endswith("p"):
+            polarity = polarity.lower()
+        partner = key[: match.end(1) - 1] + polarity + key[match.end(1) :]
+        negatives = remaining.get(partner, [])
+        if len(positives) == len(negatives) == 1:
+            is_usb = token.upper().startswith("D") or "USB" in key.upper()
+            pairs.append((positives[0], negatives[0], is_usb))
+
+    return pairs
+
 
 class DifferentialPairSkewCheck:
     """Check differential pair length matching.
 
-    Differential pairs require matched trace lengths to maintain proper
-    signal timing. USB 2.0 high-speed, for example, requires < 2mm
-    length difference to maintain signal integrity.
+    Flag skew above 2 mm for USB pairs or 5 mm for other pairs.
     """
 
     category = MistakeCategory.DIFFERENTIAL_PAIR
@@ -47,26 +90,25 @@ class DifferentialPairSkewCheck:
         Returns:
             List of Mistake objects for mismatched differential pairs
         """
+        pairs = _find_differential_pairs(pcb)
+        if not pairs:
+            return []
+
+        from ...analysis.trace_length import TraceLengthAnalyzer
+
         mistakes: list[Mistake] = []
-
-        # Find all differential pair nets
-        diff_pairs = self._find_differential_pairs(pcb)
-
-        for pair_base, (pos_net, neg_net) in diff_pairs.items():
-            pos_segments = self._get_net_segments(pcb, pos_net)
-            neg_segments = self._get_net_segments(pcb, neg_net)
-
-            if not pos_segments or not neg_segments:
+        analyzer = TraceLengthAnalyzer()
+        for pos_net, neg_net, is_usb in pairs:
+            report = analyzer.analyze_diff_pair(pcb, pos_net, neg_net)
+            pos_length = report.report_p.total_length_mm
+            neg_length = report.report_n.total_length_mm
+            if not pos_length or not neg_length:
                 continue
-
-            pos_length = trace_length(pos_segments)
-            neg_length = trace_length(neg_segments)
-            skew = abs(pos_length - neg_length)
+            skew = report.skew_mm
 
             # Determine max allowed skew based on interface type
-            is_usb = "USB" in pair_base.upper()
             max_skew = MAX_USB_SKEW_MM if is_usb else MAX_GENERAL_SKEW_MM
-            interface = "USB 2.0 high-speed" if is_usb else "differential"
+            interface = "USB" if is_usb else "differential"
 
             if skew > max_skew:
                 longer = pos_net if pos_length > neg_length else neg_net
@@ -81,14 +123,14 @@ class DifferentialPairSkewCheck:
                         location=None,
                         explanation=(
                             f"{pos_net} is {pos_length:.1f}mm, {neg_net} is {neg_length:.1f}mm "
-                            f"({skew:.1f}mm difference). {interface.title()} requires "
-                            f"< {max_skew}mm length difference to maintain signal timing. "
+                            f"({skew:.1f}mm difference). The {interface} pair limit is "
+                            f"{max_skew}mm. "
                             f"Mismatched lengths cause timing skew that degrades signal quality."
                         ),
                         fix_suggestion=(
                             f"Add serpentine to {shorter} to match {longer} length, "
-                            f"or shorten the {longer} routing path. Target: {max(pos_length, neg_length):.1f}mm "
-                            f"for both traces."
+                            f"or shorten the {longer} routing path. Aim for "
+                            f"{max(pos_length, neg_length):.1f}mm for both traces."
                         ),
                         learn_more_url="docs/mistakes/differential-pair-matching.md",
                         measurements={
@@ -126,44 +168,3 @@ class DifferentialPairSkewCheck:
                 )
 
         return mistakes
-
-    def _find_differential_pairs(self, pcb: PCB) -> dict[str, tuple[str, str]]:
-        """Find differential pair nets in the PCB.
-
-        Returns:
-            Dictionary mapping pair base name to (positive_net, negative_net)
-        """
-        pairs: dict[str, list[str]] = {}
-
-        for net in pcb.nets.values():
-            is_diff, base = is_differential_pair_net(net.name)
-            if is_diff and base:
-                if base not in pairs:
-                    pairs[base] = []
-                pairs[base].append(net.name)
-
-        # Filter to only complete pairs
-        complete_pairs = {}
-        for base, nets in pairs.items():
-            if len(nets) == 2:
-                # Sort so positive is first
-                nets_sorted = sorted(
-                    nets,
-                    key=lambda n: (
-                        "_P" in n.upper()
-                        or "+" in n
-                        or n.upper().endswith("P")
-                        or "DP" in n.upper()
-                    ),
-                    reverse=True,
-                )
-                complete_pairs[base] = (nets_sorted[0], nets_sorted[1])
-
-        return complete_pairs
-
-    def _get_net_segments(self, pcb: PCB, net_name: str) -> list:
-        """Get all trace segments for a net."""
-        net = pcb.get_net_by_name(net_name)
-        if not net:
-            return []
-        return [seg for seg in pcb.segments if seg.net_number == net.number]
