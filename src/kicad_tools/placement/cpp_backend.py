@@ -25,6 +25,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Must match ``BUILD_VERSION`` in ``placement/cpp/src/bindings.cpp``. Bump both
+# when a C++ change alters results or the binding surface, so an extension built
+# from older source is rejected instead of silently returning the old results.
+_REQUIRED_CPP_BUILD_VERSION = 1
+
 # Try to import C++ module with detailed error tracking
 _CPP_IMPORT_ERROR: str | None = None
 try:
@@ -44,6 +49,18 @@ except ImportError as e:
     else:
         _CPP_IMPORT_ERROR = _msg
     placement_cpp = None  # type: ignore
+
+if _CPP_AVAILABLE:
+    _build_version = getattr(placement_cpp, "BUILD_VERSION", None)
+    if _build_version != _REQUIRED_CPP_BUILD_VERSION:
+        _CPP_AVAILABLE = False
+        _CPP_IMPORT_ERROR = (
+            f"placement_cpp build version {_build_version!r} does not match "
+            f"required {_REQUIRED_CPP_BUILD_VERSION}. The compiled extension is "
+            f"stale. Rebuild with: kct build-native"
+        )
+        placement_cpp = None
+        logger.warning("%s (using the slower Python fallback)", _CPP_IMPORT_ERROR)
 
 
 def is_cpp_available() -> bool:

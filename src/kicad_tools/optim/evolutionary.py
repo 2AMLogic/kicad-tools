@@ -42,19 +42,13 @@ from kicad_tools.optim.config import PlacementConfig
 from kicad_tools.optim.geometry import Polygon, Vector2D
 from kicad_tools.optim.placement import PlacementOptimizer
 from kicad_tools.performance import PerformanceConfig
+from kicad_tools.placement.cpp_backend import is_cpp_available, placement_cpp
 
 if TYPE_CHECKING:
     from kicad_tools.acceleration.backend import ArrayBackend
     from kicad_tools.schema.pcb import PCB
 
-# Try to import C++ fitness evaluator
-_PLACEMENT_CPP_AVAILABLE = False
-try:
-    from kicad_tools.placement import placement_cpp
-
-    _PLACEMENT_CPP_AVAILABLE = True
-except ImportError:
-    placement_cpp = None  # type: ignore[assignment]
+_PLACEMENT_CPP_AVAILABLE = is_cpp_available()
 
 __all__ = [
     "EvolutionaryPlacementOptimizer",

@@ -12,8 +12,14 @@ fallback tests still run.
 
 from __future__ import annotations
 
+import re
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
+from kicad_tools.placement import cpp_backend as placement_cpp_backend
 from kicad_tools.placement.cost import (
     BoardOutline,
     ComponentPlacement,
@@ -23,6 +29,7 @@ from kicad_tools.placement.cost import (
     compute_overlap,
 )
 from kicad_tools.placement.cpp_backend import (
+    _REQUIRED_CPP_BUILD_VERSION,
     BatchCostEvaluatorWrapper,
     _build_boxes_from_placements,
     get_backend_info,
@@ -49,6 +56,65 @@ def _make_footprint_sizes(
 ) -> dict[str, tuple[float, float]]:
     """Create footprint_sizes dict from parallel lists."""
     return dict(zip(refs, sizes, strict=False))
+
+
+# ---------------------------------------------------------------------------
+# Build-version guard (always run)
+# ---------------------------------------------------------------------------
+
+# Loads the optimizer next to a stand-in extension carrying the given
+# BUILD_VERSION ("None" leaves it off, like a build that predates the guard).
+_LOAD_WITH_STUB_EXTENSION = """
+import sys, types
+
+stub = types.ModuleType("kicad_tools.placement.placement_cpp")
+if sys.argv[1] != "None":
+    stub.BUILD_VERSION = int(sys.argv[1])
+sys.modules[stub.__name__] = stub
+
+from kicad_tools.optim import cpp_backend as force, evolutionary
+from kicad_tools.placement import cpp_backend as cost
+
+print(
+    cost.is_cpp_available(),
+    force.is_cpp_available(),
+    evolutionary._PLACEMENT_CPP_AVAILABLE,
+    cost.get_cpp_unavailable_reason(),
+)
+"""
+
+
+class TestBuildVersionGuard:
+    """A stale extension is rejected, not used for its old results (#12115)."""
+
+    @staticmethod
+    def _load(build_version: int | None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-c", _LOAD_WITH_STUB_EXTENSION, str(build_version)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
+        )
+
+    @pytest.mark.parametrize("build_version", [None, _REQUIRED_CPP_BUILD_VERSION - 1])
+    def test_stale_build_is_rejected_by_every_user(self, build_version):
+        proc = self._load(build_version)
+        assert proc.stdout.startswith("False False False ")
+        assert f"build version {build_version} does not match" in proc.stdout
+        assert "kct build-native" in proc.stderr
+
+    def test_current_build_is_accepted_by_every_user(self):
+        proc = self._load(_REQUIRED_CPP_BUILD_VERSION)
+        assert proc.stdout.split() == ["True", "True", "True", "None"]
+        assert "build version" not in proc.stderr
+
+    def test_source_and_required_versions_match(self):
+        """A one-sided bump would turn the backend off for everyone."""
+        bindings = Path(placement_cpp_backend.__file__).parent / "cpp/src/bindings.cpp"
+        match = re.search(r'm\.attr\("BUILD_VERSION"\) = (\d+);', bindings.read_text())
+        assert match is not None
+        assert int(match.group(1)) == _REQUIRED_CPP_BUILD_VERSION
 
 
 # ---------------------------------------------------------------------------

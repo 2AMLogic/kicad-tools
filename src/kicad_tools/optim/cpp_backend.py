@@ -13,33 +13,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kicad_tools.placement.cpp_backend import (
+    get_cpp_unavailable_reason,
+    is_cpp_available,
+    placement_cpp,
+)
+
 if TYPE_CHECKING:
     from kicad_tools.optim.components import Component
     from kicad_tools.optim.config import PlacementConfig
     from kicad_tools.optim.geometry import Polygon, Vector2D
 
-# Try to import C++ module
-_CPP_IMPORT_ERROR: str | None = None
-try:
-    from kicad_tools.placement import placement_cpp
-
-    _CPP_AVAILABLE = True
-except ImportError as e:
-    _CPP_AVAILABLE = False
-    _CPP_IMPORT_ERROR = str(e)
-    placement_cpp = None  # type: ignore
-
-
-def is_cpp_available() -> bool:
-    """Check if the C++ force engine backend is available."""
-    return _CPP_AVAILABLE
-
-
-def get_cpp_unavailable_reason() -> str | None:
-    """Get the reason why C++ backend is unavailable."""
-    if _CPP_AVAILABLE:
-        return None
-    return _CPP_IMPORT_ERROR
+__all__ = [
+    "compute_boundary_forces_cpp",
+    "compute_repulsion_cpp",
+    "get_cpp_unavailable_reason",
+    "is_cpp_available",
+]
 
 
 def _marshal_components(
@@ -106,7 +96,7 @@ def compute_repulsion_cpp(
     Raises:
         RuntimeError: If C++ backend is not available.
     """
-    if not _CPP_AVAILABLE:
+    if not is_cpp_available():
         raise RuntimeError("C++ force engine backend not available")
 
     from kicad_tools.optim.geometry import Vector2D
@@ -167,7 +157,7 @@ def compute_boundary_forces_cpp(
     Raises:
         RuntimeError: If C++ backend is not available.
     """
-    if not _CPP_AVAILABLE:
+    if not is_cpp_available():
         raise RuntimeError("C++ force engine backend not available")
 
     from kicad_tools.optim.geometry import Vector2D
