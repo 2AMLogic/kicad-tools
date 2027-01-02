@@ -51,18 +51,26 @@ class RoutingDiagnostic:
     suggestions: list[str] = field(default_factory=list)
 
 
-def _board_layer_stack(names: list[str]) -> LayerStack:
-    """Build the obstacle grid in physical order, independent of KiCad layer numbers."""
+def _board_layer_stack(names: list[str], zones: list[ZoneState]) -> LayerStack:
+    """Build the obstacle grid in physical order, independent of KiCad layer numbers.
+
+    An inner layer with a pour is a plane: tracks stay out of the pour, but a
+    through via may cross it, because KiCad cuts the anti-pad when it fills the
+    zone.  The router still checks vias against the tracks on that layer.
+    """
     if not names or set(names) == {"F.Cu", "B.Cu"}:
         return LayerStack.two_layer()
 
     copper = sorted(map(Layer.from_kicad_name, names), key=lambda layer: layer.stack_order)
-    # The interpreter marks pours as keepouts. Inferring planes would make A*
-    # skip via blockage checks even for existing tracks on those layers.
+    pours = {zone.layer: zone.net for zone in zones if zone.net}
     return LayerStack(
         name="Board copper",
         layers=[
             LayerDefinition(layer.kicad_name, i, LayerType.SIGNAL, is_outer=layer.is_outer)
+            if layer.is_outer or layer.kicad_name not in pours
+            else LayerDefinition(
+                layer.kicad_name, i, LayerType.PLANE, plane_net=pours[layer.kicad_name]
+            )
             for i, layer in enumerate(copper)
         ],
     )
@@ -80,7 +88,7 @@ class ObstacleGridBuilder:
     def __init__(self, state: PCBState, rules: DesignRules, layer_stack: LayerStack | None = None):
         self.state = state
         self.rules = rules
-        self.layer_stack = layer_stack or _board_layer_stack(state.layers)
+        self.layer_stack = layer_stack or _board_layer_stack(state.layers, state.zones)
 
     def build(self) -> RoutingGrid:
         """Build and return the routing grid."""
@@ -318,9 +326,9 @@ class CommandInterpreter:
     def _get_layer_stack(self) -> LayerStack:
         """Use the board's copper layers before falling back to a configured preset."""
         if copper := self.pcb.copper_layers:
-            return _board_layer_stack([layer.name for layer in copper])
+            return _board_layer_stack([layer.name for layer in copper], self.state.zones)
         if len(self.state.layers) > 2:
-            return _board_layer_stack(self.state.layers)
+            return _board_layer_stack(self.state.layers, self.state.zones)
         if self.config.layer_count == 4:
             return LayerStack.four_layer_sig_gnd_pwr_sig()
         if self.config.layer_count >= 6:

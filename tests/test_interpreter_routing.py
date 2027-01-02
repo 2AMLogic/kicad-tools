@@ -708,6 +708,57 @@ class TestAStarRoutingExecution:
         assert cell.blocked and cell.net == interp.state.nets["OTHER"].net_id
         assert not grid.cell_at(0, gy, gx).blocked
 
+    @staticmethod
+    def _poured_board(tmp_path, pour_net="GND", tracks=""):
+        """SIG runs from F.Cu to B.Cu on a board whose only pours are on In1/In2."""
+        zones = " ".join(
+            f'''(zone (net "{pour_net}") (layer "{layer}") (hatch edge 0.5)
+              (connect_pads (clearance 0.2)) (min_thickness 0.2)
+              (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+              (polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20))))'''
+            for layer in ("In1.Cu", "In2.Cu")
+        )
+        board = tmp_path / "poured.kicad_pcb"
+        board.write_text(f"""(kicad_pcb (version 20260206)
+          (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal)
+            (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+          (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts"))
+          (footprint "Test:Top" (layer "F.Cu") (at 6 10)
+            (property "Reference" "J1" (at 0 0) (layer "F.SilkS"))
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "SIG")))
+          (footprint "Test:Bottom" (layer "B.Cu") (at 14 10)
+            (property "Reference" "J2" (at 0 0) (layer "B.SilkS"))
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu") (net "SIG")))
+          {tracks} {zones})
+        """)
+        return board
+
+    @pytest.mark.parametrize("config", [None, InterpreterConfig(layer_count=4)])
+    @pytest.mark.parametrize("pour_net", ["GND", "SIG"])
+    def test_via_crosses_inner_pours(self, tmp_path, config, pour_net):
+        interp = CommandInterpreter(str(self._poured_board(tmp_path, pour_net)), config=config)
+        result = interp.execute(RouteNetCommand(net="SIG"))
+        assert result.success, result.message
+        assert interp.state.vias
+        # Tracks stay out of the pours.
+        assert {trace.layer for trace in interp.state.traces} <= {"F.Cu", "B.Cu"}
+
+    @pytest.mark.parametrize("config", [None, InterpreterConfig(layer_count=4)])
+    @pytest.mark.parametrize("layer", ["In1.Cu", "In2.Cu"])
+    def test_foreign_track_on_poured_layer_blocks_via(self, tmp_path, config, layer):
+        """Tracks 0.5 mm apart leave no room for a 0.6 mm via anywhere but x > 16."""
+        tracks = " ".join(
+            f"(segment (start {i / 2} 0) (end {i / 2} 20) (width 0.2)"
+            f' (layer "{layer}") (net "OTHER"))'
+            for i in range(33)
+        )
+        interp = CommandInterpreter(str(self._poured_board(tmp_path, tracks=tracks)), config=config)
+        result = interp.execute(RouteNetCommand(net="SIG"))
+        assert result.success, result.message
+        # Track edge at 16.1, plus 0.2 clearance and the 0.3 via radius.
+        assert interp.state.vias
+        assert all(via.x >= 16.6 - 1e-6 for via in interp.state.vias)
+
     def test_route_net_not_found(self, simple_pcb_state, tmp_path):
         """Test routing non-existent net."""
         pcb_file = tmp_path / "test.kicad_pcb"
