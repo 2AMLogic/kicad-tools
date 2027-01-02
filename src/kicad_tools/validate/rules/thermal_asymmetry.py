@@ -46,6 +46,7 @@ keeping its own copy.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -209,34 +210,40 @@ class ZoneFillIndex:
         return not self.by_layer
 
     def contacts(self, pad: Pad, footprint: Footprint) -> list[PadZoneContact]:
-        """Return the layers where an own-net fill touches ``pad``'s copper."""
+        """Return the layers where an own-net fill touches ``pad``'s copper.
+
+        One contact per layer: the first solid one, else the first thermal
+        one.  The pad outline is built only once a same-net fill could decide
+        a layer and is then shared by every layer (issue #12112).
+        """
         if pad.net_number == 0 and not pad.net_name:
-            return []
-        layers = [
-            layer for layer in pad_copper_layers(pad, self.board_layers) if layer in self.by_layer
-        ]
-        if not layers:
             return []
         from .clearance import _pad_polygon
 
-        outline = _pad_polygon(pad, footprint)
-        if outline is None:
-            return []
+        footprint_default = getattr(footprint, "zone_connect", None)
+        outline = None
         contacts: list[PadZoneContact] = []
-        for layer in layers:
+        for layer in pad_copper_layers(pad, self.board_layers):
             best: PadZoneContact | None = None
-            for fill in self.by_layer[layer]:
+            for fill in self.by_layer.get(layer, ()):
                 same_net = (pad.net_number and fill.net_number == pad.net_number) or (
                     pad.net_name and fill.net_name == pad.net_name
                 )
-                if not same_net or not fill.polygon.intersects(outline):
+                if not same_net:
                     continue
-                mode = effective_mode(pad, fill.mode, getattr(footprint, "zone_connect", None))
-                if mode == NONE:
+                mode = effective_mode(pad, fill.mode, footprint_default)
+                # Only a solid fill can replace a contact already found.
+                if mode == NONE or (best is not None and mode != SOLID):
                     continue
-                contact = PadZoneContact(layer=layer, mode=mode, zone_net=fill.net_name)
-                if best is None or (mode == SOLID and best.mode != SOLID):
-                    best = contact
+                if outline is None:
+                    outline = _pad_polygon(pad, footprint)
+                    if outline is None:
+                        return []
+                if not fill.polygon.intersects(outline):
+                    continue
+                best = PadZoneContact(layer=layer, mode=mode, zone_net=fill.net_name)
+                if mode == SOLID:
+                    break
             if best is not None:
                 contacts.append(best)
         return contacts
@@ -283,30 +290,51 @@ def passive_copper_span_mm(footprint: Footprint) -> float:
     return max(max(xs) - min(xs), max(ys) - min(ys))
 
 
-def asymmetric_passives(pcb: PCB, index: ZoneFillIndex | None = None) -> list[PassiveAsymmetry]:
-    """Return every 2-pad passive with one solid and one non-solid terminal."""
-    index = index if index is not None else ZoneFillIndex(pcb)
+def _classify_passives(
+    pcb: PCB, index: ZoneFillIndex, *, asymmetric: bool = True, both_solid: bool = True
+) -> tuple[list[PassiveAsymmetry], list[SmallPassiveBothSolid]]:
+    """Sort the 2-pad passives into the two findings, measuring each pad once.
+
+    One walk over the footprints serves both groups (issue #12112), each
+    returned in footprint order.  The size gate belongs to the both-solid
+    group alone: a larger part is skipped before any contact lookup only when
+    the asymmetric group is not wanted.
+    """
+    asymmetric_found: list[PassiveAsymmetry] = []
+    both_solid_found: list[SmallPassiveBothSolid] = []
     if index.empty:
-        return []
-    found: list[PassiveAsymmetry] = []
+        return asymmetric_found, both_solid_found
     for footprint in pcb.footprints:
         if not is_two_pad_passive(footprint):
             continue
-        pad_a, pad_b = _smd_copper_pads(footprint)
-        contacts_a = index.contacts(pad_a, footprint)
-        contacts_b = index.contacts(pad_b, footprint)
-        solid_a, solid_b = _is_solid(contacts_a), _is_solid(contacts_b)
-        if solid_a == solid_b:
+        span = passive_copper_span_mm(footprint) if both_solid else math.inf
+        small = span <= SMALL_PASSIVE_COPPER_SPAN_MM
+        if not asymmetric and not small:
             continue
-        if solid_a:
-            found.append(
-                PassiveAsymmetry(footprint, pad_a, pad_b, tuple(contacts_a), tuple(contacts_b))
+        pad_a, pad_b = _smd_copper_pads(footprint)
+        contacts_a = tuple(index.contacts(pad_a, footprint))
+        contacts_b = tuple(index.contacts(pad_b, footprint))
+        solid_a, solid_b = _is_solid(contacts_a), _is_solid(contacts_b)
+        if solid_a and solid_b:
+            if small:
+                both_solid_found.append(
+                    SmallPassiveBothSolid(footprint, pad_a, pad_b, contacts_a, contacts_b, span)
+                )
+        elif asymmetric and solid_a:
+            asymmetric_found.append(
+                PassiveAsymmetry(footprint, pad_a, pad_b, contacts_a, contacts_b)
             )
-        else:
-            found.append(
-                PassiveAsymmetry(footprint, pad_b, pad_a, tuple(contacts_b), tuple(contacts_a))
+        elif asymmetric and solid_b:
+            asymmetric_found.append(
+                PassiveAsymmetry(footprint, pad_b, pad_a, contacts_b, contacts_a)
             )
-    return found
+    return asymmetric_found, both_solid_found
+
+
+def asymmetric_passives(pcb: PCB, index: ZoneFillIndex | None = None) -> list[PassiveAsymmetry]:
+    """Return every 2-pad passive with one solid and one non-solid terminal."""
+    index = index if index is not None else ZoneFillIndex(pcb)
+    return _classify_passives(pcb, index, both_solid=False)[0]
 
 
 def both_solid_small_passives(
@@ -321,25 +349,7 @@ def both_solid_small_passives(
     appears here.
     """
     index = index if index is not None else ZoneFillIndex(pcb)
-    if index.empty:
-        return []
-    found: list[SmallPassiveBothSolid] = []
-    for footprint in pcb.footprints:
-        if not is_two_pad_passive(footprint):
-            continue
-        span = passive_copper_span_mm(footprint)
-        if span > SMALL_PASSIVE_COPPER_SPAN_MM:
-            continue
-        pad_a, pad_b = _smd_copper_pads(footprint)
-        contacts_a = index.contacts(pad_a, footprint)
-        contacts_b = index.contacts(pad_b, footprint)
-        if _is_solid(contacts_a) and _is_solid(contacts_b):
-            found.append(
-                SmallPassiveBothSolid(
-                    footprint, pad_a, pad_b, tuple(contacts_a), tuple(contacts_b), span
-                )
-            )
-    return found
+    return _classify_passives(pcb, index, asymmetric=False)[1]
 
 
 def _connection_text(contacts: Iterable[PadZoneContact]) -> str:
@@ -401,10 +411,11 @@ class ThermalAsymmetryRule(DRCRule):
         if index.empty:
             return results
 
-        for asym in asymmetric_passives(pcb, index):
+        # Asymmetric parts are reported first, then both-solid small parts.
+        asymmetric, both_solid = _classify_passives(pcb, index)
+        for asym in asymmetric:
             results.add(self._passive_violation(asym))
-
-        for item in both_solid_small_passives(pcb, index):
+        for item in both_solid:
             results.add(self._both_solid_violation(item))
 
         for footprint in pcb.footprints:
