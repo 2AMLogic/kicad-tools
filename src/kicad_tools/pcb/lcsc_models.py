@@ -698,23 +698,15 @@ def resolve_lcsc_step(
     return step_path
 
 
-def _fmt_num(value: float) -> str:
-    """Format a float the way KiCad writes model offsets (no trailing zeros).
-
-    Deliberately identical to ``models3d._fmt_num`` so a synthesized block and
-    a block the shared offset machinery has rewritten are byte-comparable.
-    ``tests/test_lcsc_models.py`` asserts the two stay in agreement.
-    """
-    if value == 0.0:
-        value = 0.0  # normalize -0.0 -> 0.0
-    rounded = round(value, 6)
-    if rounded == int(rounded):
-        return str(int(rounded))
-    return f"{rounded:g}"
-
-
 def _fmt_xyz(triple: Triple | None, default: Triple) -> str:
-    """Render ``(xyz x y z)`` for *triple*, falling back to *default*."""
+    """Render ``(xyz x y z)`` for *triple*, falling back to *default*.
+
+    Uses the offset machinery's own formatter, so a synthesized block and a
+    block that machinery has rewritten spell numbers identically.
+    """
+    # Local import: cache-only users of this module don't need the resolver.
+    from kicad_tools.pcb.models3d import _fmt_num
+
     x, y, z = default if triple is None else triple
     return f"(xyz {_fmt_num(x)} {_fmt_num(y)} {_fmt_num(z)})"
 
