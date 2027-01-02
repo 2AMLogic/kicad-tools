@@ -62,6 +62,7 @@ from kicad_tools.cli.fix_drc_creepage import (
     add_mask_creepage_args,
 )
 from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
+from kicad_tools.cli.utils import waiver_report_before_board
 from kicad_tools.core.atomic_write import atomic_write_text
 from kicad_tools.core.types import Severity
 from kicad_tools.drc.mask_trace_angles import MaskTraceAngleError
@@ -1094,7 +1095,7 @@ def _execute_repair(
     first_pass_targets: tuple[list, ...] | None = None
     # fix-drc overwrites its input when --output is not given, so the
     # pre-edit geometry must be captured before the first repair pass.
-    waiver_before_board = _waiver_report_before_board(pcb_path)
+    waiver_before_board = waiver_report_before_board(pcb_path)
 
     # Active manufacturer design rules -- forwarded to the drill-clearance
     # repairer so every via slide is re-validated against the shared clearance
@@ -1592,25 +1593,6 @@ def _print_waiver_invalidation_report(
         return
     for line in lines:
         print(line, file=human_out)
-
-
-def _waiver_report_before_board(pcb_path: Path):
-    """Pre-edit geometry for the waiver-invalidation report, or ``None``.
-
-    fix-drc overwrites its input when ``--output`` is not given, so the
-    board must be captured before the first repair pass.  ``None`` (no
-    sidecar next to the board) skips the report entirely -- and the extra
-    load.
-    """
-    try:
-        from kicad_tools.schema.pcb import PCB
-        from kicad_tools.validate.rules.waivers import discover_waivers_sidecar
-
-        if discover_waivers_sidecar(pcb_path) is None:
-            return None
-        return PCB.load(pcb_path)
-    except Exception:  # noqa: BLE001 - the report must never fail the command
-        return None
 
 
 def _run_single_pass(
