@@ -1514,14 +1514,33 @@ class TestReview3SeriesPathAndVoltageMap:
         assert ev["reason"] == "no series resistor found"
         assert ev["resistor_ref"] is None and ev["current_ma"] is None
 
+    @pytest.mark.parametrize(
+        ("measurement", "vf"),
+        [(2.0, 2.0), ({"min": 1.9, "max": 2.1}, 1.9)],
+    )
+    def test_measured_junction_overrides_rail_name(self, tmp_path, capsys, measurement, vf):
+        nets = ["+3V3", "3V3A", "GND"]
+        parts = _branch(nets, "+3V3", "GND", "A", resistance="330", junction="3V3A")
+        rc, out, _ = self._run(
+            tmp_path, capsys, nets, parts, {"3V3A": measurement}, junction_nets=("3V3A",)
+        )
+        (ev,) = json.loads(out)["led_evaluations"]
+        assert rc == 2
+        assert (ev["status"], ev["resistor_ref"], ev["vf_v"]) == ("warning", "R1", vf)
+        assert ev["vf_source"] == "voltage map ('3V3A')"
+        assert ev["current_ma"] == pytest.approx((3.3 - vf) / 0.33, abs=0.0001)
+
+    @pytest.mark.parametrize("junction", ["MID", "3V3A"])
     @pytest.mark.parametrize("high_side", [True, False])
     @pytest.mark.parametrize("probe", [True, False])
     def test_mapped_junction_requires_exclusive_connection(
-        self, tmp_path, capsys, high_side, probe
+        self, tmp_path, capsys, high_side, probe, junction
     ):
-        nets = ["+3.3V", "MID", "GND"]
+        nets = ["+3.3V", junction, "GND"]
         resistor, led = ("+3.3V", "GND") if high_side else ("GND", "+3.3V")
-        parts = _branch(nets, resistor, led, "A" if high_side else "K", resistance="330")
+        parts = _branch(
+            nets, resistor, led, "A" if high_side else "K", resistance="330", junction=junction
+        )
         if probe:
             parts.append(
                 _fp_multi_pad(
@@ -1529,7 +1548,7 @@ class TestReview3SeriesPathAndVoltageMap:
                     fp_name="TestPoint:Pad",
                     ref="TP1",
                     value="Test point",
-                    pads=[("1", "MID", "1", "passive")],
+                    pads=[("1", junction, "1", "passive")],
                 )
             )
         else:
@@ -1539,7 +1558,7 @@ class TestReview3SeriesPathAndVoltageMap:
                     fp_name="Resistor_SMD:R_0603",
                     ref="R2",
                     value="10k",
-                    net1="MID",
+                    net1=junction,
                     net2=led,
                 )
             )
@@ -1548,14 +1567,14 @@ class TestReview3SeriesPathAndVoltageMap:
             capsys,
             nets,
             parts,
-            {"MID": 2.0 if high_side else 1.3},
-            junction_nets=("MID",),
+            {junction: 2.0 if high_side else 1.3},
+            junction_nets=(junction,),
         )
         (ev,) = json.loads(out)["led_evaluations"]
         assert rc == 0
         assert ev["status"] == "not_checked"
         assert ev["reason"] == (
-            "possible external drive through TP1 on mapped net 'MID'"
+            f"possible external drive through TP1 on mapped net '{junction}'"
             if probe
             else "no series resistor found"
         )
@@ -1564,6 +1583,7 @@ class TestReview3SeriesPathAndVoltageMap:
         ("terminal", "rail", "other", "equal", "level"),
         [
             ("K", "VLED", "GND", "+3.3V", 3.3),
+            ("K", "3V3A", "GND", "+3.3V", 3.3),
             ("A", "ANA_RETURN", "+3.3V", "GND", 0.0),
         ],
     )
@@ -1918,7 +1938,7 @@ def test_rail_names(net, expected):
     assert rail_voltage_from_name(net) == expected
 
 
-def _branch(nets, resistor_end, led_end, mid_terminal, *, resistance="1k3"):
+def _branch(nets, resistor_end, led_end, mid_terminal, *, resistance="1k3", junction="MID"):
     other_terminal = "K" if mid_terminal == "A" else "A"
     return [
         _fp_two_pad(
@@ -1927,14 +1947,17 @@ def _branch(nets, resistor_end, led_end, mid_terminal, *, resistance="1k3"):
             ref="R1",
             value=resistance,
             net1=resistor_end,
-            net2="MID",
+            net2=junction,
         ),
         _fp_multi_pad(
             nets,
             fp_name="LED_SMD:LED_0603",
             ref="D1",
             value="Red",
-            pads=[("1", "MID", mid_terminal, "passive"), ("2", led_end, other_terminal, "passive")],
+            pads=[
+                ("1", junction, mid_terminal, "passive"),
+                ("2", led_end, other_terminal, "passive"),
+            ],
         ),
     ]
 
@@ -1958,6 +1981,7 @@ def _mosfet(nets, drain, *, source="GND", gate="+3V3", value="2N7002"):
     ("supply", "drain", "volts", "status"),
     [
         ("+12V", "12V_LED_K", 12.0, "warning"),
+        ("+12V", "12VS", 12.0, "warning"),
         ("+12V", "+12V_SW", 12.0, "warning"),
         ("+12V", "12V_RTN", 12.0, "warning"),
         ("+5V", "5V_LED_N", 5.0, "warning"),
@@ -2016,11 +2040,17 @@ def test_rail_named_drain_without_grounded_source_remains_a_supply(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("source", "pin_type"),
-    [(True, "output"), (False, "output"), (True, "open_emitter"), (False, "open_collector")],
+    ("source", "pin_type", "signal"),
+    [
+        (True, "output", "5V_LED"),
+        (False, "output", "3V3_LED"),
+        (True, "open_emitter", "5V_LED"),
+        (False, "open_collector", "3V3_LED"),
+        (True, "output", "5VS"),
+        (False, "output", "5VS"),
+    ],
 )
-def test_rail_named_gpio_uses_ic_drive(tmp_path, source, pin_type):
-    signal = "5V_LED" if source else "3V3_LED"
+def test_rail_named_gpio_uses_ic_drive(tmp_path, source, pin_type, signal):
     nets = ["+3V3", "GND", signal, "MID"]
     ends = (signal, "GND", "A") if source else ("+3V3", signal, "A")
     driver = _fp_multi_pad(
@@ -2072,14 +2102,14 @@ def test_two_resistances_in_one_value_are_not_checked(tmp_path, value):
     assert ev.resistance_ohms is None
 
 
+@pytest.mark.parametrize("junction", ["MID", "3V3_LED"])
 @pytest.mark.parametrize("high_side", [True, False])
 @pytest.mark.parametrize("forward", [True, False])
-def test_strict_json_reports_polarized_current(tmp_path, capsys, high_side, forward):
-    nets = ["+3.3V", "MID", "GND"]
+def test_strict_json_reports_polarized_current(tmp_path, capsys, high_side, forward, junction):
+    nets = ["+3.3V", junction, "GND"]
     resistor, led = ("+3.3V", "GND") if high_side else ("GND", "+3.3V")
-    path, _ = _load_pcb(
-        tmp_path, nets, _branch(nets, resistor, led, "A" if high_side == forward else "K")
-    )
+    parts = _branch(nets, resistor, led, "A" if high_side == forward else "K", junction=junction)
+    path, _ = _load_pcb(tmp_path, nets, parts)
     report = tmp_path / "report.json"
     rc = check_cmd.main(
         [

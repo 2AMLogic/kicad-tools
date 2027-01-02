@@ -537,19 +537,6 @@ def _resolve_effective_override(
 
 VoltageLookup = Callable[[str], tuple[float | None, str | None]]
 
-_NAME_WORD_SEPARATOR_RE = re.compile(r"_|-|/|\{slash\}")
-
-
-def _voltage_ends_name(net_name: str) -> bool:
-    """True for ``+3V3`` or ``VDD_3V3``, False for ``3V3_LED`` or ``+5V_OUT``.
-
-    A name that goes on after its voltage may be a supply (``+5V_OUT``), a
-    resistor junction (``3V3_LED``) or a switched return (``12V_LED_K``).
-    Only the parts on the net can tell which.
-    """
-    last_word = _NAME_WORD_SEPARATOR_RE.split(net_name.strip())[-1]
-    return rail_voltage_from_name(last_word) is not None
-
 
 def _net_voltage_bounds(
     net_name: str, config: LedDriveCurrentConfig, voltage: VoltageLookup
@@ -750,9 +737,8 @@ def _evaluate_single_led(
             if value is not None:
                 return value, source
             inferred = rail_voltage_from_name(net)
-            if inferred is None or (
-                not _voltage_ends_name(net) and _has_signal_driver(net, net_index, fixed_voltage)
-            ):
+            if inferred is None or _has_signal_driver(net, net_index, fixed_voltage):
+                # Even a short name like 12VS can be a switched return.
                 # Leave driven endpoints to the GPIO and transistor checks.
                 return None, None
             return inferred, f"net '{net}'"
@@ -831,13 +817,14 @@ def _evaluate_single_led_at(
     for net_name in led_nets:
         if _is_ground_net(net_name):
             continue
-        stated_v = rail_voltage_from_name(net_name)
-        if stated_v is not None and _voltage_ends_name(net_name):
-            continue
         mapped = net_name in config.net_voltages or net_name in config.net_voltage_ranges
-        # A two-pad mapped endpoint can look identical to a measured junction
-        # when the supply or return comes from outside the PCB.
-        if mapped and net_name not in config.junction_nets:
+        if mapped:
+            # Only an explicit junction declaration distinguishes a measurement
+            # from a mapped supply or return, regardless of the net's name.
+            if net_name not in config.junction_nets:
+                continue
+        elif rail_voltage_from_name(net_name, allow_qualifiers=False) is not None:
+            # A plain rail is an endpoint. A name like 3V3_LED may be a junction.
             continue
         # A probe on a mapped node can also supply external current. Require
         # an exclusive LED/resistor junction before attributing its current.
@@ -886,16 +873,6 @@ def _evaluate_single_led_at(
                             )
                         ):
                             continue
-                    elif stated_v is not None:
-                        # The net may still be the supply itself. A resistor from
-                        # a supply to ground is a bleeder: it cannot feed the
-                        # anode, or drain the cathode on a negative supply.
-                        far = _net_voltage_bounds(far_net, config, voltage)
-                        if far is not None and (
-                            (net_name == anode and far[1] <= 0.0 < stated_v)
-                            or (net_name == cathode and stated_v < 0.0 <= far[0])
-                        ):
-                            continue
                     series_candidates.append((peer, net_name, far_net, other_led_net))
                 elif len(r_pads) > 2:
                     ambiguity_reasons.append(
@@ -926,8 +903,25 @@ def _evaluate_single_led_at(
                     )
 
     if len(series_candidates) > 1:
-        r_refs = ", ".join(sorted(c[0].reference for c in series_candidates))
-        return not_checked(f"multiple series resistors ({r_refs})")
+        # A resistor from a named supply to ground may be a bleeder. Use
+        # this only to break a tie: with a reversed LED, its only series
+        # resistor can look exactly like a bleeder on a net such as 3V3_LED.
+        preferred = []
+        for candidate in series_candidates:
+            _, junction, far_net, _ = candidate
+            stated_v = rail_voltage_from_name(junction)
+            if stated_v is not None and junction not in config.junction_nets:
+                far = _net_voltage_bounds(far_net, config, voltage)
+                if far is not None and (
+                    (junction == anode and far[1] <= 0.0 < stated_v)
+                    or (junction == cathode and stated_v < 0.0 <= far[0])
+                ):
+                    continue
+            preferred.append(candidate)
+        if len(preferred) != 1:
+            r_refs = ", ".join(sorted(c[0].reference for c in series_candidates))
+            return not_checked(f"multiple series resistors ({r_refs})")
+        series_candidates = preferred
     if not series_candidates:
         if ambiguity_reasons:
             return not_checked(ambiguity_reasons[0])

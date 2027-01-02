@@ -210,14 +210,7 @@ def test_electrical_rating_reads_the_magnitude(name):
 def _led_branch(tmp_path, resistor_end, junction, led_end, mid_terminal, extra_resistor=None):
     """Evaluate D1 (red, Vf 2.0 V) behind R1 = 1k3, with *junction* between them."""
     nets = list(dict.fromkeys([resistor_end, junction, led_end]))
-    parts = [
-        part.replace('"MID"', f'"{junction}"')
-        for part in _branch([*nets, "MID"], resistor_end, led_end, mid_terminal)
-    ]
-    # _branch numbers the pads for a net called MID; give them the junction's number.
-    parts = [
-        p.replace(f"(net {len(nets) + 1} ", f"(net {nets.index(junction) + 1} ") for p in parts
-    ]
+    parts = _branch(nets, resistor_end, led_end, mid_terminal, junction=junction)
     if extra_resistor:
         parts.append(
             _fp_two_pad(
@@ -247,6 +240,7 @@ def test_led_returning_to_a_ground_named_after_a_supply(tmp_path, supply):
     ("supply", "junction", "current_ma"),
     [
         ("+3V3", "3V3_LED", 1.0),
+        ("+3V3", "3V3 LED", 1.0),
         ("+3V3", "3V3_LED_A", 1.0),
         ("+3V3", "+5V_LED", 1.0),  # "5 V good" indicator powered from 3.3 V
         ("+5V", "+5V_LED", 3.0 / 1.3),

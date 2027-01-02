@@ -548,18 +548,22 @@ _RAIL_VOLTAGE_RE = re.compile(
     r"|(?P<euro>\d+V\d+)"  # 3V3, 12V0
     r"|V(?P<vp>\d+[PV]\d+)"  # V3P3, V5V0
     r"|(?P<pv>\d+P\d+)V"  # 1P8V
-    rf")[ADPS]?{_QUALIFIERS}$",
+    rf")[ADPS]?(?P<qualifiers>{_QUALIFIERS})$",
     re.IGNORECASE,
 )
 
 
-def rail_voltage_from_name(net_name: str | None) -> float | None:
+def rail_voltage_from_name(net_name: str | None, *, allow_qualifiers: bool = True) -> float | None:
     """Signed voltage (V) that a supply-rail *name* states, or ``None``.
 
     ``+3V3``, ``3.3V``, ``/+3V3`` -> 3.3; ``-12V``, ``PWR_-12V`` -> -12.0;
     ``1P8V``, ``V1P8`` -> 1.8; ``+5VA``, ``+5V_OUT``, ``P5V``, ``VDD_5V``,
     ``VDD-5V`` (a hyphen between two words separates them; it is no sign)
     -> 5.0; ``VBUS`` -> 5.0 (USB convention).
+
+    With ``allow_qualifiers=False``, exclude names with words after the
+    voltage (``3V3_LED``, ``+5V OUT``). A single marker letter (``3V3A``)
+    is part of the voltage token.
 
     ``None`` means the name states no voltage -- the caller must not guess:
 
@@ -579,7 +583,7 @@ def rail_voltage_from_name(net_name: str | None) -> float | None:
     if _VBUS_NAME_RE.match(base):
         return 5.0
     match = _RAIL_VOLTAGE_RE.match(base)
-    if match is None:
+    if match is None or (not allow_qualifiers and match["qualifiers"]):
         return None
     word = match["word"]
     if word and word.upper() not in _VOLTAGE_PREFIX_WORDS and not is_power_rail_name(word):
