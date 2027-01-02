@@ -30,6 +30,7 @@ from kicad_tools.schema import LibraryManager, LibrarySymbol
 from kicad_tools.schema import Schematic as SchemaSchematic
 from kicad_tools.schema.bom import extract_bom
 from kicad_tools.schema.label import PowerSymbol as LabelPowerSymbol
+from kicad_tools.schema.library import make_power_symbol
 from kicad_tools.schematic.models.elements import PowerSymbol
 from kicad_tools.schematic.models.schematic import Schematic as ParserSchematic
 from kicad_tools.sexp import parse_string
@@ -937,7 +938,7 @@ def test_lib_symbol_lookup_matches_get_lib_symbol_and_follows_edits(tmp_path):
         assert lookup(name) is sch.get_lib_symbol(name)
     assert lookup("power:+5V") is None
 
-    sch.embed_lib_symbol(sch_reconnect_pin._make_power_lib_sym("+5V"))
+    sch.embed_lib_symbol(make_power_symbol("+5V"))
     assert sch.lib_symbol_lookup("power:+5V") is sch.get_lib_symbol("power:+5V") is not None
 
     sch.lib_symbols.remove(sch.get_lib_symbol("power:+5V"))

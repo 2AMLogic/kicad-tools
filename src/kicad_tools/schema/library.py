@@ -1008,6 +1008,33 @@ class LibrarySymbol:
         return SExp(name="symbol", children=children)
 
 
+def make_power_symbol(name: str, lib_id: str | None = None) -> LibrarySymbol:
+    """Create a minimal global power symbol named *name*, for embedding in a sheet.
+
+    It has one ``power_in`` pin at the symbol origin and the ``(power)`` flag,
+    without which KiCad does not name a net from it. *lib_id* defaults to
+    ``power:<name>``.
+    """
+    return LibrarySymbol(
+        name=lib_id or f"power:{name}",
+        properties={
+            "Reference": "#PWR",
+            "Value": name,
+        },
+        pins=[
+            LibraryPin(
+                number="1",
+                name=name,
+                type="power_in",
+                position=(0, 0),
+                rotation=0,
+                length=0,
+            ),
+        ],
+        power="",
+    )
+
+
 @dataclass
 class SymbolLibrary:
     """
