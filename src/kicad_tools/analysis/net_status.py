@@ -10,7 +10,7 @@ intersection, matching ``kicad-cli pcb drc`` semantics) by default; pass
 copper arcs always use geometric contact: endpoint proximity cannot describe
 interior arc contact and must not substitute a chord for the curved copper.
 
-Strict graphs retain each physical pad occurrence, including duplicate pad
+Strict analysis retains each physical pad occurrence, including duplicate pad
 numbers. Reports keep logical ``REF.PAD`` names and board positions. Duplicate
 numbers never imply an internal component jumper in this copper model: pads
 bond only through copper. Pads whose copper overlaps on a shared copper layer
@@ -899,7 +899,7 @@ class NetStatusAnalyzer:
             # Issue #6452: stranded copper on a 0/1-pad net is still an
             # unconnected item to KiCad.
             if self.strict and (segments or vias or status.has_filled_zone):
-                self._build_connectivity_graph(net_number, pad_infos)
+                self._pad_islands(net_number, pad_infos)
                 status.padless_components = self._padless_components
                 status.stranded_items = list(self._stranded_items)
                 status.fill_bonded_pads = [
@@ -907,19 +907,15 @@ class NetStatusAnalyzer:
                 ]
             return status
 
-        # Build connectivity graph
-        graph = self._build_connectivity_graph(net_number, pad_infos)
+        islands = self._pad_islands(net_number, pad_infos)
         status.padless_components = self._padless_components
         status.stranded_items = list(self._stranded_items)
         status.padless_pieces = list(self._padless_pieces)
-        # Issue #6315: which pads the poured fill itself bonds (recorded by
-        # ``_apply_zone_connectivity`` while the graph was built).
+        # Issue #6315: which pads the poured fill itself bonds.
         status.fill_bonded_pads = [
             p for p in pad_infos if p.connectivity_id in self._fill_bonded_ids
         ]
 
-        # Find connected components (islands)
-        islands = self._find_islands(graph, [p.connectivity_id for p in pad_infos])
         # Issue #4934: the island COUNT (not just which pads sit in the
         # largest one) is what a ratsnest-style "remaining connections"
         # metric needs, so record it before the largest-island collapse.
@@ -1035,41 +1031,34 @@ class NetStatusAnalyzer:
 
         return (fp_x + rotated_x, fp_y + rotated_y)
 
-    def _build_connectivity_graph(
+    def _pad_islands(
         self,
         net_number: int,
         pad_infos: list[PadInfo],
-    ) -> dict[str, set[str]]:
-        """Build connectivity graph for a net.
+    ) -> list[list[str]]:
+        """Return islands in first-pad order, with sorted IDs within each island.
 
-        Strict mode (the default) uses the shared copper-contact graph of
-        :mod:`kicad_tools.validate.copper_contact` -- the same model as
-        ``ConnectivityValidator.validate()`` and the LVS partition
-        (Issue #6452).  Legacy mode keeps the endpoint-proximity model.
-
-        Args:
-            net_number: Net number
-            pad_infos: List of pad info objects
-
-        Returns:
-            Adjacency list mapping pad names to connected pad names
+        PCB queries display this order. Net status applies a stable largest-first
+        sort so the earliest pad breaks ties between islands of the same size.
         """
+        pad_ids = [p.connectivity_id for p in pad_infos]
         if self.strict:
-            return self._build_contact_graph(net_number, pad_infos)
-        return self._build_connectivity_graph_legacy(net_number, pad_infos)
+            return self._contact_islands(net_number, pad_ids)
+        graph = self._build_connectivity_graph_legacy(net_number, pad_infos)
+        return self._find_islands(graph, pad_ids)
 
-    def _build_contact_graph(
+    def _contact_islands(
         self,
         net_number: int,
-        pad_infos: list[PadInfo],
-    ) -> dict[str, set[str]]:
-        """Strict pad graph from the shared copper-contact model (Issue #6452).
+        pad_ids: list[str],
+    ) -> list[list[str]]:
+        """Strict pad islands from the shared copper-contact model (Issue #6452).
 
         Every same-net pad, via, track (segment or arc) and fill is a node,
         and nodes bond only where their copper meets (exact pad outlines,
         Issue #6453).  Fills of different zones live in one graph, so a via
         joining two zones' fills bridges them -- the per-zone union-find this
-        replaces never could.  Pads in one component are mutually adjacent.
+        replaces never could.
 
         Side effects: ``_fill_bonded_ids`` gets the pads whose component
         holds fill copper (Issue #6315) and ``_padless_components`` the
@@ -1086,8 +1075,8 @@ class NetStatusAnalyzer:
         )
 
         contact = build_copper_contact_graph(self._connectivity_geometry(), net_number)
-        wanted = {p.connectivity_id for p in pad_infos}
-        graph: dict[str, set[str]] = defaultdict(set)
+        # Keep input order and leave pads absent from the contact model as singletons.
+        component_by_id = {node: node for node in pad_ids}
         padless = 0
         stranded: list[str] = []
         for members in contact.components():
@@ -1095,7 +1084,8 @@ class NetStatusAnalyzer:
             nodes = [
                 node
                 for item in items
-                if item.kind == PAD and (node := f"__pad:{item.key[0]}:{item.key[1]}") in wanted
+                if item.kind == PAD
+                and (node := f"__pad:{item.key[0]}:{item.key[1]}") in component_by_id
             ]
             vias = [item.center for item in items if item.kind == VIA and item.center is not None]
             if not nodes:
@@ -1108,14 +1098,17 @@ class NetStatusAnalyzer:
                     self._padless_pieces.append((labels, vias))
                 continue
             for node in nodes:
+                component_by_id[node] = nodes[0]
                 self._node_vias[node] = vias
-            for node in nodes:
-                graph[node].update(other for other in nodes if other != node)
             if any(item.kind == FILL for item in items):
                 self._fill_bonded_ids.update(nodes)
         self._padless_components = padless
         self._stranded_items = stranded
-        return graph
+
+        islands: dict[str, list[str]] = defaultdict(list)
+        for node, component in component_by_id.items():
+            islands[component].append(node)
+        return [sorted(island) for island in islands.values()]
 
     def _build_connectivity_graph_legacy(
         self,
@@ -1353,7 +1346,7 @@ class NetStatusAnalyzer:
         """Group this net's pads by the poured copper island they overlap.
 
         Legacy (``strict=False``) mode only.  Strict mode uses the shared
-        copper-contact graph instead (:meth:`_build_contact_graph`), which
+        copper-contact graph instead (:meth:`_contact_islands`), which
         also bridges fills of *different* zones (Issue #6452) -- this
         per-zone union-find cannot.
 
@@ -2196,7 +2189,7 @@ class NetStatusAnalyzer:
         graph: dict[str, set[str]],
         pads: list[str],
     ) -> list[list[str]]:
-        """Find disconnected islands in connectivity graph.
+        """Find disconnected islands in the legacy proximity graph.
 
         Args:
             graph: Adjacency list
