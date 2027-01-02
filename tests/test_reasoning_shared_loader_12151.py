@@ -10,6 +10,7 @@ and deleting a net's routing removed nothing.
 from __future__ import annotations
 
 import re
+from io import StringIO
 from itertools import combinations
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from kicad_tools.cli.reason_cmd import main as reason_main
+from kicad_tools.core.geometry import point_to_segment_distance
 from kicad_tools.reasoning.commands import (
     AddViaCommand,
     DefineZoneCommand,
@@ -35,7 +37,10 @@ NET_TABLE = """  (net 0 "")
   (net 3 "VCC")
 """
 
-OUTLINE = '  (gr_rect (start 100 100) (end 130 120) (layer "Edge.Cuts"))\n'
+# Keep the outline unfilled so native DRC sees only its perimeter.
+OUTLINE = """  (gr_rect (start 100 100) (end 130 120)
+    (stroke (width 0.05) (type default)) (fill none) (layer "Edge.Cuts"))
+"""
 
 ZONE = """  (zone (net "GND") (layer "B.Cu") (uuid "z-gnd") (hatch edge 0.5)
     (polygon (pts (xy 101 101) (xy 129 101) (xy 129 119) (xy 101 119))))
@@ -164,6 +169,15 @@ class TestReading:
         assert min(state.outline.points) == (100.0, 100.0)
         assert (state.outline.center_x, state.outline.center_y) == (115.0, 110.0)
 
+    def test_pad_angle_is_already_in_board_coordinates(self, tmp_path: Path):
+        text = _board(net_table=False, by_name=True, copper=False)
+        text = text.replace("(at 108 110)", "(at 108 110 90)")
+        text = text.replace("(at 0.8 0)", "(at 0.8 0 37)", 1)
+
+        pad = PCBState.from_pcb(_write(tmp_path, text)).get_pad("R1", "2")
+        assert pad.position == pytest.approx((108.0, 109.2))
+        assert pad.rotation == 37
+
     def test_component_values_are_read_from_properties(self, board: Path):
         state = PCBState.from_pcb(board)
 
@@ -267,6 +281,34 @@ def _added(saved: Path, original: Path) -> tuple[list, list]:
 
 
 class TestSaving:
+    @pytest.mark.parametrize(
+        "finish", ["save\nquit\nn\n", "quit\ny\n"], ids=["save", "save-on-quit"]
+    )
+    def test_interactive_last_route_can_be_saved(
+        self, unrouted_board: Path, tmp_path: Path, monkeypatch, finish: str
+    ):
+        """Completing the last net must leave both save paths available."""
+        report = tmp_path / "drc.json"
+        report.write_text(
+            '{"violations": [], "unconnected_items": [{"type": "unconnected_items"}]}'
+        )
+        out = tmp_path / "interactive.kicad_pcb"
+        monkeypatch.setattr("sys.stdin", StringIO('{"type":"route_net","net":"SIG"}\n' + finish))
+
+        args = [str(unrouted_board), "--interactive", "--drc", str(report), "-o", str(out)]
+        assert reason_main(args) == 0
+        assert out.is_file()
+        assert PCBState.from_pcb(out).nets["SIG"].traces
+
+    def test_interactive_dry_run_never_saves(
+        self, unrouted_board: Path, tmp_path: Path, monkeypatch
+    ):
+        out = tmp_path / "dry.kicad_pcb"
+        monkeypatch.setattr("sys.stdin", StringIO('{"type":"route_net","net":"SIG"}\nsave\nquit\n'))
+        args = [str(unrouted_board), "--interactive", "--no-drc", "--dry-run", "-o", str(out)]
+        assert reason_main(args) == 0
+        assert not out.exists()
+
     def test_auto_route_saves_a_track_that_keeps_its_net(
         self, unrouted_board: Path, tmp_path: Path
     ):
@@ -425,22 +467,38 @@ class TestPartialNetTable:
         assert state.nets["SIG"].net_id not in {0, 1, 2}
 
     @pytest.mark.parametrize("table", ["full", "partial", "none"])
-    def test_route_avoids_a_pad_of_another_net(self, tmp_path: Path, table: str):
-        """R2.2 (VCC) sits on the straight line between the two SIG pads."""
+    @pytest.mark.parametrize(
+        "geometry, center_y, width, height",
+        [
+            ("(at -7 0) (size 0.9 0.8)", 110, 0.9, 0.8),
+            # The centre is off the route. Only the rotated end obstructs SIG.
+            ("(at -7 1.5 90) (size 4 0.8)", 111.5, 0.8, 4.0),
+        ],
+    )
+    def test_route_avoids_a_pad_of_another_net(
+        self,
+        tmp_path: Path,
+        table: str,
+        geometry: str,
+        center_y: float,
+        width: float,
+        height: float,
+    ):
+        """R2.2 (VCC) crosses the straight line between the two SIG pads."""
         text = (
             _partial_table_board(copper=False)
             if table == "partial"
             else _board(net_table=table == "full", by_name=True, copper=False)
         )
-        moved = '(pad "2" smd rect (at -7 0) (size 0.9 0.8) (layers "F.Cu") (net "VCC"))'
-        board = _write(tmp_path, text.replace(moved.replace("-7 0", "0.8 0"), moved))
+        original = '(at 0.8 0) (size 0.9 0.8) (layers "F.Cu") (net "VCC")'
+        board = _write(tmp_path, text.replace(original, f'{geometry} (layers "F.Cu") (net "VCC")'))
         out = tmp_path / "routed.kicad_pcb"
 
         assert reason_main([str(board), "--auto-route", "--no-drc", "-o", str(out)]) == 0
 
         routed = PCBState.from_pcb(out)
         vcc = routed.get_pad("R2", "2")
-        assert vcc.position == pytest.approx((115.0, 110.0))
+        assert vcc.position == pytest.approx((115.0, center_y))
         assert routed.nets["SIG"].traces
         for trace in routed.nets["SIG"].traces:
             if trace.layer != "F.Cu":
@@ -450,8 +508,8 @@ class TestPartialNetTable:
             for i in range(steps + 1):
                 x = trace.x1 + (trace.x2 - trace.x1) * i / steps
                 y = trace.y1 + (trace.y2 - trace.y1) * i / steps
-                dx = max(abs(x - vcc.x) - vcc.width / 2, 0.0)
-                dy = max(abs(y - vcc.y) - vcc.height / 2, 0.0)
+                dx = max(abs(x - vcc.x) - width / 2, 0.0)
+                dy = max(abs(y - vcc.y) - height / 2, 0.0)
                 assert (dx * dx + dy * dy) ** 0.5 > trace.width / 2, (x, y)
 
     def test_route_is_refused_when_two_nets_share_a_number(self, tmp_path: Path):
@@ -465,6 +523,32 @@ class TestPartialNetTable:
         assert not result.success
         assert "same net number as VCC" in result.message
         assert len(interp.pcb.segments) == before
+
+
+@pytest.mark.parametrize("refs", [("",), ("", ""), ("P?", "P?")])
+def test_route_preserves_obstacles_without_unique_references(tmp_path: Path, refs: tuple[str, ...]):
+    """The first VCC pad blocks SIG even when another footprint has the same label."""
+    text = _board(net_table=True, by_name=False, copper=False).rstrip().removesuffix(")")
+    for i, ref in enumerate(refs):
+        text += f"""  (footprint "Test:Pad" (layer "F.Cu") (at 115 {110 + 6 * i})
+    (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 3 "VCC")))
+"""
+    interpreter = CommandInterpreter(str(_write(tmp_path, text + ")\n")))
+    assert interpreter.execute(RouteNetCommand(net="SIG")).success
+    saved = tmp_path / "routed.kicad_pcb"
+    interpreter.save(str(saved))
+
+    state = PCBState.from_pcb(saved)
+    assert state.nets["SIG"].traces
+    for trace in state.nets["SIG"].traces:
+        if trace.layer == "F.Cu":
+            distance = point_to_segment_distance(115, 110, *trace.start, *trace.end)
+            assert distance > 0.5 + trace.width / 2
+    pads = [state.get_pad(*key) for key in state.nets["VCC"].pads]
+    assert len(pads) == 1 + len(refs)
+    assert len({pad.position for pad in pads}) == len(pads)
+    assert [fp.reference for fp in PCB.load(saved).footprints[2:]] == list(refs)
 
 
 class TestExplicitZero:
@@ -590,19 +674,23 @@ class TestLiveCopper:
 class TestNetNamedOnlyByAZone:
     """No pad or track names GND and no table declares it, so a number would be lost."""
 
-    def _path(self, tmp_path: Path, table: str = "") -> Path:
-        head = _board(net_table=False, by_name=True).split('  (footprint "')[0]
-        return _write(tmp_path, head + table + ZONE + ")\n")
-
     @pytest.mark.parametrize("table", ["", '  (net 0 "")\n  (net 1 "SIG")\n'])
-    def test_added_via_keeps_its_net_and_can_be_deleted(self, tmp_path: Path, table: str):
-        interpreter = CommandInterpreter(str(self._path(tmp_path, table)))
+    @pytest.mark.parametrize("net_ref", ['(net "GND")', '(net 0) (net_name "GND")'])
+    def test_added_via_keeps_its_net_and_can_be_deleted(
+        self, tmp_path: Path, table: str, net_ref: str
+    ):
+        head = _board(net_table=False, by_name=True).split('  (footprint "')[0]
+        zone_text = ZONE.replace('(net "GND")', net_ref)
+        zone_board = _write(tmp_path, head + table + zone_text + ")\n")
+        interpreter = CommandInterpreter(str(zone_board))
+        assert interpreter.state.nets["GND"].net_id != 0
         assert interpreter.execute(AddViaCommand(net="GND", position=(113, 112))).success
         saved = tmp_path / "saved.kicad_pcb"
         interpreter.save(str(saved))
 
         pcb = PCB.load(saved)
         (via,), (zone,) = pcb.vias, pcb.zones
+        assert via.net_name_only
         assert via.net_name == zone.net_name == "GND"
         assert via.net_number == zone.net_number != 0
 

@@ -124,24 +124,24 @@ class ObstacleGridBuilder:
 
         return grid
 
-    def _pad_state_to_pad(self, pad_state: PadState) -> Pad:
-        """Convert PadState to router Pad."""
-        # Map layer string to Layer enum
-        layer = self._layer_from_string(pad_state.layer)
-
+    @classmethod
+    def _pad_state_to_pad(cls, pad_state: PadState) -> Pad:
+        """Use the same copper geometry for obstacles and route endpoints."""
         return Pad(
             x=pad_state.x,
             y=pad_state.y,
             width=pad_state.width,
             height=pad_state.height,
+            rotation=pad_state.rotation,
             net=pad_state.net_id,
             net_name=pad_state.net,
-            layer=layer,
+            layer=cls._layer_from_string(pad_state.layer),
             ref=pad_state.ref,
             through_hole=pad_state.through_hole,
         )
 
-    def _layer_from_string(self, layer_str: str) -> Layer:
+    @staticmethod
+    def _layer_from_string(layer_str: str) -> Layer:
         """Convert layer string to Layer enum."""
         layer_map = {
             "F.Cu": Layer.F_CU,
@@ -777,27 +777,7 @@ class CommandInterpreter:
 
     def _pad_state_to_router_pad(self, pad_state: PadState) -> Pad:
         """Convert PadState to router Pad."""
-        layer_map = {
-            "F.Cu": Layer.F_CU,
-            "B.Cu": Layer.B_CU,
-            "In1.Cu": Layer.IN1_CU,
-            "In2.Cu": Layer.IN2_CU,
-            "In3.Cu": Layer.IN3_CU,
-            "In4.Cu": Layer.IN4_CU,
-        }
-        layer = layer_map.get(pad_state.layer, Layer.F_CU)
-
-        return Pad(
-            x=pad_state.x,
-            y=pad_state.y,
-            width=pad_state.width,
-            height=pad_state.height,
-            net=pad_state.net_id,
-            net_name=pad_state.net,
-            layer=layer,
-            ref=pad_state.ref,
-            through_hole=pad_state.through_hole,
-        )
+        return ObstacleGridBuilder._pad_state_to_pad(pad_state)
 
     def _generate_routing_diagnostic(
         self,

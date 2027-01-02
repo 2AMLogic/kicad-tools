@@ -3151,8 +3151,6 @@ class Zone:
     # Authored exterior and interior rings for curved zones or zones with cutouts.
     # The historical field name also covers copper pours. Simple zones use polygon.
     rule_area_contours: list[list[tuple[float, float]]] = field(default_factory=list)
-    # Read as ``(net "name")``, with no number (see :class:`Segment.net_name_only`).
-    net_name_only: bool = field(default=False, compare=False)
 
     def is_stroked_fill(self) -> bool:
         """Whether ``filled_polygons`` are centre-lines rather than final copper.
@@ -3286,7 +3284,6 @@ class Zone:
                 zone.net_number = 0
                 # Name-only format: (net "GND") — store name from net node
                 zone.net_name = net.get_string(0) or ""
-                zone.net_name_only = True
         if net_name := index.get("net_name"):
             zone.net_name = net_name.get_string(0) or ""
         # A filled polygon has its own layer, which may differ from the
@@ -4358,9 +4355,9 @@ class PCB:
         # NOT treat an empty ``self._nets`` alone as name-only, so a freshly
         # constructed board with no header table keeps numeric emission.
         #
-        # A zone counts only when the table omits its net: copper added to that
-        # net by number would refer to a number the file never declares (issue
-        # #12151).  A pour named on an otherwise numbered board does not.
+        # Zones resolve both (net "GND") and (net 0) (net_name "GND") by
+        # name. If the table omits GND, new copper must use that name too:
+        # the number we synthesize below exists only in memory (#12151).
         declared = {net.name for net in self._nets.values() if net.number != 0}
         self._net_name_only_dialect = (
             any(seg.net_name_only for seg in [*self._segments, *self._arcs])
@@ -4371,7 +4368,7 @@ class PCB:
                 for pad in fp.pads
             )
             or any(
-                zone.net_name_only and bool(zone.net_name) and zone.net_name not in declared
+                zone.net_number == 0 and bool(zone.net_name) and zone.net_name not in declared
                 for zone in self._zones
             )
         )
@@ -4479,7 +4476,7 @@ class PCB:
         items += [*self._segments, *self._arcs, *self._vias, *self._zones]
         for item in items:
             used.add(item.net_number)
-            if not (item.net_number or item.net_name_only or isinstance(item, Zone)):
+            if not (item.net_number or isinstance(item, Zone) or item.net_name_only):
                 continue  # explicitly unassigned
             if item.net_name and item.net_name not in declared:
                 missing[item.net_name] = missing.get(item.net_name) or item.net_number

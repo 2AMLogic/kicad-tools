@@ -14,6 +14,7 @@ from pathlib import Path
 from ..core.geometry import rotate_pad_offset
 from ..drc.report import DRCReport
 from ..schema.pcb import PCB, Pad, Segment, Via, Zone
+from ..schema.physical_identity import footprint_keys
 
 
 @dataclass
@@ -30,6 +31,7 @@ class PadState:
     width: float  # Pad width
     height: float  # Pad height
     through_hole: bool = False
+    rotation: float = 0.0  # Absolute board angle in degrees, unlike the local pad offset
 
     @property
     def name(self) -> str:
@@ -344,19 +346,20 @@ class PCBState:
         layers = [layer.name for layer in pcb.layers.values() if layer.name.endswith(".Cu")]
 
         components: dict[str, ComponentState] = {}
-        for fp in pcb.footprints:
-            if not fp.reference:
-                continue
+        # A blank or repeated reference must not drop a footprint's pads from
+        # the routing grid. Use the same physical keys as the routing loader.
+        footprints = pcb.footprints
+        for ref, fp in zip(footprint_keys(footprints), footprints, strict=True):
             x, y = fp.position[0] + ox, fp.position[1] + oy
             pads: list[PadState] = []
             for pad in fp.pads:
                 dx, dy = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
                 name = _net_name(nets, pad)
                 if name:
-                    nets[name].pads.append((fp.reference, pad.number))
+                    nets[name].pads.append((ref, pad.number))
                 pads.append(
                     PadState(
-                        ref=fp.reference,
+                        ref=ref,
                         number=pad.number,
                         x=x + dx,
                         y=y + dy,
@@ -365,12 +368,13 @@ class PCBState:
                         layer=pad.layers[0] if pad.layers else "F.Cu",
                         width=pad.size[0],
                         height=pad.size[1],
+                        rotation=pad.rotation,
                         through_hole=pad.type == "thru_hole"
                         or any("*.Cu" in layer for layer in pad.layers),
                     )
                 )
-            components[fp.reference] = ComponentState(
-                ref=fp.reference,
+            components[ref] = ComponentState(
+                ref=ref,
                 footprint=fp.name,
                 x=x,
                 y=y,

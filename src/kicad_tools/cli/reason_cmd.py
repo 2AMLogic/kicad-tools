@@ -357,10 +357,12 @@ def _interactive_loop(agent, output_path: Path, args) -> int:
     """Run interactive reasoning loop."""
     print("\n--- Interactive Mode ---")
     print("Enter commands as JSON. Type 'quit' to exit, 'save' to save.")
-    print('Example: {"command": "route_net", "net": "SCL"}')
+    print('Example: {"type": "route_net", "net": "SCL"}')
     print()
 
-    while not agent.is_complete():
+    # Routing the last net updates the live state immediately. Keep accepting
+    # commands so the user can inspect and save that route before quitting.
+    while True:
         # Show current state
         print(agent.get_prompt())
         print("\nCommand> ", end="", flush=True)
@@ -368,7 +370,7 @@ def _interactive_loop(agent, output_path: Path, args) -> int:
         try:
             line = input().strip()
         except EOFError:
-            break
+            return 0
 
         if not line:
             continue
@@ -409,9 +411,12 @@ def _interactive_loop(agent, output_path: Path, args) -> int:
         print()
 
     # Final save
-    if not args.dry_run and not agent.is_complete():
+    if not args.dry_run:
         print("\n--- Session ended ---")
-        save = input("Save current state? (y/n) ").strip().lower()
+        try:
+            save = input("Save current state? (y/n) ").strip().lower()
+        except EOFError:
+            return 0
         if save == "y":
             agent.save(str(output_path))
             print(f"Saved to {output_path}")
