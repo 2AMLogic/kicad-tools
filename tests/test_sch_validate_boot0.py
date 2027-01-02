@@ -272,7 +272,9 @@ class TestCheckBoot0Pulldown:
         warnings = [i for i in issues if i.category == "boot0_pulldown" and i.severity == "warning"]
         assert warnings == []
 
-    @pytest.mark.parametrize("boot_net", ["BOOT0", "BOOT0_VSSA", "BOOT0_VSS1"])
+    @pytest.mark.parametrize(
+        "boot_net", ["BOOT0", "BOOT0_VSSA", "BOOT0_VSS1", "BOOT0/VSSA", "BOOT0{slash}VSSA"]
+    )
     def test_resistor_to_vcc_not_pulldown(self, tmp_path: Path, boot_net: str):
         """A BOOT0 signal with a ground-like name cannot be its own pull-down."""
         components = [
@@ -529,7 +531,8 @@ class TestCheckBoot0Pulldown:
         assert any("MOSI" in e.message for e in errors)
 
     @pytest.mark.parametrize(
-        ("boot_net", "gnd_net"), [("BOOT0", "VSSA"), ("BOOT0", "GNDPWR"), ("BOOT0_VSSA", "VSSA")]
+        ("boot_net", "gnd_net"),
+        [("BOOT0", "VSSA"), ("BOOT0", "GNDPWR"), ("BOOT0_VSSA", "VSSA"), ("BOOT0", "GND/USB")],
     )
     def test_pulldown_to_ground_spelling_accepted(
         self, tmp_path: Path, boot_net: str, gnd_net: str

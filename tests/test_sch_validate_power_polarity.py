@@ -753,6 +753,10 @@ class TestRailNameSpellings:
             ("ADC_AVCC", "ADC_GNDA"),
             ("RF_DVDD", "RF_GNDD"),
             ("MCU_ADC_VDD", "MCU_ADC_GND"),
+            # A literal "/" in a label is not a sheet path.
+            ("VDD/USB", "GND/USB"),
+            ("VDD{slash}USB", "GND{slash}USB"),
+            ("1V8/USB", "GND/1V8"),
         ],
     )
     def test_swapped_pin_pair_on_qualified_rails_flagged(
@@ -801,7 +805,7 @@ class TestRailNameSpellings:
         """The ground word decides, not the voltage or ``VIN`` before it."""
         assert _polarity_issues(tmp_path, "GND", net) == []
 
-    @pytest.mark.parametrize("net", ["PWR_-12V", "/psu/POWER2_-1.8V"])
+    @pytest.mark.parametrize("net", ["PWR_-12V", "POWER2_-1.8V"])
     def test_gnd_pin_on_signed_voltage_after_prefix(self, tmp_path: Path, net: str):
         """The voltage's own sign decides, also behind a ``PWR_`` prefix."""
         assert _polarity_issues(tmp_path, "GND", net) == []
@@ -825,7 +829,9 @@ class TestRailNameMatchers:
             "VIN",
             "VSYS",
             "VDD_CORE",
-            "/psu/+5V",
+            # Label text, not a PCB net name: a leading "/" separates nothing.
+            "/+5V",
+            "/5V/OUT",
             "VDD-USB",
             "VCC-IO",
             "5V-USB",
@@ -850,7 +856,9 @@ class TestRailNameMatchers:
             "VBUS-5V",
             # A "/" inside a label separates words (issue #12154).
             "+5V/USB",
-            "/psu/+5V{slash}USB",
+            "+5V{slash}USB",
+            "VDD/USB",
+            "VDD{slash}USB",
         ],
     )
     def test_positive_supply(self, net: str):
@@ -873,6 +881,11 @@ class TestRailNameMatchers:
             "GND_3.3V",
             "MCU_GNDA",
             "3.3V_GNDA",
+            "GND/USB",
+            "GND/1V8",
+            "GND{slash}1V8",
+            "1V8/GND",
+            "/GND/USB",
         ],
     )
     def test_ground(self, net: str):

@@ -538,6 +538,7 @@ class TestPullupRailSpellings:
             "SENSOR_DVDD",
             "0V9",
             "0.9V",
+            "VDD/USB",
         ],
     )
     def test_pullup_to_supply_accepted(self, tmp_path: Path, rail: str):
@@ -556,6 +557,7 @@ class TestPullupRailSpellings:
             "12V_GROUND",
             "0V_ISO",
             "0V0",
+            "GND/1V8",
         ],
     )
     def test_resistor_needs_a_positive_supply_for_a_pullup(self, tmp_path: Path, net: str):
@@ -569,8 +571,10 @@ class TestPullupRailSpellings:
         assert ["'1V8_SDA'" in w.message for w in warnings] == [True]
         assert _sda_warnings(tmp_path, "+1V8", sda_net="1V8_SDA") == []
 
-    def test_resistor_between_two_i2c_nets_is_not_a_pullup(self, tmp_path: Path):
-        warnings = _sda_warnings(tmp_path, "1V8_SCL", sda_net="1V8_SDA")
+    @pytest.mark.parametrize("sep", ["_", "-", " ", "/", "{slash}"])
+    def test_resistor_between_two_i2c_nets_is_not_a_pullup(self, tmp_path: Path, sep: str):
+        """Every separator the rail rules accept also splits the signal words."""
+        warnings = _sda_warnings(tmp_path, f"1V8{sep}SCL", sda_net=f"1V8{sep}SDA")
         assert len(warnings) == 2
-        assert "'1V8_SCL'" in warnings[0].message
-        assert "'1V8_SDA'" in warnings[1].message
+        assert f"'1V8{sep}SCL'" in warnings[0].message
+        assert f"'1V8{sep}SDA'" in warnings[1].message

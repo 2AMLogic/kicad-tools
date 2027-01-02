@@ -197,6 +197,7 @@ def test_rail_adjacent_signal_names_are_not_power(name: str) -> None:
         "VCC_GNDREF",
         "AVSS",
         "ADC_AVSS",
+        "AVSS_SENSE_GND",
     ],
 )
 def test_ground_rails_are_supply_but_not_power(name: str) -> None:

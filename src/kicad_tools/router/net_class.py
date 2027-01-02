@@ -398,14 +398,15 @@ def _has_signal_qualifier(base: str) -> bool:
 _GROUND_FAMILY = r"[ADPSC]?(?:GND|VSS)[A-Z0-9]*"
 _GROUND_WORD = rf"(?:{_GROUND_FAMILY}|GROUND|EARTH|CHASSIS)"
 _GROUND_WORD_RE = re.compile(rf"(?:^|_){_GROUND_WORD}(?:_|$)", re.IGNORECASE)
-_GROUND_RAIL_RE = re.compile(
-    # GND_3.3V, VSS_USB, 1V8_GNDPWR, 12V_GROUND, ISO_GND_1
-    rf"^{_GROUND_FAMILY}{_QUALIFIERS}$|(?:^|_){_GROUND_WORD}(?:_\d+)?$",
-    re.IGNORECASE,
-)
+# GND_3.3V, VSS_USB
+_LEADING_GROUND_RE = re.compile(rf"^{_GROUND_FAMILY}{_QUALIFIERS}$", re.IGNORECASE)
+# 1V8_GNDPWR, 12V_GROUND, ISO_GND_1
+_TRAILING_GROUND_RE = re.compile(rf"(?:^|_){_GROUND_WORD}(?:_\d+)?$", re.IGNORECASE)
 
 
-_WORD_SEPARATOR_RE = re.compile(r"\s+|(?<=[A-Z0-9])[-/](?=[A-Z0-9])", re.IGNORECASE)
+_WORD_HYPHEN_OR_SLASH = r"(?<=[A-Z0-9])[-/](?=[A-Z0-9])"
+_WORD_SEPARATOR_RE = re.compile(rf"\s+|{_WORD_HYPHEN_OR_SLASH}", re.IGNORECASE)
+_NON_SPACE_SEPARATOR_RE = re.compile(_WORD_HYPHEN_OR_SLASH, re.IGNORECASE)
 
 
 def _rail_base_name(net_name: str) -> str | None:
@@ -472,11 +473,7 @@ def is_ground_rail_name(net_name: str) -> bool:
     See the module comment above :data:`POWER_PIN_TYPES` for the rules.
     """
     base = _rail_match_name(net_name)
-    if base is None:
-        return False
-    if re.match(r"[ADPSC]?VSS", base, re.IGNORECASE) and _has_signal_qualifier(base):
-        return False
-    return bool(_GROUND_RAIL_RE.search(base))
+    return base is not None and _reads_as_ground(base)
 
 
 def is_power_rail_name(net_name: str) -> bool:
@@ -500,9 +497,26 @@ def is_supply_rail_name(net_name: str) -> bool:
     word (``VIN_GND_USB``, ``+5V_GND_A``).  Its polarity is unknown, so neither
     :func:`is_power_rail_name` nor :func:`is_ground_rail_name` accepts it, but
     callers that protect supply copper must not treat it as a signal.
+
+    The same goes for a name that ends in a rail word and has a qualifier word
+    only when its spaces split words (``USB ADC_PWR``, ``MCU ADC-PWR``): it may
+    be the supply of a load, so it counts as a rail here.
     """
-    base = _rail_match_name(net_name)
-    return base is not None and (is_ground_rail_name(net_name) or _reads_as_power(base))
+    label = _rail_label(net_name)
+    if label is None:
+        return False
+    readings = (sep.sub("_", label) for sep in (_WORD_SEPARATOR_RE, _NON_SPACE_SEPARATOR_RE))
+    return any(_reads_as_ground(base) or _reads_as_power(base) for base in readings)
+
+
+def _reads_as_ground(base: str) -> bool:
+    """Match a :func:`_rail_match_name` result against the ground-rail patterns."""
+    if _TRAILING_GROUND_RE.search(base):
+        return True
+    if not _LEADING_GROUND_RE.search(base):
+        return False
+    # VSS_SENSE is a signal; AVSS_SENSE_GND ends in a ground word and is not.
+    return not (re.match(r"[ADPSC]?VSS", base, re.IGNORECASE) and _has_signal_qualifier(base))
 
 
 def _reads_as_power(base: str) -> bool:

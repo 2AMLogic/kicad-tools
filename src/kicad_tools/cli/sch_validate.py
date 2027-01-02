@@ -45,6 +45,7 @@ from kicad_tools.explain.checks.decoupling import _capacitance_farads
 from kicad_tools.router.net_class import _rail_label, is_ground_rail_name, is_power_rail_name
 from kicad_tools.schema import Schematic
 from kicad_tools.schema.hierarchy import HierarchyNode, build_hierarchy
+from kicad_tools.schema.label import label_net_name
 from kicad_tools.schematic.blocks.interface.debug import DebugHeader
 
 
@@ -1159,7 +1160,8 @@ for _proto, _signals in _BUS_PROTOCOLS.items():
 def _tokenize_name(name: str) -> set[str]:
     """Tokenize a pin or net name into uppercase keyword tokens.
 
-    Splits on ``_``, ``/``, ``-`` separators and camelCase boundaries
+    Splits on ``_``, ``/`` (also spelled ``{slash}``), ``-`` and space
+    separators and camelCase boundaries
     (lowercase-to-uppercase).  Does NOT split within uppercase+digit
     sequences like ``I2S``, ``SPI0``, ``I2C1`` -- these are kept as
     single tokens since they represent common protocol abbreviations.
@@ -1169,7 +1171,7 @@ def _tokenize_name(name: str) -> set[str]:
     if not name or name == "~":
         return set()
     # Replace common separators with space
-    s = name.replace("/", " ").replace("_", " ").replace("-", " ")
+    s = name.replace("{slash}", " ").replace("/", " ").replace("_", " ").replace("-", " ")
     # Insert spaces at camelCase boundaries (lowercase followed by uppercase)
     s = re.sub(r"([a-z])([A-Z])", r"\1 \2", s)
     return {t.upper() for t in s.split() if t}
@@ -2127,22 +2129,33 @@ _NON_POSITIVE_SUPPLY_RE = re.compile(
 )
 
 
+def _label_rail_name(label_text: str) -> str:
+    """Spell schematic label text the way the shared rail classifier reads it.
+
+    The pin maps carry raw label text, where a ``/`` is part of the name. The
+    classifier expects PCB net names, where it ends a sheet path, and would
+    read ``GND/USB`` as ``USB``. A ``/`` at either end separates nothing.
+    """
+    return label_net_name(label_text.replace("{slash}", "/").strip("/"))
+
+
 def _is_power_positive_net(net_name: str) -> bool:
-    """Return True if *net_name* names a positive supply rail.
+    """Return True if the label text *net_name* names a positive supply rail.
 
     The name matching is the shared :func:`is_power_rail_name` (issue #5939).
     That function also accepts negative supplies and zero-volt returns.
     A ``GND``/``VSS`` pin can legitimately sit on those rails.
     """
-    label = _rail_label(net_name)
-    if label is None or not is_power_rail_name(net_name):
+    rail_name = _label_rail_name(net_name)
+    label = _rail_label(rail_name)
+    if label is None or not is_power_rail_name(rail_name):
         return False
     return not _NON_POSITIVE_SUPPLY_RE.search(label)
 
 
 def _is_power_negative_net(net_name: str) -> bool:
-    """Return True if *net_name* names a ground rail (:func:`is_ground_rail_name`)."""
-    return is_ground_rail_name(net_name)
+    """Return True if the label text *net_name* names a ground rail."""
+    return is_ground_rail_name(_label_rail_name(net_name))
 
 
 def check_power_pin_polarity(
