@@ -2,6 +2,9 @@
 
 import importlib.util
 import math
+import subprocess
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -58,6 +61,7 @@ from kicad_tools.cli.stitch_cmd import (
     trace_to_track_segments,
 )
 from kicad_tools.core.sexp_file import load_pcb
+from kicad_tools.router.via_clearance import TrackSegmentLike, point_clear_of_copper
 
 
 class TestStitchModuleImport:
@@ -3309,6 +3313,48 @@ class TestGenerateGridPositions:
 
 class TestCheckViaClearance:
     """Tests for the check_via_clearance function."""
+
+    def test_compat_name_is_shared_predicate(self):
+        """Issue #12371: ``check_via_clearance`` is the shared predicate itself,
+        not a second signature that can drift from
+        :func:`kicad_tools.router.via_clearance.point_clear_of_copper`."""
+        assert check_via_clearance is point_clear_of_copper
+
+    def test_compat_name_is_visible_to_typed_callers(self):
+        """Issue #12371: a renamed import is private to mypy, so the name must
+        stay importable for callers that disable implicit re-exports."""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "mypy",
+                "--no-incremental",
+                "--follow-imports=silent",
+                "--no-implicit-reexport",
+                "-c",
+                "from kicad_tools.cli.stitch_cmd import check_via_clearance",
+            ],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_explicit_track_protocol_subclass(self):
+        """Issue #12371: a dataclass that subclasses ``TrackSegmentLike`` can
+        initialize its fields and is honoured as an obstacle."""
+
+        @dataclass
+        class Track(TrackSegmentLike):
+            start_x: float
+            start_y: float
+            end_x: float
+            end_y: float
+            width: float
+
+        track = Track(-1.0, 0.0, 1.0, 0.0, 0.25)
+        assert not point_clear_of_copper(0.0, 0.0, 0.25, 0.25, [track])
+        assert point_clear_of_copper(0.0, 5.0, 0.25, 0.25, [track])
 
     def test_clear_position(self):
         """A position with no nearby copper should pass clearance."""
