@@ -220,6 +220,11 @@ def find_wire_stubs(
     findings: list[WireStubFinding] = []
 
     for sheet_path, sch in sheets:
+        # Sheet contents are parsed on first access and may raise.  Do not let
+        # anchors that no wire can use abort the check for the whole design.
+        wires = sch.wires
+        if not wires:
+            continue
         pin_positions = _resolve_pin_positions(sch, lib_symbols)
         anchors = PointIndex(_COORD_EPS)
         for _ref, _pin, x, y in pin_positions:
@@ -229,11 +234,11 @@ def find_wire_stubs(
         ):
             x, y = anchor.position
             anchors.add(x, y, _NON_WIRE)
-        for w_idx, wire in enumerate(sch.wires):
+        for w_idx, wire in enumerate(wires):
             for x, y in (wire.start, wire.end):
                 anchors.add(x, y, w_idx)
 
-        for w_idx, wire in enumerate(sch.wires):
+        for w_idx, wire in enumerate(wires):
             for endpoint_index, endpoint in enumerate((wire.start, wire.end)):
                 # Ignore both ends of this wire, but count other wires at a shared corner.
                 if any(owner != w_idx for owner in anchors.near(*endpoint)):

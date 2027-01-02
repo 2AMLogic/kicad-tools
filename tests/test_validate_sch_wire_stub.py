@@ -311,6 +311,42 @@ class TestWireStubDetection:
             assert f.grid_steps_short == 1
             assert f.axis == "x"
 
+    @pytest.mark.parametrize("child_first", [False, True])
+    def test_wire_free_sheet_does_not_hide_other_sheets(self, child_first):
+        """A sheet with no wires is skipped without reading its junctions.
+
+        Junctions are parsed on first access, so a malformed one raises
+        there.  Reading it would abort the whole design and lose the
+        parent's finding.
+        """
+
+        class _WireFreeSheet(SimpleNamespace):
+            @property
+            def junctions(self):
+                raise OverflowError("int too large to convert to float")
+
+        lib = _FakeLibSymbol({"8": (83.82, 80.0)})
+        parent = _sheet(
+            symbols=[_symbol("J2", "Conn:Test")], wires=[_wire(60.0, 80.0, 81.28, 80.0)]
+        )
+        child = _WireFreeSheet(
+            symbols=[],
+            wires=[],
+            labels=[],
+            global_labels=[],
+            hierarchical_labels=[],
+            no_connects=[],
+        )
+        sheets = [("root.kicad_sch", parent), ("child.kicad_sch", child)]
+        if child_first:
+            sheets.reverse()
+
+        findings = find_wire_stubs(sheets, {"Conn:Test": lib})
+
+        assert [(f.sheet, f.dangling_endpoint) for f in findings] == [
+            ("root.kicad_sch", (81.28, 80.0))
+        ]
+
     def test_dnp_symbol_pins_skipped(self):
         """A DNP symbol's pins are not used as stub candidates."""
         lib = _FakeLibSymbol({"8": (83.82, 80.0)})
