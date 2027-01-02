@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -828,6 +829,9 @@ class ReportDataCollector:
         from kicad_tools.schema.schematic import Schematic
 
         sch = Schematic.load(sch_path)
+        # Child sheets parsed so far. The three sheet-reading sections share it
+        # so each file is parsed once; it is dropped when this call returns.
+        loaded_sheets: dict[Path, Any] = {}
         result: dict[str, Any] = {
             "design_narrative": None,
             "functional_blocks": None,
@@ -838,7 +842,9 @@ class ReportDataCollector:
 
         # --- Title-block narrative ---
         try:
-            result["design_narrative"] = self._extract_design_narrative(sch, sch_path)
+            result["design_narrative"] = self._extract_design_narrative(
+                sch, sch_path, loaded_sheets
+            )
         except Exception:
             logger.warning("Design narrative extraction failed", exc_info=True)
 
@@ -850,13 +856,15 @@ class ReportDataCollector:
 
         # --- Interface detection from labels ---
         try:
-            result["interfaces"] = self._detect_interfaces(sch, sch_path)
+            result["interfaces"] = self._detect_interfaces(sch, sch_path, loaded_sheets)
         except Exception:
             logger.warning("Interface detection failed", exc_info=True)
 
         # --- Power architecture from symbols ---
         try:
-            result["power_architecture"] = self._extract_power_architecture(sch, sch_path)
+            result["power_architecture"] = self._extract_power_architecture(
+                sch, sch_path, loaded_sheets
+            )
         except Exception:
             logger.warning("Power architecture extraction failed", exc_info=True)
 
@@ -872,7 +880,55 @@ class ReportDataCollector:
     # Narrative sub-extractors
     # ------------------------------------------------------------------
 
-    def _extract_design_narrative(self, sch: Any, sch_path: Path) -> str | None:
+    def _iter_child_sheets(
+        self,
+        sch: Any,
+        sch_path: Path,
+        loaded_sheets: dict[Path, Any] | None,
+        purpose: str,
+    ) -> Iterator[tuple[Path, Any]]:
+        """Yield ``(path, schematic)`` for each direct child sheet of ``sch``.
+
+        Follows ``sch.sheets`` in order, so a child placed twice is yielded
+        twice. Placements without a filename, or whose file is missing or
+        fails to load, are skipped.
+
+        ``loaded_sheets`` maps a child path to its parsed schematic. A file
+        found there is not parsed again; a file that fails to load is not
+        recorded, so the next traversal tries it again. ``None`` shares
+        nothing beyond this one traversal.
+        """
+        from kicad_tools.schema.schematic import Schematic
+
+        if loaded_sheets is None:
+            loaded_sheets = {}
+        for sheet in sch.sheets:
+            if not sheet.filename:
+                continue
+            sub_path = sch_path.parent / sheet.filename
+            sub_sch = loaded_sheets.get(sub_path)
+            if sub_sch is None:
+                if not sub_path.exists():
+                    continue
+                try:
+                    sub_sch = Schematic.load(sub_path)
+                except Exception:
+                    logger.debug(
+                        "Could not load sub-sheet %s for %s",
+                        sub_path,
+                        purpose,
+                        exc_info=True,
+                    )
+                    continue
+                loaded_sheets[sub_path] = sub_sch
+            yield sub_path, sub_sch
+
+    def _extract_design_narrative(
+        self,
+        sch: Any,
+        sch_path: Path,
+        loaded_sheets: dict[Path, Any] | None = None,
+    ) -> str | None:
         """Build a narrative string from title-block comments.
 
         Concatenates the root title-block title and numbered comments,
@@ -880,8 +936,6 @@ class ReportDataCollector:
 
         Returns ``None`` when no narrative text is found.
         """
-        from kicad_tools.schema.schematic import Schematic
-
         parts: list[str] = []
 
         # Root title block
@@ -894,14 +948,8 @@ class ReportDataCollector:
                 parts.append(text)
 
         # Sub-sheet title blocks
-        for sheet in sch.sheets:
-            if not sheet.filename:
-                continue
-            sub_path = sch_path.parent / sheet.filename
-            if not sub_path.exists():
-                continue
+        for sub_path, sub_sch in self._iter_child_sheets(sch, sch_path, loaded_sheets, "narrative"):
             try:
-                sub_sch = Schematic.load(sub_path)
                 sub_tb = sub_sch.title_block
                 for _num in sorted(sub_tb.comments.keys()):
                     text = sub_tb.comments[_num].strip()
@@ -967,7 +1015,12 @@ class ReportDataCollector:
             return True
         return False
 
-    def _detect_interfaces(self, sch: Any, sch_path: Path) -> list[dict[str, Any]] | None:
+    def _detect_interfaces(
+        self,
+        sch: Any,
+        sch_path: Path,
+        loaded_sheets: dict[Path, Any] | None = None,
+    ) -> list[dict[str, Any]] | None:
         """Heuristically detect communication interfaces from label names.
 
         Scans global labels and local labels in the root schematic and
@@ -976,8 +1029,6 @@ class ReportDataCollector:
 
         Returns ``None`` when no interfaces are detected.
         """
-        from kicad_tools.schema.schematic import Schematic
-
         all_labels: set[str] = set()
 
         # Collect labels from root schematic
@@ -987,14 +1038,10 @@ class ReportDataCollector:
             all_labels.add(lbl.text.upper())
 
         # Collect labels from sub-sheets
-        for sheet in sch.sheets:
-            if not sheet.filename:
-                continue
-            sub_path = sch_path.parent / sheet.filename
-            if not sub_path.exists():
-                continue
+        for sub_path, sub_sch in self._iter_child_sheets(
+            sch, sch_path, loaded_sheets, "interface detection"
+        ):
             try:
-                sub_sch = Schematic.load(sub_path)
                 for lbl in sub_sch.global_labels:
                     all_labels.add(lbl.text.upper())
                 for lbl in sub_sch.labels:
@@ -1033,7 +1080,10 @@ class ReportDataCollector:
         return detected if detected else None
 
     def _extract_power_architecture(
-        self, sch: Any, sch_path: Path
+        self,
+        sch: Any,
+        sch_path: Path,
+        loaded_sheets: dict[Path, Any] | None = None,
     ) -> list[dict[str, str | None]] | None:
         """Enumerate power rails and regulators.
 
@@ -1043,8 +1093,6 @@ class ReportDataCollector:
 
         Returns ``None`` when no power information is found.
         """
-        from kicad_tools.schema.schematic import Schematic
-
         rails: set[str] = set()
         regulators: list[dict[str, str | None]] = []
 
@@ -1070,14 +1118,10 @@ class ReportDataCollector:
         _scan_schematic(sch)
 
         # Scan sub-sheets
-        for sheet in sch.sheets:
-            if not sheet.filename:
-                continue
-            sub_path = sch_path.parent / sheet.filename
-            if not sub_path.exists():
-                continue
+        for sub_path, sub_sch in self._iter_child_sheets(
+            sch, sch_path, loaded_sheets, "power architecture"
+        ):
             try:
-                sub_sch = Schematic.load(sub_path)
                 _scan_schematic(sub_sch)
             except Exception:
                 logger.debug(

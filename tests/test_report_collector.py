@@ -1560,6 +1560,139 @@ class TestCollectNarrative:
         # assembly_notes should be None (no special footprints)
         assert result["assembly_notes"] is None
 
+    def test_child_sheets_are_parsed_once_per_collection(self, tmp_path, monkeypatch):
+        """Each schematic file is parsed once, however many sections read it (#12059).
+
+        ``root_shared`` places ``sub_b`` twice and three sections read the
+        children, which used to parse ``sub_b`` six times and ``empty`` three.
+        """
+        sch_path = FIXTURES / "hierarchical" / "root_shared.kicad_sch"
+        loads = _record_schematic_loads(monkeypatch)
+        collector = ReportDataCollector(tmp_path / "dummy.kicad_pcb")
+
+        result = collector.collect_narrative(sch_path, _make_mock_pcb_with_footprints([]))
+
+        assert loads == ["root_shared.kicad_sch", "sub_b.kicad_sch", "empty.kicad_sch"]
+        # Every placement is still reported in order, the missing file included.
+        assert [(b["name"], b["filename"]) for b in result["functional_blocks"]] == [
+            ("SubB_1", "sub_b.kicad_sch"),
+            ("SubB_2", "sub_b.kicad_sch"),
+            ("Missing", "does_not_exist.kicad_sch"),
+            ("Empty", "empty.kicad_sch"),
+        ]
+
+    def test_repeated_child_sheet_contributes_once_per_placement(self, tmp_path, monkeypatch):
+        """A child placed twice still yields its comment and regulator twice."""
+        _write_narrative_sheet(
+            tmp_path / "root.kicad_sch", children=["amp.kicad_sch", "amp.kicad_sch"]
+        )
+        _write_narrative_sheet(
+            tmp_path / "amp.kicad_sch",
+            comment="Class-D amplifier channel",
+            regulator=("U7", "AMS1117-3.3"),
+        )
+        loads = _record_schematic_loads(monkeypatch)
+        collector = ReportDataCollector(tmp_path / "dummy.kicad_pcb")
+
+        result = collector.collect_narrative(
+            tmp_path / "root.kicad_sch", _make_mock_pcb_with_footprints([])
+        )
+
+        assert result["design_narrative"] == (
+            "Class-D amplifier channel\n\nClass-D amplifier channel"
+        )
+        regulator = {"rail": "U7", "type": "regulator", "value": "AMS1117-3.3"}
+        assert result["power_architecture"] == [regulator, regulator]
+        assert loads == ["root.kicad_sch", "amp.kicad_sch"]
+
+    def test_broken_child_title_block_leaves_labels_and_power(self, tmp_path, monkeypatch):
+        """A child whose title block cannot be read still supplies labels and power."""
+        from kicad_tools.schema.schematic import Schematic
+
+        _write_narrative_sheet(
+            tmp_path / "root.kicad_sch", children=["broken.kicad_sch", "sensor.kicad_sch"]
+        )
+        _write_narrative_sheet(
+            tmp_path / "broken.kicad_sch",
+            comment="Never reported",
+            regulator=("U1", "LM1117-3.3"),
+            labels=["I2C_SDA", "I2C_SCL"],
+        )
+        _write_narrative_sheet(tmp_path / "sensor.kicad_sch", comment="Sensor front end")
+
+        real_title_block = Schematic.title_block.fget
+
+        def title_block(sch):
+            if sch.path.name == "broken.kicad_sch":
+                raise RuntimeError("boom")
+            return real_title_block(sch)
+
+        monkeypatch.setattr(Schematic, "title_block", property(title_block))
+        loads = _record_schematic_loads(monkeypatch)
+        collector = ReportDataCollector(tmp_path / "dummy.kicad_pcb")
+
+        result = collector.collect_narrative(
+            tmp_path / "root.kicad_sch", _make_mock_pcb_with_footprints([])
+        )
+
+        # The sheet placed after the broken one is still read.
+        assert result["design_narrative"] == "Sensor front end"
+        assert result["interfaces"] == [{"protocol": "I2C", "signals": ["I2C_SCL", "I2C_SDA"]}]
+        assert result["power_architecture"] == [
+            {"rail": "U1", "type": "regulator", "value": "LM1117-3.3"}
+        ]
+        assert loads == ["root.kicad_sch", "broken.kicad_sch", "sensor.kicad_sch"]
+
+    def test_child_sheet_that_fails_to_load_is_retried_by_later_sections(
+        self, tmp_path, monkeypatch
+    ):
+        """Only successful loads are shared: a failed one is tried again."""
+        _write_narrative_sheet(tmp_path / "root.kicad_sch", children=["child.kicad_sch"])
+        _write_narrative_sheet(
+            tmp_path / "child.kicad_sch",
+            comment="Missed by the section that met the failure",
+            regulator=("U1", "LM1117-3.3"),
+            labels=["I2C_SDA", "I2C_SCL"],
+        )
+        loads = _record_schematic_loads(monkeypatch, fail_first="child.kicad_sch")
+        collector = ReportDataCollector(tmp_path / "dummy.kicad_pcb")
+
+        result = collector.collect_narrative(
+            tmp_path / "root.kicad_sch", _make_mock_pcb_with_footprints([])
+        )
+
+        assert result["design_narrative"] is None
+        assert result["interfaces"] == [{"protocol": "I2C", "signals": ["I2C_SCL", "I2C_SDA"]}]
+        assert result["power_architecture"] == [
+            {"rail": "U1", "type": "regulator", "value": "LM1117-3.3"}
+        ]
+        # One failed attempt, one successful load, then the third section reuses it.
+        assert loads == ["root.kicad_sch", "child.kicad_sch", "child.kicad_sch"]
+
+    def test_second_collection_sees_edited_child_sheet(self, tmp_path):
+        """Parsed sheets are not kept between calls: an edit shows up next time."""
+        _write_narrative_sheet(tmp_path / "root.kicad_sch", children=["child.kicad_sch"])
+        _write_narrative_sheet(
+            tmp_path / "child.kicad_sch", comment="First draft", regulator=("U1", "LM1117-3.3")
+        )
+        collector = ReportDataCollector(tmp_path / "dummy.kicad_pcb")
+        pcb = _make_mock_pcb_with_footprints([])
+
+        first = collector.collect_narrative(tmp_path / "root.kicad_sch", pcb)
+        _write_narrative_sheet(
+            tmp_path / "child.kicad_sch", comment="Second draft", regulator=("U2", "AP2112K-3.3")
+        )
+        second = collector.collect_narrative(tmp_path / "root.kicad_sch", pcb)
+
+        assert first["design_narrative"] == "First draft"
+        assert first["power_architecture"] == [
+            {"rail": "U1", "type": "regulator", "value": "LM1117-3.3"}
+        ]
+        assert second["design_narrative"] == "Second draft"
+        assert second["power_architecture"] == [
+            {"rail": "U2", "type": "regulator", "value": "AP2112K-3.3"}
+        ]
+
 
 # ---------------------------------------------------------------------------
 # Narrative test helpers
@@ -1608,6 +1741,70 @@ def _make_mock_schematic_with_power_symbols(rail_names, regulators):
     mock_sch.symbols = symbols
     mock_sch.sheets = []
     return mock_sch
+
+
+def _write_narrative_sheet(path, *, comment=None, children=(), regulator=None, labels=()):
+    """Write a minimal ``.kicad_sch`` holding what the narrative sections read.
+
+    Args:
+        path: File to write.
+        comment: Title-block comment 1, or None for no title block.
+        children: Sheet file names to place, in order (repeats allowed).
+        regulator: Optional (reference, value) of a linear regulator symbol.
+        labels: Global label names.
+    """
+    stem = path.stem
+    nodes = [f'(uuid "{stem}")', '(paper "A4")']
+    if comment is not None:
+        nodes.append(f'(title_block (comment 1 "{comment}"))')
+    nodes.append("(lib_symbols)")
+    if regulator is not None:
+        ref, value = regulator
+        nodes.append(
+            f'(symbol (lib_id "Regulator_Linear:{value}") (at 0 0 0) (unit 1)'
+            f' (uuid "{stem}-{ref}")'
+            f' (property "Reference" "{ref}" (at 0 0 0))'
+            f' (property "Value" "{value}" (at 0 0 0)))'
+        )
+    for text in labels:
+        nodes.append(f'(global_label "{text}" (shape input) (at 0 0 0) (uuid "{stem}-{text}"))')
+    for index, child in enumerate(children):
+        nodes.append(
+            f'(sheet (at 0 {index * 30}) (size 30 20) (uuid "{stem}-sheet-{index}")'
+            f' (property "Sheetname" "Sheet{index}" (at 0 0 0))'
+            f' (property "Sheetfile" "{child}" (at 0 0 0)))'
+        )
+    body = "\n\t".join(nodes)
+    path.write_text(
+        f'(kicad_sch\n\t(version 20231120)\n\t(generator "kicadtools_test")\n\t{body}\n)\n'
+    )
+
+
+def _record_schematic_loads(monkeypatch, fail_first=None):
+    """Record the file name of every schematic read-and-parse, in order.
+
+    Args:
+        monkeypatch: The test's monkeypatch fixture.
+        fail_first: File name whose first load raises, to model a transient
+            read failure. Later loads of it succeed.
+
+    Returns:
+        The list the names are appended to.
+    """
+    import kicad_tools.schema.schematic as schematic_module
+
+    loads = []
+    real_load = schematic_module.load_schematic
+
+    def recording_load(path):
+        name = Path(path).name
+        loads.append(name)
+        if name == fail_first and loads.count(name) == 1:
+            raise OSError(f"transient failure reading {name}")
+        return real_load(path)
+
+    monkeypatch.setattr(schematic_module, "load_schematic", recording_load)
+    return loads
 
 
 def _make_mock_pcb_with_footprints(footprint_specs):
