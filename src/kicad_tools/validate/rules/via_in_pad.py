@@ -223,7 +223,7 @@ class ViaInPadRule(DRCRule):
                     continue
                 if pad.net_number == 0:
                     continue
-                bbox = _pad_absolute_bbox(pad, fp)
+                bbox = _pad_absolute_bbox(pad, fp, include_custom_copper=True)
                 logical_pads = pads_by_net.setdefault(pad.net_number, {})
                 logical_pads.setdefault((id(fp), pad.number), []).append((fp, pad, bbox))
 

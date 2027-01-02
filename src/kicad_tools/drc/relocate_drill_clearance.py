@@ -276,8 +276,14 @@ def _try_relocate(
 
     # Same-net pad containing the via (for the pad-copper stub bond).
     containing_pad = None
-    for _fp, pad, bbox in pads_by_net.get(via.net_number, []):
-        if via_inside_pad(via, bbox):
+    for fp, pad, bbox in pads_by_net.get(via.net_number, []):
+        # A custom tab can leave empty space inside its extended bounds.
+        # Keep the existing rectangular stub test for ordinary pads.
+        if pad.shape == "custom":
+            overlaps = via_inside_pad(via, bbox, pad, fp)
+        else:
+            overlaps = via_inside_pad(via, bbox)
+        if overlaps:
             containing_pad = pad
             break
 

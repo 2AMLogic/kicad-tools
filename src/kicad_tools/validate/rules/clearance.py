@@ -584,7 +584,8 @@ def _transform_pad_dimensions(pad: Pad, footprint: Footprint) -> tuple[float, fl
     # #3902), so it IS the pad shape's board-frame orientation. Do NOT add
     # footprint.rotation on top of it. Kept in sync with _pad_polygon so the
     # AABB fast path and the true-geometry polygon agree.
-    total_rotation = getattr(pad, "rotation", 0.0)
+    # Legacy pad objects without an angle inherit the footprint orientation.
+    total_rotation = getattr(pad, "rotation", footprint.rotation)
 
     # Normalize rotation to [0, 360)
     total_rotation = total_rotation % 360

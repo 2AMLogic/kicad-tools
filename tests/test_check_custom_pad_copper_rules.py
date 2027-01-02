@@ -70,6 +70,8 @@ def _board(
     rotation: float,
     side: str,
     track_local: tuple[float, float] | None = None,
+    via_local: tuple[float, float] | None = None,
+    via_net: int = 2,
     tht_pad: bool = False,
     silk_local: tuple[float, float] | None = None,
     primitive: str | None = None,
@@ -78,7 +80,8 @@ def _board(
     """A probe board: the SOT-89-3 fixture at ``rotation`` on ``side``.
 
     ``track_local`` places a different-net 0.2 mm track from a small SMD pad
-    at pad-local (7.0, track_y) to the given pad-local point.  ``tht_pad``
+    at pad-local (7.0, track_y) to the given pad-local point.  ``via_local``
+    places a 0.3 mm drill relative to the tab's anchor.  ``tht_pad``
     adds a through-hole pad 1.2 mm from the tab's side edge in its own
     footprint; ``silk_local`` puts a silk text at that pad-local point.
     ``primitive`` overrides the tab's gr_poly (refused-shape tests).
@@ -107,6 +110,12 @@ def _board(
   (pad "3" smd rect (at -1.5 1.5 {rotation}) (size 1.0 0.5) (layers "{cu}") (net 3 "VCC")))"""
     ]
     tail: list[str] = []
+    if via_local is not None:
+        vx, vy = at(via_local)
+        tail.append(
+            f'(via (at {vx:.6f} {vy:.6f}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")'
+            f" (net {via_net}))"
+        )
     if track_local is not None:
         tx, ty = track_local
         r1 = at((7.0, ty))
@@ -208,6 +217,36 @@ def test_probe_case_matches_kicad_cli_finding(
         assert all(v["actual_value"] is not None and v["actual_value"] < 0.127 for v in found), (
             f"every finding must measure below the 0.127 mm floor, not {found}"
         )
+
+
+@pytest.mark.parametrize(("rotation", "side"), PLACEMENTS)
+@pytest.mark.parametrize(
+    ("via_local", "net", "expected"),
+    [
+        pytest.param((2.8625, 0), 2, "via_in_pad", id="inside-tab"),
+        pytest.param((3.9625, 0), 2, "via_in_pad", id="partial-overlap"),
+        pytest.param((4.0625, 0), 2, "via_at_pad_edge", id="gap-0.05"),
+        pytest.param((2.8625, 1), 2, None, id="side-gap-0.40"),
+        pytest.param((2.8625, 0), 4, None, id="other-net"),
+        pytest.param((0, 0), 2, "via_in_pad", id="anchor"),
+    ],
+)
+def test_via_at_custom_tab(tmp_path, capsys, rotation, side, via_local, net, expected):
+    """Drill overlap takes precedence over the mask dam, including beyond the anchor."""
+    board = _board(tmp_path, rotation=rotation, side=side, via_local=via_local, via_net=net)
+    report = _run(board, capsys, "--drc-only", "--only", "via_in_pad")
+    if expected is None:
+        assert report["violations"] == []
+        return
+    (finding,) = report["violations"]
+    assert finding["rule_id"] == expected
+    assert "Q1-2" in finding["items"]
+    if expected == "via_in_pad":
+        assert finding["severity"] == "error"
+        assert report["verdict"] == "fail"
+    else:
+        assert finding["severity"] == "warning"
+        assert finding["actual_value"] == pytest.approx(0.05)
 
 
 @pytest.mark.parametrize(("rotation", "side"), PLACEMENTS)
