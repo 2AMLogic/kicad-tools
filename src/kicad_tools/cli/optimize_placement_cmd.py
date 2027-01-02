@@ -46,6 +46,7 @@ import numpy as np
 
 from kicad_tools.cli.format_options import emit_json
 from kicad_tools.cli.placement_options import DEFAULT_DECOUPLING_RADIUS_MM
+from kicad_tools.core.arcs import arc_sweep
 from kicad_tools.placement.cost import (
     BoardOutline,
     ComponentPlacement,
@@ -95,7 +96,7 @@ from kicad_tools.placement.writeback import write_footprint_placements
 
 if TYPE_CHECKING:
     from kicad_tools.cli.export_netlist import Component as NetlistComponent
-    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.schema.pcb import PCB, FootprintGraphic
 
 # Placement grid for slide-off displacements on a ``--seed current`` warm
 # start (issue #6250). Matches the decoupling snap's grid and board 04's
@@ -387,6 +388,24 @@ def _read_pad_pin_types(pcb_path: str) -> dict[tuple[str, str], tuple[str, str]]
     return out
 
 
+def _graphic_extent_points(graphic: FootprintGraphic) -> list[tuple[float, float]]:
+    """Points whose bounding box holds the whole centreline of *graphic*.
+
+    The start and end points do not bound a circle, an arc or a curve.
+    """
+    kind = graphic.graphic_type
+    if kind == "circle" and graphic.center is not None and graphic.radius:
+        (x, y), r = graphic.center, graphic.radius
+        return [(x - r, y - r), (x + r, y + r)]
+    if kind == "arc" and graphic.mid is not None:
+        points = [graphic.start, graphic.mid, graphic.end]
+        sweep = arc_sweep(*points)
+        return points + (sweep.axis_extreme_points() if sweep else [])
+    if kind in ("poly", "curve"):
+        return graphic.boundary_points
+    return [graphic.start, graphic.end]
+
+
 def _read_local_courtyards(pcb_path: str) -> dict[str, tuple[float, float, float, float]]:
     """Each footprint's body box in its own frame, for the decoupling snap.
 
@@ -412,7 +431,7 @@ def _read_local_courtyards(pcb_path: str) -> dict[str, tuple[float, float, float
                 if g.layer not in layers:
                     continue
                 hw = (g.stroke_width or 0.0) / 2
-                for x, y in g.boundary_points if g.graphic_type == "poly" else [g.start, g.end]:
+                for x, y in _graphic_extent_points(g):
                     pts.extend([(x - hw, y - hw), (x + hw, y + hw)])
             return pts
 

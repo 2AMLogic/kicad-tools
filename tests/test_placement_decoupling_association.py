@@ -858,6 +858,100 @@ def test_snap_keeps_saved_courtyards_apart(tmp_path, angle):
     assert [v for v in found if v.rule_id != "courtyard_missing"] == []
 
 
+@pytest.mark.parametrize("command", [False, True])
+def test_snap_keeps_clear_of_a_circular_courtyard(tmp_path, command):
+    """H1's courtyard is a circle on an off-axis footprint (#12128)."""
+    import shapely
+
+    from kicad_tools.cli.optimize_placement_cmd import snap_and_check_designated_caps
+    from kicad_tools.cli.placement_cmd import main as placement_main
+    from kicad_tools.geometry.courtyard import _courtyard_polygon
+    from kicad_tools.schema.pcb import PCB
+    from tests.test_placement_decoupling import _silk_board
+
+    def courtyard(width, height):
+        return (
+            f"(fp_rect (start {-width / 2} {-height / 2}) (end {width / 2} {height / 2})"
+            ' (stroke (width 0.05) (type default)) (fill none) (layer "F.CrtYd"))'
+        )
+
+    text = (
+        _silk_board()
+        .replace('(39 "F.Mask" user)', '(39 "F.Mask" user) (47 "F.CrtYd" user)')
+        .replace("(at 15.0 15.0 0)", f"(at 15.0 15.0 0) {courtyard(8, 4)}")
+        .replace("(at 26.0 26.0 0)", f"(at 26.0 26.0 0) {courtyard(3.6, 1.8)}")
+    )
+    start, end = text.index('(footprint "R_0805"'), text.index("(gr_line")
+    hole = """(footprint "Hole" (layer "F.Cu") (at 21.5 12 310)
+    (property "Reference" "H1" (at 0 -3 0) (layer "F.SilkS"))
+    (fp_circle (center 0 0) (end 2.3 0) (stroke (width 0.05) (type default)) (fill none)
+      (layer "F.CrtYd"))
+    (pad "" np_thru_hole circle (at 0 0) (size 2.2 2.2) (drill 2.2) (layers "*.Cu" "*.Mask"))
+  )
+  """
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(text[:start] + hole + text[end:])
+
+    if command:
+        sch = '(kicad_sch (version 20231120) (generator "test"))'
+        board.with_suffix(".kicad_sch").write_text(sch)
+        args = ["optimize", str(board), "-o", str(board), "--cluster", "--fixed", "U1,H1"]
+        pin = SupplyPin("U1", "1")
+        association = SchematicCapAssociation(
+            DecouplingCap("C1", "1", "2"), "+3V3", "/", pin, "derived", "test"
+        )
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(
+                "kicad_tools.cli.optimize_placement_cmd.schematic_cap_associations",
+                lambda _path: [association],
+            )
+            assert placement_main([*args, "--iterations", "1"]) == 0
+    else:
+        pin = SupplyPin("U1", "1")
+        group = DecouplingGroup("+3V3", (DecouplingCap("C1", "1", "2"),), (pin,), (("C1", pin),))
+        assert snap_and_check_designated_caps(board, [group], set(), 6.0) == []
+
+    saved = PCB.load(str(board))
+    assert saved.get_footprint("C1").position != (26.0, 26.0)
+    cap, hole_yard = (
+        _courtyard_polygon(saved.get_footprint(ref), "F", shapely.Polygon) for ref in ("C1", "H1")
+    )
+    assert cap.distance(hole_yard) > 0
+
+
+@pytest.mark.parametrize("layer", ["F.CrtYd", "F.Fab"])
+@pytest.mark.parametrize(
+    "graphic, expected",
+    [
+        ("fp_circle (center 1 0) (end 3 0)", (-1, -2, 3, 2)),
+        ("fp_circle (center 1 0) (end 1 2)", (-1, -2, 3, 2)),
+        # Three quarters of a circle bulge past the three authored points.
+        ("fp_arc (start 0 -2) (mid 1.414214 1.414214) (end -2 0)", (-2, -2, 2, 2)),
+        ("fp_arc (start -2 0) (mid 0 0) (end 2 0)", (-2, 0, 2, 0)),
+        # A curve stays inside the box of its control points.
+        ("fp_curve (pts (xy 0 0) (xy 0 4) (xy 4 4) (xy 4 0))", (0, 0, 4, 4)),
+        ("fp_poly (pts (xy 0 0) (xy 4 0) (xy 2 3))", (0, 0, 4, 3)),
+        ("fp_line (start 0 1) (end 4 3)", (0, 1, 4, 3)),
+    ],
+)
+def test_local_courtyard_covers_the_whole_outline(tmp_path, graphic, expected, layer):
+    """Every outline shape, widened by half its 0.1 mm stroke (#12128)."""
+    from kicad_tools.cli.optimize_placement_cmd import _read_local_courtyards
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(
+        f"""(kicad_pcb (version 20240108) (generator "test")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (47 "F.CrtYd" user) (49 "F.Fab" user))
+  (footprint "X" (layer "F.Cu") (at 10 10 30)
+    (property "Reference" "H1" (at 0 0 0) (layer "F.SilkS"))
+    ({graphic} (stroke (width 0.1) (type default)) (fill none) (layer "{layer}"))
+  )
+)"""
+    )
+    x0, y0, x1, y1 = _read_local_courtyards(str(board))["H1"]
+    assert (x0 + 0.05, y0 + 0.05, x1 - 0.05, y1 - 0.05) == pytest.approx(expected, abs=1e-5)
+
+
 @pytest.mark.parametrize(
     "turn, gap, closer",
     [(0, 0.9, False), (0, 1.1, True), (45, 0.5, False), (45, 0.7, True)],

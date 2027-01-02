@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import defaultdict
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -989,7 +990,8 @@ class PlacementOptimizer:
         there, including the pins the schematic designates, so the springs
         pull each cap to the pin the save-time decoupling check measures.
         Nets are matched by number, so a pin that lacks its net's name still
-        pairs; pins without a net number are matched by name.
+        pairs. A pin with only a name takes the number of the one net with
+        that name; if no net or several nets have it, the name is matched as is.
         Returns False (caller falls back to the anchor-centre springs) when
         no member shares a non-ground net with the anchor.
         """
@@ -1003,8 +1005,16 @@ class PlacementOptimizer:
 
         names = net_names_by_id(self.components)
 
+        ids_by_name: dict[str, set[int]] = defaultdict(set)
+        for pin in (p for c in self.components for p in c.pins):
+            if pin.net > 0 and pin.net_name:
+                ids_by_name[pin.net_name].add(pin.net)
+
         def net_of(pin: Pin) -> int | str:
-            return pin.net if pin.net > 0 else pin.net_name
+            if pin.net > 0:
+                return pin.net
+            ids = ids_by_name.get(pin.net_name, ())
+            return next(iter(ids)) if len(ids) == 1 else pin.net_name
 
         def is_ground(pin: Pin) -> bool:
             return is_ground_rail_name(names.get(pin.net, pin.net_name))

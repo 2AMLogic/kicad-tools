@@ -412,6 +412,42 @@ class TestPowerClustersSharedPairing:
         ]
         assert springs == [("U1", "7", "C1", "2")]
 
+    @pytest.mark.parametrize(
+        "anchor_net, cap_nets, expected",
+        [
+            # A pin may know its net by number, by name, or by both.
+            (1, [0], {"C1": "7"}),
+            (0, [1], {"C1": "7"}),
+            (0, [0], {"C1": "7"}),
+            (1, [0, 1], {"C1": "7", "C2": "7"}),
+            (0, [0, 1], {"C1": "7", "C2": "7"}),
+            # Two numbered nets share the name: numbers decide, and the
+            # name-only capacitor belongs to neither.
+            (1, [1, 3], {"C1": "7"}),
+            (1, [1, 3, 0], {"C1": "7"}),
+        ],
+    )
+    def test_springs_pair_numbered_and_name_only_pins(self, anchor_net, cap_nets, expected):
+        from kicad_tools.optim.geometry import Polygon
+        from kicad_tools.optim.placement import PlacementOptimizer
+
+        optimizer = PlacementOptimizer(Polygon.rectangle(0, 0, 50, 50))
+        optimizer.add_component(
+            Component(
+                ref="U1",
+                pins=[Pin("1", 0, 0, 2, "GND"), Pin("7", 5, 0, anchor_net, "VCC")],
+            )
+        )
+        caps = [f"C{i}" for i in range(1, len(cap_nets) + 1)]
+        for ref, net in zip(caps, cap_nets, strict=True):
+            optimizer.add_component(
+                Component(ref=ref, pins=[Pin("1", 9, 0, 2, "GND"), Pin("2", 8, 0, net, "VCC")])
+            )
+        optimizer.add_cluster(FunctionalCluster(ClusterType.POWER, "U1", caps))
+        springs = [s for s in optimizer.springs if s.net_name == "_cluster_power"]
+        assert {s.comp2_ref: s.pin1_num for s in springs} == expected
+        assert {s.pin2_num for s in springs} == {"2"}
+
     def test_member_pins_record_the_supply_pin_each_capacitor_was_given(self):
         ic = Component(
             ref="U1",
