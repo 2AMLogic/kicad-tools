@@ -397,13 +397,17 @@ def test_generation_leaves_implicit_net_class_map_discovery_to_checker(tmp_path,
     assert check_status(report, "kct_check") == "passed"
 
 
-def test_child_sheet_is_hashed_and_its_edit_stales_the_receipt(tmp_path):
-    """Issue #10107: a sub-sheet edit must not leave the release marked ready."""
+@pytest.mark.parametrize("file_key", ["Sheetfile", "Sheet file"])
+def test_child_sheet_is_hashed_and_its_edit_stales_the_receipt(tmp_path, file_key):
+    """Issue #10107: a sub-sheet edit must not leave the release marked ready.
+
+    The KiCad 6 spelling of the file property counts too (Issue #12162).
+    """
     board = make_board(tmp_path)
     child = board / "output" / "child.kicad_sch"
     child.write_text("(kicad_sch child)\n")
     (board / "output" / SCH_NAME).write_text(
-        '(kicad_sch (sheet (property "Sheetfile" "child.kicad_sch")))\n'
+        f'(kicad_sch (sheet (property "{file_key}" "child.kicad_sch")))\n'
     )
     fake = FakeEngines(board)
     code, report = run(board, fake)

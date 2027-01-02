@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from kicad_tools.cli.sch_wire_common import _collect_schematic_files
-from kicad_tools.core.sheet_properties import SHEET_FILE_KEYS, SHEET_NAME_KEYS
+from kicad_tools.core.sheet_properties import (
+    SHEET_FILE_KEYS,
+    SHEET_NAME_KEYS,
+    subsheet_file_names,
+)
+from kicad_tools.export.manufacturing import _create_project_zip
 from kicad_tools.operations.netlist import _get_sheet_entries, build_netlist_from_schematic
+from kicad_tools.report.utils import walk_schematic_hierarchy
 from kicad_tools.schema import Schematic
 from kicad_tools.schema.bom import extract_bom
 from kicad_tools.schema.hierarchy import build_hierarchy
 
 FIXTURES = Path(__file__).parent / "fixtures" / "hierarchical"
+# A KiCad-readable project: ``board.kicad_sch`` with one sub-sheet, ``power.kicad_sch``.
+ARCHIVE_PROJECT = Path(__file__).parent / "fixtures" / "project_archive_10108"
 
 
 def _copy_project(dest: Path, *, kicad6: bool) -> Path:
@@ -104,3 +114,97 @@ def test_sheet_without_file_property_is_reported(tmp_path, caplog):
     assert len(h.all_nodes()) == 1
     assert entries == []
     assert "no file property" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# The text scan behind ``kct export`` and ``kct readiness`` (issue #12162)
+# ---------------------------------------------------------------------------
+
+
+def _archive_project(tmp_path: Path, *replacements: tuple[str, str]) -> Path:
+    """Copy the archive fixture, rewriting its root sheet; returns the design directory."""
+    design = tmp_path / "design"
+    shutil.copytree(ARCHIVE_PROJECT, design)
+    root = design / "board.kicad_sch"
+    text = root.read_text(encoding="utf-8")
+    for old, new in replacements:
+        assert old in text
+        text = text.replace(old, new)
+    root.write_text(text, encoding="utf-8")
+    return design
+
+
+def _zipped_sheets(design: Path, tmp_path: Path) -> list[str]:
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    archive = _create_project_zip(
+        design / "board_v07.kicad_pcb", bundle, schematic_path=design / "board.kicad_sch"
+    )
+    with zipfile.ZipFile(archive) as zf:
+        return sorted(name for name in zf.namelist() if name.endswith(".kicad_sch"))
+
+
+def test_subsheet_file_names_reads_both_spellings_and_never_a_sheet_name():
+    text = (
+        '(sheet (property "Sheetname" "a_v2.kicad_sch") (property "Sheetfile" "a.kicad_sch"))\n'
+        '(sheet (property "Sheet name" "b_v2.kicad_sch")\n'
+        '\t(property\t"Sheet file"  "sub/b.kicad_sch" (at 0 0 0)))\n'
+        # A reference is not required to carry the suffix.
+        '(sheet (property "Sheetfile" "c"))\n'
+    )
+    assert subsheet_file_names(text) == ["a.kicad_sch", "sub/b.kicad_sch", "c"]
+
+
+def test_walk_schematic_hierarchy_matches(projects):
+    new, old = projects
+    walked_new, walked_old = walk_schematic_hierarchy(new), walk_schematic_hierarchy(old)
+    names = lambda walked: [sheet.name for sheet in walked.sheets]  # noqa: E731
+    assert names(walked_new) == [
+        "nested.kicad_sch",
+        "root.kicad_sch",
+        "sub_a.kicad_sch",
+        "sub_b.kicad_sch",
+    ]
+    assert names(walked_old) == names(walked_new)
+    assert not walked_old.missing and not walked_old.outside
+
+
+def test_walk_schematic_hierarchy_keeps_missing_outside_and_cycles(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    root = project / "root.kicad_sch"
+    root.write_text(
+        '(kicad_sch (sheet (property "Sheet file" "child.kicad_sch"))'
+        ' (sheet (property "Sheet file" "gone.kicad_sch"))'
+        ' (sheet (property "Sheet file" "../shared.kicad_sch")))\n'
+    )
+    # The child refers back to the root: the walk must terminate.
+    (project / "child.kicad_sch").write_text(
+        '(kicad_sch (sheet (property "Sheet file" "root.kicad_sch")))\n'
+    )
+    (tmp_path / "shared.kicad_sch").write_text("(kicad_sch)\n")
+
+    walked = walk_schematic_hierarchy(root, lambda sheet: sheet.is_relative_to(project.resolve()))
+
+    assert [sheet.name for sheet in walked.sheets] == ["child.kicad_sch", "root.kicad_sch"]
+    assert [sheet.name for sheet in walked.missing] == ["gone.kicad_sch"]
+    assert walked.outside == [(tmp_path / "shared.kicad_sch").resolve()]
+
+
+@pytest.mark.parametrize("kicad6", [False, True], ids=["Sheetfile", "Sheet file"])
+def test_project_zip_contains_the_sub_sheet(tmp_path, kicad6):
+    replacements = [('"Sheetfile"', '"Sheet file"'), ('"Sheetname"', '"Sheet name"')]
+    design = _archive_project(tmp_path, *(replacements if kicad6 else []))
+    assert ('"Sheet file"' in (design / "board.kicad_sch").read_text()) is kicad6
+    assert _zipped_sheets(design, tmp_path) == ["board.kicad_sch", "power.kicad_sch"]
+
+
+def test_sheet_named_like_a_schematic_file_exports_without_a_missing_sheet(tmp_path):
+    # The display name ends in ``.kicad_sch`` but no such file is referenced:
+    # only ``power.kicad_sch`` is.  An explicit root refuses an incomplete
+    # hierarchy, so following the name raised ``ProjectIdentityError`` here.
+    design = _archive_project(tmp_path, ('"Sheetname" "Power"', '"Sheetname" "power_v2.kicad_sch"'))
+    assert not (design / "power_v2.kicad_sch").exists()
+    walked = walk_schematic_hierarchy(design / "board.kicad_sch")
+    assert walked.missing == []
+    assert _zipped_sheets(design, tmp_path) == ["board.kicad_sch", "power.kicad_sch"]

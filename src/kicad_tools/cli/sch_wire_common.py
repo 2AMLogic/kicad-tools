@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from kicad_tools.core.sheet_properties import SHEET_FILE_KEY_RE
+from kicad_tools.core.sheet_properties import subsheet_file_names
 from kicad_tools.operations.wire_primitives import (
     find_wires_at_point_with_index,
     iter_wire_endpoint_matches,
@@ -257,14 +257,10 @@ def _auto_reference(sch: Schematic, prefix: str = "C") -> str:
 
 
 def _find_subsheet_files(text: str, schematic_dir: Path) -> list[Path]:
-    """Extract sub-sheet file paths from schematic text.
-
-    Looks for (sheet ... (property "Sheetfile" "filename.kicad_sch" ...)) blocks.
-    """
+    """Sub-sheet files referenced by schematic text that exist on disk."""
     subsheets = []
-    pattern = re.compile(rf'\(property "{SHEET_FILE_KEY_RE}" "([^"]+)"')
-    for match in pattern.finditer(text):
-        subsheet_path = schematic_dir / match.group(1)
+    for name in subsheet_file_names(text):
+        subsheet_path = schematic_dir / name
         if subsheet_path.exists():
             subsheets.append(subsheet_path)
     return subsheets
