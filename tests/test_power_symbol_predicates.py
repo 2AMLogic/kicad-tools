@@ -26,6 +26,7 @@ from kicad_tools.cli.runner import find_kicad_cli
 from kicad_tools.cli.sch_fix_annotation import _extract_all_symbols, _is_power_symbol
 from kicad_tools.cli.sch_footprint_common import iter_missing_footprint_symbols
 from kicad_tools.operations.netlist import export_netlist
+from kicad_tools.schema import LibraryManager, LibrarySymbol
 from kicad_tools.schema import Schematic as SchemaSchematic
 from kicad_tools.schema.bom import extract_bom
 from kicad_tools.schema.label import PowerSymbol as LabelPowerSymbol
@@ -379,6 +380,168 @@ def test_reconnect_pin_preserves_adjacent_ground_in_kicad_netlist(tmp_path, x, d
     assert netlist.get_net_by_pin("R1", "2").name == "GND"
     assert netlist.get_net_by_pin("R2", "1").name == "VCC"
     assert netlist.get_net_by_pin("R2", "2").name == "GND"
+
+
+# ``reconnect-pin`` may move only the pin it was given. Each layout below puts
+# something else on R1.1's VCC wire; KiCad's netlist decides for all four pins.
+
+
+def _power_sheet(lib="power"):
+    return SchemaSchematic(parse_string(POWER_SHEET.read_text().replace('"power:', f'"{lib}:')))
+
+
+def _label_inside_wire(scope):
+    """A VCC label part-way along R1's wire, short of the power symbol."""
+    sch = _power_sheet()
+    (sch.add_global_label if scope == "global" else sch.add_label)("VCC", (101.6, 45.72))
+    return sch
+
+
+def _shared_rail(*, dot_on_wire=False, label=False, named=True):
+    """R2.1 loses its own VCC symbol and is fed from R1's wire."""
+    sch = _power_sheet("kicad_tools_pwr")
+    sch.sexp.remove(sch.get_symbol("#PWR03")._sexp)
+    sch.invalidate_cache()
+    if dot_on_wire:  # joined by a dot on the middle of R1's wire
+        sch.add_wire((101.6, 43.18), (127, 43.18))
+        sch.add_wire((127, 43.18), (127, 40.64))
+        sch.add_junction((101.6, 43.18))
+    else:
+        _move_symbol(sch, "#PWR01", 101.6, 38.1)
+        sch.add_wire((101.6, 40.64), (101.6, 38.1))
+        sch.add_wire((101.6, 40.64), (127, 40.64))
+        sch.add_junction((101.6, 40.64))
+    if label:
+        sch.add_label("SENSE", (101.6, 45.72))
+    if not named:
+        sch.sexp.remove(sch.get_symbol("#PWR01")._sexp)
+        sch.invalidate_cache()
+    return sch
+
+
+def _unflagged_gnd():
+    """An embedded ``power:GND`` KiCad ignores, as older releases wrote it."""
+    sch = _power_sheet("mylib")
+    definition = sch.get_lib_symbol("mylib:GND").to_string()
+    definition = definition.replace("mylib:GND", "power:GND").replace("(power)", "")
+    sch.lib_symbols.append(parse_string(definition))
+    sch.invalidate_cache()
+    return sch
+
+
+def _four_nets(path):
+    netlist = export_netlist(path, path.with_suffix(".net"), fallback=False)
+    return [netlist.get_net_by_pin(ref, pin).name for ref in ("R1", "R2") for pin in ("1", "2")]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("target", ["GND", "NEWNET", "+5V"])
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: _label_inside_wire("global"), id="global-label-inside-wire"),
+        pytest.param(lambda: _label_inside_wire("local"), id="local-label-inside-wire"),
+        pytest.param(_shared_rail, id="shared-rail"),
+        pytest.param(lambda: _shared_rail(dot_on_wire=True), id="shared-by-dot-inside-wire"),
+        pytest.param(lambda: _shared_rail(label=True), id="shared-rail-and-label"),
+        pytest.param(lambda: _power_sheet("kicad_tools_pwr"), id="kicad-tools-library"),
+        pytest.param(lambda: _power_sheet("mylib"), id="project-library"),
+        pytest.param(_unflagged_gnd, id="unflagged-definition"),
+    ],
+)
+def test_reconnect_pin_moves_only_the_requested_pin_in_kicad_netlist(tmp_path, build, target):
+    path = tmp_path / POWER_SHEET.name
+    build().save(path)
+    before = _four_nets(path)
+    assert [name.rsplit("/", 1)[-1] in ("VCC", "SENSE") for name in before] == [True, False] * 2
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", target]
+    assert sch_reconnect_pin.main(argv) == 0
+    assert _four_nets(path) == [target, *before[1:]]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+def test_reconnect_pin_leaves_the_other_pin_of_an_unnamed_net_behind(tmp_path):
+    path = tmp_path / POWER_SHEET.name
+    _shared_rail(named=False).save(path)
+    assert _four_nets(path)[2] == "Net-(R1-Pad1)"
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "NEWNET"]
+    assert sch_reconnect_pin.main(argv) == 0
+    assert _four_nets(path) == ["NEWNET", "GND", "unconnected-(R2-Pad1)", "GND"]
+
+
+@pytest.mark.parametrize("at_pin", ["wire", "rail", "pin"])
+def test_reconnect_pin_refuses_when_the_pin_cannot_be_separated(tmp_path, capsys, at_pin):
+    """R1.1 itself holds the shared net together, so no edit moves it alone."""
+    sch = _shared_rail()
+    if at_pin == "wire":
+        sch.add_wire((101.6, 46.99), (127, 46.99))
+    elif at_pin == "rail":
+        _move_symbol(sch, "#PWR01", 101.6, 46.99)
+    else:
+        _move_symbol(sch, "R2", 101.6, 43.18)  # R2.2 touches R1.1
+    path = tmp_path / POWER_SHEET.name
+    sch.save(path)
+    before = path.read_bytes()
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "NEWNET", "--backup"]
+    assert sch_reconnect_pin.main(argv) == 1
+    assert "The pin shares its connection point with" in capsys.readouterr().err
+    assert path.read_bytes() == before
+    assert [child.name for child in tmp_path.iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        '(hierarchical_label "SUB" (shape input) (at 101.6 40.64 0))',
+        '(sheet (at 101.6 30.48) (size 10 20) (pin "SUB" input (at 101.6 40.64 180)))',
+        "(bus_entry (at 99.06 38.1) (size 2.54 2.54))",
+    ],
+    ids=["hierarchical-label", "sheet-pin", "bus-entry"],
+)
+def test_reconnect_pin_keeps_connections_that_leave_the_sheet(tmp_path, item):
+    sch = _power_sheet()
+    sch.sexp.append(parse_string(item))
+    path = tmp_path / POWER_SHEET.name
+    sch.save(path)
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "NEWNET"]
+    assert sch_reconnect_pin.main(argv) == 0
+    sch = SchemaSchematic.load(path)
+    assert sch.get_symbol("#PWR01").position == (101.6, 40.64)
+    assert (101.6, 46.99) not in {wire.start for wire in sch.wires}
+    assert [(lbl.text, lbl.position) for lbl in sch.global_labels] == [("NEWNET", (101.6, 46.99))]
+
+
+def test_reconnect_pin_sees_pins_of_symbols_edited_on_the_sheet(tmp_path):
+    """R2 uses a sheet-local definition (``lib_name``) whose pin 1 is moved."""
+    sch = _shared_rail()
+    local = sch.get_lib_symbol("local:R").to_string().replace("local:R", "R_1")
+    sch.lib_symbols.append(parse_string(local.replace("(at 0 3.81 270)", "(at 0 10.16 270)")))
+    sch.get_symbol("R2")._sexp.insert(0, parse_string('(lib_name "R_1")'))
+    for wire in sch.sexp.find_children("wire"):
+        if wire.find("xy").get_float(1) == 46.99 and wire.find("xy").get_float(0) == 127:
+            sch.sexp.remove(wire)  # R2.1 now meets the rail directly
+    path = tmp_path / POWER_SHEET.name
+    sch.save(path)
+    sch = SchemaSchematic.load(path)
+    libs = LibraryManager()
+    libs.load_embedded(sch)
+    _, _, stub = sch_reconnect_pin.plan_reconnect(sch, libs, "R1", "1", "NEWNET")
+    assert stub is not None and stub.others == ["R2 pin 1"]
+
+
+def test_library_symbol_round_trip_keeps_the_power_flag():
+    for flag, power in (("", None), ("(power)", ""), ("(power local)", "local")):
+        symbol = LibrarySymbol.from_sexp(parse_string(f'(symbol "p:X" {flag})'))
+        assert symbol.power == power
+        assert LibrarySymbol.from_sexp(symbol.to_sexp_node()).power == power
+
+
+@pytest.mark.parametrize(("lib_id", "warns"), [("PWR_FLAG_lib:VCC", True), ("x:PWR_FLAG", False)])
+def test_preflight_identifies_the_driver_flag_by_symbol_name(tmp_path, lib_id, warns):
+    path = tmp_path / POWER_SHEET.name
+    path.write_text(POWER_SHEET.read_text().replace("power:VCC", lib_id))
+    issues = sch_preflight.check_power_flags(str(path))
+    assert [issue.category for issue in issues] == (["power_flag"] if warns else [])
 
 
 def _flag_on_pin(tmp_path, value, *, label=False, lib="mylib"):

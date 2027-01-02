@@ -532,6 +532,7 @@ class Schematic:
         rotation: float = 0,
         project_name: str = "",
         instance_path: str = "",
+        lib_id: str | None = None,
     ) -> SymbolInstance:
         """Add a power symbol (e.g. GND, +3V3).
 
@@ -545,11 +546,12 @@ class Schematic:
             project_name: Optional project name for ``(instances)`` block.
             instance_path: Optional hierarchy path for the ``(instances)``
                 block.
+            lib_id: Library symbol to place (default ``power:<name>``).
 
         Returns:
             The created :class:`SymbolInstance`.
         """
-        lib_id = f"power:{name}"
+        lib_id = lib_id or f"power:{name}"
 
         # Detect pins from lib_symbols
         pin_numbers: list[str] = []

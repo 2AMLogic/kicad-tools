@@ -2,9 +2,10 @@
 """
 Reconnect a component pin from one net to another.
 
-Atomically disconnects the existing net connection (wires and orphaned
-power symbols/labels) at a pin and places a new connection to the
-target net.
+Moves one pin and nothing else. If the pin is alone on its wires, the old
+power symbol or label is replaced. If the net is shared, the pin's own wire is
+removed and the rest of the net is kept. If the pin cannot be separated from
+the rest of the net, the schematic is left unchanged.
 
 Usage:
     kct sch reconnect-pin board.kicad_sch --ref C41 --pin 2 --to-net GNDD
@@ -26,28 +27,28 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
-from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from math import copysign
+from math import copysign, dist
 from pathlib import Path
 
 from kicad_tools.cli.sch_json import add_format_flag, record, run_with_json_summary
 from kicad_tools.core.geometry import point_to_segment_distance
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
-from kicad_tools.schema import LibraryManager, Schematic
+from kicad_tools.schema import LibraryManager, Schematic, SymbolInstance
 from kicad_tools.schema.instances import build_instance_path, find_project_name
 from kicad_tools.schema.label import PowerSymbol
 from kicad_tools.schema.library import LibrarySymbol
-from kicad_tools.schematic.grid import snap_to_grid
 from kicad_tools.sexp import SExp
-from kicad_tools.sexp.power import is_power_flag
+from kicad_tools.sexp.power import (
+    POWER_LIB_PREFIXES,
+    is_power_flag,
+    is_power_lib_symbol,
+    lib_symbol_key,
+)
 
-from .sch_wire_common import _wire_start_end, resolve_pin_position
+from .sch_wire_common import _wire_start_end, resolve_placed_pin, resolve_symbol_pins
 
-# Standard KiCad grid spacing
-GRID = 2.54
 Point = tuple[float, float]
 UNITS_PER_MM = 10_000
 
@@ -73,148 +74,339 @@ def _connection_point(point: Point) -> Point:
 class PlannedAction:
     """An action the command will take, for reporting."""
 
-    kind: str  # "remove_wire", "remove_symbol", "remove_label", "add_power", "add_label", "add_wire", "embed", "no_op"
+    kind: str  # "remove_wire", "trim_wire", "remove_symbol", "remove_label", "add_power", "add_label", "embed", "no_op"
     description: str
+
+
+@dataclass(eq=False)
+class WireEnds:
+    """A wire and its endpoints at schematic precision."""
+
+    node: SExp
+    start: Point
+    end: Point
+
+    def other(self, point: Point) -> Point:
+        return self.end if point == self.start else self.start
+
+    def distance(self, point: Point) -> int:
+        """Distance from *point* in schematic units."""
+        return _schematic_units(point_to_segment_distance(*point, *self.start, *self.end))
+
+    def nearest(self, point: Point) -> Point:
+        """The point on this wire closest to *point*."""
+        dx, dy = self.end[0] - self.start[0], self.end[1] - self.start[1]
+        along = (point[0] - self.start[0]) * dx + (point[1] - self.start[1]) * dy
+        t = min(1.0, max(0.0, along / (dx * dx + dy * dy)))
+        return _connection_point((self.start[0] + t * dx, self.start[1] + t * dy))
+
+
+@dataclass(eq=False)
+class Anchor:
+    """A label or junction dot, which KiCad joins to a wire anywhere along it.
+
+    Checked against the KiCad 10.0.8 netlist: a label still joins a wire
+    0.0001 mm away, a junction dot must be on it.
+    """
+
+    node: SExp
+    point: Point
+    reach: int
+
+    def touches(self, wire: WireEnds) -> bool:
+        return wire.distance(self.point) <= self.reach
+
+
+@dataclass
+class Edit:
+    """The change that moves only the requested pin."""
+
+    place: Point
+    remove_wires: list[WireEnds] = field(default_factory=list)
+    trim: tuple[WireEnds, Point, Point] | None = None  # wire, its old end, its new end
 
 
 @dataclass
 class StubTrace:
-    """Result of tracing a connection stub from a pin position."""
+    """Everything joined to a pin on its sheet."""
 
-    wires: list[SExp] = field(default_factory=list)
+    pin_pos: Point
+    wires: list[WireEnds] = field(default_factory=list)
+    other_wires: list[WireEnds] = field(default_factory=list)  # not joined to the pin
+    anchors: list[Anchor] = field(default_factory=list)
     power_symbols: dict[SExp, PowerSymbol] = field(default_factory=dict)
     labels: list[SExp] = field(default_factory=list)
     global_labels: list[SExp] = field(default_factory=list)
-    is_stub: bool = True  # No branch along the chain of wires
-    far_end: Point | None = None  # endpoint opposite the pin
-    label_pos: Point | None = None  # safe endpoint for a replacement label
+    others: list[str] = field(default_factory=list)  # pins etc. that must keep their net
+    occupied: dict[Point, str] = field(default_factory=dict)  # attachments by position
 
     @property
-    def current_net(self) -> str | None:
-        """Prefer a named rail, then a global or local label. Skip driver flags."""
-        for power in self.power_symbols.values():
-            if name := power.net_name:
-                return name
-        for label in self.global_labels + self.labels:
-            if name := label.get_string(0):
-                return name
-        return None
+    def names(self) -> list[tuple[str, str]]:
+        """Distinct (scope, name) pairs on the net, rails first. Skip driver flags."""
+        found = [("global", power.net_name) for power in self.power_symbols.values()]
+        found += [("global", label.get_string(0)) for label in self.global_labels]
+        found += [("local", label.get_string(0)) for label in self.labels]
+        return list(dict.fromkeys((scope, name) for scope, name in found if name))
 
-    def placement(self, pin_pos: Point, is_power: bool) -> tuple[Point, bool]:
-        """Choose the new attachment point and whether to wire it to the pin."""
-        if not is_power:
-            if self.label_pos is None:
-                raise ValueError("No safe endpoint for the label. It would connect another wire.")
-            point = self.label_pos
-        elif self.is_stub and self.far_end:
-            point = self.far_end
-        else:
-            point = (pin_pos[0], snap_to_grid(pin_pos[1] + GRID))
-        return point, self.is_stub and _connection_point(pin_pos) != _connection_point(point)
+    @property
+    def is_stub(self) -> bool:
+        """True when only the pin would lose its net if the names were removed.
+
+        Two different names mean the stub joins two nets elsewhere, so it has
+        to stay even when no other pin is attached here.
+        """
+        return not self.others and len(self.names) <= 1
+
+    def wires_at(self, point: Point) -> list[WireEnds]:
+        return [wire for wire in self.wires if point in (wire.start, wire.end)]
+
+    def edit(self, is_power: bool) -> Edit:
+        """Plan the wire changes, or raise ValueError if no safe edit exists."""
+        edit = Edit(self.pin_pos) if self.is_stub else self._isolate()
+        candidates = [self._far_end(), self.pin_pos] if self.is_stub else [self.pin_pos]
+        if is_power:
+            # A power symbol joins only what ends exactly at its pin, and
+            # everything at these points is already part of the trace.
+            edit.place = candidates[0]
+            return edit
+
+        # A label also joins any wire that passes through or next to it.
+        nearby = list(self.other_wires)
+        if not self.is_stub:
+            nearby += [wire for wire in self.wires if wire not in edit.remove_wires]
+            if edit.trim is not None:
+                wire, _, new_end = edit.trim
+                nearby.remove(wire)
+                nearby.append(WireEnds(wire.node, new_end, wire.other(edit.trim[1])))
+        for candidate in candidates:
+            if all(wire.distance(candidate) > 1 for wire in nearby):
+                edit.place = candidate
+                return edit
+        raise ValueError("No safe endpoint for the label. It would connect another wire.")
+
+    def _far_end(self) -> Point:
+        """Follow the wires from the pin to their end or first branch."""
+        point, onward = self.pin_pos, self.wires_at(self.pin_pos)[:1]
+        seen = {point}
+        while len(onward) == 1:
+            wire = onward[0]
+            if wire.other(point) in seen:
+                break
+            point = wire.other(point)
+            seen.add(point)
+            onward = [w for w in self.wires_at(point) if w is not wire]
+        return point
+
+    def _isolate(self) -> Edit:
+        """Remove the pin's own wire up to the first thing the net still needs."""
+        edit = Edit(self.pin_pos)
+        point, onward = self.pin_pos, self.wires_at(self.pin_pos)
+        blocker = self.occupied.get(point)
+        if blocker is None and len(onward) != 1:
+            blocker = "other wires"
+        # A dot matters only where it joins something. A label always does.
+        anchors = [
+            anchor
+            for anchor in self.anchors
+            if anchor.reach
+            or anchor.point in self.occupied
+            or sum(anchor.touches(wire) for wire in self.wires) > 1
+        ]
+        while blocker is None:
+            wire = onward[0]
+            end = wire.other(point)
+            stops = [wire.nearest(anchor.point) for anchor in anchors if anchor.touches(wire)]
+            stop = min(stops, key=lambda p: dist(point, p), default=end)
+            if stop == self.pin_pos:
+                blocker = "a label or another wire"
+                break
+            if stop != end:
+                edit.trim = (wire, point, stop)
+                return edit
+            edit.remove_wires.append(wire)
+            onward = [w for w in self.wires_at(end) if w is not wire]
+            if stops or end in self.occupied or len(onward) != 1:
+                return edit
+            point = end
+        kept = ", ".join(self.others) or " and ".join(name for _, name in self.names)
+        raise ValueError(
+            f"The pin shares its connection point with {blocker}, so it cannot leave "
+            f"the net without disconnecting {kept}. Separate them in the schematic first."
+        )
+
+
+def _symbol_pins(
+    schematic: Schematic, lib_manager: LibraryManager, symbol: SymbolInstance
+) -> list[tuple[str, Point]]:
+    """Every pin's number and exact position, including repeated numbers.
+
+    A symbol edited on the sheet has its own definition, named by ``lib_name``.
+    """
+    key = lib_symbol_key(symbol._sexp, symbol.lib_id)
+    if key != symbol.lib_id and (node := schematic.lib_symbol_lookup(key)) is not None:
+        definition = LibrarySymbol.from_sexp(node)
+    elif (pins := resolve_symbol_pins(symbol, lib_manager)) is not None:
+        definition = pins.library
+    else:
+        return []
+    return [
+        (pin.number, pin.schematic_position(symbol.position, symbol.rotation, symbol.mirror, False))
+        for pin in definition.get_pins_for_unit(symbol.unit)
+    ]
+
+
+def _at(node: SExp) -> Point | None:
+    at = node.find_child("at")
+    if at is None:
+        return None
+    x, y = at.get_float(0), at.get_float(1)
+    return None if x is None or y is None else _connection_point((x, y))
 
 
 def trace_stub(
     schematic: Schematic,
+    lib_manager: LibraryManager,
+    target: SymbolInstance,
     pin_pos: Point,
-    exclude_ref: str = "",
 ) -> StubTrace:
-    """Follow wires from the pin and collect attachments at the reached endpoints.
+    """Collect everything KiCad joins to the pin at *pin_pos* of *target*.
 
-    Even a single grid step can separate two unrelated nets, so a proximity
-    search is unsafe for edits.
+    Wires join where their ends coincide or where a label or junction dot sits
+    on both. Pins and power symbols join a wire only at its ends, or at a label
+    or dot on it. Even a single grid step can separate two nets, so nothing is
+    matched by proximity.
     """
-    result = StubTrace()
-    wires_at: dict[Point, list[tuple[SExp, Point]]] = defaultdict(list)
-    untraced: dict[SExp, tuple[Point, Point]] = {}
-    for wire in schematic.sexp.find_children("wire"):
-        start, end = map(_connection_point, _wire_start_end(wire))
-        if start == end:
-            continue
-        untraced[wire] = (start, end)
-        wires_at[start].append((wire, end))
-        wires_at[end].append((wire, start))
-
     pin_pos = _connection_point(pin_pos)
-    frontier = [pin_pos]
-    visited: set[Point] = set()
-    while frontier:
-        point = frontier.pop()
-        if point in visited:
-            continue
-        visited.add(point)
-        wires_here = wires_at[point]
-        if point != pin_pos:
-            result.far_end = point
-            if len(wires_here) > 2:  # Branch on a shared bus
-                result.is_stub = False
+    trace = StubTrace(pin_pos)
 
-        for wire, other in wires_here:
-            # Collect each segment only from the first end we visit.
-            if other not in visited:
-                result.wires.append(wire)
-                del untraced[wire]
-                frontier.append(other)
-
-    # Unlike a power symbol, a label can join another wire along its
-    # interior or even one schematic unit away (KiCad 10.0.9 netlist).
-    # Try the old stub end first, then the pin.
-    for candidate in (result.far_end if result.is_stub else None, pin_pos):
-        if candidate is not None and not any(
-            _schematic_units(point_to_segment_distance(*candidate, *start, *end)) <= 1
-            for start, end in untraced.values()
-        ):
-            result.label_pos = candidate
-            break
-
-    def attached(tag: str) -> Iterator[SExp]:
+    untraced: list[WireEnds] = []
+    for node in schematic.sexp.find_children("wire"):
+        start, end = map(_connection_point, _wire_start_end(node))
+        if start != end:
+            untraced.append(WireEnds(node, start, end))
+    loose: list[Anchor] = []
+    for tag in ("label", "global_label", "hierarchical_label", "netclass_flag", "junction"):
         for node in schematic.sexp.find_children(tag):
-            at = node.find_child("at")
-            if at is None:
-                continue
-            x, y = at.get_float(0), at.get_float(1)
-            if x is not None and y is not None and _connection_point((x, y)) in visited:
-                yield node
+            if (point := _at(node)) is not None:
+                loose.append(Anchor(node, point, 0 if tag == "junction" else 1))
 
-    for node in attached("symbol"):
-        power = PowerSymbol.from_symbol_sexp(node, schematic.lib_symbol_lookup)
+    points = {pin_pos}
+    pending: list[WireEnds] = []
+
+    def reach(joined: list[WireEnds]) -> None:
+        for wire in joined:
+            untraced.remove(wire)
+            trace.wires.append(wire)
+            pending.append(wire)
+            points.update((wire.start, wire.end))
+
+    def attach(anchors: list[Anchor]) -> None:
+        for anchor in anchors:
+            loose.remove(anchor)
+            trace.anchors.append(anchor)
+            points.add(anchor.point)
+            reach([wire for wire in untraced if anchor.touches(wire)])
+
+    attach([anchor for anchor in loose if anchor.point == pin_pos])
+    reach([wire for wire in untraced if pin_pos in (wire.start, wire.end)])
+    while pending:
+        wire = pending.pop()
+        attach([anchor for anchor in loose if anchor.touches(wire)])
+        ends = {wire.start, wire.end}
+        reach([other for other in untraced if ends & {other.start, other.end}])
+    trace.other_wires = untraced
+
+    def occupy(point: Point, item: str, *, keep: bool) -> None:
+        trace.occupied.setdefault(point, item)
+        if keep:
+            trace.others.append(item)
+
+    for anchor in trace.anchors:
+        kind = (anchor.node.name or "").replace("_", " ")
+        text = anchor.node.get_string(0)
+        if kind == "label":
+            trace.labels.append(anchor.node)
+            occupy(anchor.point, f"label {text}", keep=False)
+        elif kind == "global label":
+            trace.global_labels.append(anchor.node)
+            occupy(anchor.point, f"global label {text}", keep=False)
+        elif kind != "junction":
+            occupy(anchor.point, f"{kind} {text}", keep=True)
+
+    for symbol in schematic.symbols:
+        placed = symbol._sexp
+        if placed is None:
+            continue
+        pins = _symbol_pins(schematic, lib_manager, symbol)
+        power = PowerSymbol.from_symbol_sexp(placed, schematic.lib_symbol_lookup)
         if power is not None:
-            result.power_symbols[node] = power
-    result.global_labels.extend(attached("global_label"))
-    result.labels.extend(attached("label"))
-    return result
+            pins = pins or [("1", symbol.position)]
+        for number, position in pins:
+            point = _connection_point(position)
+            if point not in points:
+                continue
+            if power is not None:
+                trace.power_symbols[placed] = power
+                occupy(point, f"power symbol {power.net_name or power.lib_id}", keep=False)
+            elif placed is not target._sexp or point != pin_pos:
+                # Stacked pins of the same symbol always move together.
+                occupy(point, f"{symbol.reference} pin {number}", keep=True)
+
+    for sheet in schematic.sexp.find_children("sheet"):
+        for pin in sheet.find_children("pin"):
+            at = _at(pin)
+            if at is not None and at in points:
+                occupy(at, f"sheet pin {pin.get_string(0)}", keep=True)
+    for entry in schematic.sexp.find_children("bus_entry"):
+        at, size = _at(entry), entry.find_child("size")
+        if at is None or size is None:
+            continue
+        far = (at[0] + (size.get_float(0) or 0), at[1] + (size.get_float(1) or 0))
+        for point in (at, _connection_point(far)):
+            if point in points:
+                occupy(point, "bus entry", keep=True)
+    return trace
 
 
 def _is_power_net(name: str, schematic: Schematic) -> bool:
     """Return True if *name* corresponds to a power net.
 
-    A net is considered a power net when a ``power:<name>`` library
-    symbol definition exists in the schematic's ``lib_symbols`` section
-    or the name matches common power-symbol naming conventions.
+    A net is considered a power net when the schematic embeds a ``power:`` or
+    ``kicad_tools_pwr:`` symbol of that name, or the name matches common
+    power-symbol naming conventions.
     """
-    lib_id = f"power:{name}"
-    if is_power_flag(lib_id):
+    if is_power_flag(name):
         # A literal --to-net PWR_FLAG needs a label to name the net.
         return False
-    if schematic.get_lib_symbol(lib_id) is not None:
+    if any(schematic.get_lib_symbol(f"{prefix}{name}") for prefix in POWER_LIB_PREFIXES):
         return True
     # Heuristic: names like GND, GNDA, GNDD, VCC, +3V3, +5V, etc.
-    upper = name.upper()
-    if (
-        upper.startswith("GND")
-        or upper.startswith("+")
-        or upper.startswith("VCC")
-        or upper.startswith("VDD")
-    ):
-        return True
-    return False
+    return name.upper().startswith(("GND", "+", "VCC", "VDD"))
 
 
-def _make_power_lib_sym(name: str) -> LibrarySymbol:
+def _rail_lib_id(name: str, schematic: Schematic) -> tuple[str, bool]:
+    """Choose the library symbol for a rail, and whether it must be embedded.
+
+    KiCad ignores a power symbol whose embedded definition has no ``(power)``
+    flag. Such a definition is left alone, because flagging it would change
+    the net of every symbol that already uses it.
+    """
+    lib_ids = [f"{prefix}{name}" for prefix in POWER_LIB_PREFIXES]
+    for lib_id in lib_ids:
+        if is_power_lib_symbol(schematic.lib_symbol_lookup, lib_id):
+            return lib_id, False
+    for lib_id in lib_ids:
+        if schematic.get_lib_symbol(lib_id) is None:
+            return lib_id, True
+    raise ValueError(f"The embedded definitions of {' and '.join(lib_ids)} lack the (power) flag.")
+
+
+def _make_power_lib_sym(name: str, lib_id: str | None = None) -> LibrarySymbol:
     """Create a minimal power symbol library definition for embedding."""
     from kicad_tools.schema.library import LibraryPin
 
     return LibrarySymbol(
-        name=f"power:{name}",
+        name=lib_id or f"power:{name}",
         properties={
             "Reference": "#PWR",
             "Value": name,
@@ -229,6 +421,7 @@ def _make_power_lib_sym(name: str) -> LibrarySymbol:
                 length=0,
             ),
         ],
+        power="",
     )
 
 
@@ -247,50 +440,52 @@ def plan_reconnect(
 
     # 1. Resolve pin position
     # Snapping an off-grid library pin can move it onto a different net.
-    pos = resolve_pin_position(schematic, lib_manager, reference, pin_number, snap_to_grid=False)
-    if pos is None:
+    placed = resolve_placed_pin(schematic, lib_manager, reference, pin_number, snap_to_grid=False)
+    if placed is None:
         return planned, None, None
+    symbol, pos = placed
 
     # 2. Trace existing connection
-    stub = trace_stub(schematic, pos, exclude_ref=reference)
+    stub = trace_stub(schematic, lib_manager, symbol, pos)
 
-    if stub.current_net == to_net:
-        planned.append(PlannedAction("no_op", f"Pin already connected to {to_net}"))
+    if to_net in (name for _, name in stub.names):
+        also = [name for _, name in stub.names if name != to_net]
+        note = f" (the net is also named {', '.join(also)})" if also else ""
+        planned.append(PlannedAction("no_op", f"Pin already connected to {to_net}{note}"))
         return planned, pos, stub
 
     # 3. Plan removal of old connection
+    is_power = _is_power_net(to_net, schematic)
+    edit = stub.edit(is_power)
     if stub.is_stub:
-        for _ in stub.wires:
-            planned.append(PlannedAction("remove_wire", "Remove stub wire segment"))
-
-    def plan_removal(kind: str, item: str) -> None:
-        if stub.is_stub:
-            description = f"Remove orphaned {item}"
-        else:
-            description = f"Remove {item} (shared bus wires preserved)"
-        planned.append(PlannedAction(kind, description))
-
-    for ps in stub.power_symbols.values():
-        plan_removal("remove_symbol", f"power symbol {ps.net_name or ps.lib_id}")
-    for label in stub.global_labels:
-        plan_removal("remove_label", f"global label {label.get_string(0)}")
-    for label in stub.labels:
-        plan_removal("remove_label", f"label {label.get_string(0)}")
+        for ps in stub.power_symbols.values():
+            item = f"power symbol {ps.net_name or ps.lib_id}"
+            planned.append(PlannedAction("remove_symbol", f"Remove orphaned {item}"))
+        for label in stub.global_labels:
+            item = f"global label {label.get_string(0)}"
+            planned.append(PlannedAction("remove_label", f"Remove orphaned {item}"))
+        for label in stub.labels:
+            item = f"label {label.get_string(0)}"
+            planned.append(PlannedAction("remove_label", f"Remove orphaned {item}"))
+    for _ in edit.remove_wires:
+        planned.append(
+            PlannedAction("remove_wire", "Remove the pin's own wire (rest of the net preserved)")
+        )
+    if edit.trim is not None:
+        x, y = edit.trim[2]
+        planned.append(
+            PlannedAction("trim_wire", f"Trim the pin's wire back to ({x:.2f}, {y:.2f})")
+        )
 
     # 4. Plan placement of new connection
-    is_power = _is_power_net(to_net, schematic)
-    place_pos, need_wire = stub.placement(pos, is_power)
-    coords = f"({place_pos[0]:.2f}, {place_pos[1]:.2f})"
+    coords = f"({edit.place[0]:.2f}, {edit.place[1]:.2f})"
     if is_power:
-        lib_id = f"power:{to_net}"
-        if schematic.get_lib_symbol(lib_id) is None:
+        lib_id, embed = _rail_lib_id(to_net, schematic)
+        if embed:
             planned.append(PlannedAction("embed", f"Embed library definition for {lib_id}"))
         planned.append(PlannedAction("add_power", f"Place power symbol {to_net} at {coords}"))
     else:
         planned.append(PlannedAction("add_label", f"Place global label {to_net} at {coords}"))
-    if need_wire:
-        target = to_net if is_power else "label"
-        planned.append(PlannedAction("add_wire", f"Wire from pin to {target} at {coords}"))
 
     return planned, pos, stub
 
@@ -305,39 +500,39 @@ def execute_reconnect(
 ) -> None:
     """Execute the reconnection, modifying the schematic in place."""
 
-    if stub.current_net == to_net:
+    if to_net in (name for _, name in stub.names):
         return  # no-op
 
+    # Settle everything that can refuse the edit before changing the sheet.
     is_power = _is_power_net(to_net, schematic)
-    place_pos, need_wire = stub.placement(pin_pos, is_power)
+    edit = stub.edit(is_power)
+    lib_id, embed = _rail_lib_id(to_net, schematic) if is_power else ("", False)
 
     # Remove old connection elements
     if stub.is_stub:
-        for w in stub.wires:
-            schematic.sexp.remove(w)
-    for node in stub.power_symbols:
-        schematic.sexp.remove(node)
-    for label in stub.global_labels + stub.labels:
-        schematic.sexp.remove(label)
+        for node in [*stub.power_symbols, *stub.global_labels, *stub.labels]:
+            schematic.sexp.remove(node)
+    for wire in edit.remove_wires:
+        schematic.sexp.remove(wire.node)
+    if edit.trim is not None:
+        wire, old_end, new_end = edit.trim
+        xy = wire.node["pts"].find_children("xy")[0 if old_end == wire.start else 1]
+        xy.set_atom(0, new_end[0])
+        xy.set_atom(1, new_end[1])
 
     # Place new connection
     if is_power:
-        lib_id = f"power:{to_net}"
-        if schematic.get_lib_symbol(lib_id) is None:
-            lib_sym = _make_power_lib_sym(to_net)
-            schematic.embed_lib_symbol(lib_sym)
-
+        if embed:
+            schematic.embed_lib_symbol(_make_power_lib_sym(to_net, lib_id))
         schematic.add_power(
             to_net,
-            place_pos,
+            edit.place,
             project_name=project_name,
             instance_path=instance_path,
+            lib_id=lib_id,
         )
     else:
-        schematic.add_global_label(to_net, place_pos)
-
-    if need_wire:
-        schematic.add_wire(pin_pos, place_pos)
+        schematic.add_global_label(to_net, edit.place)
 
     schematic.invalidate_cache()
 

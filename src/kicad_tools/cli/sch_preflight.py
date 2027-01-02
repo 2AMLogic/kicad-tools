@@ -32,6 +32,7 @@ from kicad_tools.footprints.library_path import (
 )
 from kicad_tools.schema import Schematic
 from kicad_tools.schema.hierarchy import build_hierarchy
+from kicad_tools.sexp.power import is_power_flag
 
 from .sch_validate import (
     ValidationIssue,
@@ -348,7 +349,7 @@ def check_power_flags(schematic_path: str) -> list[ValidationIssue]:
                 for sym in sch.symbols:
                     if sch.is_power_symbol(sym):
                         has_power_symbols = True
-                        if "PWR_FLAG" in sym.lib_id:
+                        if is_power_flag(sym.lib_id):
                             has_pwr_flag = True
             except Exception:
                 pass
