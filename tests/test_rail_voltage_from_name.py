@@ -17,7 +17,7 @@ import pytest
 from kicad_tools.analysis import ElectricalRatingAnalyzer, infer_rail_voltage
 from kicad_tools.router.net_class import is_power_rail_name, rail_voltage_from_name
 from kicad_tools.validate.rules.led_drive_current import evaluate_led_drive_currents
-from tests.test_led_drive_current import _branch, _load_pcb
+from tests.test_led_drive_current import _branch, _fp_two_pad, _load_pcb
 
 CAPS = Path(__file__).parent / "fixtures" / "electrical_rating" / "caps.kicad_sch"
 
@@ -136,6 +136,12 @@ def test_names_that_state_a_voltage(name, expected):
         "0V",
         "+0V",
         "0V0",
+        # A ground named after the supply it returns.
+        "12V_GND",
+        "+12V_GND",
+        "5V_GND",
+        "/PSU/12V_AGND",
+        "12V-GND",
         # KiCad's auto-generated names.
         "Net-(R1-2)",
         "Net-(J1-5V)",
@@ -195,3 +201,79 @@ def test_electrical_rating_reads_the_magnitude(name):
     # A capacitor on -12 V is stressed by 12 V; the LED rule needs the sign.
     volts = rail_voltage_from_name(name)
     assert infer_rail_voltage(name) == (None if volts is None else abs(volts))
+
+
+def _led_branch(tmp_path, resistor_end, junction, led_end, mid_terminal, extra_resistor=None):
+    """Evaluate D1 (red, Vf 2.0 V) behind R1 = 1k3, with *junction* between them."""
+    nets = list(dict.fromkeys([resistor_end, junction, led_end]))
+    parts = [
+        part.replace('"MID"', f'"{junction}"')
+        for part in _branch([*nets, "MID"], resistor_end, led_end, mid_terminal)
+    ]
+    # _branch numbers the pads for a net called MID; give them the junction's number.
+    parts = [
+        p.replace(f"(net {len(nets) + 1} ", f"(net {nets.index(junction) + 1} ") for p in parts
+    ]
+    if extra_resistor:
+        parts.append(
+            _fp_two_pad(
+                nets,
+                fp_name="Resistor_SMD:R_0603",
+                ref="R2",
+                value="10k",
+                net1=extra_resistor[0],
+                net2=extra_resistor[1],
+            )
+        )
+    _, pcb = _load_pcb(tmp_path, nets, parts)
+    (led,) = evaluate_led_drive_currents(pcb)
+    return led
+
+
+@pytest.mark.parametrize("supply", ["+3V3", "+12V"])
+def test_led_returning_to_a_ground_named_after_a_supply(tmp_path, supply):
+    # "12V_GND" read as 12 V gave a false 0 mA warning with 12V_GND as the supply.
+    led = _led_branch(tmp_path, supply, "MID", "12V_GND", "A")
+    assert led.status == "not_checked"
+    assert led.reason.startswith("return path on net '12V_GND' could not be resolved")
+    assert led.supply_net is None
+
+
+@pytest.mark.parametrize(
+    ("supply", "junction", "current_ma"),
+    [
+        ("+3V3", "3V3_LED", 1.0),
+        ("+3V3", "3V3_LED_A", 1.0),
+        ("+3V3", "+5V_LED", 1.0),  # "5 V good" indicator powered from 3.3 V
+        ("+5V", "+5V_LED", 3.0 / 1.3),
+        ("+5V", "+5V-LED", 3.0 / 1.3),
+        ("+5V", "+5V{slash}LED", 3.0 / 1.3),
+    ],
+)
+@pytest.mark.parametrize("high_side", [True, False])
+def test_led_junction_named_after_its_rail_is_checked(
+    tmp_path, supply, junction, current_ma, high_side
+):
+    # The name states a voltage, but the net is the LED side of R1, not a supply.
+    ends = (supply, junction, "GND", "A") if high_side else ("GND", junction, supply, "K")
+    led = _led_branch(tmp_path, *ends)
+    assert (led.resistor_ref, led.mid_net, led.supply_net) == ("R1", junction, supply)
+    assert led.current_ma == pytest.approx(current_ma)
+
+
+@pytest.mark.parametrize(
+    ("rail", "mid_terminal", "current_ma"),
+    [("+5V_OUT", "K", 3.0 / 1.3), ("-5V_OUT", "A", 3.0 / 1.3)],
+)
+def test_bleeder_on_a_supply_is_not_the_led_resistor(tmp_path, rail, mid_terminal, current_ma):
+    # R2 from the supply to ground cannot carry the LED current; R1 does.
+    led = _led_branch(tmp_path, "GND", "MID", rail, mid_terminal, extra_resistor=(rail, "GND"))
+    assert (led.resistor_ref, led.supply_net) == ("R1", rail)
+    assert led.current_ma == pytest.approx(current_ma)
+
+
+@pytest.mark.parametrize("rail", ["+3V3", "VDD_3V3", "+3V3A", "VBUS"])
+def test_net_whose_name_ends_with_its_voltage_is_a_supply(tmp_path, rail):
+    # Same parts as a junction, but the name is a plain rail: D1 has no resistor.
+    led = _led_branch(tmp_path, "+12V", rail, "GND", "A")
+    assert (led.status, led.reason) == ("not_checked", "no series resistor found")

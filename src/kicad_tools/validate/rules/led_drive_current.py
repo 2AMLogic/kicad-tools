@@ -540,6 +540,20 @@ def _resolve_net_voltage(
     return None, None
 
 
+_NAME_WORD_SEPARATOR_RE = re.compile(r"_|-|/|\{slash\}")
+
+
+def _voltage_ends_name(net_name: str) -> bool:
+    """True for ``+3V3`` or ``VDD_3V3``, False for ``3V3_LED`` or ``+5V_OUT``.
+
+    A name that goes on after its voltage may be a supply (``+5V_OUT``) or the
+    LED side of a series resistor fed by that supply (``3V3_LED``). Only the
+    parts on the net can tell which.
+    """
+    last_word = _NAME_WORD_SEPARATOR_RE.split(net_name.strip())[-1]
+    return rail_voltage_from_name(last_word) is not None
+
+
 def _net_voltage_bounds(net_name: str, config: LedDriveCurrentConfig) -> tuple[float, float] | None:
     if net_name in config.net_voltage_ranges:
         return config.net_voltage_ranges[net_name]
@@ -788,7 +802,10 @@ def _evaluate_single_led_at(
     ambiguity_reasons: list[str] = []
 
     for net_name in led_nets:
-        if _is_ground_net(net_name) or rail_voltage_from_name(net_name) is not None:
+        if _is_ground_net(net_name):
+            continue
+        stated_v = rail_voltage_from_name(net_name)
+        if stated_v is not None and _voltage_ends_name(net_name):
             continue
         mapped = net_name in config.net_voltages or net_name in config.net_voltage_ranges
         # A two-pad mapped endpoint can look identical to a measured junction
@@ -840,6 +857,16 @@ def _evaluate_single_led_at(
                                 (net_name == anode and far[1] <= near[0])
                                 or (net_name == cathode and far[0] >= near[1])
                             )
+                        ):
+                            continue
+                    elif stated_v is not None:
+                        # The net may still be the supply itself. A resistor from
+                        # a supply to ground is a bleeder: it cannot feed the
+                        # anode, or drain the cathode on a negative supply.
+                        far = _net_voltage_bounds(far_net, config)
+                        if far is not None and (
+                            (net_name == anode and far[1] <= 0.0 < stated_v)
+                            or (net_name == cathode and stated_v < 0.0 <= far[0])
                         ):
                             continue
                     series_candidates.append((peer, net_name, far_net, other_led_net))
@@ -1018,10 +1045,13 @@ def _evaluate_single_led_at(
 
     assert v_res is not None and v_led is not None
     v_supply = v_res - v_led if resistor_on_anode else v_led - v_res
-    mid_voltage, mid_source = voltage(mid_net)
-    if mid_voltage is not None:
-        vf_v = mid_voltage - v_led if resistor_on_anode else v_led - mid_voltage
-        vf_source = mid_source or "mapped junction"
+    # Only the voltage map measures a junction. "3V3_LED" names the rail that
+    # feeds the resistor, not the voltage across the LED.
+    if mid_net in config.net_voltages or mid_net in config.net_voltage_ranges:
+        mid_voltage, mid_source = voltage(mid_net)
+        if mid_voltage is not None:
+            vf_v = mid_voltage - v_led if resistor_on_anode else v_led - mid_voltage
+            vf_source = mid_source or "mapped junction"
     target_ma = override.target_ma if override.target_ma is not None else config.target_ma
     tolerance = override.tolerance if override.tolerance is not None else config.tolerance
 

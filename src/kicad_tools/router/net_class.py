@@ -518,7 +518,8 @@ def rail_voltage_from_name(net_name: str | None) -> float | None:
     ``None`` means the name states no voltage -- the caller must not guess:
 
     * no voltage in the name: ``VCC``, ``VBAT``, ``+VIN``, ``GND``;
-    * ``0V``, which names a ground rather than a supply;
+    * a ground: ``0V``, or a ground named after the supply it returns
+      (``12V_GND``);
     * a signal derived from a rail (``3V3_EN``, ``+12V_SENSE``).  Unlike
       :func:`is_power_rail_name` a leading ``+`` is no exemption: an enable
       or sense net named after a rail need not sit at the rail's voltage;
@@ -527,7 +528,7 @@ def rail_voltage_from_name(net_name: str | None) -> float | None:
     * KiCad's auto-generated names.
     """
     base = _rail_match_name(net_name or "")
-    if base is None or _has_signal_qualifier(base):
+    if base is None or _has_signal_qualifier(base) or is_ground_rail_name(net_name or ""):
         return None
     if _VBUS_NAME_RE.match(base):
         return 5.0
