@@ -2600,16 +2600,27 @@ def test_via_alternate_blocked_in_every_direction_stays_in_place(tmp_path):
     assert board.read_bytes() == original
 
 
+def _four_layer(board: Path) -> Path:
+    board.write_text(
+        board.read_text().replace(
+            '(31 "B.Cu"', '(1 "In1.Cu" signal)\n    (2 "In2.Cu" signal)\n    (31 "B.Cu"'
+        )
+    )
+    return board
+
+
+@pytest.mark.parametrize("wall_layer", ["F.Cu", "In1.Cu", "In2.Cu"])
 @pytest.mark.parametrize(("wall_x", "required"), [(102.09, 0.3), (103.26, 1.5)])
 def test_via_alternate_respects_authored_net_class_over_manufacturer_floor(
-    tmp_path, wall_x, required
+    tmp_path, wall_x, required, wall_layer
 ):
     """Issue #9939: a destination that only passes the manufacturer floor is
     refused when the project's authored net class demands more clearance.
 
     The farther wall exercises a class whose clearance exceeds the old
     fixed search box. Both boards have a legal alternate and a constrained
-    control in which the via has to stay put.
+    control in which the via has to stay put. A through via is copper on the
+    inner layers too, so a wall there counts the same (issue #12194).
     """
     from kicad_tools.manufacturers.base import DesignRules
 
@@ -2630,8 +2641,8 @@ def test_via_alternate_respects_authored_net_class_over_manufacturer_floor(
         min_via_diameter_mm=0.6,
         min_annular_ring_mm=0.15,
     )
-    blocker = _seg("trk-x", (wall_x, 99.3), (wall_x, 100.0), net=2)
-    board = _board(tmp_path, copper + "\n" + blocker)
+    blocker = _seg("trk-x", (wall_x, 99.3), (wall_x, 100.0), net=2, layer=wall_layer)
+    board = _four_layer(_board(tmp_path, copper + "\n" + blocker))
     board.with_suffix(".kicad_pro").write_text(
         json.dumps(
             {
@@ -2663,7 +2674,7 @@ def test_via_alternate_respects_authored_net_class_over_manufacturer_floor(
     # that clears the opening stays inside the authored class's reach.
     tight_dir = tmp_path / "tight"
     tight_dir.mkdir()
-    tight = _board(tight_dir, copper + "\n" + blocker)
+    tight = _four_layer(_board(tight_dir, copper + "\n" + blocker))
     tight.with_suffix(".kicad_pro").write_text(board.with_suffix(".kicad_pro").read_text())
     tight_result = MaskCopperRepairer(tight).repair(
         [_pt_finding("via-p", measured=0.05, location=(101.05, 99.6))],
@@ -2674,6 +2685,134 @@ def test_via_alternate_respects_authored_net_class_over_manufacturer_floor(
     assert tight_result.repaired == 0
     assert tight_result.skipped("would_violate_clearance") == 1
     assert "project rules" in tight_result.unrepaired[0].detail
+
+
+# Issue #12194: the shortest push fits the 0.1 mm limit and leaves 0.256 mm to
+# copper at x = 101.99, where the project asks for 0.3 mm. No alternate fits.
+SPAN_APPROACH = _seg("trk-f", (101.35, 98.2), (101.35, 99.6))
+
+
+def _span_via(uuid: str, at, layers: str, keyword: str = "", net: int = 1, size: float = 0.6):
+    return (
+        f"  (via {keyword} (at {at[0]} {at[1]}) (size {size}) (drill 0.3) "
+        f'(layers {layers}) (net {net}) (uuid "{uuid}"))'
+    )
+
+
+def _span_wall(layer: str) -> str:
+    return _seg("trk-x", (102.09, 99.3), (102.09, 100.0), net=2, layer=layer)
+
+
+def _repair_span(tmp_path: Path, *copper: str) -> tuple[Path, MaskRepairResult]:
+    board = _four_layer(_board(tmp_path, "\n".join(copper)))
+    board.with_suffix(".kicad_pro").write_text(
+        json.dumps(
+            {
+                "net_settings": {
+                    "classes": [
+                        {"name": "Default", "clearance": 0.2},
+                        {"name": "Wide", "clearance": 0.3},
+                    ],
+                    "netclass_assignments": {"N2": ["Wide"]},
+                }
+            }
+        )
+    )
+    repairer = MaskCopperRepairer(board)
+    result = repairer.repair(
+        [_pt_finding("via-p", measured=0.05, location=(101.05, 99.6))],
+        max_displacement=0.1,
+        clearance_mm=0.127,
+    )
+    repairer.save(board)
+    return board, result
+
+
+PASS_AT = (101.35, 99.6)
+
+
+@pytest.mark.parametrize(
+    ("via", "obstacle", "blocked"),
+    [
+        (_span_via("via-p", PASS_AT, '"B.Cu" "F.Cu"'), _span_wall("In1.Cu"), True),
+        (_span_via("via-p", PASS_AT, '"F.Cu" "In1.Cu"', "blind"), _span_wall("In1.Cu"), True),
+        (_span_via("via-p", PASS_AT, '"In2.Cu" "F.Cu"', "blind"), _span_wall("In1.Cu"), True),
+        (_span_via("via-p", PASS_AT, '"F.Cu" "In1.Cu"', "blind"), _span_wall("In2.Cu"), False),
+        (_span_via("via-p", PASS_AT, '"F.Cu" "In1.Cu"', "blind"), _span_wall("B.Cu"), False),
+        # KiCad drills a via without a keyword all the way through.
+        (_span_via("via-p", PASS_AT, '"F.Cu" "In1.Cu"'), _span_wall("In2.Cu"), True),
+        # Neither endpoint of the buried obstacle is an endpoint of the via.
+        (
+            PASS_VIA,
+            _span_via("via-x", (102.19, 99.6), '"In1.Cu" "In2.Cu"', "buried", net=2, size=0.4),
+            True,
+        ),
+    ],
+    ids=[
+        "reversed-endpoints",
+        "blind-ends-on-obstacle-layer",
+        "blind-crosses-obstacle-layer",
+        "blind-stops-one-layer-short",
+        "blind-far-from-obstacle-layer",
+        "keywordless-partial-is-through",
+        "buried-obstacle",
+    ],
+)
+def test_via_nudge_checks_every_layer_its_barrel_crosses(tmp_path, via, obstacle, blocked):
+    """Issue #12194: inner copper blocks a move only where the barrel reaches."""
+    _board_path, free = _repair_span(tmp_path / "free", via, SPAN_APPROACH)
+    assert free.repaired == 1
+    board, result = _repair_span(tmp_path / "walled", via, SPAN_APPROACH, obstacle)
+    if blocked:
+        assert result.repaired == 0
+        assert result.skipped("would_violate_clearance") == 1
+        assert "project rules" in result.unrepaired[0].detail
+    else:
+        assert result.repaired == 1 and not result.unrepaired
+        (moved,), (expected,) = result.actions, free.actions
+        assert (moved.new_x, moved.new_y) == (expected.new_x, expected.new_y)
+
+
+def test_via_with_one_named_layer_is_still_malformed(tmp_path):
+    via = _span_via("via-p", PASS_AT, '"F.Cu"')
+    _board_path, result = _repair_span(tmp_path, via, SPAN_APPROACH)
+    assert result.repaired == 0 and result.skipped("malformed_via") == 1
+
+
+def test_inner_track_does_not_veto_an_approach_on_another_layer(tmp_path):
+    """Issue #12194: the dragged F.Cu approach nears this In1.Cu track; the via does not."""
+    inner = _seg("trk-x", (101.6, 98.2), (101.6, 98.6), net=2, layer="In1.Cu")
+    _board_path, result = _repair_span(tmp_path / "inner", PASS_VIA, SPAN_APPROACH, inner)
+    assert [a.action for a in result.actions] == ["nudge_clear"]
+    # On the approach's own layer it rules out the drag, so the approach keeps its line.
+    front = inner.replace("In1.Cu", "F.Cu")
+    _board_path, result = _repair_span(tmp_path / "front", PASS_VIA, SPAN_APPROACH, front)
+    assert [a.action for a in result.actions] == ["relocate_clear"]
+
+
+def test_outer_only_pad_does_not_veto_an_inner_approach(tmp_path):
+    """Issue #12194: ``F&B.Cu`` names the two faces, not the layers between."""
+    pad = (
+        '  (footprint "test:X1" (layer "F.Cu") (at 101.6 98.4)\n'
+        '    (property "Reference" "X1" (at 0 -1 0) (layer "F.SilkS"))\n'
+        '    (pad "1" smd rect (at 0 0) (size 0.2 0.4) (layers "F&B.Cu") (net 2 "N2") '
+        '(uuid "pad-x1")))'
+    )
+    inner_approach = SPAN_APPROACH.replace("F.Cu", "In1.Cu")
+    _board_path, result = _repair_span(tmp_path / "inner", PASS_VIA, inner_approach, pad)
+    assert [a.action for a in result.actions] == ["nudge_clear"]
+    _board_path, result = _repair_span(tmp_path / "front", PASS_VIA, SPAN_APPROACH, pad)
+    assert [a.action for a in result.actions] == ["relocate_clear"]
+
+
+def test_blind_via_does_not_drag_a_track_it_never_reaches(tmp_path):
+    """Issue #12194: a B.Cu end under an F.Cu-In1.Cu via is not attached to it."""
+    via = _span_via("via-p", PASS_AT, '"F.Cu" "In1.Cu"', "blind")
+    below = _seg("trk-b", (101.35, 98.2), PASS_AT, layer="B.Cu")
+    board, result = _repair_span(tmp_path, via, SPAN_APPROACH, below)
+    assert result.repaired == 1
+    assert _saved_copper(board, "trk-b")[1] == ((101.35, 98.2), PASS_AT)
+    assert _saved_copper(board, "trk-f")[1] != ((101.35, 98.2), PASS_AT)
 
 
 def test_pass_through_overlap_relation_and_model_mismatch_are_refused(tmp_path):
