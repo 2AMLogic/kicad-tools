@@ -2766,54 +2766,6 @@ def check_silk_overlap(
     return results
 
 
-def _iter_board_frame_texts(
-    pcb: PCB,
-) -> Iterator[tuple[_Geometry, str, tuple[float, float], str, str, str]]:
-    """Yield ``(geom, label, location, layer, uuid, item)`` per visible silk text.
-
-    Geometry is in the board-relative frame the outline uses.  Footprint
-    positions are already shifted by the board origin at parse time, but
-    board-level ``gr_text`` positions are the file's sheet-absolute values, so
-    those are shifted here -- without that a ``gr_text`` on a board with a
-    non-zero origin reads as hundreds of mm off the board.
-    """
-    ox, oy = getattr(pcb, "_board_origin", (0.0, 0.0))
-    for footprint in pcb.footprints:
-        transform = _fp_transform(footprint)
-        for fp_text in footprint.texts:
-            if _silk_side(fp_text.layer) is None or fp_text.hidden:
-                continue
-            center = transform(fp_text.position)
-            geom = _text_bbox_geometry(
-                fp_text.text,
-                fp_text.font_size,
-                fp_text.font_thickness,
-                center,
-                _footprint_text_drawn_angle(fp_text.rotation, fp_text.keep_upright),
-                fp_text.justify,
-            )
-            if geom is None:
-                continue
-            label = f"{footprint.reference} ({fp_text.text_type})"
-            yield geom, label, center, fp_text.layer, fp_text.uuid, label
-    for text in pcb.texts:
-        if _silk_side(text.layer) is None or text.hidden:
-            continue
-        center = (text.position[0] - ox, text.position[1] - oy)
-        geom = _text_bbox_geometry(
-            text.text,
-            text.font_size,
-            text.font_thickness,
-            center,
-            text.rotation,
-            text.justify,
-        )
-        if geom is None:
-            continue
-        label = text.text[:20] if text.text else "gr_text"
-        yield geom, label, center, text.layer, text.uuid, label
-
-
 def _outline_material(pcb: PCB) -> _Geometry | None:
     """Board material polygon (outline minus cutouts), or ``None`` if unprovable.
 
@@ -2876,46 +2828,56 @@ def check_silk_edge_clearance(
     # J1, #6494) are drawn to be clipped, not read.
     off_board: set[tuple[str, str]] = set()
     material = _outline_material(pcb)
-    if material is not None:
-        for geom, silk_label, location, layer, uuid, silk_item in _iter_board_frame_texts(pcb):
-            if geom.intersects(material):
-                continue
-            off_board.add((silk_item, uuid))
+    # One walk serves both tests, so each text box is built once (#12095).
+    # Off-board warnings are reported as they are met.  Near-edge findings wait
+    # for the walk to end: an off-board text silences every element sharing
+    # its ``(item, uuid)`` key -- two same-named texts without a UUID -- and
+    # it may come after the one it silences.
+    near_edge: list[tuple[tuple[str, str], DRCViolation]] = []
+    for element in _iter_silk_sources(pcb):
+        geom, silk_label, silk_item = element.geom, element.label, element.item
+        key = (silk_item, element.uuid)
+        if material is not None and element.kind == "text" and not geom.intersects(material):
+            off_board.add(key)
             results.add(
                 DRCViolation(
                     rule_id="silk_edge_clearance",
                     severity="warning",
                     message=f"Silkscreen {silk_label} lies outside the board outline",
-                    location=location,
-                    layer=layer,
+                    location=element.location,
+                    layer=element.layer,
                     actual_value=None,
                     required_value=SILK_EDGE_CLEARANCE_MM,
                     items=(silk_item, "Edge.Cuts"),
                 )
             )
-
-    for _side, geom, silk_label, location, layer, uuid, silk_item in _iter_silk_elements(pcb):
-        if (silk_item, uuid) in off_board:
             continue
         distance = max(0.0, geom.distance(outline) - getattr(outline_segments, "max_error_mm", 0.0))
         if distance < SILK_EDGE_CLEARANCE_MM - _CLEARANCE_EPSILON_MM:
-            results.add(
-                DRCViolation(
-                    rule_id="silk_edge_clearance",
-                    severity="warning",
-                    message=(
-                        f"Silkscreen {silk_label} to board edge {distance:.3f}mm "
-                        f"< minimum {SILK_EDGE_CLEARANCE_MM:.2f}mm"
+            near_edge.append(
+                (
+                    key,
+                    DRCViolation(
+                        rule_id="silk_edge_clearance",
+                        severity="warning",
+                        message=(
+                            f"Silkscreen {silk_label} to board edge {distance:.3f}mm "
+                            f"< minimum {SILK_EDGE_CLEARANCE_MM:.2f}mm"
+                        ),
+                        location=element.location,
+                        layer=element.layer,
+                        actual_value=distance,
+                        required_value=SILK_EDGE_CLEARANCE_MM,
+                        # Per-primitive name (#6015): the generic ``J1 (fp_line)``
+                        # label gave every offending stroke of a footprint one key.
+                        items=(silk_item, "Edge.Cuts"),
                     ),
-                    location=location,
-                    layer=layer,
-                    actual_value=distance,
-                    required_value=SILK_EDGE_CLEARANCE_MM,
-                    # Per-primitive name (#6015): the generic ``J1 (fp_line)``
-                    # label gave every offending stroke of a footprint one key.
-                    items=(silk_item, "Edge.Cuts"),
                 )
             )
+
+    for key, violation in near_edge:
+        if key not in off_board:
+            results.add(violation)
 
     return results
 
@@ -2930,7 +2892,7 @@ def _has_replacement_silk_text(
 
     ``gr_text`` positions are sheet-absolute while footprints are already
     shifted by the board origin, so the text centre is shifted here, as in
-    :func:`_iter_board_frame_texts`.  Returns ``False`` when the footprint has
+    :func:`_iter_silk_sources`.  Returns ``False`` when the footprint has
     no resolvable courtyard on that side -- nothing to prove, so keep flagging.
     """
     from shapely.geometry import Point

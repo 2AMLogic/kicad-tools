@@ -43,6 +43,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli.runner import find_kicad_cli
+from kicad_tools.core.board_outline import OutlineSegments
 from kicad_tools.manufacturers import get_profile, write_drc_constraints
 from kicad_tools.schema.pcb import (
     PCB,
@@ -1696,6 +1697,191 @@ class TestSilkEdgeClearance:
 
         results = check_silk_edge_clearance(pcb, _rules())
         assert len(results) == 1
+
+
+class TestSilkEdgeSingleTraversal:
+    """The edge rule walks the silk once and builds each text box once (#12095).
+
+    It used to build every visible text box in an off-board pass and again in
+    the shared walk.  These pin what the single walk has to keep: ``outside``
+    warnings first, near-edge findings in the order they are met, and an
+    off-board text silencing every element that shares its key.
+    """
+
+    @staticmethod
+    def _label(
+        text: str, position: tuple[float, float], *, layer: str = "F.SilkS", **fields
+    ) -> GraphicText:
+        return GraphicText(
+            text=text,
+            position=position,
+            layer=layer,
+            font_size=(1.0, 1.0),
+            font_thickness=0.15,
+            **fields,
+        )
+
+    @staticmethod
+    def _board_line(x: float) -> BoardGraphic:
+        """A vertical board-level silk stroke, 0.15 mm wide, centred on ``x``."""
+        return BoardGraphic(
+            graphic_type="line",
+            layer="F.SilkS",
+            stroke_width=0.15,
+            start=(x, 14.0),
+            end=(x, 16.0),
+        )
+
+    @staticmethod
+    def _record_text_boxes(monkeypatch) -> list[str]:
+        """The text of every box the rule asks ``_text_bbox_geometry`` to build."""
+        built: list[str] = []
+        build = silkscreen_rules._text_bbox_geometry
+
+        def recording(text, *args, **kwargs):
+            built.append(text)
+            return build(text, *args, **kwargs)
+
+        monkeypatch.setattr(silkscreen_rules, "_text_bbox_geometry", recording)
+        return built
+
+    @staticmethod
+    def _found(pcb: PCB) -> list[tuple[str, float | None]]:
+        """``(item, distance)`` per finding, in report order; ``None`` is ``outside``."""
+        return [
+            (v.items[0], v.actual_value)
+            for v in check_silk_edge_clearance(pcb, _rules()).violations
+        ]
+
+    def test_each_text_box_is_built_once_and_outside_warnings_lead(self, monkeypatch):
+        """One box per visible silk text, on a closed outline with both kinds of text.
+
+        ``LOST`` is the last text met, after three near-edge elements, and its
+        ``outside`` warning still opens the report.
+        """
+        pcb = _empty_pcb()
+        _square_outline(pcb)
+        pcb._footprints.append(
+            _make_footprint(
+                reference="J1",
+                position=(0.0, 5.0),
+                texts=[
+                    _ref_text(text="J1", position=(0.0, 0.0)),  # crosses the left edge
+                    _ref_text(text="HIDDEN", position=(0.0, 2.0), hidden=True),
+                    _ref_text(text="FAB", position=(0.0, -2.0), layer="F.Fab"),
+                ],
+                graphics=[_silk_line(start=(0.2, -1.0), end=(0.2, 1.0))],  # ink 0.125 mm in
+            )
+        )
+        pcb._texts.extend(
+            [
+                self._label("NOTE", (10.0, 10.0)),  # well inboard
+                self._label("HIDE", (10.0, 12.0), hidden=True),
+                self._label("CU", (10.0, 14.0), layer="F.Cu"),
+                self._label("BACK", (10.0, 20.0), layer="B.SilkS"),  # crosses the bottom edge
+                self._label("LOST", (30.0, 10.0)),  # 8 mm past the right edge
+            ]
+        )
+        pcb._graphics.append(self._board_line(19.8))  # ink 0.125 mm in
+        built = self._record_text_boxes(monkeypatch)
+
+        found = self._found(pcb)
+
+        assert built == ["J1", "NOTE", "BACK", "LOST"]
+        assert found == [
+            ("LOST", None),
+            ("J1 (reference)", pytest.approx(0.0)),
+            ("J1 (fp_line@0.2/-1~0.2/1)", pytest.approx(0.125)),
+            ("BACK", pytest.approx(0.0)),
+            ("gr_line@19.8/14~19.8/16", pytest.approx(0.125)),
+        ]
+
+    def test_later_off_board_text_silences_an_earlier_same_key_label(self):
+        """Two same-named texts without a UUID share one ``(item, uuid)`` key.
+
+        The near-edge label is met first and the off-board one after it, so
+        the near-edge finding has to wait for the walk to end.
+        """
+        pcb = _empty_pcb()
+        _square_outline(pcb)
+        near = self._label("LBL", (0.0, 5.0))  # crosses the left edge
+        lost = self._label("LBL", (-10.0, 5.0))  # ~9 mm off the board
+        pcb._texts.extend([near, lost])
+
+        assert self._found(pcb) == [("LBL", None)]
+
+        # Distinct UUIDs are distinct keys, so each text is judged on its own --
+        # and the rule reads the edited board afresh.
+        near.uuid, lost.uuid = "near-uuid", "lost-uuid"
+        assert self._found(pcb) == [("LBL", None), ("LBL", pytest.approx(0.0))]
+
+    def test_every_off_board_text_warns_when_keys_repeat(self):
+        """The shared key silences near-edge findings, never a second ``outside``."""
+        pcb = _empty_pcb()
+        _square_outline(pcb)
+        pcb._texts.extend(
+            [
+                self._label("LBL", (-10.0, 5.0)),
+                self._label("LBL", (0.0, 5.0)),  # crosses the left edge
+                self._label("LBL", (-10.0, 15.0)),
+            ]
+        )
+
+        found = check_silk_edge_clearance(pcb, _rules()).violations
+
+        assert [(v.items[0], v.actual_value, v.location) for v in found] == [
+            ("LBL", None, (-10.0, 5.0)),
+            ("LBL", None, (-10.0, 15.0)),
+        ]
+
+    def test_missing_outline_returns_before_the_walk(self, monkeypatch):
+        pcb = _empty_pcb()
+        pcb._texts.append(self._label("LBL", (0.0, 5.0)))
+        built = self._record_text_boxes(monkeypatch)
+
+        assert self._found(pcb) == []
+        assert built == []
+
+    def test_unresolved_material_leaves_only_the_distance_check(self, monkeypatch):
+        """An open contour proves no board material, so nothing is ``outside``.
+
+        Every text is still measured against the edges that exist -- the ones
+        off the board included -- and no key is silenced.
+        """
+        pcb = _empty_pcb()
+        _square_outline(pcb)
+        del pcb._graphic_lines[1]  # drop the right side: the contour no longer closes
+        assert silkscreen_rules._outline_material(pcb) is None
+        pcb._texts.extend(
+            [
+                self._label("LBL", (0.0, 5.0)),  # crosses the left edge
+                self._label("LBL", (-10.0, 5.0)),  # ~9 mm off the board
+                self._label("OUT", (-0.7, 15.0), rotation=90.0),  # off it by 0.125 mm
+            ]
+        )
+        built = self._record_text_boxes(monkeypatch)
+
+        assert self._found(pcb) == [
+            ("LBL", pytest.approx(0.0)),
+            ("OUT", pytest.approx(0.125)),
+        ]
+        assert built == ["LBL", "LBL", "OUT"]
+
+    def test_outline_error_allowance_narrows_the_measured_gap(self, monkeypatch):
+        """A curved outline's certified chord error is charged against the distance."""
+        pcb = _empty_pcb()
+        _square_outline(pcb)
+        pcb._graphics.append(self._board_line(0.3))  # ink 0.225 mm in: clear of the floor
+        assert self._found(pcb) == []
+
+        segments = pcb.get_board_outline_segments()
+        monkeypatch.setattr(
+            pcb,
+            "get_board_outline_segments",
+            lambda: OutlineSegments(list(segments), max_error_mm=0.05),
+        )
+
+        assert self._found(pcb) == [("gr_line@0.3/14~0.3/16", pytest.approx(0.175))]
 
 
 # ---------------------------------------------------------------------------
