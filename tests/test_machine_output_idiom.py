@@ -34,6 +34,7 @@ from kicad_tools.cli.format_options import (
     FORMAT_TEXT,
     add_format_flag,
     add_legacy_json_flag,
+    format_is_json,
     normalize_format_alias,
     wants_json,
 )
@@ -90,6 +91,26 @@ class TestFormatOptions:
     def test_wants_json_custom_attrs(self):
         args = argparse.Namespace(calibrate_format="json", calibrate_json=False)
         assert wants_json(args, format_attr="calibrate_format", json_attr="calibrate_json")
+
+    @pytest.mark.parametrize("format_attr", ["format", "spec_format"])
+    @pytest.mark.parametrize("legacy", [True, False, None])
+    @pytest.mark.parametrize(
+        ("formats", "expected"),
+        [
+            ({}, False),
+            ({"value": None}, False),
+            ({"value": "text"}, False),
+            ({"value": "json"}, True),
+            ({"value": "JSON"}, False),
+            ({"value": "csv"}, False),
+        ],
+    )
+    def test_format_is_json_ignores_legacy_flag(self, formats, expected, legacy, format_attr):
+        args = argparse.Namespace(json=legacy)
+        if formats:
+            setattr(args, format_attr, formats["value"])
+        assert format_is_json(args, format_attr=format_attr) is expected
+        assert wants_json(args, format_attr=format_attr) is (bool(legacy) or expected)
 
     def test_normalize_custom_attrs(self):
         args = argparse.Namespace(calibrate_format="text", calibrate_json=True)

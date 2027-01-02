@@ -2,7 +2,7 @@ Manufacturing package for charlieplex_3x3_routed.kicad_pcb
 
 Fabrication tier : jlcpcb
 Mode             : assembly
-Generated        : 2026-12-02T20:34:39+00:00
+Generated        : 2027-01-02T04:43:16.881325+00:00
 
 Assembly package: BOM and CPL are included.
 CPL rotations combine the KiCad angle with a catalog-part or footprint table offset.
@@ -69,7 +69,7 @@ LCSC stock order
   order size: 5 board(s)
   no parts declared as held in operator inventory
   parts data sources: parts cache searched, match found; offline catalog searched, match found
-  stock check WARN: Stock not verified: 3 assigned LCSC number(s) found in neither the parts cache nor the offline catalog; 5 other part(s) have recorded stock; parts cache searched, match found; offline catalog searched, match found
+  stock check WARN: 1 LCSC part(s) show insufficient stock for 5 board(s) on unverified data (stale cache/offline catalog)
 
 Assembly prep
 -------------

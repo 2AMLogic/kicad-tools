@@ -16,6 +16,7 @@ This module is the shared machinery for commands that carry both spellings:
   of arguments with consistent help text.
 * :func:`normalize_format_alias` -- reconcile the two spellings after
   ``parse_args`` so downstream code can keep checking a single attribute.
+* :func:`format_is_json` -- predicate for the canonical spelling alone.
 * :func:`wants_json` -- one-shot predicate for code that prefers not to
   mutate the namespace.
 * :func:`stdout_to_stderr_when` -- protect the single-document contract from
@@ -82,6 +83,15 @@ def add_legacy_json_flag(
     )
 
 
+def format_is_json(args: argparse.Namespace, *, format_attr: str = "format") -> bool:
+    """Return ``True`` when the canonical ``--format json`` spelling was used.
+
+    Ignores any legacy ``--json`` boolean; use :func:`wants_json` for commands
+    that accept both spellings.
+    """
+    return getattr(args, format_attr, None) == FORMAT_JSON
+
+
 def wants_json(
     args: argparse.Namespace,
     *,
@@ -91,7 +101,7 @@ def wants_json(
     """Return ``True`` when JSON output was requested via either spelling."""
     if getattr(args, json_attr, False):
         return True
-    return getattr(args, format_attr, None) == FORMAT_JSON
+    return format_is_json(args, format_attr=format_attr)
 
 
 def emit_json(payload: Any) -> None:

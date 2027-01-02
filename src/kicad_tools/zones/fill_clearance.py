@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from kicad_tools._shapely import require_shapely
+from kicad_tools.core.geometry import rotated_rect_bbox_dims
 from kicad_tools.core.layers import kicad_read_via_layers, via_node_type, via_spans_layer
 from kicad_tools.schema.pcb import _find_all_footprints
 from kicad_tools.sexp import SExp
@@ -188,8 +189,11 @@ def _collect_obstacles(
             # Pad angle is stored ABSOLUTE in the file (KiCad already folds the
             # footprint rotation into each pad's angle -- issue #3902), so it is
             # the pad's board-frame orientation directly; do NOT add fp_rot.
+            # The box is the one ``_transform_pad_dimensions`` gives the
+            # clearance DRC rule, so the antipad we carve is never smaller
+            # than the box the check measures.
             total_rot = pad_rot % 360.0
-            box_w, box_h = _axis_aligned_box_dims(w, h, total_rot)
+            box_w, box_h = rotated_rect_bbox_dims(w, h, total_rot)
 
             shape = _build_box(shapely_mod, abs_x, abs_y, box_w, box_h)
 
@@ -276,23 +280,6 @@ def _collect_obstacles(
         obstacles.append(_Obstacle(net_key=net_key, layers=(layer,), shape=shape))
 
     return obstacles
-
-
-def _axis_aligned_box_dims(w: float, h: float, rotation_deg: float) -> tuple[float, float]:
-    """Axis-aligned bounding-box dimensions of a rotated rectangle.
-
-    Mirrors ``_transform_pad_dimensions`` in the clearance DRC rule so the
-    antipad we carve is never smaller than the box the check measures.
-    """
-    rot = rotation_deg % 360.0
-    if abs(rot - 90) < 1e-3 or abs(rot - 270) < 1e-3:
-        return h, w
-    if abs(rot) < 1e-3 or abs(rot - 180) < 1e-3:
-        return w, h
-    rad = math.radians(rot)
-    cos_a = abs(math.cos(rad))
-    sin_a = abs(math.sin(rad))
-    return (w * cos_a + h * sin_a, w * sin_a + h * cos_a)
 
 
 def _obstacle_on_layer(obs: _Obstacle, layer: str) -> bool:

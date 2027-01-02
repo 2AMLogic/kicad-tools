@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kicad_tools.cli.runner import find_kicad_cli
+from kicad_tools.cli.runner import _write_native_netlist, find_kicad_cli
 from kicad_tools.core.sheet_properties import SHEET_FILE_KEYS, SHEET_NAME_KEYS
 from kicad_tools.sexp import SExp, parse_string
 
@@ -1112,27 +1112,11 @@ def export_netlist(
     else:
         output_path = Path(output_path)
 
-    # Delete existing netlist to ensure fresh export (prevents stale cache issues)
-    if output_path.exists():
-        output_path.unlink()
-
-    cmd = [
-        str(kicad_cli),
-        "sch",
-        "export",
-        "netlist",
-        "--format",
-        format,
-        "--output",
-        str(output_path),
-        str(sch_path),
-    ]
-
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = _write_native_netlist(sch_path, output_path, kicad_cli, format)
 
         # Check for kicad-cli crash (SIGSEGV = exit code 139)
-        if result.returncode == 139:
+        if result.return_code == 139:
             if fallback:
                 logger.warning("kicad-cli crashed (SIGSEGV), using pure Python netlist extraction")
                 return build_netlist_from_schematic(sch_path)
@@ -1144,8 +1128,10 @@ def export_netlist(
             )
 
         # Check for other non-zero exit codes
-        if result.returncode != 0:
-            error_msg = result.stderr.strip() if result.stderr else f"Exit code {result.returncode}"
+        if result.return_code != 0:
+            error_msg = (
+                result.stderr.strip() if result.stderr else f"Exit code {result.return_code}"
+            )
             if fallback:
                 logger.warning(
                     f"kicad-cli failed ({error_msg}), using pure Python netlist extraction"
@@ -1153,11 +1139,11 @@ def export_netlist(
                 return build_netlist_from_schematic(sch_path)
             raise RuntimeError(f"kicad-cli failed: {error_msg}")
 
-        if not output_path.exists():
+        if not result.success:
             if fallback:
                 logger.warning("kicad-cli produced no output, using pure Python netlist extraction")
                 return build_netlist_from_schematic(sch_path)
-            raise RuntimeError(result.stderr or "Netlist export produced no output")
+            raise RuntimeError(result.stderr)
 
         netlist = Netlist.load(output_path)
 

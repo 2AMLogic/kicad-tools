@@ -91,7 +91,7 @@ def _collect_labels_from_schematic(sch, label_type, sheet_name, sheet_file):
 
     if label_type in ["all", "power"]:
         for sym in sch.symbols:
-            if sym.lib_id.startswith("power:"):
+            if sch.is_power_symbol(sym):
                 labels.append(
                     {
                         "type": "power",

@@ -30,8 +30,12 @@ from kicad_tools.core.geometry import (
     rotate_pad_offset as _rotate_pad_offset,
 )
 from kicad_tools.core.geometry import (
+    rotated_rect_bbox_dims as _rotated_rect_bbox_dims,
+)
+from kicad_tools.core.geometry import (
     segment_to_segment_distance as _segment_to_segment_distance,
 )
+from kicad_tools.core.layers import pad_copper_layers
 from kicad_tools.core.layers import via_spans_layer as _via_spans_layer
 from kicad_tools.router.connectivity import _UnionFind
 
@@ -731,26 +735,10 @@ def _transform_pad_dimensions(pad: Pad, footprint: Footprint) -> tuple[float, fl
     # Legacy pad objects without an angle inherit the footprint orientation.
     total_rotation = getattr(pad, "rotation", footprint.rotation)
 
-    # Normalize rotation to [0, 360)
-    total_rotation = total_rotation % 360
-
-    # For cardinal rotations, we can simply swap dimensions
-    if abs(total_rotation - 90) < 0.001 or abs(total_rotation - 270) < 0.001:
-        return height, width
-    elif abs(total_rotation) < 0.001 or abs(total_rotation - 180) < 0.001:
-        return width, height
-
-    # For arbitrary rotations, compute the axis-aligned bounding box
-    # of the rotated rectangle (sign doesn't matter since we use abs values)
-    angle_rad = math.radians(total_rotation)
-    cos_a = abs(math.cos(angle_rad))
-    sin_a = abs(math.sin(angle_rad))
-
-    # The bounding box of a rotated rectangle
-    new_width = width * cos_a + height * sin_a
-    new_height = width * sin_a + height * cos_a
-
-    return new_width, new_height
+    # Cardinal rotations keep or swap the dimensions; any other angle gives
+    # the box around the turned rectangle.  The angle is reduced to [0, 360)
+    # here, before the shared calculation, as this check always has.
+    return _rotated_rect_bbox_dims(width, height, total_rotation % 360)
 
 
 def _custom_pad_zone_shape(outline) -> KShape:
@@ -2421,7 +2409,7 @@ class ClearanceRule(DRCRule):
         # Add pads that are on this layer
         for fp in pcb.footprints:
             for pad in fp.pads:
-                if layer_name in pad.layers or "*.Cu" in pad.layers:
+                if _pad_on_layer(pad, layer_name):
                     elements.append(CopperElement.from_pad(pad, fp))
 
         # Add vias whose barrel passes through this layer.  KiCad
@@ -3255,12 +3243,10 @@ def _pad_on_layer(pad: Pad, layer: str) -> bool:
 
     Pads declare layers like ``["F.Cu", "F.Mask"]`` (SMD) or
     ``["*.Cu", "*.Mask"]`` (through-hole).  The ``*.Cu`` wildcard means
-    every copper layer, so a through-hole pad is copper on ``layer``.
+    every copper layer; ``F&B.Cu`` means the two outer faces only
+    (Issue #12153).
     """
-    pad_layers = pad.layers
-    if "*.Cu" in pad_layers:
-        return True
-    return layer in pad_layers
+    return layer in pad_copper_layers(pad.layers, [layer])
 
 
 def _pad_has_no_copper(pad: Pad) -> bool:

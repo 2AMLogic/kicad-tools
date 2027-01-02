@@ -3,6 +3,8 @@
 import json
 import zipfile
 
+import pytest
+
 from kicad_tools.cli import readiness_cmd as cmd
 from tests.test_kct_readiness_cmd import FakeEngines
 from tests.test_readiness_package_preservation_5391 import inventory
@@ -218,6 +220,36 @@ def test_stale_external_input_invalidates_evidence(tmp_path):
     after = read_readiness(project / "pcb")
     assert after["status"] == "unverified"
     assert any("symbols/custom.kicad_sym changed" in b for b in after["blockers"])
+
+
+@pytest.mark.parametrize("change", ["unchanged", "edited", "deleted"])
+def test_older_receipt_omitting_a_sibling_sub_sheet_is_not_ready(tmp_path, change):
+    """Issue #12162: the sheets of an out-of-board root are checked on read too."""
+    from kicad_tools.cli.board_readiness import read_readiness
+
+    project = make_project(tmp_path)
+    child = project / "schematics/child.kicad_sch"
+    child.write_text("(kicad_sch child)\n")
+    (project / "schematics/board.kicad_sch").write_text(
+        '(kicad_sch (sheet (property "Sheet file" "child.kicad_sch")))\n'
+    )
+    assert go(project, "--project-root", str(project))[0] == 0
+    fresh = read_readiness(project / "pcb")
+    assert fresh["status"] == "ready", fresh["blockers"]
+
+    # The receipt as written before the KiCad 6 spelling was followed.
+    receipt = project / "pcb/output/readiness.json"
+    data = json.loads(receipt.read_text())
+    del data["external_inputs"]["schematics/child.kicad_sch"]
+    receipt.write_text(json.dumps(data))
+    if change == "edited":
+        child.write_text("(kicad_sch child edited)\n")
+    elif change == "deleted":
+        child.unlink()
+
+    result = read_readiness(project / "pcb")
+    assert result["status"] == "unverified"
+    assert "schematics/child.kicad_sch" in result["blockers"][0]
 
 
 # --- Sub-sheets and libraries inside the board dir but outside the PCB dir ---

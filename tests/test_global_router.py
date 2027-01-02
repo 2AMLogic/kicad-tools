@@ -206,6 +206,31 @@ class TestRegionGraphConstruction:
         # = 12 + 12 = 24 edges, but each is bidirectional = 48 directed edges
         assert edge_count == 48
 
+    def test_rectangular_tile_edges(self):
+        """A* sees neighbors in order, with independent layer state in each direction."""
+        graph = RegionGraph(
+            board_width=18.0,
+            board_height=12.0,
+            num_cols=3,
+            num_rows=3,
+            trace_pitch=0.5,
+            num_layers=2,
+        )
+        # Each tile is 6 x 4 mm. Capacity depends on the shared boundary length.
+        edges = graph.edges[4]
+        assert [(edge.target, edge.distance, edge.capacity) for edge in edges] == [
+            (1, 4.0, 24),  # up
+            (3, 6.0, 16),  # left
+            (5, 6.0, 16),  # right
+            (7, 4.0, 24),  # down
+        ]
+        for edge in edges:
+            reverse = next(e for e in graph.edges[edge.target] if e.target == 4)
+            assert reverse.layer_capacity == edge.layer_capacity
+            assert reverse.layer_capacity is not edge.layer_capacity
+            edge.use_layer(0)
+            assert reverse.layer_utilization == {0: 0.0, 1: 0.0}
+
     def test_non_adjacent_regions_not_connected(self, small_board_graph):
         """Non-adjacent regions should not have direct edges."""
         graph = small_board_graph

@@ -27,8 +27,7 @@ import pytest
 
 from kicad_tools.cli.stitch_cmd import (
     PadInfo,
-    _check_dogleg_path_clearance,
-    _check_multileg_path_clearance,
+    _check_stub_path_clearance,
     _escape_row_axis,
     _extended_escape_axial_distances,
     _pad_conflict,
@@ -244,7 +243,7 @@ def test_leg_edge_distance_is_0_19_mm() -> None:
 def test_multileg_path_rejects_leg_near_rect_corner(shape: str, blocked: bool) -> None:
     pad = _box(0.0, 0.0, shape)
     (sx, sy), (ex, ey) = LEG
-    clear = _check_multileg_path_clearance(
+    clear = _check_stub_path_clearance(
         [(sx, sy), (ex, ey)],
         TRACE_HALF,
         [],
@@ -255,7 +254,7 @@ def test_multileg_path_rejects_leg_near_rect_corner(shape: str, blocked: bool) -
     )
     assert clear is (not blocked)
     # Circle model alone accepts the leg either way (the old under-check).
-    assert _check_multileg_path_clearance(
+    assert _check_stub_path_clearance(
         [(sx, sy), (ex, ey)], TRACE_HALF, [], [], [_circle_of(pad)], CLEARANCE
     )
 
@@ -264,9 +263,9 @@ def test_dogleg_path_rejects_leg_near_rect_corner() -> None:
     sq = _box(0.0, 0.0, "rect")
     (sx, sy), (ex, ey) = LEG
     mx, my = (sx + ex) / 2, (sy + ey) / 2
-    args = (sx, sy, mx, my, ex, ey, TRACE_HALF, [], [], [_circle_of(sq)], CLEARANCE)
-    assert _check_dogleg_path_clearance(*args)
-    assert not _check_dogleg_path_clearance(*args, other_net_pad_bboxes=[sq])
+    args = ([(sx, sy), (mx, my), (ex, ey)], TRACE_HALF, [], [], [_circle_of(sq)], CLEARANCE)
+    assert _check_stub_path_clearance(*args)
+    assert not _check_stub_path_clearance(*args, other_net_pad_bboxes=[sq])
 
 
 # ---------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 ---
 title: "charlieplex_3x3_routed"
 subtitle: "Design Report"
-author: "kicad-tools 0.32.0"
-date: "Rev B | 2026-12-06 | jlcpcb"
+author: "kicad-tools 0.41.1"
+date: "Rev B | 2027-01-02 | jlcpcb"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
@@ -118,6 +118,7 @@ ATtiny85 Charlieplex LED Grid
 
 | Violation Type | Count |
 |----------------|-------|
+| led_drive_current_unchecked | 9 |
 | silk_hole_overlap | 3 |
 
 

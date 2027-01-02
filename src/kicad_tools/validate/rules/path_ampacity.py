@@ -162,6 +162,7 @@ from dataclasses import dataclass, field, replace
 from itertools import chain
 from typing import TYPE_CHECKING, NamedTuple, cast
 
+from kicad_tools.core.geometry import arc_length_of_nearest_point, cumulative_arc_lengths
 from kicad_tools.physics.ampacity import (
     VIA_PLATING_THICKNESS_MM,
     RailSpan,
@@ -597,38 +598,6 @@ def _dist_to_polyline(points: Sequence[tuple[float, float]], p: tuple[float, flo
         )
         best = min(best, math.hypot(p[0] - (x0 + u * dx), p[1] - (y0 + u * dy)))
     return best
-
-
-def _cumulative_arc(points: Sequence[tuple[float, float]]) -> list[float]:
-    """Cumulative arc length at each vertex of a polyline.
-
-    Same math as :func:`kicad_tools.pcb.reinforce._cumulative_arc`, kept
-    local (like ``_dist_to_polyline`` above) so this module never imports
-    the placer at module scope.
-    """
-    cum: list[float] = [0.0]
-    for i in range(1, len(points)):
-        (x0, y0), (x1, y1) = points[i - 1], points[i]
-        cum.append(cum[-1] + math.hypot(x1 - x0, y1 - y0))
-    return cum
-
-
-def _arc_on_polyline(
-    points: Sequence[tuple[float, float]], cum: Sequence[float], p: tuple[float, float]
-) -> float:
-    """Arc length of the polyline point nearest ``p`` (clamped to the ends)."""
-    best_t, best_d = 0.0, float("inf")
-    for i in range(len(points) - 1):
-        (x0, y0), (x1, y1) = points[i], points[i + 1]
-        dx, dy = x1 - x0, y1 - y0
-        seg2 = dx * dx + dy * dy
-        u = 0.0
-        if seg2 > 1e-18:
-            u = max(0.0, min(1.0, ((p[0] - x0) * dx + (p[1] - y0) * dy) / seg2))
-        d = math.hypot(p[0] - (x0 + u * dx), p[1] - (y0 + u * dy))
-        if d < best_d:
-            best_d, best_t = d, cum[i] + u * math.sqrt(seg2)
-    return best_t
 
 
 def _segment_end(segment: Segment, index: int) -> tuple[float, float]:
@@ -3827,7 +3796,7 @@ class PathAmpacityRule(DRCRule):
                 continue
             if not any(rail.layer == leg.layer for rail in row.rails):
                 continue
-            cumulative = _cumulative_arc(leg.points)
+            cumulative = cumulative_arc_lengths(leg.points)
             along = [
                 (
                     cumulative[index],
@@ -4216,16 +4185,16 @@ class PathAmpacityRule(DRCRule):
             if deviation_mm > min(leg.width, seg_width) / 2.0 + ANCHOR_ON_LEG_SLACK_MM:
                 continue
             if leg.anchor_arc is not None or pinch is not None:
-                cum = _cumulative_arc(leg.points)
+                cum = cumulative_arc_lengths(leg.points)
                 if pinch is not None and leg.anchor_arc is not None:
                     a0, a1 = sorted(leg.anchor_arc)
-                    at = _arc_on_polyline(leg.points, cum, pinch)
+                    at = arc_length_of_nearest_point(leg.points, cum, pinch)
                     if not a0 - 1e-6 <= at <= a1 + 1e-6:
                         continue
                 if seg_len > 1e-9:
                     projection = abs(
-                        _arc_on_polyline(leg.points, cum, end)
-                        - _arc_on_polyline(leg.points, cum, start)
+                        arc_length_of_nearest_point(leg.points, cum, end)
+                        - arc_length_of_nearest_point(leg.points, cum, start)
                     )
                     # A side-on branch does not run along the wire. At a
                     # short cap junction even an oblique crossing can fit
@@ -4262,9 +4231,9 @@ class PathAmpacityRule(DRCRule):
         if leg.anchor_arc is None or pinch is not None:
             return [full]
         a0, a1 = sorted(leg.anchor_arc)
-        cum = _cumulative_arc(leg.points)
-        t_start = _arc_on_polyline(leg.points, cum, start)
-        t_end = _arc_on_polyline(leg.points, cum, end)
+        cum = cumulative_arc_lengths(leg.points)
+        t_start = arc_length_of_nearest_point(leg.points, cum, start)
+        t_end = arc_length_of_nearest_point(leg.points, cum, end)
         lo, hi = (t_start, t_end) if t_start < t_end else (t_end, t_start)
         c0, c1 = max(lo, a0), min(hi, a1)
         if c1 - c0 <= 1e-6:  # no overlap with the wired span: bare copper

@@ -124,7 +124,7 @@ def _analyze_single_sheet(
     symbol_positions: dict[tuple[float, float], list[str]] = {}
 
     for sym in schematic.symbols:
-        if sym.lib_id.startswith("power:") and not include_power:
+        if not include_power and schematic.is_power_symbol(sym):
             continue
         if sym.dnp and not include_dnp:
             continue
@@ -344,7 +344,7 @@ def analyze_schematic(
 
     Args:
         schematic: Root schematic (already loaded).
-        include_power: Include ``power:`` library symbols.
+        include_power: Include power symbols.
         include_dnp: Include ``dnp`` symbols.
         pattern: ``fnmatch`` pattern to filter symbol references.
         root_path: Path to the root .kicad_sch file (required for sub-sheet

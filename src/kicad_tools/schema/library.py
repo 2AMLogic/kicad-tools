@@ -536,6 +536,9 @@ class LibrarySymbol:
     )
     units: int = 1
     extends: str | None = None
+    # KiCad's ``(power)`` flag: None without it, "" when bare, else its scope
+    # ("global" or "local"). KiCad names no net from a symbol without the flag.
+    power: str | None = None
 
     @property
     def pin_count(self) -> int:
@@ -615,6 +618,9 @@ class LibrarySymbol:
         if extends_node is not None:
             extends = extends_node.get_string(0) or None
 
+        power_node = sexp.find_child("power")
+        power = None if power_node is None else power_node.get_string(0) or ""
+
         # Parse properties
         properties = {}
         for prop in sexp.find_all("property"):
@@ -668,6 +674,7 @@ class LibrarySymbol:
             graphics=graphics,
             units=max_unit,
             extends=extends,
+            power=power,
         )
 
     def add_pin(
@@ -946,6 +953,9 @@ class LibrarySymbol:
         if self.extends:
             children.append(SExp.list("extends", self.extends))
 
+        if self.power is not None:
+            children.append(SExp.list("power", *filter(None, [self.power])))
+
         # KiCad uses the fully-qualified lib_id (e.g. "Connector_Generic:Conn_01x04")
         # for the top-level symbol name, but the *short* name (after the colon)
         # for the unit sub-symbol names (e.g. "Conn_01x04_0_1").
@@ -996,6 +1006,33 @@ class LibrarySymbol:
                 children.append(SExp(name="symbol", children=unit_children))
 
         return SExp(name="symbol", children=children)
+
+
+def make_power_symbol(name: str, lib_id: str | None = None) -> LibrarySymbol:
+    """Create a minimal global power symbol named *name*, for embedding in a sheet.
+
+    It has one ``power_in`` pin at the symbol origin and the ``(power)`` flag,
+    without which KiCad does not name a net from it. *lib_id* defaults to
+    ``power:<name>``.
+    """
+    return LibrarySymbol(
+        name=lib_id or f"power:{name}",
+        properties={
+            "Reference": "#PWR",
+            "Value": name,
+        },
+        pins=[
+            LibraryPin(
+                number="1",
+                name=name,
+                type="power_in",
+                position=(0, 0),
+                rotation=0,
+                length=0,
+            ),
+        ],
+        power="",
+    )
 
 
 @dataclass

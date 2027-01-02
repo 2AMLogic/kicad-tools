@@ -30,11 +30,15 @@ Usage:
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Sequence
 
 import numpy as np
 from numpy.typing import NDArray
+
+from kicad_tools.core.geometry import rotate_pad_offset
 
 from .cost import BoardOutline
 
@@ -64,6 +68,7 @@ class PadDef:
         local_y: Y offset from component origin in mm.
         size_x: Pad width in mm.
         size_y: Pad height in mm.
+        rotation: Pad orientation relative to the footprint, in degrees.
     """
 
     name: str
@@ -71,6 +76,22 @@ class PadDef:
     local_y: float
     size_x: float = 0.5
     size_y: float = 0.5
+    rotation: float = 0.0
+
+    def bounding_size(self, turn: float = 0.0) -> tuple[float, float]:
+        """Axis-aligned size after turning the footprint by *turn* degrees.
+
+        Compose the two angles before projecting the rectangle. Turning
+        an already axis-aligned bounding box can inflate it considerably.
+        """
+        angle = (self.rotation + turn) % 180
+        if angle == 0:
+            return self.size_x, self.size_y
+        if angle == 90:
+            return self.size_y, self.size_x
+        radians = math.radians(angle)
+        c, s = abs(math.cos(radians)), abs(math.sin(radians))
+        return self.size_x * c + self.size_y * s, self.size_x * s + self.size_y * c
 
 
 @dataclass(frozen=True)
@@ -152,8 +173,8 @@ class TransformedPad:
         name: Pad name/number.
         x: Absolute X position in mm.
         y: Absolute Y position in mm.
-        size_x: Pad width in mm (swapped for 90/270 rotation).
-        size_y: Pad height in mm (swapped for 90/270 rotation).
+        size_x: Width of the pad's board-aligned bounding box in mm.
+        size_y: Height of the pad's board-aligned bounding box in mm.
     """
 
     name: str
@@ -171,7 +192,7 @@ class PlacedComponent:
         reference: Component reference designator.
         x: X position in mm.
         y: Y position in mm.
-        rotation: Rotation in degrees (0, 90, 180, 270).
+        rotation: Footprint angle in degrees.
         side: Board side -- 0 for front, 1 for back.
         pads: Transformed pad coordinates in absolute board space.
     """
@@ -228,9 +249,13 @@ class PlacementVector:
 
     Attributes:
         data: The underlying flat numpy array.
+        exact_rotations: On-disk angles of parts that must keep their pose
+            during the save-time snap. The optimizer itself works in 90°
+            steps and leaves this empty.
     """
 
     data: NDArray[np.float64]
+    exact_rotations: Mapping[str, float] = field(default_factory=dict)
 
     @property
     def num_components(self) -> int:
@@ -245,11 +270,14 @@ class PlacementVector:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, PlacementVector):
             return NotImplemented
-        return np.array_equal(self.data, other.data)
+        return self.exact_rotations == other.exact_rotations and np.array_equal(
+            self.data, other.data
+        )
 
     def __repr__(self) -> str:
         n = self.num_components
-        return f"PlacementVector(n_components={n}, data={self.data!r})"
+        angles = f", exact_rotations={self.exact_rotations!r}" if self.exact_rotations else ""
+        return f"PlacementVector(n_components={n}, data={self.data!r}{angles})"
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +303,7 @@ def _transform_pad(
         pad: Pad definition in local coordinates.
         comp_x: Component X position in mm.
         comp_y: Component Y position in mm.
-        rotation_deg: Rotation in degrees (0, 90, 180, 270).
+        rotation_deg: Rotation in degrees, including any off-axis correction.
         side: 0 for front, 1 for back.
 
     Returns:
@@ -283,8 +311,6 @@ def _transform_pad(
     """
     lx = pad.local_x
     ly = pad.local_y
-    sx = pad.size_x
-    sy = pad.size_y
 
     # Step 1: mirror across Y axis for back side
     if side == 1:
@@ -298,19 +324,19 @@ def _transform_pad(
     # pcbnew, issue #3739).  Until issue #6020 this used the y-up form, which
     # mirrored every 90/270-degree footprint's pads relative to the board the
     # writer produces.
-    rot_idx = int(round(rotation_deg / 90.0)) % 4
-    if rot_idx == 0:
+    if rotation_deg == 0:
         rx, ry = lx, ly
-        out_sx, out_sy = sx, sy
-    elif rot_idx == 1:  # 90 degrees (KiCad orientation)
+    elif rotation_deg == 90:
         rx, ry = ly, -lx
-        out_sx, out_sy = sy, sx
-    elif rot_idx == 2:  # 180 degrees
+    elif rotation_deg == 180:
         rx, ry = -lx, -ly
-        out_sx, out_sy = sx, sy
-    else:  # 270 degrees
+    elif rotation_deg == 270:
         rx, ry = -ly, lx
-        out_sx, out_sy = sy, sx
+    else:
+        rx, ry = rotate_pad_offset(lx, ly, rotation_deg)
+    # Mirroring reverses the pad's local angle. The bounding size is
+    # unchanged by negating both angles, so reverse the turn instead.
+    out_sx, out_sy = pad.bounding_size(-rotation_deg if side else rotation_deg)
 
     # Step 3: translate
     abs_x = comp_x + rx
@@ -330,28 +356,35 @@ def _transform_pad(
 # ---------------------------------------------------------------------------
 
 
-def encode(placements: Sequence[PlacedComponent]) -> PlacementVector:
+def encode(
+    placements: Sequence[PlacedComponent], *, preserve_angles: bool = False
+) -> PlacementVector:
     """Convert a list of placed components to a flat placement vector.
 
     Args:
         placements: Ordered sequence of placed components.
+        preserve_angles: Retain non-cardinal angles when reading a board
+            for a partial writeback. Leave off for the discrete optimizer.
 
     Returns:
         A :class:`PlacementVector` encoding the positions.
     """
     n = len(placements)
     data = np.empty(n * FIELDS_PER_COMPONENT, dtype=np.float64)
+    exact: dict[str, float] = {}
 
     for i, p in enumerate(placements):
         base = i * FIELDS_PER_COMPONENT
         # Convert rotation degrees to index
         rot_idx = int(round(p.rotation / 90.0)) % 4
+        if preserve_angles and p.rotation % 90:
+            exact[p.reference] = p.rotation
         data[base] = p.x
         data[base + 1] = p.y
         data[base + 2] = float(rot_idx)
         data[base + 3] = float(p.side)
 
-    return PlacementVector(data=data)
+    return PlacementVector(data=data, exact_rotations=exact)
 
 
 def decode(
@@ -387,7 +420,7 @@ def decode(
         y = float(vals[1])
         rot_idx = int(round(float(vals[2]))) % 4
         side = int(round(float(vals[3])))
-        rotation_deg = ROTATION_STEPS[rot_idx]
+        rotation_deg = vector.exact_rotations.get(comp_def.reference, ROTATION_STEPS[rot_idx])
 
         # Transform pads
         transformed_pads = tuple(

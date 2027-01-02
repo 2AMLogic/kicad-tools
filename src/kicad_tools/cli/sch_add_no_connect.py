@@ -92,7 +92,7 @@ def find_unconnected_pins(
     actions = []
 
     for symbol in schematic.symbols:
-        if symbol.lib_id.startswith("power:"):
+        if schematic.is_power_symbol(symbol):
             continue
 
         pins = resolve_symbol_pins(symbol, lib_manager)

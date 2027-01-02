@@ -27,7 +27,12 @@ if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.copper_contact import CopperContactGraph
 
-from kicad_tools.cli.format_options import add_format_flag, emit_json, stdout_to_stderr_when
+from kicad_tools.cli.format_options import (
+    add_format_flag,
+    emit_json,
+    format_is_json,
+    stdout_to_stderr_when,
+)
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
 from kicad_tools.placement import (
     Conflict,
@@ -38,14 +43,9 @@ from kicad_tools.placement.analyzer import DesignRules
 from kicad_tools.placement.fixer import FixStrategy
 
 
-def _wants_json(args) -> bool:
-    """True when the canonical ``--format json`` spelling was requested."""
-    return getattr(args, "format", "text") == "json"
-
-
 def _fail(args, message: str) -> int:
     """Report an error and return 1 (single JSON document in JSON mode)."""
-    if _wants_json(args):
+    if format_is_json(args):
         emit_json({"error": message})
     else:
         print(message, file=sys.stderr)
@@ -123,7 +123,7 @@ def cmd_nudge(args) -> int:
     """
     from kicad_tools.cli.progress import spinner
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
     # JSON mode suppresses prose/progress; the payload at the end is the
     # single stdout document.
     quiet = getattr(args, "quiet", False) or json_mode
@@ -199,7 +199,7 @@ def cmd_fix(args) -> int:
     """Suggest and apply fixes for placement conflicts."""
     from kicad_tools.cli.progress import spinner
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
     # JSON mode suppresses prose/progress; the payload at the end is the
     # single stdout document.
     quiet = getattr(args, "quiet", False) or json_mode
@@ -373,7 +373,7 @@ def cmd_snap(args) -> int:
     from kicad_tools.optim import PlacementConfig, PlacementOptimizer, snap_to_grid
     from kicad_tools.schema.pcb import PCB
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
     # JSON mode suppresses prose/progress; the payload at the end is the
     # single stdout document.
     quiet = getattr(args, "quiet", False) or json_mode
@@ -748,7 +748,7 @@ def cmd_align(args) -> int:
     from kicad_tools.optim import PlacementConfig, PlacementOptimizer, align_components
     from kicad_tools.schema.pcb import PCB
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
     # JSON mode suppresses prose/progress; the payload at the end is the
     # single stdout document.
     quiet = getattr(args, "quiet", False) or json_mode
@@ -840,7 +840,7 @@ def cmd_distribute(args) -> int:
     from kicad_tools.optim import PlacementConfig, PlacementOptimizer, distribute_components
     from kicad_tools.schema.pcb import PCB
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
     # JSON mode suppresses prose/progress; the payload at the end is the
     # single stdout document.
     quiet = getattr(args, "quiet", False) or json_mode
@@ -1537,6 +1537,9 @@ def cmd_optimize(args) -> int:
         fixed_refs=fixed_refs,
         boundary_margin=boundary_margin,
         use_routing_fitness=getattr(args, "use_routing_fitness", False),
+        # The save-time check below holds these caps to their schematic pin,
+        # so the cluster springs must pull them to the same pin (issue #12128).
+        designated_pins={ref: pin for group in groups for ref, pin in group.associated},
     )
 
     # Create and run workflow

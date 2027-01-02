@@ -183,14 +183,127 @@ class TestHelpers:
             ("1 mohm", 1e-3),
             ("330R 1%", 330.0),
             ("1.2k 0603 1%", 1200.0),
+            # Shunt spellings (Issue #12101): a leading R0 is the decimal point.
+            ("R005", 0.005),
+            ("R010", 0.01),
+            ("R005 1% 2W", 0.005),
+            ("5mR", 0.005),
+            ("10m 1% 1W", 0.01),
+            (".5R", 0.5),
+            # The unit survives whatever separates it from a rating.
+            ("200 mohm, 1% 1W", 0.2),
+            ("5 mΩ, 1%", 0.005),
+            ("1 kΩ, 1%", 1000.0),
+            ("4k7, 1%", 4700.0),
+            ("R005, 1%", 0.005),
+            ("10k±1%", 10_000.0),
+            ("0.1R/1W", 0.1),
+            ("0.1R / 1W", 0.1),
+            ("0.1R/2512", 0.1),
+            ("0.1R/1%/1/4W", 0.1),
+            ("1k3;1/10 W", 1300.0),
+            ("330 3/4W", 330.0),
+            ("R005 1% / 1/4 W", 0.005),
+            ("R005, 50ppm/°C", 0.005),
+            ("1k3;330 mW", 1300.0),
+            ("1k3, 1206", 1300.0),
+            # Compact ratings: no space before the sign, no leading zero.
+            ("5 mohm+/-1%", 0.005),
+            ("5 mohm/.5W", 0.005),
+            ("5 mohm/3A", 0.005),
+            ("5 mohm/50ppm", 0.005),
+            # A bare number is ohms when a rating or package size follows it.
+            ("10 1%", 10.0),
+            ("10, 1%", 10.0),
+            ("10 +/-5%", 10.0),
+            ("330 0603", 330.0),
+            ("330 0603 1%", 330.0),
+            ("330 250mW", 330.0),
+            ("330 .5W", 330.0),
+            ("1 1/4W", 1.0),
         ],
     )
     def test_parse_resistance_ohms(self, raw: str, expected: float) -> None:
         assert parse_resistance_ohms(raw) == pytest.approx(expected)
 
-    @pytest.mark.parametrize("raw", ["", "TBD", "DNP", "LED", "100nF"])
+    # ``R1`` / ``R10`` read as a reference or a placeholder as easily as a
+    # shunt marking, so only the leading-zero form is a value (Issue #12101).
+    @pytest.mark.parametrize("raw", ["", "TBD", "DNP", "LED", "100nF", "R1", "R10", "R100", "R0"])
     def test_parse_resistance_invalid_returns_none(self, raw: str) -> None:
         assert parse_resistance_ohms(raw) is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "10 nF",
+            "1 µF",
+            "10 mH",
+            "3.3 V",
+            "10 W",
+            "1 Meg",
+            "5 milliohm",
+            "330 DNP",
+            "1/4W",
+            "10k/10k",
+            "4,7k",
+            "0,005R",
+            "10 000",
+            "5e-3R",
+        ],
+    )
+    def test_parse_resistance_never_drops_what_it_cannot_read(self, raw: str) -> None:
+        """An unknown unit gives None, not the number in front of it."""
+        assert parse_resistance_ohms(raw) is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "1k3/4.7k",
+            "1k3 / 4.7k",
+            "1k3/4700 Ω",
+            "1k3 / 4700 Ω",
+            "1k3/4700",
+            "1k3/1206 Ω",  # a chip size, but the unit makes it a value
+            "330 1206 Ω",
+            "1k3, 4.7k",
+            "1k3;4k7",
+            "1k3 1% / 4k7 1%",
+            "1k3/1%/4700",
+            "R005/R010",
+            "R005,R010",
+            "1k3;330",
+            "1k3 (1%, 4k7)",
+            "R005/1%,R010",
+            "330 0603 / R010",
+            "330 330/1%",
+            "1k3, .5",
+            "1k3, 1206 Ω",
+            "1k3, 1206.5",  # only the integer 1206 is a package
+        ],
+    )
+    def test_parse_resistance_rejects_a_second_resistance(self, raw: str) -> None:
+        """Two resistances give None, not whichever comes first."""
+        assert parse_resistance_ohms(raw) is None
+
+    @pytest.mark.parametrize("separator", ["/", ",", ";"])
+    @pytest.mark.parametrize("second", ["330", "R010", "4k7", "5 mΩ"])
+    def test_parse_resistance_rejects_second_value_after_tolerance(
+        self, separator: str, second: str
+    ) -> None:
+        assert parse_resistance_ohms(f"R005 1% {separator} {second} 1%") is None
+
+    @pytest.mark.parametrize("separator", ["/", ",", ";"])
+    @pytest.mark.parametrize("second", ["330", "1", "R010", "4k7"])
+    @pytest.mark.parametrize("rating", ["1%", "±1%", "1W", "50V", "3A", "100ppm", "0603"])
+    def test_parse_resistance_rejects_second_value_before_slash_rating(
+        self, separator: str, second: str, rating: str
+    ) -> None:
+        """330/1% is a second resistance, not a fractional tolerance."""
+        assert parse_resistance_ohms(f"1k3{separator}{second}/{rating}") is None
+
+    def test_parse_resistance_keeps_milli_and_mega_apart(self) -> None:
+        assert parse_resistance_ohms("10m") == pytest.approx(0.01)
+        assert parse_resistance_ohms("10M") == pytest.approx(10e6)
 
     @pytest.mark.parametrize(
         "raw",
@@ -1846,6 +1959,18 @@ def _branch(nets, resistor_end, led_end, mid_terminal, *, resistance="1k3"):
             pads=[("1", "MID", mid_terminal, "passive"), ("2", led_end, other_terminal, "passive")],
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    "value", ["1k3/4700 Ω", "1k3 / 4.7k", "1k3;330", "1k3;330/1%", "1k3/330/1%"]
+)
+def test_two_resistances_in_one_value_are_not_checked(tmp_path, value):
+    """1k3 alone is ok at 1 mA; the other value would warn (Issue #12101)."""
+    nets = ["+3.3V", "MID", "GND"]
+    _, pcb = _load_pcb(tmp_path, nets, _branch(nets, "+3.3V", "GND", "A", resistance=value))
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert ev.status == "not_checked"
+    assert ev.resistance_ohms is None
 
 
 @pytest.mark.parametrize("high_side", [True, False])

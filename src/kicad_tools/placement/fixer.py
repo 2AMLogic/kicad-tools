@@ -999,45 +999,6 @@ class PlacementFixer:
 
         return content
 
-    def verify_fixes(
-        self,
-        pcb_path: str | Path,
-        fixes: list[PlacementFix],
-        rules: DesignRules | None = None,
-    ) -> list[Conflict]:
-        """Verify fixes won't create new conflicts.
-
-        Applies fixes to a temporary copy and checks for new conflicts.
-
-        Args:
-            pcb_path: Path to .kicad_pcb file
-            fixes: Fixes to verify
-            rules: Design rules for checking
-
-        Returns:
-            List of conflicts that would be created by these fixes
-        """
-        import shutil
-        import tempfile
-
-        pcb_path = Path(pcb_path)
-
-        # Create temp copy
-        with tempfile.NamedTemporaryFile(suffix=".kicad_pcb", delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-            shutil.copy(pcb_path, tmp_path)
-
-        try:
-            # Apply fixes
-            self.apply_fixes(tmp_path, fixes, tmp_path)
-
-            # Check for conflicts
-            analyzer = PlacementAnalyzer()
-            return analyzer.find_conflicts(tmp_path, rules)
-        finally:
-            # Clean up
-            tmp_path.unlink()
-
     def preview_fixes(self, fixes: list[PlacementFix]) -> str:
         """Generate human-readable preview of fixes.
 

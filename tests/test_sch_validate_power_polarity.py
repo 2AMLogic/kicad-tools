@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
+import pytest
+
+from kicad_tools.cli import sch_validate
 from kicad_tools.cli.sch_validate import (
+    _is_power_negative_net,
+    _is_power_positive_net,
     check_power_pin_polarity,
 )
 from tests._sch_sexp_builders import (
@@ -691,3 +697,278 @@ class TestUnresolvedPowerPinWarning:
             and "no resolved net" in i.message
         ]
         assert warnings == []
+
+
+# ---------------------------------------------------------------------------
+# Rail-name spellings (issue #12104): net names go through the shared
+# classifier, so the verdict must not depend on how the rail is spelled.
+# ---------------------------------------------------------------------------
+
+
+def _polarity_issues(tmp_path: Path, pin_name: str, net_name: str) -> list:
+    """All ``power_polarity`` issues for one power pin labelled *net_name*."""
+    pins = [("1", pin_name, "power_in")]
+    sch_path = tmp_path / "rail_spelling.kicad_sch"
+    sch_path.write_text(_make_single_ic_schematic("IC:Chip", pins, {"1": net_name}))
+    return [i for i in check_power_pin_polarity(str(sch_path)) if i.category == "power_polarity"]
+
+
+class TestRailNameSpellings:
+    """check_power_pin_polarity across rail spellings the old keyword list missed."""
+
+    @pytest.mark.parametrize("net", ["+1.8V", "+1V8", "+3V3A", "VBAT", "VIN", "0V9", "0.9V"])
+    def test_gnd_pin_on_positive_supply_flagged(self, tmp_path: Path, net: str):
+        issues = _polarity_issues(tmp_path, "GND", net)
+        assert [i.severity for i in issues] == ["error"]
+        assert "ground pin" in issues[0].message
+        assert f"positive net '{net}'" in issues[0].message
+
+    @pytest.mark.parametrize("net", ["GNDPWR", "VSSA", "1V8_GNDPWR", "VIN_GNDPWR", "12V_GROUND"])
+    def test_vdd_pin_on_ground_flagged(self, tmp_path: Path, net: str):
+        issues = _polarity_issues(tmp_path, "VDD", net)
+        assert [i.severity for i in issues] == ["error"]
+        assert "positive supply pin" in issues[0].message
+        assert f"negative net '{net}'" in issues[0].message
+
+    @pytest.mark.parametrize("pin", ["VSS", "GND"])
+    @pytest.mark.parametrize("net", ["-5V", "-3V3", "-12V", "VEE", "VIN_RTN", "0V_ISO", "0V0"])
+    def test_ground_pin_on_negative_supply_or_return_not_flagged(
+        self, tmp_path: Path, pin: str, net: str
+    ):
+        """A negative supply or a supply return is not a *positive* rail.
+
+        An empty list also rules out the "no resolved net" warning, so the
+        label did resolve and the pin was really compared against *net*.
+        """
+        assert _polarity_issues(tmp_path, pin, net) == []
+
+    @pytest.mark.parametrize(
+        ("supply", "ground"),
+        [
+            ("VDD-USB", "GND-USB"),
+            ("VDD_USB", "GND_USB"),
+            ("VDD USB", "GND USB"),
+            ("MCU_VDD_1", "MCU_VSS_1"),
+            ("MCU_AVDD", "MCU_GNDA"),
+            ("ADC_AVCC", "ADC_GNDA"),
+            ("RF_DVDD", "RF_GNDD"),
+            ("MCU_ADC_VDD", "MCU_ADC_GND"),
+            # A literal "/" in a label is not a sheet path.
+            ("VDD/USB", "GND/USB"),
+            ("VDD{slash}USB", "GND{slash}USB"),
+            ("1V8/USB", "GND/1V8"),
+        ],
+    )
+    def test_swapped_pin_pair_on_qualified_rails_flagged(
+        self, tmp_path: Path, supply: str, ground: str
+    ):
+        """A full VDD/GND swap is two errors, however the rails are qualified."""
+        pins = [("1", "VDD", "power_in"), ("2", "GND", "power_in")]
+        sch_path = tmp_path / "swap.kicad_sch"
+
+        sch_path.write_text(_make_single_ic_schematic("IC:Chip", pins, {"1": ground, "2": supply}))
+        messages = [i.message for i in check_power_pin_polarity(str(sch_path))]
+        assert len(messages) == 2
+        assert any(
+            f"U1.VDD (pin 1) is a positive supply pin but connected to negative net '{ground}'" in m
+            for m in messages
+        )
+        assert any(
+            f"U1.GND (pin 2) is a ground pin but connected to positive net '{supply}'" in m
+            for m in messages
+        )
+
+        sch_path.write_text(_make_single_ic_schematic("IC:Chip", pins, {"1": supply, "2": ground}))
+        assert check_power_pin_polarity(str(sch_path)) == []
+
+    @pytest.mark.parametrize(
+        "net", ["VSS_1", "VSS_A", "VSS-1", "ISO_GND_1", "GND_3.3V", "AGND_3.3V", "VSS_3.3V"]
+    )
+    def test_vdd_pin_on_qualified_ground_flagged(self, tmp_path: Path, net: str):
+        issues = _polarity_issues(tmp_path, "VDD", net)
+        assert [i.severity for i in issues] == ["error"]
+        assert f"negative net '{net}'" in issues[0].message
+
+    @pytest.mark.parametrize(
+        "net",
+        [
+            "3.3V_GNDA",
+            "VIN_GNDD",
+            "3.3V_GND_A",
+            "VIN_GND_USB",
+            "1V8_GNDPWR",
+            "VIN_GNDPWR",
+            "12V_GROUND",
+        ],
+    )
+    def test_gnd_pin_on_ground_named_after_a_supply_not_flagged(self, tmp_path: Path, net: str):
+        """The ground word decides, not the voltage or ``VIN`` before it."""
+        assert _polarity_issues(tmp_path, "GND", net) == []
+
+    @pytest.mark.parametrize("net", ["PWR_-12V", "POWER2_-1.8V"])
+    def test_gnd_pin_on_signed_voltage_after_prefix(self, tmp_path: Path, net: str):
+        """The voltage's own sign decides, also behind a ``PWR_`` prefix."""
+        assert _polarity_issues(tmp_path, "GND", net) == []
+        positive = net.replace("-", "+")
+        assert [i.severity for i in _polarity_issues(tmp_path, "GND", positive)] == ["error"]
+
+
+class TestRailNameMatchers:
+    """The two net-name matchers behind the polarity, I2C, BOOT0, NRST and
+    channel-symmetry rules."""
+
+    @pytest.mark.parametrize(
+        "net",
+        [
+            "+3V3",
+            "+1.8V",
+            "+1V8",
+            "+3V3A",
+            "3V3",
+            "VBAT",
+            "VIN",
+            "VSYS",
+            "VDD_CORE",
+            # Label text, not a PCB net name: a leading "/" separates nothing.
+            "/+5V",
+            "/5V/OUT",
+            "VDD-USB",
+            "VCC-IO",
+            "5V-USB",
+            "MCU_VDD_1",
+            "VDD USB",
+            "MCU_AVDD",
+            "SENSOR_DVDD",
+            "MCU_IOVDD_1",
+            # ADC names what the rail feeds, as in VDD_ADC.
+            "MCU_ADC_VDD",
+            "PWR_+12V",
+            "0V01",
+            "10V",
+            "+0.90V",
+            "V0P9",
+            "P0V9",
+            "VDD_0V9",
+            "PWR_0.9V",
+            # VCC/VDD/VBUS are positive, so this hyphen is a separator.
+            "VCC-3V3",
+            "VDDA-3.3V",
+            "VBUS-5V",
+            # A "/" inside a label separates words (issue #12154).
+            "+5V/USB",
+            "+5V{slash}USB",
+            "VDD/USB",
+            "VDD{slash}USB",
+        ],
+    )
+    def test_positive_supply(self, net: str):
+        assert _is_power_positive_net(net)
+        assert not _is_power_negative_net(net)
+
+    @pytest.mark.parametrize(
+        "net",
+        [
+            "GND",
+            "GNDPWR",
+            "VSS",
+            "VSSA",
+            "AGND",
+            "/mcu/GND",
+            "VSS_1",
+            "VSS_ADC",
+            "GND-USB",
+            "GND USB",
+            "GND_3.3V",
+            "MCU_GNDA",
+            "3.3V_GNDA",
+            "GND/USB",
+            "GND/1V8",
+            "GND{slash}1V8",
+            "1V8/GND",
+            "/GND/USB",
+        ],
+    )
+    def test_ground(self, net: str):
+        assert _is_power_negative_net(net)
+        assert not _is_power_positive_net(net)
+
+    @pytest.mark.parametrize(
+        "net",
+        [
+            "-12V",
+            "-5V",
+            "-3V3",
+            "/psu/-12V",
+            "VEE",
+            "AVEE",
+            "DVEE",
+            "PVEE",
+            "VEE_ANA",
+            "/psu/VEE",
+            "VIN_RTN",
+            "VIN_RTN1",
+            "/psu/VIN_RTN",
+            "12V_RET",
+            "VIN_RETURN",
+            "VOUT_NEG",
+            "VOUT_N",
+            "VIN-RTN",
+            "VOUT-N",
+            "VIN RTN",
+            "VOUT N",
+            "0V",
+            "+0V0",
+            "/psu/0.00V_ISO",
+            "0V0A",
+            "V0P0",
+            "P0V",
+            "VDD_0V0",
+            "PWR_0V",
+            "POWER2_+0.0V",
+            "PWR_-12V",
+            "PWR -12V",
+            "/psu/POWER2_-1.8V",
+            # The hyphen may be a sign here, so the polarity is unknown.
+            "PWR-12V",
+            "VOUT-5V",
+            # A "/" inside a label separates words (issue #12154).
+            "VIN{slash}RTN",
+            "/psu/VOUT{slash}N",
+            "0V{slash}ISO",
+            "+5V/RTN",
+        ],
+    )
+    def test_negative_supply_or_return_is_neither(self, net: str):
+        """Supplies, but not positive ones -- and not grounds either."""
+        assert not _is_power_positive_net(net)
+        assert not _is_power_negative_net(net)
+
+    @pytest.mark.parametrize("net", ["VDD_NET", "VIN_NTC", "VDD_N5V"])
+    def test_return_guard_matches_whole_words_only(self, net: str):
+        assert _is_power_positive_net(net)
+
+    @pytest.mark.parametrize(
+        "net",
+        [
+            "PG_3V3",
+            "PG-3V3",
+            "3V3_SENSE",
+            "3V3_EN",
+            "3V3-EN",
+            "VBUS_DET",
+            "VDD-SENSE",
+            "VDD EN",
+            "MCU_AVDD_EN",
+            "VSS_SENSE",
+            "SDA",
+            "Net-(R1-Pad2)",
+        ],
+    )
+    def test_signal_is_neither(self, net: str):
+        """A signal derived from a rail is not the rail."""
+        assert not _is_power_positive_net(net)
+        assert not _is_power_negative_net(net)
+
+    def test_single_positive_matcher_definition(self):
+        """The I2C rule used to carry its own nested copy of the matcher."""
+        assert inspect.getsource(sch_validate).count("def _is_power_positive_net") == 1

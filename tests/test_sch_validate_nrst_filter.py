@@ -371,6 +371,15 @@ class TestCheckNrstFilterCap:
         warnings = [i for i in issues if i.severity == "warning" and i.category == "nrst_filter"]
         assert len(warnings) == 0
 
+    @pytest.mark.parametrize("gnd_net", ["VSSA", "GNDPWR"])
+    def test_cap_to_ground_spelling_accepted(self, tmp_path: Path, gnd_net: str):
+        """Ground rails are recognised by the shared classifier (issue #12104)."""
+        sch_file = tmp_path / "test.kicad_sch"
+        sch_file.write_text(_make_nrst_schematic(cap_present=True, gnd_net=gnd_net))
+
+        issues = check_nrst_filter_cap(str(sch_file))
+        assert [i for i in issues if i.category == "nrst_filter"] == []
+
     @pytest.mark.parametrize("cap_value", ["10uF", "10u", "4u7", "10μF", "10uF 25V", "1F"])
     def test_out_of_range_whatever_the_spelling(self, tmp_path: Path, cap_value: str):
         """A cap above 1uF warns however its value is written (Issue #12094)."""

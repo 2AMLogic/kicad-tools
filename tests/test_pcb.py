@@ -3881,6 +3881,26 @@ class TestStripTraces:
         """
         assert self._names_kept_on_in1([name]) == {name}
 
+    @pytest.mark.parametrize("name", ["VIN_GND_USB", "+5V_GND_A", "VBUS_GND_USB", "/3V3_VSS_USB"])
+    def test_strip_exclude_power_keeps_rails_of_unknown_polarity(self, name):
+        """A rail with a ground word inside is neither power nor ground (issue #12104).
+
+        Its copper must still not be deleted as if it were a signal.
+        """
+        assert self._names_kept_on_in1([name]) == {name}
+
+    @pytest.mark.parametrize(
+        "name", ["USB ADC_PWR", "USB ADC_VBUS", "MCU ADC-PWR", "USB ADC_VDD", "AVSS-EN-GND"]
+    )
+    def test_strip_exclude_power_keeps_spaced_names_ending_in_a_rail(self, name):
+        """Splitting on spaces must not turn a load name into a signal word (issue #12104)."""
+        assert self._names_kept_on_in1([name]) == {name}
+
+    def test_strip_exclude_power_strips_spaced_derived_signals(self):
+        """A qualifier after the rail word still marks a signal (issue #12104)."""
+        names = ["USB_VBUS_DET", "USB VBUS_DET", "USB VBUS DET"]
+        assert self._names_kept_on_in1(names) == set()
+
     def test_strip_custom_power_pattern(self):
         """Custom power_pattern overrides built-in heuristic."""
         import re

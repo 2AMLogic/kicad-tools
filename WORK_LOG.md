@@ -20,6 +20,67 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2027-01-02
 
+- **PR #12129**: fix(optim): read shunt values with the shared resistance parser
+- **PR #12254**: fix(validate): require exposed copper before silkscreen_over_pad names a pad
+- **PR #12256**: fix(fix-drc): check every layer a via crosses in mask repairs
+- **PR #12261**: refactor: remove superseded midpoint-only pad waiver helpers from lattice routing
+- **PR #12188**: fix(export): follow KiCad 6 sub-sheets in the export and readiness walker
+- **PR #12250**: refactor(pcb): remove the test-only reinforcement anchor sampler
+- **PR #12252**: fix(sch): check only the placed unit's pins in wire-stub and orphan-label rules
+- **PR #12249**: refactor(router): remove the unused circular contour helper
+- **PR #12243**: test: check Python A* deadline stop on a controlled clock
+- **PR #12230**: fix(export): keep a declared placement center when the BOM adds a library prefix
+- **PR #12223**: fix(validate): measure F&B.Cu pads in clearance checks and checked via moves
+- **PR #12219**: fix(fix-vias): keep relocated plane vias connected on every layer of a multilayer pour
+- **PR #12206**: fix(router): keep a track on the second face of a two-sided surface pad
+- **PR #12182**: fix(router): detect inner planes in multi-layer copper zones
+- **PR #12222**: fix(route-auto): route at the project's minimum track and via sizes
+- **PR #12193**: fix(check): measure the via drill dam from the footprint's mask opening
+- **PR #12174**: fix(validate): honor footprint solder mask margins in manufacturer checks
+- **PR #12205**: fix(schematic): check power pins only on the unit that carries them
+- **PR #12212**: fix(schematic): join every wire under a label in the netlist graph
+- **PR #12202**: perf(drc): label redundant-copper runs once instead of searching per node
+- **PR #12210**: fix(check): count mixed and jumper layers as copper in every layer reader
+- **PR #12207**: fix: measure polygon, round and arc outlines correctly in kct route --placement-feedback
+- **PR #12191**: fix: measure round boards and footprint outlines at full size in kct pcb center-on-sheet
+- **PR #12186**: fix(drc): measure via rings on every layer the barrel crosses
+- **PR #12208**: fix(pcb): keep center-on-sheet stable at half-grid offsets
+- **PR #12192**: fix(export): resolve the CPL's footprint LCSC fallback with the BOM's alias rule
+- **PR #12167**: fix: score placement wires at the pads KiCad gives rotated parts
+- **PR #12189**: fix(bom): drop DNP parts one by one in validation, cost estimates and suggestions
+- **PR #12187**: fix(pcb): keep supply rails in kct pcb strip --layers with the shared rail-name rules
+- **PR #12184**: fix(router,check): stop fold-back cleanup disconnecting a track from a blind via
+- **Issue #12101** (closed): Remove three resistance parsers that misread shunt values: kct placement optimize --thermal ignores 5mR
+- **Issue #12197** (closed): Remove the duplicate exposure test that makes silkscreen_over_pad blame an unnamed stencil window
+- **Issue #12194** (closed): Use one via span in kct fix-drc so mask repairs respect inner-layer clearances
+- **Issue #12204** (closed): Remove the superseded midpoint-only pad waiver helpers from lattice routing
+- **Issue #12162** (closed): Remove the private sheet scan from kct export and readiness: KiCad 6 sub-sheets are left out of the project ZIP
+- **Issue #12273** (closed): Remove the uncalled run_netlist_export(): its default format is rejected by kicad-cli
+- **Issue #12235** (closed): Remove the test-only reinforcement anchor sampler and assert placed coordinates
+- **Issue #12226** (closed): Share placed-unit pin lookup in kct sch validate to fix a wrong wire-stub target and a missed orphan label
+- **Issue #12214** (closed): Remove the retired circular contour builder from the sparse router
+- **Issue #12236** (closed): test flake: test_python_single_call_honors_deadline fails on Test (bulk 4/4)
+- **Issue #12144** (closed): Share placement center lookup between export and readiness when the BOM adds a library prefix
+- **Issue #12153** (closed): Share pad_copper_layers for F&B.Cu pads so checked via moves cannot short VCC to GND
+- **Issue #12161** (closed): Remove the single-layer zone check that lets kct fix-vias disconnect GND on multilayer pours
+- **Issue #12183** (closed): Router cleanup opens a net whose track bends on the second face of a two-sided surface pad
+- **Issue #12157** (closed): Remove two regex zone scans from kct route: a ground plane drawn as one zone on two layers can get signal traces
+- **Issue #12172** (closed): Remove the board-file rule scan behind kct route-auto: it misses the project minimums, so tracks and vias fail KiCad DRC
+- **Issue #12170** (closed): Share mask expansion between via_at_pad_edge and via relocation to catch a 0.05 mm drill overlap
+- **Issue #12133** (closed): Reuse pad_mask_margin so solder_mask_clearance honors footprint overrides under --strict
+- **Issue #12195** (closed): validate_power_nets reports undriven power pins on units that do not carry them
+- **Issue #12196** (closed): extract_netlist leaves a wire off the net when a label sits where two wires cross
+- **Issue #12173** (closed): Remove repeated graph searches from the redundant copper rule in kct check
+- **Issue #12155** (closed): Remove six copper layer-type lists that make kct check miss shorts on mixed and jumper layers
+- **Issue #12165** (closed): Use the shared outline bounds in kct route --placement-feedback: it refuses valid part moves on polygon and round boards
+- **Issue #12156** (closed): Remove the private outline scan from kct pcb center-on-sheet: it measures a 50 mm round board as 25 x 0 mm
+- **Issue #12138** (closed): Remove two via ring calculations that miss thin inner layers in kct check and kct audit
+- **Issue #12190** (closed): kct pcb center-on-sheet moves a board 0.05 mm on every run when its centre is half a grid step off
+- **Issue #12135** (closed): Remove the duplicate LCSC lookup that makes kct cpl-compare report a replacement on an unchanged board
+- **Issue #12115** (closed): Remove the placement optimizer's own pad rotation code: it scores wires to the wrong pads on boards with rotated parts
+- **Issue #12149** (closed): Remove five DNP checks that make kct bom --validate and cost estimates depend on symbol order
+- **Issue #12154** (closed): Remove the private power-net regex from kct pcb strip: --layers deletes VM, VIN and AGND traces it promises to keep
+- **Issue #12158** (closed): Remove the layer shortcuts that let router cleanup disconnect a trace from a blind via
 - **PR #12177**: fix(cli): accept pad-edge relocation and negative net names in fix-vias
 - **PR #12180**: fix(net-status): report half-routed VSYNC as blocking in fleet status
 - **PR #12176**: fix(export): use swept Edge.Cuts bounds for V-score detection

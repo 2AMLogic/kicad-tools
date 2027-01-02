@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from inspect import getattr_static
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar, TypeVar, cast
 
 logger = logging.getLogger(__name__)
 
@@ -1295,6 +1295,10 @@ class Pad:
     # ``power_out`` switch-node pin from a regulator output (issue #5998).
     pinfunction: str = ""
 
+    # Read as ``(net "name")``, with no number.  ``(net 0 "name")`` is not: KiCad
+    # leaves that pad unassigned whatever the name (issue #12151).
+    net_name_only: bool = field(default=False, compare=False)
+
     # A plain front shape cannot serialize the pad-wide custom zone mode.
     _custom_clearance: SExp | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -1454,6 +1458,7 @@ class Pad:
                 # KiCad 10 name-only format: (net "name")
                 pad.net_number = 0
                 pad.net_name = net.get_string(0) or ""
+                pad.net_name_only = True
 
         # Drill
         if drill := sexp.find("drill"):
@@ -2614,6 +2619,10 @@ class Segment:
     # through the parsed tree, which keeps the original token.  ``kct pcb
     # prune`` never removes, snaps or merges a locked track.
     locked: bool = field(default=False, compare=False)
+    # The tree node this item was read from or written to, so removal takes that
+    # exact node (issue #12151).  ``init=False``: a ``dataclasses.replace`` copy
+    # is a different item and starts unlinked.
+    _sexp_node: SExp | None = field(default=None, init=False, repr=False, compare=False)
 
     @classmethod
     def from_sexp(cls, sexp: SExp) -> Segment:
@@ -2864,6 +2873,10 @@ class Via:
     remove_unused_layers: bool = False
     keep_end_layers: bool = False
     zone_layer_connections: tuple[str, ...] = ()
+    # The tree node this item was read from or written to, so removal takes that
+    # exact node (issue #12151).  ``init=False``: a ``dataclasses.replace`` copy
+    # is a different item and starts unlinked.
+    _sexp_node: SExp | None = field(default=None, init=False, repr=False, compare=False)
 
     def copper_diameter(self, layer: str) -> float | None:
         """Copper diameter on ``layer``; ``None`` if a padstack hides that layer."""
@@ -3685,6 +3698,10 @@ PAPER_SIZES: dict[str, tuple[float, float]] = {
 }
 
 
+#: Copper that :meth:`PCB._remove_copper` takes: straight tracks or vias.
+_CopperT = TypeVar("_CopperT", Segment, Via)
+
+
 class PCB:
     """KiCad PCB document.
 
@@ -4142,11 +4159,13 @@ class PCB:
                 self._parse_footprint_zones(fp, child)
             elif tag == "segment":
                 seg = Segment.from_sexp(child)
+                seg._sexp_node = child
                 self._segments.append(seg)
             elif tag == "arc":
                 self._arcs.append(Arc.from_sexp(child))
             elif tag == "via":
                 via = Via.from_sexp(child)
+                via._sexp_node = child
                 if via.layers_read_as_through:
                     vias_read_as_through += 1
                 self._vias.append(via)
@@ -4346,29 +4365,39 @@ class PCB:
            recover numbers from, we synthesize the table from the inline
            names (see :meth:`_synthesize_net_table`) before running the
            recovery loop, otherwise ``self._nets`` stays empty and every
-           element silently collapses to ``net_number=0``.
+           element silently collapses to ``net_number=0``.  A name-only board
+           whose table omits some names gets the missing ones the same way.
         """
         # Issue #4416: detect the board-level net-reference dialect BEFORE the
         # recovery loop rewrites name-only elements' net_number.  The board is
-        # treated as name-only when any parsed segment/via was read in
-        # ``(net "name")`` form, or when any pad carries a name but no number
-        # (the pad-level name-only signal).  The kicad-cli --save-board case
+        # treated as name-only when any parsed pad/segment/via was read in
+        # ``(net "name")`` form.  The kicad-cli --save-board case
         # (stripped header table) is covered by these same element-level flags
         # -- its inline copper/pad refs are all name-only.  We deliberately do
         # NOT treat an empty ``self._nets`` alone as name-only, so a freshly
         # constructed board with no header table keeps numeric emission.
+        #
+        # Zones resolve both (net "GND") and (net 0) (net_name "GND") by
+        # name. If the table omits GND, new copper must use that name too:
+        # the number we synthesize below exists only in memory (#12151).
+        declared = {net.name for net in self._nets.values() if net.number != 0}
         self._net_name_only_dialect = (
             any(seg.net_name_only for seg in [*self._segments, *self._arcs])
             or any(via.net_name_only for via in self._vias)
             or any(
-                pad.net_number == 0 and bool(pad.net_name)
+                pad.net_name_only and bool(pad.net_name)
                 for fp in self._footprints
                 for pad in fp.pads
             )
+            or any(
+                zone.net_number == 0 and bool(zone.net_name) and zone.net_name not in declared
+                for zone in self._zones
+            )
         )
 
-        # KiCad 10 --save-board: no header table survived. Synthesize one from
-        # the inline name-only references so the recovery loop below has a map.
+        # KiCad 10 --save-board: no header table survived, or it lacks some of
+        # the names in use. Complete it from the inline name-only references so
+        # the recovery loop below has a map for every one of them.
         self._synthesize_net_table()
 
         # Build bidirectional lookups from the header declarations
@@ -4380,10 +4409,14 @@ class PCB:
         if not name_to_number and not self._nets:
             return
 
+        # An explicit ``(net 0 "name")`` on a pad, track or via is no net, as in
+        # KiCad, so only a reference with no number is resolved by name.  A zone
+        # is different: KiCad connects ``(net 0) (net_name "GND")`` to GND.
+
         # Fix pads
         for fp in self._footprints:
             for pad in fp.pads:
-                if pad.net_number == 0 and pad.net_name:
+                if pad.net_name_only and pad.net_name:
                     pad.net_number = name_to_number.get(pad.net_name, 0)
                 elif pad.net_number != 0 and not pad.net_name:
                     net = self._nets.get(pad.net_number)
@@ -4392,7 +4425,7 @@ class PCB:
 
         # Fix straight and curved tracks
         for seg in [*self._segments, *self._arcs]:
-            if seg.net_number == 0 and seg.net_name:
+            if seg.net_name_only and seg.net_name:
                 seg.net_number = name_to_number.get(seg.net_name, 0)
             elif seg.net_number != 0 and not seg.net_name:
                 net = self._nets.get(seg.net_number)
@@ -4401,7 +4434,7 @@ class PCB:
 
         # Fix vias
         for via in self._vias:
-            if via.net_number == 0 and via.net_name:
+            if via.net_name_only and via.net_name:
                 via.net_number = name_to_number.get(via.net_name, 0)
             elif via.net_number != 0 and not via.net_name:
                 net = self._nets.get(via.net_number)
@@ -4418,7 +4451,7 @@ class PCB:
                     zone.net_name = net.name
 
     def _synthesize_net_table(self) -> None:
-        """Rebuild ``self._nets`` from inline name-only references.
+        """Complete ``self._nets`` from inline name-only references.
 
         KiCad 10.0.4's ``kicad-cli pcb drc --refill-zones --save-board``
         deletes the top-level ``(net N "name")`` header table entirely and
@@ -4427,80 +4460,66 @@ class PCB:
         ``self._nets``, so the fixup loop in :meth:`_fixup_net_numbers` has
         no map and every element silently keeps ``net_number=0`` while its
         name is (correctly) preserved -- a false-clean connectivity model.
+        A table that is present but omits some names has the same effect on
+        those nets: they would all share number 0, and consumers that tell
+        nets apart by number (the router) would treat them as one (#12151).
 
-        This method reconstructs the table from the inline names:
+        This method adds the missing names:
 
         * Net 0 is reserved for the "no net" sentinel (empty name), matching
           KiCad's own convention.
+        * Names the table declares keep their declared number.
         * Any *surviving* numeric reference (e.g. an inline ``(net 3 "GND")``
           that escaped the name-only rewrite) is honored, so its name keeps
-          its original number.
+          its original number, unless another net already has that number.
+        * An explicit number 0 on a pad, track or via is no net, whatever name
+          follows it, so it adds nothing.
         * Remaining named nets are assigned numbers deterministically, in
           first-seen order across pads -> segments -> vias -> zones, filling
-          the lowest unused positive integers.  This is stable across loads
-          of the same file.
+          the lowest positive integers no net or item uses.  This is stable
+          across loads of the same file.
 
-        The synthesized table is in-memory only: it is deliberately NOT written
+        The added entries are in-memory only: they are deliberately NOT written
         back into ``self._sexp``, so ``PCB.save()`` preserves the file's
         name-only dialect (KiCad 10 loads header-less boards natively; Issue #8239).
 
-        No-op if a header table already exists or if there are no named
-        inline references to recover from.
+        No-op if the board has a header table and refers to nets by number, or
+        if there are no named inline references to recover from.
         """
-        # A lone (net 0 "") declares only the no-net sentinel. Name-only
-        # copper on such a board still needs the same in-memory net table.
-        lone_sentinel = (
-            self._nets.keys() == {0} and not self._nets[0].name and self._net_name_only_dialect
-        )
-        if self._nets and not lone_sentinel:
+        if self._nets and not self._net_name_only_dialect:
             return
 
-        # Iterate elements in a stable order and collect (name, surviving_num).
-        name_to_number: dict[str, int] = {"": 0}
-        reserved: set[int] = {0}
-        ordered_names: list[str] = []
+        declared = {net.name for net in self._nets.values() if net.name and net.number != 0}
+        used = {0, *self._nets}
+        # Missing name -> its first surviving number (0 when it has none), in
+        # first-seen order.
+        missing: dict[str, int] = {}
+        items: list[Pad | Segment | Via | Zone] = [p for fp in self._footprints for p in fp.pads]
+        items += [*self._segments, *self._arcs, *self._vias, *self._zones]
+        for item in items:
+            used.add(item.net_number)
+            if not (item.net_number or isinstance(item, Zone) or item.net_name_only):
+                continue  # explicitly unassigned
+            if item.net_name and item.net_name not in declared:
+                missing[item.net_name] = missing.get(item.net_name) or item.net_number
 
-        def observe(name: str, number: int) -> None:
-            if not name:
-                return
-            if name not in name_to_number:
-                ordered_names.append(name)
-                name_to_number[name] = 0  # placeholder, resolved below
-            # Honor a surviving numeric ref (nonzero) if we have not already
-            # locked a nonzero number for this name.
-            if number and name_to_number[name] == 0:
-                name_to_number[name] = number
-                reserved.add(number)
+        if not missing:
+            return  # every named net is declared (or there are none)
 
-        for fp in self._footprints:
-            for pad in fp.pads:
-                observe(pad.net_name, pad.net_number)
-        for seg in [*self._segments, *self._arcs]:
-            observe(seg.net_name, seg.net_number)
-        for via in self._vias:
-            observe(via.net_name, via.net_number)
-        for zone in self._zones:
-            observe(zone.net_name, zone.net_number)
+        self._nets.setdefault(0, Net(0, ""))
+        for name, number in missing.items():
+            if number and number not in self._nets:
+                self._nets[number] = Net(number, name)
+                declared.add(name)
 
-        if not ordered_names:
-            return  # nothing to synthesize (empty board / no named nets)
-
-        # Assign the lowest unused positive integers to names that had no
-        # surviving numeric ref, in first-seen order.
         next_number = 1
-        for name in ordered_names:
-            if name_to_number[name] != 0:
+        for name in missing:
+            if name in declared:
                 continue  # already fixed by a surviving numeric ref
-            while next_number in reserved:
+            while next_number in used:
                 next_number += 1
-            name_to_number[name] = next_number
-            reserved.add(next_number)
-
-        # Populate self._nets (including the net 0 "" sentinel) ...
-        self._nets[0] = Net(0, "")
-        for name in ordered_names:
-            number = name_to_number[name]
-            self._nets[number] = Net(number, name)
+            self._nets[next_number] = Net(next_number, name)
+            used.add(next_number)
 
     def _parse_setup(self, sexp: SExp):
         """Parse setup/design rules."""
@@ -5355,13 +5374,87 @@ class PCB:
 
         return False
 
+    def _copper_key(
+        self, item: Segment | Via, offset: tuple[float, float] = (0.0, 0.0)
+    ) -> tuple[object, ...]:
+        """Identify copper that has no uuid, by its net, geometry and layers.
+
+        Coordinates are rounded to ``_COORD_MATCH_QUANT`` rather than compared
+        exactly: subtracting the board origin at parse time and adding it back
+        on write is a float round trip that is not always bit-exact (issue
+        #4933).  ``offset`` converts a board-relative item to the tree's
+        sheet-absolute frame.
+        """
+        net = self._nets.get(item.net_number)
+        net_ref = item.net_name or (net.name if net else "") or item.net_number
+
+        def at(point: tuple[float, float]) -> tuple[float, float]:
+            return (
+                round(point[0] + offset[0], _COORD_MATCH_QUANT),
+                round(point[1] + offset[1], _COORD_MATCH_QUANT),
+            )
+
+        if isinstance(item, Via):
+            return (net_ref, at(item.position), tuple(item.layers))
+        return (net_ref, at(item.start), at(item.end), item.layer)
+
+    def _remove_copper(
+        self, kind: type[_CopperT], items: list[_CopperT], live: list[_CopperT]
+    ) -> tuple[list[_CopperT], int]:
+        """Remove ``items`` from the tree; return what is left of ``live`` and the count.
+
+        An item read from or added to this board is removed by its own node.
+        Any other (a copy, or one read from another load of the board) is
+        matched by uuid, or by :meth:`_copper_key` when it has none -- and
+        then only to copper that has no uuid either, so an item with an
+        identity of its own is never taken for its geometry (issue #12151).
+        """
+        tag = "via" if kind is Via else "segment"
+        nodes = {id(c): c for c in self._sexp.children if not c.is_atom and c.name == tag}
+
+        doomed: set[int] = set()
+        uuids: set[str] = set()
+        keys: set[tuple[object, ...]] = set()
+        for item in items:
+            if id(item._sexp_node) in nodes:
+                doomed.add(id(item._sexp_node))
+            elif item.uuid:
+                uuids.add(item.uuid)
+            else:
+                keys.add(self._copper_key(item, self._board_origin))
+
+        def matches(item: _CopperT, offset: tuple[float, float]) -> bool:
+            if item.uuid:
+                return item.uuid in uuids
+            return bool(keys) and self._copper_key(item, offset) in keys
+
+        if uuids or keys:
+            doomed.update(
+                node_id
+                for node_id, node in nodes.items()
+                if node_id not in doomed and matches(kind.from_sexp(node), (0.0, 0.0))
+            )
+
+        self._sexp.children[:] = [c for c in self._sexp.children if id(c) not in doomed]
+        remaining = [
+            item
+            for item in live
+            if not (
+                id(item._sexp_node) in doomed
+                if id(item._sexp_node) in nodes
+                else matches(item, self._board_origin)
+            )
+        ]
+        self._invalidate_dedup_keys()
+        return remaining, len(doomed)
+
     def remove_segments(self, segments: list[Segment]) -> int:
         """Remove specific trace segments from the PCB.
 
-        Removes matching segments from both the S-expression tree (for
-        persistence via save()) and the in-memory ``_segments`` list.
-        Segments are matched by UUID when available, falling back to
-        matching by start/end coordinates and layer.
+        Removes the segments from both the S-expression tree (for persistence
+        via save()) and the in-memory ``_segments`` list.  A segment of this
+        board is removed exactly; one from another load of it is matched by
+        UUID, or by net, start/end coordinates and layer if it has none.
 
         Args:
             segments: List of Segment objects to remove.
@@ -5377,107 +5470,16 @@ class PCB:
         """
         if not segments:
             return 0
-
-        # Build lookup sets for fast matching
-        uuids_to_remove: set[str] = set()
-        # Fallback: match by (start, end, layer) for segments without UUIDs.
-        # Segment coordinates are board-relative, but the S-expression tree
-        # stores them in sheet-absolute form, so offset by board_origin when
-        # building the lookup key. Coordinates are rounded to
-        # _COORD_MATCH_QUANT rather than compared for exact float equality:
-        # board_origin subtraction at parse time (_detect_board_origin) and
-        # re-addition here is a float round-trip that is not always
-        # bit-exact, so an un-rounded key silently failed to match some
-        # no-UUID segments on boards with a non-zero board_origin (issue
-        # #4933, discovered via a real-world fetched board -- BeagleConnect
-        # Freedom -- during normalize.py's end-to-end rip-up smoke test).
-        coords_to_remove: set[tuple[float, float, float, float, str]] = set()
-        ox, oy = self._board_origin
-
-        for seg in segments:
-            if seg.uuid:
-                uuids_to_remove.add(seg.uuid)
-            else:
-                coords_to_remove.add(
-                    (
-                        round(seg.start[0] + ox, _COORD_MATCH_QUANT),
-                        round(seg.start[1] + oy, _COORD_MATCH_QUANT),
-                        round(seg.end[0] + ox, _COORD_MATCH_QUANT),
-                        round(seg.end[1] + oy, _COORD_MATCH_QUANT),
-                        seg.layer,
-                    )
-                )
-
-        # Remove from S-expression tree
-        removed_count = 0
-        sexp_to_remove = []
-        for child in self._sexp.children:
-            if child.is_atom or child.name != "segment":
-                continue
-
-            # Check UUID match
-            uuid_node = child.find("uuid")
-            if uuid_node:
-                seg_uuid = uuid_node.get_string(0) or ""
-                if seg_uuid in uuids_to_remove:
-                    sexp_to_remove.append(child)
-                    continue
-
-            # Fallback: coordinate match
-            start_node = child.find("start")
-            end_node = child.find("end")
-            layer_node = child.find("layer")
-            if start_node and end_node and layer_node:
-                key = (
-                    round(start_node.get_float(0) or 0.0, _COORD_MATCH_QUANT),
-                    round(start_node.get_float(1) or 0.0, _COORD_MATCH_QUANT),
-                    round(end_node.get_float(0) or 0.0, _COORD_MATCH_QUANT),
-                    round(end_node.get_float(1) or 0.0, _COORD_MATCH_QUANT),
-                    layer_node.get_string(0) or "",
-                )
-                if key in coords_to_remove:
-                    sexp_to_remove.append(child)
-
-        for node in sexp_to_remove:
-            self._sexp.remove(node)
-            removed_count += 1
-
-        # Remove from in-memory list. Must use the SAME (offset + rounded)
-        # key space as coords_to_remove above -- a bare board-relative key
-        # here (no +ox/+oy) never matches on a board with a non-zero
-        # board_origin, silently leaving ripped-up-from-the-tree segments
-        # behind in self._segments (issue #4933).
-        remaining = []
-        for seg in self._segments:
-            should_remove = False
-            if seg.uuid and seg.uuid in uuids_to_remove:
-                should_remove = True
-            elif not seg.uuid:
-                key = (
-                    round(seg.start[0] + ox, _COORD_MATCH_QUANT),
-                    round(seg.start[1] + oy, _COORD_MATCH_QUANT),
-                    round(seg.end[0] + ox, _COORD_MATCH_QUANT),
-                    round(seg.end[1] + oy, _COORD_MATCH_QUANT),
-                    seg.layer,
-                )
-                if key in coords_to_remove:
-                    should_remove = True
-            if not should_remove:
-                remaining.append(seg)
-        self._segments = remaining
-        self._invalidate_dedup_keys()
-
-        return removed_count
+        self._segments, removed = self._remove_copper(Segment, segments, self._segments)
+        return removed
 
     def remove_vias(self, vias: list[Via]) -> int:
         """Remove specific vias from the PCB (issue #4933's rip-up helper).
 
-        Removes matching vias from both the S-expression tree (for
-        persistence via save()) and the in-memory ``_vias`` list. Vias are
-        matched by UUID when available, falling back to matching by
-        position and layer stack -- mirrors :meth:`remove_segments`'s
-        lookup discipline (there was previously no public via-removal
-        method; :meth:`dedupe_copper` shows the closest existing pattern).
+        Removes the vias from both the S-expression tree (for persistence via
+        save()) and the in-memory ``_vias`` list.  A via of this board is
+        removed exactly; one from another load of it is matched by UUID, or by
+        net, position and layer span if it has none.
 
         Args:
             vias: List of Via objects to remove.
@@ -5492,100 +5494,8 @@ class PCB:
         """
         if not vias:
             return 0
-
-        # Build lookup sets for fast matching
-        uuids_to_remove: set[str] = set()
-        # Fallback: match by (x, y, layers) for vias without UUIDs. Via
-        # positions are board-relative, but the S-expression tree stores
-        # them in sheet-absolute form, so offset by board_origin when
-        # building the lookup key -- same convention as remove_segments().
-        # Coordinates are rounded to _COORD_MATCH_QUANT rather than compared
-        # for exact float equality: the board_origin subtract-then-add
-        # round trip is not always bit-exact, so an un-rounded key can
-        # silently fail to match (see remove_segments() for the full
-        # explanation and the real-world board that surfaced this, issue
-        # #4933).
-        coords_to_remove: set[tuple[float, float, tuple[str, ...]]] = set()
-        ox, oy = self._board_origin
-
-        for via in vias:
-            if via.uuid:
-                uuids_to_remove.add(via.uuid)
-            else:
-                coords_to_remove.add(
-                    (
-                        round(via.position[0] + ox, _COORD_MATCH_QUANT),
-                        round(via.position[1] + oy, _COORD_MATCH_QUANT),
-                        tuple(via.layers),
-                    )
-                )
-
-        from ..core.layers import kicad_read_via_layers, via_node_type
-
-        # Remove from S-expression tree
-        removed_count = 0
-        sexp_to_remove = []
-        for child in self._sexp.children:
-            if child.is_atom or child.name != "via":
-                continue
-
-            # Check UUID match
-            uuid_node = child.find("uuid")
-            if uuid_node:
-                via_uuid = uuid_node.get_string(0) or ""
-                if via_uuid in uuids_to_remove:
-                    sexp_to_remove.append(child)
-                    continue
-
-            # Fallback: position + layers match
-            at_node = child.find("at")
-            layers_node = child.find("layers")
-            if at_node and layers_node:
-                raw_layers = tuple(
-                    layers_node.get_string(i) or ""
-                    for i in range(len(layers_node.values))
-                    if isinstance(layers_node.values[i], str)
-                )
-                # Issue #6493: Via.layers holds the span KiCad *reads*
-                # (keyword-less partial pairs widen to F.Cu/B.Cu), so key
-                # the raw node on the same normalised span or a uuid-less
-                # keyword-less partial via would never match here.
-                layers, _ = kicad_read_via_layers(raw_layers, via_node_type(child))
-                layers = tuple(layers)
-                key = (
-                    round(at_node.get_float(0) or 0.0, _COORD_MATCH_QUANT),
-                    round(at_node.get_float(1) or 0.0, _COORD_MATCH_QUANT),
-                    layers,
-                )
-                if key in coords_to_remove:
-                    sexp_to_remove.append(child)
-
-        for node in sexp_to_remove:
-            self._sexp.remove(node)
-            removed_count += 1
-
-        # Remove from in-memory list. Must use the SAME (offset + rounded)
-        # key space as coords_to_remove above -- see remove_segments()'s
-        # equivalent step for why (issue #4933).
-        remaining_vias = []
-        for via in self._vias:
-            should_remove = False
-            if via.uuid and via.uuid in uuids_to_remove:
-                should_remove = True
-            elif not via.uuid:
-                key = (
-                    round(via.position[0] + ox, _COORD_MATCH_QUANT),
-                    round(via.position[1] + oy, _COORD_MATCH_QUANT),
-                    tuple(via.layers),
-                )
-                if key in coords_to_remove:
-                    should_remove = True
-            if not should_remove:
-                remaining_vias.append(via)
-        self._vias = remaining_vias
-        self._invalidate_dedup_keys()
-
-        return removed_count
+        self._vias, removed = self._remove_copper(Via, vias, self._vias)
+        return removed
 
     def drag_trace_endpoints(
         self,
@@ -8472,7 +8382,8 @@ class PCB:
             # offset converts board-relative coords to sheet-absolute without
             # mutating the Python object (issue #4416 folds the former hand-
             # rolled numeric branch into Segment.to_sexp).
-            self._sexp.append(seg.to_sexp(offset=(ox, oy)))
+            seg._sexp_node = seg.to_sexp(offset=(ox, oy))
+            self._sexp.append(seg._sexp_node)
 
         return segments
 
@@ -8580,7 +8491,8 @@ class PCB:
         # Serialize through the dialect-aware emitter with the board-origin
         # offset (issue #4416 folds the former hand-rolled numeric branch in).
         ox, oy = self._board_origin
-        self._sexp.append(via.to_sexp(offset=(ox, oy)))
+        via._sexp_node = via.to_sexp(offset=(ox, oy))
+        self._sexp.append(via._sexp_node)
 
         return via
 
@@ -9308,8 +9220,8 @@ class PCB:
                            power-net test used when *exclude_power* is
                            ``True``.  The default is the shared rail-name
                            rules in ``router/net_class.py``: a net is kept
-                           when ``is_power_rail_name``,
-                           ``is_ground_rail_name`` or ``classify_from_name``
+                           when ``is_supply_rail_name`` or
+                           ``classify_from_name``
                            (``POWER`` / ``GROUND``) recognises it.
             remove_orphan_vias: If True, remove vias that no longer connect
                                 to any remaining segment on either of their
@@ -9465,17 +9377,15 @@ class PCB:
             from ..router.net_class import (
                 NetClass,
                 classify_from_name,
-                is_ground_rail_name,
-                is_power_rail_name,
+                is_supply_rail_name,
             )
 
             def _is_power_net(name: str) -> bool:
                 if power_pattern is not None:
                     return power_pattern.search(name) is not None
-                return (
-                    is_power_rail_name(name)
-                    or is_ground_rail_name(name)
-                    or classify_from_name(name) in (NetClass.POWER, NetClass.GROUND)
+                return is_supply_rail_name(name) or classify_from_name(name) in (
+                    NetClass.POWER,
+                    NetClass.GROUND,
                 )
 
             for net_num, net in self._nets.items():

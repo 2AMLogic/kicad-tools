@@ -663,20 +663,6 @@ class SExp:
             return True
         return any(c in s for c in ' \t\n\r"()\\')
 
-    @staticmethod
-    def _is_valid_name(s: str) -> bool:
-        """Check if string is a valid unquoted S-expression name/identifier."""
-        if not s:
-            return False
-        # Names can't start with a digit or dash (would look like number)
-        if s[0].isdigit() or s[0] == "-":
-            return False
-        # Names can't contain special chars that need quoting
-        if any(c in s for c in ' \t\n\r"()'):
-            return False
-        # Names can contain _ : / and other identifier-like chars
-        return True
-
     def _needs_quoting(self, s: str) -> bool:
         """Check if string value needs to be quoted when serialized."""
         if not s:

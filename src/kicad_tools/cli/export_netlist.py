@@ -21,7 +21,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from kicad_tools.cli.runner import find_kicad_cli
+from kicad_tools.cli.runner import _write_native_netlist, find_kicad_cli
 from kicad_tools.operations.netlist import (
     ComponentPin,
     Netlist,
@@ -67,38 +67,21 @@ def export_netlist(
     Returns:
         Tuple of (success, error_message)
     """
-    cmd = [
-        str(kicad_cli),
-        "sch",
-        "export",
-        "netlist",
-        "--format",
-        format,
-        "--output",
-        str(output_path),
-        str(sch_path),
-    ]
-
     try:
-        # Issue #6724: a netlist left over from an earlier run must not pass
-        # for this one's output when kicad-cli fails or is killed.
-        output_path.unlink(missing_ok=True)
-        result = subprocess.run(cmd, capture_output=True, text=True)
-
-        if result.returncode != 0:
-            from kicad_tools.drc.geometric import describe_returncode
-
-            detail = (result.stderr or "").strip()
-            return False, describe_returncode(result.returncode) + (f": {detail}" if detail else "")
-        if not output_path.exists() or output_path.stat().st_size == 0:
-            return False, result.stderr or "Netlist export produced no output"
-
-        return True, ""
-
+        result = _write_native_netlist(sch_path, output_path, kicad_cli, format)
     except subprocess.CalledProcessError as e:
         return False, str(e)
     except FileNotFoundError as e:
         return False, f"kicad-cli not found: {e}"
+
+    if result.success:
+        return True, ""
+    if result.return_code != 0:
+        from kicad_tools.drc.geometric import describe_returncode
+
+        detail = (result.stderr or "").strip()
+        return False, describe_returncode(result.return_code) + (f": {detail}" if detail else "")
+    return False, result.stderr
 
 
 def load_netlist(path: Path) -> Netlist:

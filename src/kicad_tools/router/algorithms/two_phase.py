@@ -22,6 +22,7 @@ from .negotiated import (
     GRACE_PASS_BUDGET_S,
     GRACE_PASS_TIER_CAPS_S,
     PER_NET_CAP_STAGE_FRACTION,
+    collect_untracked_routes,
     derive_per_net_cap,
     run_initial_pass_grace,
 )
@@ -291,7 +292,7 @@ class TwoPhaseRouter:
         self,
         net_routes: dict[int, list[Route]],
     ) -> list[Route]:
-        """Mirror of :meth:`Autorouter._collect_extra_routes_for_revalidation`.
+        """Two-phase twin of :meth:`Autorouter._collect_extra_routes_for_revalidation`.
 
         Issue #3077: Return routes in ``self.routes`` that are not
         referenced by any entry in ``net_routes``.  These are
@@ -301,13 +302,7 @@ class TwoPhaseRouter:
         See the helper of the same name on :class:`Autorouter` for
         the full rationale.
         """
-        if not self.routes:
-            return []
-        tracked_ids: set[int] = set()
-        for routes in net_routes.values():
-            for r in routes:
-                tracked_ids.add(id(r))
-        return [r for r in self.routes if id(r) not in tracked_ids]
+        return collect_untracked_routes(self.routes, net_routes)
 
     def _emit_checkpoint(self, callback, iteration: int = 0) -> None:
         """Publish committed copper only, outside rip-up transactions."""

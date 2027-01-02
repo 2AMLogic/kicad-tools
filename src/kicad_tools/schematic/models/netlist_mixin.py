@@ -188,11 +188,6 @@ class SchematicNetlistMixin:
         # O(n^2) is fine at typical schematic sizes (check_wire_collisions()
         # already scans this way with no reported slowdown); no spatial index
         # is warranted here.
-        #
-        # NOTE: this is wire-to-wire unioning only.  It deliberately does NOT
-        # relax the pin-to-wire endpoint-only rule from #4020/#4003 — pins
-        # still attach to wires solely at endpoints/junctions (see
-        # connect_to_wire(endpoint_only=True) below).
         for i in range(len(wire_segments)):
             a_start, a_end = wire_segments[i]
             for j in range(i + 1, len(wire_segments)):
@@ -214,42 +209,20 @@ class SchematicNetlistMixin:
                 return min(x1, x2) < px < max(x1, x2)
             return False
 
-        def connect_to_wire(pos: tuple, *, endpoint_only: bool = False) -> None:
-            """Connect a position to every wire it touches.
+        def wires_at(point: tuple) -> list[tuple]:
+            """Return one endpoint per wire touching the point, including mid-span."""
+            return [
+                start
+                for start, end in wire_segments
+                if point in (start, end) or point_on_segment(point, start, end)
+            ]
 
-            ``endpoint_only=True`` implements KiCad's pin-connection
-            semantics: a symbol/power pin connects to a wire only when a
-            wire *endpoint* lands on the pin position (or a junction dot
-            sits there — junctions share the same coordinate key so the
-            union happens via the junction loop above).  A wire passing
-            straight *through* a pin position mid-span does NOT connect
-            in KiCad, and treating it as connected falsely merged
-            unrelated nets (e.g. board 05's PHASE_C motor wire crossing
-            U10's SWDIO pin produced phantom LVS shorts — the KiCad
-            netlister keeps them separate).  Labels keep the mid-span
-            attach (``endpoint_only=False``): a label placed anywhere
-            along a wire names that wire in KiCad.  Where two wires cross
-            under a label without a junction dot, KiCad joins both through
-            the label, so the scan must not stop at the first match (issue
-            #12196).
-            """
-            for seg_start, seg_end in wire_segments:
-                if pos in (seg_start, seg_end) or (
-                    not endpoint_only and point_on_segment(pos, seg_start, seg_end)
-                ):
-                    union(pos, seg_start)
+        for junction in junction_points:
+            for endpoint in wires_at(junction):
+                union(junction, endpoint)
 
-        # Connect junctions to wires
-        for junc in self.junctions:
-            junc_pos = (round(junc.x, 2), round(junc.y, 2))
-            for seg_start, seg_end in wire_segments:
-                if junc_pos in (seg_start, seg_end) or point_on_segment(
-                    junc_pos, seg_start, seg_end
-                ):
-                    union(junc_pos, seg_start)
-                    union(junc_pos, seg_end)
-
-        # Connect symbol pins to wires and track pin locations
+        # Pins share a coordinate key with wire ends and junctions. That's
+        # enough to connect them without joining a passing wire (#4003).
         #
         # ``symbol_def.pins`` lists every unit's pins, shared across all
         # placed instances of a multi-unit symbol.  Only contribute the
@@ -276,45 +249,32 @@ class SchematicNetlistMixin:
                 if pin.hidden and pin.pin_type == "power_in" and pin.name not in ("", "~"):
                     add_net_name(pos_rounded, pin.name, 1)
 
-                # Connect to wires (KiCad: pins connect at wire endpoints
-                # or junctions only, never to a wire crossing mid-span)
-                connect_to_wire(pos_rounded, endpoint_only=True)
-
-        # Connect power symbols and track their net names
+        # Power symbols, including unnamed PWR_FLAGs, also have pins.
+        pin_points = set(point_to_pins)
         for pwr in self.power_symbols:
             pwr_pos = (round(pwr.x, 2), round(pwr.y, 2))
-            # Power symbol net name comes from lib_id (e.g., "power:+3.3V" -> "+3.3V")
+            pin_points.add(pwr_pos)
             net_name = pwr.net_name
             if net_name is not None:
                 add_net_name(pwr_pos, net_name, 1)
 
-            # Power symbols connect through their pin — same endpoint-or-
-            # junction rule as symbol pins.
-            connect_to_wire(pwr_pos, endpoint_only=True)
-
-        # Connect local labels and track their net names
-        for label in self.labels:
-            label_pos = (round(label.x, 2), round(label.y, 2))
-
-            add_net_name(label_pos, label.text, 2)
-
-            connect_to_wire(label_pos)
-
-        # Connect global labels and track their net names
-        for gl in self.global_labels:
-            gl_pos = (round(gl.x, 2), round(gl.y, 2))
-
-            add_net_name(gl_pos, gl.text, 0)
-
-            connect_to_wire(gl_pos)
-
-        # Connect hierarchical labels and track their net names
-        for hl in self.hier_labels:
-            hl_pos = (round(hl.x, 2), round(hl.y, 2))
-
-            add_net_name(hl_pos, hl.text, 3)
-
-            connect_to_wire(hl_pos)
+        for labels, priority in (
+            (self.labels, 2),
+            (self.global_labels, 0),
+            (self.hier_labels, 3),
+        ):
+            for label in labels:
+                point = (round(label.x, 2), round(label.y, 2))
+                add_net_name(point, label.text, priority)
+                wires = wires_at(point)
+                # On a pin, the label names the pin independently of a single
+                # passing wire (#12164). Ends and junctions already share its
+                # point. At a multi-wire crossing KiCad joins all the wires
+                # through the label, even with a pin there (#12196).
+                if point in pin_points and len(wires) == 1:
+                    continue
+                for endpoint in wires:
+                    union(point, endpoint)
 
         first_point: dict[str, tuple] = {}
         for point, names in point_to_net_names.items():

@@ -253,7 +253,7 @@ def test_the_weld_hands_the_stitch_its_ring_and_the_served_openings(monkeypatch,
     assert call["own_pad_mask_clearance"] == RING
     assert call["own_pad_openings"] is lands
     # The ring alone does not switch on the wide-entry guard's sibling pools.
-    assert call["entry_lands"] == {}
+    assert call["entry_lands"] is None
     assert call["mask_entry_clearance"] == 0.0
 
 
@@ -282,7 +282,7 @@ def test_a_weld_without_a_ring_resolves_no_openings(monkeypatch, tmp_path):
     (call,) = calls
     assert call["own_pad_mask_clearance"] == 0.0
     assert call["own_pad_openings"] is None
-    assert call["entry_lands"] == {}
+    assert call["entry_lands"] is None
 
 
 def test_the_wide_entry_guard_still_reads_the_same_openings(monkeypatch, tmp_path):

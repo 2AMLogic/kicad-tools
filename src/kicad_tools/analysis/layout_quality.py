@@ -547,16 +547,37 @@ def _poly_boundary_chain(
     return chain
 
 
-def _edge_cuts_segments(pcb: PCB) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+def _arc_chain(points: list[tuple[float, float]], *, strict: bool) -> list[tuple[float, float]]:
+    """Tessellated three-point arc; unless ``strict``, a collinear one keeps its two chords."""
+    from kicad_tools.core.outline_tessellation import DegenerateArcError, tessellate_arc
+
+    start, mid, end = points
+    try:
+        return tessellate_arc(start, mid, end)
+    except DegenerateArcError:
+        # Coincident ends may be a full circle: two chords would erase it.
+        if strict or start == end:
+            raise
+        return [start, mid, end]
+
+
+def _edge_cuts_segments(
+    pcb: PCB, *, strict: bool = True
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
     """Straight-segment chains for every Edge.Cuts contour, board-relative.
+
+    ``strict=False`` also measures the two shapes the published area refuses:
+    ``fp_curve`` graphics (tessellated) and collinear arcs (their authored
+    chords, like ``PCB.get_board_outline``). Fiducial placement needs every
+    edge it can get, not a publishable area (Issue #12150).
 
     Raises:
         ValueError: Any Edge.Cuts geometry this module cannot measure
-            (``fp_curve``, malformed or uncertifiable contours).
+            (``fp_curve`` when ``strict``, malformed or uncertifiable contours).
     """
-    from kicad_tools.core.board_outline import board_outline_segments
+    from kicad_tools.core.board_outline import board_outline_segments, outline_node_points
     from kicad_tools.core.geometry import rotate_pad_offset
-    from kicad_tools.core.outline_tessellation import tessellate_arc
+    from kicad_tools.core.outline_tessellation import tessellate_cubic
     from kicad_tools.sexp import SExp
 
     # Top-level graphics: the certified routing-outline builder measures
@@ -590,10 +611,11 @@ def _edge_cuts_segments(pcb: PCB) -> list[tuple[tuple[float, float], tuple[float
     for node in pcb._sexp.iter_children():
         if (
             not node.is_atom
-            and node.tag in ("gr_rect", "gr_poly")
+            and node.tag in ("gr_rect", "gr_poly", "gr_arc")
             and is_edge_cuts(node)
             and (
-                (node.tag == "gr_rect" and _authored_radius_mm(node) > 0.0)
+                (node.tag == "gr_arc" and not strict)
+                or (node.tag == "gr_rect" and _authored_radius_mm(node) > 0.0)
                 or (node.tag == "gr_poly" and _pts_contains_arc(node))
             )
         ):
@@ -607,6 +629,11 @@ def _edge_cuts_segments(pcb: PCB) -> list[tuple[tuple[float, float], tuple[float
         for a, b in board_outline_segments(SExp(children=rest))
     ]
     for node in deferred:
+        if node.tag == "gr_arc":
+            arc = [sheet_to_board(point) for point in outline_node_points(node)]
+            chain = _arc_chain(arc, strict=strict)
+            segments.extend(zip(chain[:-1], chain[1:], strict=True))
+            continue
         if node.tag == "gr_rect":
             chain = _rounded_rect_boundary(
                 _node_point(node, "start"),
@@ -634,14 +661,17 @@ def _edge_cuts_segments(pcb: PCB) -> list[tuple[tuple[float, float], tuple[float
         # constructor runs _link_footprint_sexp_nodes(), which every
         # production parse path goes through; without the link the guard
         # is skipped and an fp_curve cutout would vanish instead of
-        # forcing None.
+        # forcing None. Callers passing strict=False get the curve's edges.
         fp_node = getattr(fp, "_sexp_node", None)
         raw_rects: list[Any] = []
         raw_polys: list[Any] = []
+        raw_curves: list[Any] = []
         if fp_node is not None:
             for child in fp_node.iter_children():
                 if child.tag == "fp_curve" and is_edge_cuts(child):
-                    raise ValueError("Edge.Cuts fp_curve is not modelled")
+                    if strict:
+                        raise ValueError("Edge.Cuts fp_curve is not modelled")
+                    raw_curves.append(child)
             # Rect corner radii and pts arc entries are not parsed into
             # the footprint model either, so rects and polys are measured
             # from the authored node to keep their curves (the model
@@ -661,7 +691,7 @@ def _edge_cuts_segments(pcb: PCB) -> list[tuple[tuple[float, float], tuple[float
             if graphic.layer != "Edge.Cuts":
                 continue
             kind = graphic.graphic_type
-            if kind in ("rect", "poly") and fp_node is not None:
+            if kind in ("rect", "poly", "curve") and fp_node is not None:
                 # Measured from the authored node above/below instead.
                 continue
             if kind == "line":
@@ -680,11 +710,8 @@ def _edge_cuts_segments(pcb: PCB) -> list[tuple[tuple[float, float], tuple[float
                     ]
                 )
             elif kind == "arc":
-                chain = tessellate_arc(
-                    fp_point(fp, graphic.start),
-                    fp_point(fp, graphic.mid),
-                    fp_point(fp, graphic.end),
-                )
+                arc = [fp_point(fp, p) for p in (graphic.start, graphic.mid, graphic.end)]
+                chain = _arc_chain(arc, strict=strict)
                 # Equal-length slices like board_outline_segments' gr_arc
                 # branch: zip(chain, chain[1:], strict=True) is always
                 # unequal (the tail is one shorter) and raised for every
@@ -714,6 +741,18 @@ def _edge_cuts_segments(pcb: PCB) -> list[tuple[tuple[float, float], tuple[float
             )
         for child in raw_polys:
             add_chain(_poly_boundary_chain(child, fp_map))
+        for child in raw_curves:
+            pts = child.find_child("pts")
+            points = []
+            for xy in pts.find_children("xy") if pts is not None else ():
+                x, y = xy.get_float(0), xy.get_float(1)
+                if x is None or y is None:
+                    raise ValueError("Malformed Edge.Cuts fp_curve: invalid xy coordinate")
+                points.append(fp_map((x, y)))
+            if len(points) != 4:
+                raise ValueError("Malformed Edge.Cuts fp_curve: expected four control points")
+            chain = tessellate_cubic(points)
+            segments.extend(zip(chain[:-1], chain[1:], strict=True))
     return segments
 
 

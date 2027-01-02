@@ -813,6 +813,11 @@ def _read_project_clearances(
     )
 
 
+#: ``min_via_annular_width`` exactly as pcbnew writes it for a project it
+#: created itself (captured in ``tests/fixtures/pcbnew_default.kicad_pro``).
+STOCK_VIA_ANNULAR_WIDTH = 0.1
+
+
 class ProjectSizeMinimums(NamedTuple):
     """The copper sizes a board's ``.kicad_pro`` forbids going below, in mm.
 
@@ -822,17 +827,39 @@ class ProjectSizeMinimums(NamedTuple):
     track_width: float | None = None
     via_diameter: float | None = None
     via_drill: float | None = None
+    via_annular_width: float | None = None
+
+    def via_ring_floor(self) -> float:
+        """The copper, per side, a via must keep around its drill.
+
+        The project's ``min_via_annular_width``, or :data:`STOCK_VIA_ANNULAR_WIDTH`
+        when it declares none or zero: a stock KiCad project is held to the
+        stock value, so the router never treats "no rule" as "no ring".
+        """
+        return self.via_annular_width or STOCK_VIA_ANNULAR_WIDTH
+
+    def via_diameter_floor(self, drill: float) -> float:
+        """The smallest via diameter that keeps :meth:`via_ring_floor` around ``drill`.
+
+        The two via sizes are coupled (Issue #12242): a hole minimum can raise
+        the drill past what ``min_via_diameter`` leaves room for, so the
+        diameter a ``drill``-wide via needs is ``drill + 2 * ring``, whatever
+        the diameter minimum alone says.  KiCad keeps sizes to the nanometre,
+        so the floor is stated on that grid: ``0.7 + 2 * 0.1`` is not ``0.9``
+        in binary floating point, and a preview prints what a run writes.
+        """
+        return round(drill + 2.0 * self.via_ring_floor(), 6)
 
 
 def read_project_size_minimums(pcb_path: str | Path) -> ProjectSizeMinimums:
     """Read the track and via size minimums of a board's project (Issue #12172).
 
-    ``board.design_settings.rules`` ``min_track_width``, ``min_via_diameter``
-    and ``min_through_hole_diameter`` of the sibling ``.kicad_pro`` -- the
-    values KiCad's ``track_width``, ``via_diameter`` and ``drill_out_of_range``
-    checks measure new copper against.  KiCad keeps them in the project, not
-    in the ``.kicad_pcb``, so a tool that reads the board file alone never
-    sees them.
+    ``board.design_settings.rules`` ``min_track_width``, ``min_via_diameter``,
+    ``min_through_hole_diameter`` and ``min_via_annular_width`` of the sibling
+    ``.kicad_pro`` -- the values KiCad's ``track_width``, ``via_diameter``,
+    ``drill_out_of_range`` and ``annular_width`` checks measure new copper
+    against.  KiCad keeps them in the project, not in the ``.kicad_pcb``, so a
+    tool that reads the board file alone never sees them.
 
     Only these hard minimums are read.  A netclass ``track_width`` /
     ``via_diameter`` is a default, not a limit, and stays with
@@ -850,6 +877,7 @@ def read_project_size_minimums(pcb_path: str | Path) -> ProjectSizeMinimums:
         track_width=_project_minimum(data, ("rules", "min_track_width")),
         via_diameter=_project_minimum(data, ("rules", "min_via_diameter")),
         via_drill=_project_minimum(data, ("rules", "min_through_hole_diameter")),
+        via_annular_width=_project_minimum(data, ("rules", "min_via_annular_width")),
     )
 
 

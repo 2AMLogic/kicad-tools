@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from kicad_tools.optim.keepout import KeepoutZone
     from kicad_tools.optim.placement import PlacementOptimizer
     from kicad_tools.placement.conflict import Conflict
+    from kicad_tools.placement.decoupling import SupplyPin
     from kicad_tools.router.primitives import Route
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.violations import DRCResults
@@ -224,6 +225,9 @@ class WorkflowConfig:
     # (was constructed in-memory), ``use_routing_fitness`` becomes a no-op.
     pcb_path_for_routing: Path | None = None
 
+    # Bypass capacitor reference -> schematic supply pin for clustering (#12128).
+    designated_pins: dict[str, SupplyPin] = field(default_factory=dict)
+
 
 class OptimizationWorkflow:
     """
@@ -326,6 +330,7 @@ class OptimizationWorkflow:
             fixed_refs=self.config.fixed_refs,
             enable_clustering=self.config.enable_clustering,
             edge_detect=self.config.edge_detect,
+            designated_pins=self.config.designated_pins,
         )
 
         # Add constraints if loaded
@@ -458,6 +463,7 @@ class OptimizationWorkflow:
             fixed_refs=self.config.fixed_refs,
             enable_clustering=self.config.enable_clustering,
             routing_evaluator=routing_evaluator,
+            designated_pins=self.config.designated_pins,
         )
 
         # Add keepout zones
@@ -525,6 +531,7 @@ class OptimizationWorkflow:
             fixed_refs=self.config.fixed_refs,
             enable_clustering=self.config.enable_clustering,
             routing_evaluator=routing_evaluator,
+            designated_pins=self.config.designated_pins,
         )
 
         # Add keepout zones
