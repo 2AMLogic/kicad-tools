@@ -4,7 +4,7 @@
   "byte_identical": true,
   "fill_identical": true,
   "native_rule_sha256": {
-    ".kicad_dru": "c6cc909f1b1fe676c8a21f75ad028bd079a463d3ae4903876a6ce617fdbef51c",
+    ".kicad_dru": "de03eca7a61d4b0dce385b2e79868733e2740115aa955d03fe01d9e06da77f17",
     ".kicad_pro": "285bd5ec73c3129d76ec70544309fd2e794f9df53df4bb23b0d439219b9a0f5a"
   },
   "native_unconnected_items": 0,

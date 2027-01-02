@@ -526,6 +526,99 @@ def _reads_as_power(base: str) -> bool:
     return any(rx.search(base) for rx in _POWER_RAIL_NAME_RES)
 
 
+# --- Voltage stated by a rail name (issue #12137) ---------------------------
+#
+# ``kct analyze electrical-rating`` and the ``kct check`` LED rule each had a
+# parser for this and disagreed (``EN_12V``, ``1P8V``, ``V3P3``, ``0V``,
+# ``+5VA``).  The one parser follows the rules above: the voltage token leads
+# the name, alone or behind a single supply word, and a signal qualifier
+# means the name states no voltage.
+
+_VBUS_NAME_RE = re.compile(r"^\+?VBUS$", re.IGNORECASE)
+
+#: Words that may precede the voltage without being rail names themselves:
+#: the ``P``/``V`` prefix (``P3V3``, ``V5V0``), ``RAIL_5V``, and a regulator
+#: compensation net (``VREG_1V2``), which is no supply rail but does sit at
+#: the voltage it names.
+_VOLTAGE_PREFIX_WORDS: frozenset[str] = frozenset({"P", "V", "RAIL", "VREG"})
+
+#: Qualifier words that name the *return* of a supply (``12V_RTN``, ``5V_N``).
+#: Such a net may sit at ground, so its name states no voltage.
+_RETURN_QUALIFIERS: frozenset[str] = frozenset({"RTN", "RET", "RETURN", "NEG", "N"})
+
+_RAIL_VOLTAGE_RE = re.compile(
+    r"^(?:(?P<word>\+?[A-Z]+?)_?)?(?P<sign>[+-]?)(?:"
+    r"(?P<decimal>\d+(?:\.\d+)?)V"  # 5V, 3.3V
+    r"|(?P<euro>\d+V\d+)"  # 3V3, 12V0
+    r"|V(?P<vp>\d+[PV]\d+)"  # V3P3, V5V0
+    r"|(?P<pv>\d+P\d+)V"  # 1P8V
+    rf")[ADPS]?(?P<qualifiers>{_QUALIFIERS})$",
+    re.IGNORECASE,
+)
+
+
+def rail_voltage_from_name(net_name: str | None, *, allow_qualifiers: bool = True) -> float | None:
+    """Signed voltage (V) that a supply-rail *name* states, or ``None``.
+
+    ``+3V3``, ``3.3V``, ``/+3V3`` -> 3.3; ``-12V``, ``PWR_-12V`` -> -12.0;
+    ``1P8V``, ``V1P8`` -> 1.8; ``+5VA``, ``+5V_OUT``, ``P5V``, ``VDD_5V``,
+    ``VDD-5V`` (a hyphen between two words separates them; it is no sign)
+    -> 5.0; ``VBUS`` -> 5.0 (USB convention).
+
+    With ``allow_qualifiers=False``, exclude names with words after the
+    voltage (``3V3_LED``, ``+5V OUT``). A single marker letter (``3V3A``)
+    is part of the voltage token.
+
+    ``None`` means the name states no voltage -- the caller must not guess:
+
+    * no voltage in the name: ``VCC``, ``VBAT``, ``+VIN``, ``GND``;
+    * a ground (``0V``, ``12V_GND``) or a name with ambiguous polarity
+      (``+5V_GND_A``);
+    * the return of a supply (``12V_RTN``, ``5V-RETURN``, ``5V_N``), which may
+      sit at ground.  ``-12V_NEG`` has an explicit sign and still gives -12.0;
+    * a signal derived from a rail (``3V3_EN``, ``+12V_SENSE``).  Unlike
+      :func:`is_power_rail_name` a leading ``+`` is no exemption: an enable
+      or sense net named after a rail need not sit at the rail's voltage;
+    * a voltage behind a word that is not a supply rail (``EN_12V``,
+      ``USB_5V``, ``REF_1V65``);
+    * KiCad's auto-generated names.
+    """
+    return _stated_voltage(net_name, allow_qualifiers=allow_qualifiers) or None
+
+
+def is_zero_volt_name(net_name: str | None) -> bool:
+    """Whether the whole name is a zero voltage: ``0V``, ``+0V``, ``0.0V``, ``0V0``.
+
+    ``0V9`` is 0.9 V.  A qualified name such as ``0V_ISO`` may be a separate
+    reference, so it does not count.
+    """
+    return _stated_voltage(net_name, allow_qualifiers=False) == 0.0
+
+
+def _stated_voltage(net_name: str | None, *, allow_qualifiers: bool) -> float | None:
+    """:func:`rail_voltage_from_name`, but 0.0 for a name that states zero volts."""
+    base = _rail_match_name(net_name or "")
+    if base is None:
+        return None
+    base = base.strip("/")  # a "/" at either end of a label separates nothing
+    if _GROUND_WORD_RE.search(base) or _has_signal_qualifier(base):
+        return None
+    if _VBUS_NAME_RE.match(base):
+        return 5.0
+    match = _RAIL_VOLTAGE_RE.match(base)
+    if match is None or (not allow_qualifiers and match["qualifiers"]):
+        return None
+    word = match["word"]
+    if word and word.upper() not in _VOLTAGE_PREFIX_WORDS and not is_power_rail_name(word):
+        return None
+    qualifiers = {tok.rstrip("0123456789") for tok in match["qualifiers"].upper().split("_")}
+    returns = qualifiers & _RETURN_QUALIFIERS
+    if returns and not (match["sign"] == "-" and returns <= {"NEG", "N"}):
+        return None
+    digits = next(match[g] for g in ("decimal", "euro", "vp", "pv") if match[g])
+    return float(match["sign"] + digits.upper().replace("V", ".").replace("P", "."))
+
+
 # =============================================================================
 # CLASSIFICATION FUNCTIONS
 # =============================================================================

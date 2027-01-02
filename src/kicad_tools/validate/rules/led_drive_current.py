@@ -32,12 +32,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from ...router.net_class import is_ground_rail_name, is_zero_volt_name, rail_voltage_from_name
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
 
 if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
-    from kicad_tools.schema.pcb import PCB, Footprint
+    from kicad_tools.schema.pcb import PCB, Footprint, Pad
 
 LED_DRIVE_CURRENT_RULE_ID = "led_drive_current"
 LED_DRIVE_CURRENT_UNCHECKED_RULE_ID = "led_drive_current_unchecked"
@@ -100,20 +101,9 @@ _TRANSISTOR_REF_RE = re.compile(r"^Q\d", re.IGNORECASE)
 _PROBE_REF_RE = re.compile(r"^(?:TP|FID|MH|H)\d", re.IGNORECASE)
 
 _GROUND_NET_RE = re.compile(
-    r"^(?:(?:[ADP]?(?:GND|VSS)|(?:GND|VSS)_?[ADP])(?:_?[0-9]+)?|0V|GROUND)$",
+    r"^(?:(?:[ADP]?(?:GND|VSS)|(?:GND|VSS)_?[ADP])(?:_?[0-9]+)?|GROUND)$",
     re.IGNORECASE,
 )
-
-_RAIL_NAME_RE = re.compile(
-    r"(?:(?:VDDIO|VCCIO|VDD|VCC|VBAT|VIN|PWR|RAIL|P)_?)?"
-    r"(?P<sign>[+-]?)(?:(?P<decimal>\d+(?:\.\d+)?)V|"
-    r"(?P<euro>\d+V\d+)|V(?P<vp>\d+P\d+)|(?P<pv>\d+P\d+)V)",
-    re.IGNORECASE,
-)
-_NAMED_RAIL_VOLTAGES: dict[str, float] = {
-    "VBUS": 5.0,
-    "+VBUS": 5.0,
-}
 
 _IO_SUPPLY_PIN_RE = re.compile(
     r"^(?:VDDIO|VCCIO|VIO|OVDD|IOVDD|VCCO|VDD_IO|VCC_IO)[0-9_A-Z]*$",
@@ -123,6 +113,15 @@ _POWER_PIN_RE = re.compile(
     r"^(?:VDD|VCC|AVDD|DVDD|AVCC|DVCC|V\+|VIN|VSUP)[0-9_A-Z]*$",
     re.IGNORECASE,
 )
+
+# Return pins whose names carry no ground word, including exposed pads.
+_RETURN_PIN_RE = re.compile(
+    r"^(?:EP(?:AD)?|PAD|TH(?:ERMAL)?_?PAD|RTN|RETURN|COM|V-|VEE)(?:_?\d+)?$",
+    re.IGNORECASE,
+)
+# KiCad types that say nothing about whether a pin is a supply. Libraries give
+# the second and later pins of a stacked supply the type "passive".
+_UNTYPED_PINS = {"", "passive", "unspecified", "free"}
 
 _RES_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
 _RES_OHM = r"(?i:Ω|ohms?|R)"
@@ -369,7 +368,15 @@ def _is_ground_net(net_name: str | None) -> bool:
     if not net_name:
         return False
     leaf = net_name.strip().rsplit("/", 1)[-1]
-    return bool(_GROUND_NET_RE.match(leaf))
+    return bool(_GROUND_NET_RE.match(leaf)) or is_zero_volt_name(net_name)
+
+
+def _is_return_pin(pin_name: str | None) -> bool:
+    """Whether a pin function names an IC's ground, such as ``GNDPWR`` or ``GND/EP``."""
+    return any(
+        _is_ground_net(part) or is_ground_rail_name(part) or bool(_RETURN_PIN_RE.match(part))
+        for part in (pin_name or "").strip().split("/")
+    )
 
 
 def parse_resistance_ohms(raw: str | None) -> float | None:
@@ -435,28 +442,6 @@ def parse_current_ma(raw: str | None) -> float | None:
     elif prefix == "" and text.upper().endswith("A") and not text.upper().endswith("MA"):
         val *= 1e3
     return val if math.isfinite(val) and val > 0 else None
-
-
-def infer_rail_voltage(net_name: str | None) -> float | None:
-    """Infer a power net's signed voltage (V) from its name, or ``None`` if unknown."""
-    if not net_name:
-        return None
-    stripped = net_name.strip().lstrip("/")
-    if not stripped:
-        return None
-    leaf = stripped.rsplit("/", 1)[-1]
-    if _is_ground_net(leaf):
-        return None
-
-    upper = leaf.upper()
-    if upper in _NAMED_RAIL_VOLTAGES:
-        return _NAMED_RAIL_VOLTAGES[upper]
-
-    match = _RAIL_NAME_RE.fullmatch(upper)
-    if match is None:
-        return None
-    digits = next(match[name] for name in ("decimal", "euro", "vp", "pv") if match[name])
-    return float(match["sign"] + digits.replace("V", ".").replace("P", "."))
 
 
 def nearest_e24(ohms: float) -> float:
@@ -567,26 +552,16 @@ def _resolve_effective_override(
     return LedOverride(bright=bright, target_ma=target_ma, tolerance=tolerance, vf=vf)
 
 
-def _resolve_net_voltage(
-    net_name: str,
-    net_voltages: Mapping[str, float],
-) -> tuple[float | None, str | None]:
-    mapped = net_voltages.get(net_name)
-    if mapped is not None:
-        return mapped, f"voltage map ('{net_name}')"
-    if _is_ground_net(net_name):
-        return 0.0, f"ground ('{net_name}')"
-    inferred = infer_rail_voltage(net_name)
-    if inferred is not None:
-        return inferred, f"net '{net_name}'"
-    return None, None
+VoltageLookup = Callable[[str], tuple[float | None, str | None]]
 
 
-def _net_voltage_bounds(net_name: str, config: LedDriveCurrentConfig) -> tuple[float, float] | None:
+def _net_voltage_bounds(
+    net_name: str, config: LedDriveCurrentConfig, voltage: VoltageLookup
+) -> tuple[float, float] | None:
     if net_name in config.net_voltage_ranges:
         return config.net_voltage_ranges[net_name]
-    voltage, _ = _resolve_net_voltage(net_name, config.net_voltages)
-    return (voltage, voltage) if voltage is not None else None
+    value, _ = voltage(net_name)
+    return (value, value) if value is not None else None
 
 
 def _copper_pad_nets(fp: Footprint) -> tuple[list[str], list[str], bool]:
@@ -614,14 +589,11 @@ def _copper_pad_nets(fp: Footprint) -> tuple[list[str], list[str], bool]:
     return pad_nums, nets, has_unconnected
 
 
-VoltageLookup = Callable[[str], tuple[float | None, str | None]]
-
-
 def _has_ground_connection(fp: Footprint, voltage: VoltageLookup) -> bool:
     for pad in fp.pads:
         terminal = (pad.pinfunction or "").upper()
         ground_pin = (
-            _is_ic_footprint(fp) and (pad.pintype == "power_in" or _is_ground_net(terminal))
+            _is_ic_footprint(fp) and (pad.pintype == "power_in" or _is_return_pin(terminal))
         ) or (_is_transistor_footprint(fp) and terminal in {"S", "SOURCE", "E", "EMITTER"})
         if ground_pin and pad.net_name and voltage(pad.net_name.strip())[0] == 0.0:
             return True
@@ -644,7 +616,7 @@ def _resolve_ic_io_voltage(
     candidates: list[tuple[float, str]] = []
     for pad in power_pads:
         net_name = (pad.net_name or "").strip()
-        if not io_pads and (_is_ground_net(pad.pinfunction) or _is_ground_net(net_name)):
+        if not io_pads and (_is_return_pin(pad.pinfunction) or _is_ground_net(net_name)):
             continue
         v, _ = voltage(net_name)
         if v is not None and v > 0:
@@ -705,6 +677,45 @@ def _can_drive(fp: Footprint, net: str, *, sink: bool) -> bool:
     return False
 
 
+def _powers_ic(pad: Pad) -> bool:
+    """Whether an IC draws its supply, not its ground return, through this pad."""
+    name = (pad.pinfunction or "").strip()
+    pin_type = (pad.pintype or "").strip().lower()
+    if _is_return_pin(name):
+        return False
+    if pin_type in _UNTYPED_PINS:
+        return bool(_IO_SUPPLY_PIN_RE.match(name) or _POWER_PIN_RE.match(name))
+    # A typed signal pin is not a supply, even when it is called VDD_OK.
+    return pin_type == "power_in"
+
+
+def _has_signal_driver(
+    net: str, net_index: dict[str, list[Footprint]], fixed_voltage: VoltageLookup
+) -> bool:
+    """A GPIO or low-side switch can drive a net named after its supply."""
+    fitted = [fp for fp in net_index.get(net, ()) if not fp.dnp]
+    pads = [(fp, pad) for fp in fitted for pad in fp.pads if (pad.net_name or "").strip() == net]
+    if any(pad.pintype == "power_out" for _, pad in pads):
+        return False
+    # A drain can also feed a switched supply. Only a grounded source (or
+    # emitter) identifies a low-side switch. It outranks the loads on the net,
+    # because their ground pins sit on a switched return such as 12V_RTN.
+    if any(
+        _is_transistor_footprint(fp)
+        and _can_drive(fp, net, sink=True)
+        and _has_ground_connection(fp, fixed_voltage)
+        for fp in fitted
+    ):
+        return True
+    if any(_is_ic_footprint(fp) and _powers_ic(pad) for fp, pad in pads):
+        # A GPIO here is strapped to the rail; it does not set its voltage.
+        return False
+    return any(
+        _is_ic_footprint(fp) and (_can_drive(fp, net, sink=False) or _can_drive(fp, net, sink=True))
+        for fp in fitted
+    )
+
+
 def _has_forward_control(
     fp: Footprint, net_index: dict[str, list[Footprint]], voltage: VoltageLookup
 ) -> bool:
@@ -751,12 +762,28 @@ def _evaluate_single_led(
     """Branch on a voltage range only when this LED's drive path reads it."""
 
     def evaluate(corner: dict[str, float]) -> LedEvaluation:
-        def voltage(net: str) -> tuple[float | None, str | None]:
+        def fixed_voltage(net: str) -> tuple[float | None, str | None]:
+            # Checking a switch's ground return must not recurse into driver lookup.
             if net in corner:
                 return corner[net], f"voltage map ('{net}')"
             if net in config.net_voltage_ranges:
                 raise _UnresolvedRange(net)
-            return _resolve_net_voltage(net, config.net_voltages)
+            if net in config.net_voltages:
+                return config.net_voltages[net], f"voltage map ('{net}')"
+            if _is_ground_net(net):
+                return 0.0, f"ground ('{net}')"
+            return None, None
+
+        def voltage(net: str) -> tuple[float | None, str | None]:
+            value, source = fixed_voltage(net)
+            if value is not None:
+                return value, source
+            inferred = rail_voltage_from_name(net)
+            if inferred is None or _has_signal_driver(net, net_index, fixed_voltage):
+                # Even a short name like 12VS can be a switched return.
+                # Leave driven endpoints to the GPIO and transistor checks.
+                return None, None
+            return inferred, f"net '{net}'"
 
         try:
             return _evaluate_single_led_at(led_fp, net_index, config, voltage)
@@ -830,12 +857,16 @@ def _evaluate_single_led_at(
     ambiguity_reasons: list[str] = []
 
     for net_name in led_nets:
-        if _is_ground_net(net_name) or infer_rail_voltage(net_name) is not None:
+        if _is_ground_net(net_name):
             continue
         mapped = net_name in config.net_voltages or net_name in config.net_voltage_ranges
-        # A two-pad mapped endpoint can look identical to a measured junction
-        # when the supply or return comes from outside the PCB.
-        if mapped and net_name not in config.junction_nets:
+        if mapped:
+            # Only an explicit junction declaration distinguishes a measurement
+            # from a mapped supply or return, regardless of the net's name.
+            if net_name not in config.junction_nets:
+                continue
+        elif rail_voltage_from_name(net_name, allow_qualifiers=False) is not None:
+            # A plain rail is an endpoint. A name like 3V3_LED may be a junction.
             continue
         # A probe on a mapped node can also supply external current. Require
         # an exclusive LED/resistor junction before attributing its current.
@@ -865,7 +896,7 @@ def _evaluate_single_led_at(
                     if mapped:
                         # A measured junction needs a plausible drive path through the
                         # resistor. A pull-up to an input alone cannot provide one.
-                        far = _net_voltage_bounds(far_net, config)
+                        far = _net_voltage_bounds(far_net, config, voltage)
                         if far is None and not any(
                             _can_drive(fp, far_net, sink=anode != net_name)
                             for fp in net_index.get(far_net, ())
@@ -874,7 +905,7 @@ def _evaluate_single_led_at(
                         # A mapped supply or return can also feed an independent
                         # load. Current through a series resistor must flow toward
                         # the anode or away from the cathode at this junction.
-                        near = _net_voltage_bounds(net_name, config)
+                        near = _net_voltage_bounds(net_name, config, voltage)
                         if (
                             near is not None
                             and far is not None
@@ -914,8 +945,25 @@ def _evaluate_single_led_at(
                     )
 
     if len(series_candidates) > 1:
-        r_refs = ", ".join(sorted(c[0].reference for c in series_candidates))
-        return not_checked(f"multiple series resistors ({r_refs})")
+        # A resistor from a named supply to ground may be a bleeder. Use
+        # this only to break a tie: with a reversed LED, its only series
+        # resistor can look exactly like a bleeder on a net such as 3V3_LED.
+        preferred = []
+        for candidate in series_candidates:
+            _, junction, far_net, _ = candidate
+            stated_v = rail_voltage_from_name(junction)
+            if stated_v is not None and junction not in config.junction_nets:
+                far = _net_voltage_bounds(far_net, config, voltage)
+                if far is not None and (
+                    (junction == anode and far[1] <= 0.0 < stated_v)
+                    or (junction == cathode and stated_v < 0.0 <= far[0])
+                ):
+                    continue
+            preferred.append(candidate)
+        if len(preferred) != 1:
+            r_refs = ", ".join(sorted(c[0].reference for c in series_candidates))
+            return not_checked(f"multiple series resistors ({r_refs})")
+        series_candidates = preferred
     if not series_candidates:
         if ambiguity_reasons:
             return not_checked(ambiguity_reasons[0])
@@ -1060,10 +1108,13 @@ def _evaluate_single_led_at(
 
     assert v_res is not None and v_led is not None
     v_supply = v_res - v_led if resistor_on_anode else v_led - v_res
-    mid_voltage, mid_source = voltage(mid_net)
-    if mid_voltage is not None:
-        vf_v = mid_voltage - v_led if resistor_on_anode else v_led - mid_voltage
-        vf_source = mid_source or "mapped junction"
+    # Only the voltage map measures a junction. "3V3_LED" names the rail that
+    # feeds the resistor, not the voltage across the LED.
+    if mid_net in config.net_voltages or mid_net in config.net_voltage_ranges:
+        mid_voltage, mid_source = voltage(mid_net)
+        if mid_voltage is not None:
+            vf_v = mid_voltage - v_led if resistor_on_anode else v_led - mid_voltage
+            vf_source = mid_source or "mapped junction"
     target_ma = override.target_ma if override.target_ma is not None else config.target_ma
     tolerance = override.tolerance if override.tolerance is not None else config.tolerance
 

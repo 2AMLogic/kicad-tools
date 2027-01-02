@@ -23,9 +23,9 @@ Topology is extracted with
 :func:`kicad_tools.operations.netlist.build_netlist_from_schematic`; field and
 resistor values are parsed with
 :func:`kicad_tools.spec.units.parse_unit_value`; the rail voltage is inferred
-from the power-net *name* by :func:`infer_rail_voltage`, whose conventions are
-informed by the rail-name regex prior art in
-:mod:`kicad_tools.analysis.analog_detect`.
+from the power-net *name* by :func:`infer_rail_voltage`, which reads it with
+the shared rail-name rules
+(:func:`kicad_tools.router.net_class.rail_voltage_from_name`).
 
 This module is advisory only: it **never raises** on malformed geometry, bad
 field values, or un-inspectable data -- every failure path degrades to a SKIP
@@ -48,6 +48,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools.operations.netlist import build_netlist_from_schematic
+from kicad_tools.router.net_class import rail_voltage_from_name
+from kicad_tools.schema.label import label_net_name
 from kicad_tools.spec.units import parse_unit_value
 
 if TYPE_CHECKING:
@@ -76,21 +78,6 @@ STATUS_SKIP = "SKIP"
 CHECK_LED = "led_overcurrent"
 CHECK_CAP = "cap_derating"
 
-# European rail notation (3V3 -> 3.3, 1V8 -> 1.8, 12V0 -> 12.0): digits, a 'V'
-# separator, then fractional digits. Checked before the decimal form so the
-# 'V' is read as the decimal point rather than a unit marker.
-_RAIL_EURO_RE = re.compile(r"(\d+)V(\d+)", re.IGNORECASE)
-
-# Decimal / integer volts with a trailing 'V' unit (+3.3V -> 3.3, +5V -> 5,
-# +12V -> 12, +5VA analog -> 5). The optional analog/marker suffix after 'V'
-# is ignored.
-_RAIL_DECIMAL_RE = re.compile(r"(\d+(?:\.\d+)?)V", re.IGNORECASE)
-
-# Named rails carrying an implied voltage by widely-used convention.
-_NAMED_RAIL_VOLTAGES: dict[str, float] = {
-    "VBUS": 5.0,  # USB bus voltage
-}
-
 # Resistor / LED / capacitor library-part recognition. We look at the part
 # portion of the lib_id (after the last ':') plus the reference prefix so the
 # checks fire on the dominant Device:* conventions without a hard dependency on
@@ -103,36 +90,29 @@ _RES_PARTS = frozenset({"R", "R_SMALL", "R_US"})
 def infer_rail_voltage(net_name: str | None) -> float | None:
     """Infer a rail's working voltage (V) from its net *name*.
 
-    Deterministic name-based inference for conventional power-rail names:
-    ``+3.3V`` / ``3V3`` -> 3.3, ``+5V`` -> 5.0, ``+12V`` -> 12.0,
-    ``1V8`` -> 1.8, ``+5VA`` (analog) -> 5.0, ``VBUS`` -> 5.0. Names that
-    carry no parseable voltage (``VCC``, ``VBAT``, ``+VIN``, ``GND``, and
-    auto-generated ``Net-(...)`` names) return ``None`` -- the rail voltage is
-    unknown, so the caller SKIPs rather than guesses.
+    The magnitude of
+    :func:`kicad_tools.router.net_class.rail_voltage_from_name`: ``+3.3V`` /
+    ``3V3`` -> 3.3, ``+5VA`` (analog) -> 5.0, ``1P8V`` -> 1.8, ``VBUS`` -> 5.0,
+    and ``-12V`` -> 12.0, since the magnitude is the stress the cap/LED sees.
 
-    The magnitude is returned for negative rails (``-12V`` -> 12.0) since it is
-    the stress the cap/LED sees. Never raises.
+    ``None`` means the rail voltage is unknown, so the caller SKIPs rather
+    than guesses: names that carry no voltage (``VCC``, ``VBAT``, ``+VIN``,
+    ``GND``, ``0V``, auto-generated ``Net-(...)`` names) and signals that only
+    mention one (``EN_12V``, ``3V3_EN``). Never raises.
     """
-    if not net_name:
-        return None
-    name = net_name.strip().lstrip("/")
-    if not name:
-        return None
+    volts = rail_voltage_from_name(net_name)
+    return None if volts is None else abs(volts)
 
-    upper = name.upper()
-    if upper in _NAMED_RAIL_VOLTAGES:
-        return _NAMED_RAIL_VOLTAGES[upper]
 
-    try:
-        m = _RAIL_EURO_RE.search(name)
-        if m:
-            return float(f"{m.group(1)}.{m.group(2)}")
-        m = _RAIL_DECIMAL_RE.search(name)
-        if m:
-            return float(m.group(1))
-    except (ValueError, TypeError):
-        return None
-    return None
+def _net_rail_voltage(netlist: Netlist, name: str) -> float | None:
+    """:func:`infer_rail_voltage` for a net of a schematic-built *netlist*.
+
+    Its names hold literal label text, where a ``/`` is part of the label
+    (``12V/OUT``, ``EN/12V``) unless ``qualified_labels`` says that a sheet
+    path was put in front. The parser expects PCB names, which spell that
+    ``/`` as ``{slash}``.
+    """
+    return infer_rail_voltage(label_net_name(netlist.qualified_labels.get(name, name)))
 
 
 @dataclass
@@ -404,13 +384,13 @@ class ElectricalRatingAnalyzer:
         rail_net: str | None = None
         rail_v: float | None = None
         for name in [n for n in r_nets if n != mid_net]:
-            v = infer_rail_voltage(name)
+            v = _net_rail_voltage(netlist, name)
             if v is not None:
                 rail_net, rail_v = name, v
                 break
         if rail_v is None:
             for name in [n for n in led_nets if n != mid_net]:
-                v = infer_rail_voltage(name)
+                v = _net_rail_voltage(netlist, name)
                 if v is not None:
                     rail_net, rail_v = name, v
                     break
@@ -474,7 +454,7 @@ class ElectricalRatingAnalyzer:
         rail_net: str | None = None
         rail_v: float | None = None
         for name in self._pin_nets(netlist, ref):
-            v = infer_rail_voltage(name)
+            v = _net_rail_voltage(netlist, name)
             if v is not None and (rail_v is None or v > rail_v):
                 rail_net, rail_v = name, v
         if rail_v is None:
