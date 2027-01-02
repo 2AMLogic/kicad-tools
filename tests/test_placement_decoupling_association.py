@@ -677,21 +677,43 @@ def test_placement_optimize_cluster_follows_designated_pins(
     assert springs == {"C1": ("U1", "1"), "C2": ("U2", "1")}
 
 
-def test_cluster_saves_with_a_designated_oscillator(tmp_path, capsys):
-    """Pulling C1 towards U2 instead of OSC1 moves U2 too far from fixed C2."""
+@pytest.mark.parametrize(
+    "oscillator, ground, iterations",
+    # ``X1`` is also a crystal reference: its rail must not count as a timing net.
+    [("OSC1", "GND", 38), ("X1", "PGND", 36)],
+)
+def test_cluster_saves_with_a_designated_oscillator(
+    tmp_path, capsys, monkeypatch, oscillator, ground, iterations
+):
+    """Pulling C1 towards U2 instead of the oscillator moves U2 too far from fixed C2."""
+    from kicad_tools.optim import PlacementOptimizer
     from tests.test_bypass_distance_rule import _board
+
+    springs = set()
+    add_cluster = PlacementOptimizer.add_cluster
+
+    def record(self, cluster):
+        add_cluster(self, cluster)
+        springs.update(
+            (s.comp1_ref, s.pin1_num, s.comp2_ref, s.pin2_num)
+            for s in self.springs
+            if s.net_name.startswith("_cluster_")
+        )
+
+    monkeypatch.setattr(PlacementOptimizer, "add_cluster", record)
 
     source = _board(tmp_path, c1=23.5, c2=63.5)
     schematic = source.with_suffix(".kicad_sch")
     schematic.write_text(
         schematic.read_text()
-        .replace("U1", "OSC1")
+        .replace("U1", oscillator)
         .replace('(lib_id "Test:IC")', '(lib_id "Oscillator:Osc")', 1)
         .replace("+3V3", "+3.3V")
+        .replace("GND", ground)
     )
-    board = source.read_text().rstrip()[:-1].replace("U1", "OSC1").replace("+3V3", "+3.3V")
+    board = source.read_text().rstrip()[:-1].replace("U1", oscillator)
     source.write_text(
-        board
+        board.replace("+3V3", "+3.3V").replace("GND", ground)
         + """
         (gr_rect (start 0 0) (end 80 30) (stroke (width 0.05) (type default))
           (fill none) (layer "Edge.Cuts")))
@@ -699,9 +721,16 @@ def test_cluster_saves_with_a_designated_oscillator(tmp_path, capsys):
     )
     output = tmp_path / "placed.kicad_pcb"
     rc, result = _placement_result(
-        capsys, source, ["--cluster"], "-o", str(output), fixed="OSC1,C2", iterations=38
+        capsys,
+        source,
+        ["--cluster"],
+        "-o",
+        str(output),
+        fixed=f"{oscillator},C2",
+        iterations=iterations,
     )
     assert rc == 0 and result["success"] and output.is_file(), result
+    assert springs == {(oscillator, "1", "C1", "1"), ("U2", "1", "C2", "1")}
 
 
 def test_placement_optimize_no_designations(swapped_board, placement_mode, tmp_path, capsys):
@@ -794,3 +823,51 @@ def test_snap_measures_to_the_pin_of_an_off_axis_ic(tmp_path, monkeypatch, angle
     distance = math.dist(saved.get_pad_position("C1", "1"), saved.get_pad_position("U1", "1"))
     (move,) = moves
     assert move.after_mm == pytest.approx(distance, abs=1e-3)
+
+
+@pytest.mark.parametrize("angle", [0, 12.075, 45, 110, 341.87])
+def test_snap_keeps_saved_courtyards_apart(tmp_path, angle):
+    """U1 keeps its angle on disk, so its courtyard must be tested at it (#12128)."""
+    from kicad_tools.cli.optimize_placement_cmd import snap_and_check_designated_caps
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.checker import DRCChecker
+    from tests.test_placement_decoupling import _silk_board
+
+    def courtyard(width, height):
+        return (
+            f"(fp_rect (start {-width / 2} {-height / 2}) (end {width / 2} {height / 2})"
+            ' (stroke (width 0.05) (type default)) (fill none) (layer "F.CrtYd"))'
+        )
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(
+        _silk_board()
+        .replace('(39 "F.Mask" user)', '(39 "F.Mask" user) (47 "F.CrtYd" user)')
+        .replace("(at 15.0 15.0 0)", f"(at 15.0 15.0 {angle}) {courtyard(8, 4)}")
+        .replace("(at 26.0 26.0 0)", f"(at 26.0 26.0 0) {courtyard(3.6, 1.8)}")
+    )
+    pin = SupplyPin("U1", "1")
+    group = DecouplingGroup("+3V3", (DecouplingCap("C1", "1", "2"),), (pin,), (("C1", pin),))
+    assert snap_and_check_designated_caps(board, [group], set(), 6.0) == []
+
+    saved = PCB.load(str(board))
+    assert saved.get_footprint("C1").position != (26.0, 26.0)
+    checker = DRCChecker(saved, manufacturer="jlcpcb", layers=2)
+    found = checker.check_courtyard_overlap().violations
+    # R9 has no courtyard in this fixture, which is its own warning.
+    assert [v for v in found if v.rule_id != "courtyard_missing"] == []
+
+
+@pytest.mark.parametrize(
+    "turn, gap, closer",
+    [(0, 0.9, False), (0, 1.1, True), (45, 0.5, False), (45, 0.7, True)],
+)
+def test_boxes_closer_than(turn, gap, closer):
+    """A 2 x 2 box and one 3 mm away; turned 45 degrees its corner reaches nearer."""
+    from kicad_tools.placement.decoupling import _boxes_closer_than, _extent_corners
+
+    extents = {"A": (-1.0, -1.0, 1.0, 1.0)}
+    a = _extent_corners(extents, "A", 0.0, 0.0, 0.0, 0)
+    b = _extent_corners(extents, "A", 3.0, 0.0, 0.0, 0, turn)
+    assert _boxes_closer_than(a, b, gap) is closer
+    assert _boxes_closer_than(b, a, gap) is closer

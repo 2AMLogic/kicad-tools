@@ -25,6 +25,7 @@ from kicad_tools.optim.components import (
     Keepout,
     Pin,
     Spring,
+    net_names_by_id,
 )
 from kicad_tools.optim.config import PlacementConfig
 from kicad_tools.optim.constraints import (
@@ -987,6 +988,8 @@ class PlacementOptimizer:
         takes that pin (issue #12128): the detector records its own pairing
         there, including the pins the schematic designates, so the springs
         pull each cap to the pin the save-time decoupling check measures.
+        Nets are matched by number, so a pin that lacks its net's name still
+        pairs; pins without a net number are matched by name.
         Returns False (caller falls back to the anchor-centre springs) when
         no member shares a non-ground net with the anchor.
         """
@@ -998,12 +1001,20 @@ class PlacementOptimizer:
         )
         from kicad_tools.router.net_class import is_ground_rail_name
 
-        groups: dict[str, tuple[list[DecouplingCap], list[SupplyPin]]] = {}
+        names = net_names_by_id(self.components)
+
+        def net_of(pin: Pin) -> int | str:
+            return pin.net if pin.net > 0 else pin.net_name
+
+        def is_ground(pin: Pin) -> bool:
+            return is_ground_rail_name(names.get(pin.net, pin.net_name))
+
+        groups: dict[int | str, tuple[list[DecouplingCap], list[SupplyPin]]] = {}
         positions: dict[tuple[str, str], tuple[float, float]] = {}
         for pin in anchor_comp.pins:
-            if not pin.net_name or is_ground_rail_name(pin.net_name):
+            if not net_of(pin) or is_ground(pin):
                 continue
-            groups.setdefault(pin.net_name, ([], []))[1].append(
+            groups.setdefault(net_of(pin), ([], []))[1].append(
                 SupplyPin(anchor_comp.ref, pin.number)
             )
             positions[(anchor_comp.ref, pin.number)] = (pin.x, pin.y)
@@ -1011,21 +1022,21 @@ class PlacementOptimizer:
             member = self._component_map.get(member_ref)
             if member is None:
                 continue
-            ground = next((p for p in member.pins if is_ground_rail_name(p.net_name)), None)
-            supply = next((p for p in member.pins if p.net_name in groups), None)
+            ground = next((p for p in member.pins if is_ground(p)), None)
+            supply = next((p for p in member.pins if net_of(p) in groups), None)
             if supply is None or ground is None:
                 continue
-            groups[supply.net_name][0].append(
+            groups[net_of(supply)][0].append(
                 DecouplingCap(member_ref, supply.number, ground.number)
             )
             positions[(member_ref, supply.number)] = (supply.x, supply.y)
 
         made = False
-        for net_name, (caps, pins) in groups.items():
+        for net, (caps, pins) in groups.items():
             if not caps:
                 continue
             group = DecouplingGroup(
-                net_name,
+                names.get(net, "") if isinstance(net, int) else net,
                 tuple(caps),
                 tuple(pins),
                 tuple(

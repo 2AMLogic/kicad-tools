@@ -340,6 +340,78 @@ class TestPowerClustersSharedPairing:
         for order in itertools.permutations(parts):
             assert _power_members(list(order)) == {"U1": ["C1"]}
 
+    @pytest.mark.parametrize(
+        "rail, annotated, designated",
+        [("+3.3V", False, False), ("OSC_SUPPLY", True, False), ("OSC_SUPPLY", False, True)],
+    )
+    def test_oscillator_supply_is_not_a_timing_connection(self, rail, annotated, designated):
+        from kicad_tools.placement.decoupling import SupplyPin
+
+        def part(ref, *nets):
+            return Component(
+                ref=ref,
+                pins=[
+                    Pin(
+                        number=str(i),
+                        x=0.0,
+                        y=0.0,
+                        net=net,
+                        net_name=name,
+                        pintype="power_in" if annotated and name == rail else "",
+                    )
+                    for i, (net, name) in enumerate(nets, 1)
+                ],
+            )
+
+        supply, ground, clock = (1, rail), (2, "PGND"), (3, "MCLK")
+        oscillator = part("X1", supply, ground, clock)
+        bypass = part("C1", supply, ground)
+        other = part("U2", supply, ground)
+        pins = {"C1": SupplyPin("X1", "1")} if designated else None
+
+        detector = ClusterDetector([oscillator, bypass, other])
+        assert detector.detect_timing_clusters(pins) == []
+
+        # The clock net still ties the oscillator and its load to the IC it drives.
+        parts = [oscillator, bypass, other, part("U3", supply, ground, clock)]
+        parts.append(part("C2", clock, ground))
+        [cluster] = ClusterDetector(parts).detect_timing_clusters(pins)
+        assert (cluster.anchor, cluster.members) == ("U3", ["X1", "C2"])
+
+    def test_springs_follow_a_supply_pin_that_lacks_its_net_name(self):
+        from kicad_tools.optim.geometry import Polygon
+        from kicad_tools.optim.placement import PlacementOptimizer
+        from kicad_tools.placement.decoupling import SupplyPin
+
+        parts = [
+            Component(
+                ref="U1",
+                pins=[
+                    Pin(number="1", x=0.0, y=0.0, net=2, net_name="GND"),
+                    Pin(number="7", x=5.0, y=0.0, net=1, pintype="power_in"),
+                ],
+            ),
+            Component(
+                ref="C1",
+                pins=[
+                    Pin(number="1", x=9.0, y=0.0, net=2, net_name="GND"),
+                    Pin(number="2", x=8.0, y=0.0, net=1, net_name="VCC"),
+                ],
+            ),
+        ]
+        [cluster] = ClusterDetector(parts).detect_power_clusters({"C1": SupplyPin("U1", "7")})
+        assert cluster.member_pins == {"C1": "7"}
+        optimizer = PlacementOptimizer(Polygon.rectangle(0, 0, 50, 50))
+        for part in parts:
+            optimizer.add_component(part)
+        optimizer.add_cluster(cluster)
+        springs = [
+            (s.comp1_ref, s.pin1_num, s.comp2_ref, s.pin2_num)
+            for s in optimizer.springs
+            if s.net_name == "_cluster_power"
+        ]
+        assert springs == [("U1", "7", "C1", "2")]
+
     def test_member_pins_record_the_supply_pin_each_capacitor_was_given(self):
         ic = Component(
             ref="U1",

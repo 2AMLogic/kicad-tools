@@ -776,25 +776,54 @@ def _violation(score: PlacementScore, config: PlacementCostConfig) -> float:
     )
 
 
-def _extent_bbox(
+def _extent_corners(
     extents: Mapping[str, tuple[float, float, float, float]] | None,
     reference: str,
     x: float,
     y: float,
     rotation: float,
     side: int,
-) -> tuple[float, float, float, float] | None:
-    """Board-space box of *reference*'s local extent placed at ``(x, y)``."""
+    turn_deg: float = 0.0,
+) -> list[tuple[float, float]] | None:
+    """Board-space corners, in order, of *reference*'s local extent at ``(x, y)``.
+
+    *turn_deg* turns the box in the footprint's own frame first, for a part
+    whose real angle is not the 90-degree step in *rotation*.
+    """
     if not extents or reference not in extents:
         return None
+    from kicad_tools.core.geometry import rotate_pad_offset
+
     from .vector import PadDef, _transform_pad
 
     x0, y0, x1, y1 = extents[reference]
-    corners = [
-        _transform_pad(PadDef("", cx, cy, 0.0, 0.0), x, y, rotation, side)
-        for cx, cy in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))
-    ]
-    return _pad_bbox(corners)
+    corners = []
+    for corner in ((x0, y0), (x0, y1), (x1, y1), (x1, y0)):
+        cx, cy = rotate_pad_offset(*corner, turn_deg) if turn_deg else corner
+        pad = _transform_pad(PadDef("", cx, cy, 0.0, 0.0), x, y, rotation, side)
+        corners.append((pad.x, pad.y))
+    return corners
+
+
+def _boxes_closer_than(
+    a: Sequence[tuple[float, float]], b: Sequence[tuple[float, float]], gap_mm: float
+) -> bool:
+    """Is no side of either rectangle a line that parts them by *gap_mm*?
+
+    Rectangles at any angle. Corner to corner, this can reject a pair that is
+    a little over *gap_mm* apart; it never accepts a pair that is closer.
+    """
+    for box in (a, b):
+        for (px, py), (qx, qy) in (box[:2], box[1:3]):
+            length = math.hypot(qx - px, qy - py)
+            if not length:
+                continue
+            ux, uy = (qx - px) / length, (qy - py) / length
+            on_a = [x * ux + y * uy for x, y in a]
+            on_b = [x * ux + y * uy for x, y in b]
+            if min(on_b) - max(on_a) >= gap_mm or min(on_a) - max(on_b) >= gap_mm:
+                return False
+    return True
 
 
 def _escape_lanes(
@@ -863,6 +892,7 @@ def snap_decoupling_caps(
     cap_values: Mapping[str, float] | None = None,
     allow_flip: bool | Collection[str] = False,
     fixed_refs: Collection[str] = (),
+    off_axis: Mapping[str, float] | None = None,
 ) -> tuple[PlacementVector, list[SnapMove]]:
     """Move each decoupling cap to the nearest free spot beside its pin.
 
@@ -929,6 +959,10 @@ def snap_decoupling_caps(
             ordering; caps missing from the map are not ordered.
         allow_flip: Allow all caps, or only the named caps, to flip to their IC side.
         fixed_refs: Leave these caps in place and include them in value ordering.
+        off_axis: ``reference -> degrees`` a part really sits at beyond its
+            90-degree step in *vector* (issue #12128). Its *extents* box is
+            turned by that much for the *yard_gap_mm* rule, until the snap
+            moves it: a moved cap is written on its step.
 
     Returns:
         ``(new_vector, moves)``.
@@ -992,6 +1026,7 @@ def snap_decoupling_caps(
 
     angles = [2 * math.pi * k / directions for k in range(directions)]
     moves: list[SnapMove] = []
+    turned = dict(off_axis or {})
 
     for net, cap, pin, before in pairs:
         if cap.reference in fixed_refs:
@@ -1013,12 +1048,18 @@ def snap_decoupling_caps(
             bb for j, pc in enumerate(placed) if j != ci and (bb := _pad_bbox(pc.pads)) is not None
         ]
         yards = [
-            yb
+            corners
             for j, pc in enumerate(placed)
             if j != ci
             and (
-                yb := _extent_bbox(
-                    extents, pc.reference, pc.x, pc.y, pc.rotation, pc.side ^ components[j].side
+                corners := _extent_corners(
+                    extents,
+                    pc.reference,
+                    pc.x,
+                    pc.y,
+                    pc.rotation,
+                    pc.side ^ components[j].side,
+                    turned.get(pc.reference, 0.0),
                 )
             )
         ]
@@ -1028,15 +1069,9 @@ def snap_decoupling_caps(
 
         def legal(
             bb: tuple[float, float, float, float],
-            yard: tuple[float, float, float, float] | None = None,
+            yard: Sequence[tuple[float, float]] | None = None,
         ) -> bool:
-            if yard is not None and any(
-                yard[0] < o[2] + yard_gap_mm
-                and o[0] < yard[2] + yard_gap_mm
-                and yard[1] < o[3] + yard_gap_mm
-                and o[1] < yard[3] + yard_gap_mm
-                for o in yards
-            ):
+            if yard and any(_boxes_closer_than(yard, o, yard_gap_mm) for o in yards):
                 return False
             if (
                 bb[0] < board.min_x + margin_mm
@@ -1109,7 +1144,7 @@ def snap_decoupling_caps(
                     bb = _pad_bbox(
                         [_transform_pad(p, cx, cy, rot, side ^ cap_def.side) for p in cap_def.pads]
                     )
-                    yard = _extent_bbox(extents, cap.reference, cx, cy, rot, side ^ cap_def.side)
+                    yard = _extent_corners(extents, cap.reference, cx, cy, rot, side ^ cap_def.side)
                     if bb is None or not legal(bb, yard):
                         continue
                     trial = data.copy()
@@ -1129,6 +1164,7 @@ def snap_decoupling_caps(
                         data, best_score, best_violation = trial, score, violation
                         best_coverage = cov
                         accepted = True
+                        turned.pop(cap.reference, None)
                         moves.append(
                             SnapMove(cap.reference, f"{pin.reference}.{pin.pad}", before, after)
                         )

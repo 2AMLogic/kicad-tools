@@ -38,7 +38,7 @@ import sys
 import tempfile
 import time
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, ParamSpec, Sequence, TypeVar
 
@@ -521,44 +521,43 @@ def designated_decoupling_groups(source: Path, pcb: PCB, *, quiet: bool) -> list
     return groups
 
 
-def _keep_off_axis_pads(
-    pcb_path: str, components: Sequence[ComponentDef], movable: Collection[str]
-) -> list[ComponentDef]:
-    """Model the footprints the snap leaves alone at their angle on the board.
-
-    A placement vector holds rotation in 90-degree steps, but only the snapped
-    caps are written back: an IC the optimizer left at 342 degrees stays there.
-    Turning its local pads by the remainder puts each decoded pad where the
-    board has it, so the snap measures to the same pin as the check after it
-    (issue #12128).
-    """
-    from kicad_tools.core.geometry import rotate_pad_offset
+def _off_axis_angles(pcb_path: str) -> dict[str, float]:
+    """Degrees each footprint sits beyond the 90-degree step ``encode`` picks."""
     from kicad_tools.schema.pcb import PCB
 
-    angles = {fp.reference: fp.rotation for fp in PCB.load(pcb_path).footprints}
-    out: list[ComponentDef] = []
-    for comp in components:
-        angle = angles.get(comp.reference, 0.0)
-        rest = angle - 90.0 * round(angle / 90.0)  # the step ``encode`` picks
-        if comp.reference in movable or abs(rest) < 1e-9:
-            out.append(comp)
-            continue
-        cos, sin = abs(math.cos(math.radians(rest))), abs(math.sin(math.radians(rest)))
-        pads = []
-        for pad in comp.pads:
-            x, y = rotate_pad_offset(pad.local_x, pad.local_y, rest)
-            pads.append(
-                dataclasses.replace(
-                    pad,
-                    local_x=x,
-                    local_y=y,
-                    # Pads are axis-aligned boxes here: use the enclosing one.
-                    size_x=pad.size_x * cos + pad.size_y * sin,
-                    size_y=pad.size_x * sin + pad.size_y * cos,
-                )
+    rest = {
+        fp.reference: fp.rotation - 90.0 * round(fp.rotation / 90.0)
+        for fp in PCB.load(pcb_path).footprints
+    }
+    return {ref: angle for ref, angle in rest.items() if abs(angle) >= 1e-9}
+
+
+def _turn_pads(comp: ComponentDef, angle: float) -> ComponentDef:
+    """*comp* with its local pads turned by *angle* degrees.
+
+    A placement vector holds rotation in 90-degree steps, but the save-step
+    snap writes back only the caps it moves: an IC the optimizer left at 342
+    degrees stays there. Turning its local pads by the remainder puts each
+    decoded pad where the board has it, so the snap measures to the same pin
+    as the check after it (issue #12128).
+    """
+    from kicad_tools.core.geometry import rotate_pad_offset
+
+    cos, sin = abs(math.cos(math.radians(angle))), abs(math.sin(math.radians(angle)))
+    pads = []
+    for pad in comp.pads:
+        x, y = rotate_pad_offset(pad.local_x, pad.local_y, angle)
+        pads.append(
+            dataclasses.replace(
+                pad,
+                local_x=x,
+                local_y=y,
+                # Pads are axis-aligned boxes here: use the enclosing one.
+                size_x=pad.size_x * cos + pad.size_y * sin,
+                size_y=pad.size_x * sin + pad.size_y * cos,
             )
-        out.append(dataclasses.replace(comp, pads=tuple(pads)))
-    return out
+        )
+    return dataclasses.replace(comp, pads=tuple(pads))
 
 
 def snap_and_check_designated_caps(
@@ -571,7 +570,14 @@ def snap_and_check_designated_caps(
     if movable:
         path = str(candidate)
         components, nets, board, rules, origin = _read_board_data(path)
-        components = _keep_off_axis_pads(path, components, movable)
+        off_axis = _off_axis_angles(path)
+        # A cap the snap may move keeps its own pads: it is written on its step.
+        components = [
+            _turn_pads(c, off_axis[c.reference])
+            if c.reference in off_axis and c.reference not in movable
+            else c
+            for c in components
+        ]
         vector, moves = snap_decoupling(
             _read_current_vector(path, components),
             path,
@@ -585,6 +591,7 @@ def snap_and_check_designated_caps(
             fixed_refs=fixed_refs,
             flippable_refs=movable,
             max_radius_mm=radius_mm,
+            off_axis=off_axis,
         )
         if moves:
             _write_placements_to_pcb(
@@ -619,6 +626,7 @@ def snap_decoupling(
     ref_sheets: dict[str, str] | None = None,
     pad_anchored: bool = False,
     max_radius_mm: float = DEFAULT_DECOUPLING_RADIUS_MM,
+    off_axis: Mapping[str, float] | None = None,
 ) -> tuple[PlacementVector, list[SnapMove]]:
     """Run the post-optimize decoupling-cap snap (issue #6020).
 
@@ -636,6 +644,10 @@ def snap_decoupling(
 
     *ref_sheets* (issue #10146) keeps the snap's acceptance scoring on the
     same schematic-group terms as the optimizer loop.
+
+    *off_axis* (issue #12128) names the parts that will stay at an angle the
+    vector cannot hold, so that courtyards are kept clear as they are on the
+    board. Leave it out when every part is written back from the vector.
     """
     if not decoupling_groups:
         return vector, []
@@ -673,6 +685,7 @@ def snap_decoupling(
         cap_values=_read_cap_values(pcb_path),
         allow_flip=flippable_refs,
         fixed_refs=fixed_refs,
+        off_axis=off_axis,
     )
 
 

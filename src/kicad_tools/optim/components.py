@@ -8,6 +8,7 @@ and keepout zones used in the force-directed placement algorithm.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -236,6 +237,15 @@ class Spring:
     rest_length: float = 0.0  # Natural length (usually 0 for nets)
     net: int = 0
     net_name: str = ""
+
+
+def net_names_by_id(components: Iterable[Component]) -> dict[int, str]:
+    """Net number -> name, from whichever pins carry the name.
+
+    A pin may hold a net number without its name. The number identifies the
+    net, so a name on any other pin of that net applies to it too.
+    """
+    return {p.net: p.net_name for c in components for p in c.pins if p.net > 0 and p.net_name}
 
 
 @dataclass
