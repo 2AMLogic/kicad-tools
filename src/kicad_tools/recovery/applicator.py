@@ -12,6 +12,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from kicad_tools.core.board_outline import board_outline_bounds
 from kicad_tools.schema.pcb import _flip_side_layer
 
 from .types import (
@@ -800,6 +801,15 @@ class StrategyApplicator:
     def _get_board_bounds(self, pcb: PCB) -> Rectangle | None:
         """Get the board outline bounds, in the SAME frame as ``fp.position``.
 
+        The outline is measured by the shared
+        :func:`~kicad_tools.core.board_outline.board_outline_bounds`, the reader
+        ``kct route`` loads the same board with (issue #12165).  A private scan
+        of each graphic item's ``start``/``end`` misread every shape that is not
+        a line or a rectangle -- a polygon landed at negative coordinates, a
+        circle lost half its area, an arc lost its bulge and an outline drawn
+        inside a footprint was not found at all -- so :meth:`is_safe_to_apply`
+        refused valid moves on those boards and could allow one off the board.
+
         Frame correctness is load-bearing (issue #4468, the #3861 defect class):
         :class:`~kicad_tools.schema.pcb.PCB` resolves footprint positions into
         **board-relative** coordinates (relative to ``pcb.board_origin``) but
@@ -812,49 +822,37 @@ class StrategyApplicator:
         footprints at ``x:[15, 85]`` -- 8/8 footprints falsely out of bounds,
         which silently disabled the whole MOVE_COMPONENT recovery path there.
 
-        The Edge.Cuts coordinates are therefore shifted by ``-board_origin``.
+        The outline bounds are therefore shifted by ``-board_origin``.
         The no-outline fallback below already derives its bounds from
         ``fp.position`` and so is already in the right frame.
+
+        Raises:
+            ValueError: If the Edge.Cuts geometry present is malformed or
+                unsupported (text on Edge.Cuts, for one).  The shared reader
+                fails loud for every caller that asks for bounds directly
+                (issue #5274), and ``kct route`` already stops on such a board
+                when it loads it, before any move is considered.
         """
-        # Try to find board outline from edge cuts
-        min_x = float("inf")
-        min_y = float("inf")
-        max_x = float("-inf")
-        max_y = float("-inf")
+        outline = board_outline_bounds(pcb._sexp)
+        if outline is not None:
+            origin_x, origin_y = pcb.board_origin
+            return Rectangle(
+                outline[0] - origin_x,
+                outline[1] - origin_y,
+                outline[2] - origin_x,
+                outline[3] - origin_y,
+            )
 
-        origin_x, origin_y = getattr(pcb, "board_origin", (0.0, 0.0))
-
-        found = False
-        for item in pcb.graphic_items:
-            # Check if this is an edge cut
-            layer = getattr(item, "layer", None)
-            if layer is not None and "Edge" in str(layer):
-                found = True
-                # Get coordinates from the item
-                if hasattr(item, "start") and hasattr(item, "end"):
-                    min_x = min(min_x, item.start[0] - origin_x, item.end[0] - origin_x)
-                    min_y = min(min_y, item.start[1] - origin_y, item.end[1] - origin_y)
-                    max_x = max(max_x, item.start[0] - origin_x, item.end[0] - origin_x)
-                    max_y = max(max_y, item.start[1] - origin_y, item.end[1] - origin_y)
-                elif hasattr(item, "center") and hasattr(item, "radius"):
-                    min_x = min(min_x, item.center[0] - origin_x - item.radius)
-                    min_y = min(min_y, item.center[1] - origin_y - item.radius)
-                    max_x = max(max_x, item.center[0] - origin_x + item.radius)
-                    max_y = max(max_y, item.center[1] - origin_y + item.radius)
-
-        if not found:
-            # Fall back to component bounds with margin
-            for fp in pcb.footprints:
-                x, y = fp.position[0], fp.position[1]
-                min_x = min(min_x, x - 10)
-                min_y = min(min_y, y - 10)
-                max_x = max(max_x, x + 10)
-                max_y = max(max_y, y + 10)
-
-            if min_x == float("inf"):
-                return None
-
-        return Rectangle(min_x, min_y, max_x, max_y)
+        # No outline: fall back to component bounds with margin
+        positions = [fp.position for fp in pcb.footprints]
+        if not positions:
+            return None
+        return Rectangle(
+            min(p[0] for p in positions) - 10,
+            min(p[1] for p in positions) - 10,
+            max(p[0] for p in positions) + 10,
+            max(p[1] for p in positions) + 10,
+        )
 
     def _position_within_bounds(self, x: float, y: float, bounds: Rectangle) -> bool:
         """Check if a position is within board bounds (with margin)."""
