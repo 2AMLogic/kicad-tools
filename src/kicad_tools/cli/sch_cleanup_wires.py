@@ -152,27 +152,6 @@ def _is_collinear_overlap(
     return t_min >= -eps and t_max <= 1.0 + eps and (t_max - t_min) > eps
 
 
-def _build_connection_map(
-    schematic: Schematic,
-    wire_sexps: list[SExp],
-) -> set[tuple[int, int]]:
-    """Build a set of all electrically connected points (labels, junctions, pins).
-
-    This excludes wire endpoints themselves -- we build those separately
-    so we can check whether a given wire endpoint touches another wire.
-
-    The returned set covers all anchor kinds enumerated by
-    :func:`_collect_strong_anchors`, quantized to the 1 um bucket used for
-    fast exact lookup.  For tolerance-aware matching (e.g. against files
-    with sub-um float drift) callers should use the strong-anchor list
-    directly instead.
-    """
-    points: set[tuple[int, int]] = set()
-    for x, y in _collect_strong_anchors(schematic):
-        points.add(endpoint_bucket(x, y))
-    return points
-
-
 def _collect_strong_anchors(
     schematic: Schematic,
 ) -> list[tuple[float, float]]:
@@ -429,8 +408,8 @@ def find_cleanup_candidates(
     unique_wires = [ws for ws in unique_wires if id(ws) not in overlap_ids]
 
     # Phase 3: dangling wires (endpoints not connected to anything else)
-    connection_points = _build_connection_map(schematic, unique_wires)
     strong_anchors = _collect_strong_anchors(schematic)
+    connection_points = {endpoint_bucket(x, y) for x, y in strong_anchors}
     endpoint_counts = _wire_endpoint_counts(unique_wires, key=endpoint_bucket)
 
     for ws in unique_wires:
