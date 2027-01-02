@@ -14,6 +14,7 @@ stitch).  It now lives in :func:`kicad_tools.core.geometry.rotated_rect_bbox_dim
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from kicad_tools.cli.stitch_cmd import (
 from kicad_tools.core.geometry import CARDINAL_ROTATION_TOLERANCE_DEG, rotated_rect_bbox_dims
 from kicad_tools.core.sexp_file import load_pcb
 from kicad_tools.schema.pcb import PCB
+from kicad_tools.stitching import _snapshot
 from kicad_tools.validate import DRCChecker
 from kicad_tools.validate.rules.clearance import _transform_pad_dimensions
 from kicad_tools.validate.rules.via_pad_geometry import pad_absolute_bbox
@@ -391,8 +393,126 @@ def test_swapped_size_no_longer_rejects_a_clear_site(tmp_path: Path) -> None:
 
     assert result.via_in_pad_filtered == 0
     assert skipped == []
-    assert vias == [_U1_1_SITE]
+    # The via ends at x=111.025, 0.175 mm short of the neighbour's copper.
+    assert result.already_connected == 0
+    assert vias == [_U1_1_SITE, ("U1", "2", 112.7, 110.0)]
     assert _via_in_pad_errors(path) == []
+
+
+def _stitch_jlcpcb(tmp_path: Path, text: str, capsys) -> tuple[Path, dict]:
+    source = _load(tmp_path, text, "in.kicad_pcb")
+    saved = tmp_path / "out.kicad_pcb"
+    args = [str(source), "--net", "GND", "--mfr", "jlcpcb", "--avoid-pad-overlap"]
+    assert main([*args, "--format", "json", "-o", str(saved)]) == 0
+    return saved, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("filled", [False, True], ids=["no-plane", "filled-plane"])
+def test_rotated_pad_leaves_no_slit_on_saved_board(tmp_path: Path, capsys, filled: bool) -> None:
+    # At the +X site the annulus overlaps the rounded bounding box, but
+    # the real gap is 0.55 cos(20°) - 0.2 - 0.225 = 0.0918 mm.
+    text = _board("(at 1.35 0 20) (size 0.4 1.6)")
+    if filled:
+        text = text.replace(
+            "    (polygon",
+            '    (filled_polygon (layer "In1.Cu") '
+            "(pts (xy 90 90) (xy 130 90) (xy 130 130) (xy 90 130)))\n    (polygon",
+        )
+    else:
+        # The physical checker cannot grade a board with an unfilled zone.
+        text = text.split("  (zone")[0] + ")\n"
+    saved, report = _stitch_jlcpcb(tmp_path, text, capsys)
+
+    checker = DRCChecker(
+        PCB.load(str(saved)), manufacturer="jlcpcb", layers=4, physical_copper_gap_mm=0.15
+    )
+    assert not checker.check_physical_copper_gap().violations
+    assert not checker.check_via_in_pad().errors
+    assert report["pads_skipped"] == []
+    assert [v["pad"] for v in report["vias_added"]] == ["1", "2"]
+    if filled:
+        assert _snapshot(saved)["components"] == [["U1.1", "U1.2"]]
+
+
+def test_stub_cannot_claim_a_union_with_only_the_rotated_box(tmp_path: Path) -> None:
+    # The preferred diagonal stub runs parallel to U1.2. It crosses the
+    # box, but leaves a 0.6/sqrt(2) - 0.2 - 0.1 = 0.1243 mm slit.
+    text = _board("(at 1.3 0.7 45) (size 0.4 1.6)").split("  (zone")[0] + ")\n"
+    path = _load(tmp_path, text)
+    result = run_stitch(
+        path,
+        ["GND"],
+        preferred_sites={"U1.1": [(112, 112)]},
+        avoid_pad_overlap=True,
+        same_net_pad_gap_mm=0.15,
+    )
+    assert result.pads_skipped == []
+    assert result.already_connected == 1
+    assert _snapshot(path)["components"] == [["U1.1", "U1.2"]]
+    checker = DRCChecker(
+        PCB.load(str(path)), manufacturer="jlcpcb", layers=4, physical_copper_gap_mm=0.15
+    )
+    assert not checker.check_physical_copper_gap().violations
+
+
+@pytest.mark.parametrize("layer", ["F.Cu", "B.Cu"])
+def test_contact_along_the_stub_requires_a_shared_layer(tmp_path: Path, layer: str) -> None:
+    # U2.1 sits midway along the F.Cu stub, well away from either end.
+    text = (
+        PAD_OVERLAP_TEST_PCB.split('    (pad "2"')[0]
+        + f"""
+  )
+  (footprint "T:T" (layer "{layer}") (at 111 110)
+    (property "Reference" "U2" (at 0 -2 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.3 0.3) (layers "{layer}") (net 1 "GND"))
+  )
+)
+"""
+    )
+    path = _load(tmp_path, text)
+    result = run_stitch(path, ["GND"], preferred_sites={"U1.1": [(112, 110)]})
+    assert result.pads_skipped == []
+    assert result.already_connected == (1 if layer == "F.Cu" else 0)
+    assert [v.pad.reference for v in result.vias_added] == (
+        ["U1"] if layer == "F.Cu" else ["U1", "U2"]
+    )
+
+
+def test_swapped_size_joins_both_pads_on_saved_board(tmp_path: Path, capsys) -> None:
+    # This track passes through U1.1 and the far via site, but not U1.2.
+    # The second stub must actually bridge the gap to the track.
+    corners = [(110, 108), (112.7, 108), (112.7, 112), (110, 112), (110, 108)]
+    tracks = "".join(
+        f'  (segment (start {x} {y}) (end {u} {v}) (width 0.2) (layer "F.Cu") (net 1))\n'
+        for (x, y), (u, v) in zip(corners, corners[1:], strict=False)
+    )
+    text = _board(SWAPPED_SIZE).replace("  (zone", tracks + "  (zone")
+    saved, report = _stitch_jlcpcb(tmp_path, text, capsys)
+
+    assert _snapshot(saved)["components"] == [["U1.1", "U1.2"]]
+    assert report["already_connected"] == 0
+    assert report["pads_skipped"] == []
+    assert [(v["pad"], v["via_x"], v["via_y"]) for v in report["vias_added"]] == [
+        ("1", 110.8, 110.0),
+        ("2", 112.7, 110.0),
+    ]
+
+
+def test_unreached_neighbour_reports_its_own_blocked_site(tmp_path: Path) -> None:
+    # U1.3 covers the second site even though it is outside the work list.
+    third = '    (pad "3" smd rect (at 2.7 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "GND"))\n'
+    text = _board(SWAPPED_SIZE).replace("  )\n  (zone", third + "  )\n  (zone")
+    result = run_stitch(
+        _load(tmp_path, text),
+        ["GND"],
+        avoid_pad_overlap=True,
+        only_pads=frozenset({"U1.1", "U1.2"}),
+    )
+    assert result.already_connected == 0
+    assert [v.pad.pad_number for v in result.vias_added] == ["1"]
+    assert [(p.pad_number, why.split(":")[0]) for p, why in result.pads_skipped] == [
+        ("2", "via_in_pad")
+    ]
 
 
 def test_flag_off_still_places_the_via_the_checker_rejects(tmp_path: Path) -> None:

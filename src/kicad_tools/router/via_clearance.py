@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
 from kicad_tools.core.geometry import point_to_segment_distance
+from kicad_tools.router.clearance_kernel import KPad, KSegment, KVia, copper_gap
 
 if TYPE_CHECKING:
     from .primitives import Pad
@@ -514,14 +515,15 @@ def pad_union_corner_radius(
 
     Issue #9424 (Doctor follow-up): the union side of the slit band needs to
     know how much of the pad's bounding box is real copper.  ``None`` means
-    "unknown", and :func:`_pad_union_ok` then assumes the fully rounded
-    stadium inscribed in the box (contained by every rect, roundrect, oval and
-    circle pad of that box).  Known shapes give their exact radius: ``rect``
+    "unknown". Without an explicit copper shape, :func:`_pad_union_ok`
+    assumes the fully rounded stadium inscribed in the axis-aligned box.
+    Known shapes give their exact radius: ``rect``
     0 (the box IS the copper, so a via overlapping a square corner is a real
     union -- board 06's ``U2.B3`` escape via), ``circle``/``oval`` half the
     short side, ``roundrect`` ``rratio * min(w, h)`` when the file's ratio is
-    known.  A non-cardinal rotation returns ``None``: the AABB then encloses
-    air the pad does not cover, so only the conservative stadium is safe.
+    known. A non-cardinal rotation returns ``None``: even the stadium in the
+    AABB can extend outside the pad. Stitch supplies the actual rotated
+    copper separately for this case (#12171).
     """
     w, h = float(width), float(height)
     short = max(0.0, min(w, h))
@@ -545,10 +547,12 @@ class SameNetPadBox(tuple[float, float, float, float]):
     passes (indexing, unpacking, equality); the union side of
     :func:`same_net_segment_pad_gap_acceptable` /
     :func:`same_net_pad_gap_band_ring` reads ``corner_radius`` from it when no
-    explicit radii are given.  ``None`` keeps the conservative stadium.
+    explicit radii are given. Stitch also supplies the board-frame copper
+    for slit checks where the box and corner radius cannot describe it.
     """
 
     corner_radius: float | None
+    copper: KPad | None
 
     def __new__(
         cls,
@@ -557,9 +561,12 @@ class SameNetPadBox(tuple[float, float, float, float]):
         max_x: float,
         max_y: float,
         corner_radius: float | None = None,
+        *,
+        copper: KPad | None = None,
     ) -> SameNetPadBox:
         obj = super().__new__(cls, (min_x, min_y, max_x, max_y))
         obj.corner_radius = corner_radius
+        obj.copper = copper
         return obj
 
     @classmethod
@@ -695,7 +702,11 @@ def same_net_segment_pad_gap_acceptable(
     (Issue #9208) is opt-in via ``tangent_is_union`` -- see
     :func:`same_net_segment_trace_gap_acceptable`.
 
-    The gap is exact segment-vs-rectangle geometry: the copper-to-pad air
+    For stitch pads with a copper outline the box is a broad-phase
+    bound. The narrower check uses the rotated copper for stub legs and
+    any via whose pad corner radius cannot describe that box (#12171).
+
+    The box gap is exact segment-vs-rectangle geometry: the copper-to-pad air
     gap is ``max(0, centerline-to-rect distance - half_width)``, computed
     without growing the rectangle (a grown rectangle squares off what the
     round sweep rounds off, and would under-report a diagonal skirt's gap
@@ -740,53 +751,53 @@ def same_net_segment_pad_gap_acceptable(
     ax, ay = a
     bx, by = b
     is_point = ax == bx and ay == by
-    # The band's lower edge is a property of the copper POPULATION, not of
-    # the primitive.  Pad population (default, Issue #9124): a point (via
-    # annulus) gap is SIGNED -- ``hypot - r`` is negative on real overlap
-    # and exactly 0 on the tangent locus (centre exactly ``r`` from a pad
-    # face or corner), where the disc touches the rectangle only at one
-    # point and the receding arc leaves a wedge the fab-view checker grades
-    # (touch-at-a-point is not a copper union), so the point branch rejects
-    # from ``-1e-9`` up, accepting only real overlap (``gap <= -1e-9``) or
-    # clearance.  Trace population (``tangent_is_union=True``, Issue #9208):
-    # the C++ band ``same_net_segment_gap_in_band`` measures the same signed
-    # point gap and still treats ``gap == 0`` as a copper union, so it keeps
-    # the ``1e-9`` float-noise edge.  The segment gap is ``max(0, ...)``:
-    # ``0`` there means the centerline REACHES the rectangle (genuine
-    # overlap, a union for both populations), so the segment branch always
-    # keeps ``1e-9``.
-    lower = 1e-9 if (tangent_is_union or not is_point) else -1e-9
-    # Issue #9424: the pad population's annulus is a union only when it
-    # overlaps real copper deeply enough to close the wedge beside the lens.
+    # A via needs enough real overlap to close the wedge beside the
+    # lens (#9124, #9424). Traces accept tangency (#9208).
     union_depth = (
         same_net_pad_union_depth_mm(half_width, min_gap_mm)
-        if (is_point and not tangent_is_union)
+        if is_point and not tangent_is_union
         else 0.0
     )
+    lower = -union_depth if union_depth else 1e-9
+    upper = min_gap_mm - 1e-9
     for index, bbox in enumerate(same_net_pad_bboxes):
         if is_point:
             # Point primitive: the annulus form's arithmetic exactly.
             dx = max(0.0, bbox[0] - ax, ax - bbox[2])
             dy = max(0.0, bbox[1] - ay, ay - bbox[3])
             gap = math.hypot(dx, dy) - half_width
-            if union_depth > 0.0 and gap < min_gap_mm - 1e-9:
-                # Clearance stays measured against the (outer) box; the union
-                # side against the pad's copper outline (its corner radius,
-                # the inscribed stadium when unknown), at the union depth.
-                corner = (
-                    same_net_pad_corner_radii[index]
-                    if same_net_pad_corner_radii is not None
-                    else getattr(bbox, "corner_radius", None)
-                )
-                if not _pad_union_ok(ax, ay, half_width, bbox, union_depth, corner):
-                    return False
-                continue
         else:
             gap = _segment_box_gap_mm(ax, ay, bx, by, half_width, bbox)
-        # The two acceptable regions: unioned with the pad, or clear of the
-        # fab detection edge.  The 1e-9 slack mirrors _pad_conflict's
-        # float-noise tolerance for a gap computed as exactly ``min_gap_mm``.
-        if lower < gap < min_gap_mm - 1e-9:
+        if gap >= upper:
+            continue
+
+        # A rotated pad need not contain even the stadium inscribed in
+        # its AABB (#12171). Measure the actual annulus and stub gaps
+        # there. For axis-aligned pads keep the per-face corner rule
+        # below (#9424), which a single radial depth cannot capture.
+        if (
+            isinstance(bbox, SameNetPadBox)
+            and bbox.copper is not None
+            and (not is_point or bbox.corner_radius is None)
+        ):
+            if not bbox.copper.core:
+                return False  # Unknown outline cannot prove a union.
+            gap = copper_gap(
+                bbox.copper,
+                KVia(ax, ay, 2 * half_width)
+                if is_point
+                else KSegment(ax, ay, bx, by, 2 * half_width),
+            )
+        elif union_depth > 0.0:
+            corner = (
+                same_net_pad_corner_radii[index]
+                if same_net_pad_corner_radii is not None
+                else getattr(bbox, "corner_radius", None)
+            )
+            if not _pad_union_ok(ax, ay, half_width, bbox, union_depth, corner):
+                return False
+            continue
+        if lower < gap < upper:
             return False
     return True
 
@@ -915,8 +926,8 @@ def same_net_pad_gap_acceptable(
       (``gap == 0``) is NOT a union.  Issue #9424: neither is a shallow
       overlap (its lens leaves a wedge the checker grades) nor an overlap
       with only the bounding box's square corner of a rounded pad (air
-      beside the copper) -- the overlap is measured against the box's
-      inscribed stadium, which every rect/roundrect/oval/circle pad contains;
+      beside the copper). For turned stitch pads the overlap is measured
+      against the rotated copper itself (#12171);
     * ``gap >= min_gap_mm`` -- the fab's detection edge for the pad
       population, read from the resolved stackup (the ``pad_spacing`` dfm
       entry's ``GapBand.detection_edge_mm``; e.g. 0.15 mm on the jlcpcb
