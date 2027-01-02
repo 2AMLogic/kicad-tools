@@ -329,6 +329,17 @@ class TestPowerClustersSharedPairing:
         for order in itertools.permutations(parts):
             assert ClusterDetector(list(order)).detect_power_clusters() == expected
 
+    def test_unnamed_pin_does_not_erase_a_known_rail_name(self):
+        import itertools
+
+        parts = [
+            _rail_ic("U1", 10.0, "VCC"),
+            _rail_cap("C1", 11.0, "VCC"),
+            Component(ref="R1", pins=[Pin("1", 0, 0, net=1)]),
+        ]
+        for order in itertools.permutations(parts):
+            assert _power_members(list(order)) == {"U1": ["C1"]}
+
     def test_member_pins_record_the_supply_pin_each_capacitor_was_given(self):
         ic = Component(
             ref="U1",
@@ -402,6 +413,30 @@ class TestPowerClustersSharedPairing:
         parts = [_rail_ic("U1", 10.0), _rail_ic("U2", 50.0), _rail_cap("C1", 11.0)]
         # U2 pad 2 is its ground pin, not a supply pin on C1's rail.
         assert _power_members(parts, designated_pins={"C1": SupplyPin("U2", "2")}) == {"U1": ["C1"]}
+
+    def test_designated_oscillator_can_be_the_only_supply_target(self):
+        from kicad_tools.placement.decoupling import SupplyPin
+
+        parts = [_rail_ic("OSC1", 10.0, "OSC_SUPPLY"), _rail_cap("C1", 11.0, "OSC_SUPPLY")]
+        assert _power_members(parts) == {}
+        assert _power_members(parts, designated_pins={"C1": SupplyPin("OSC1", "2")}) == {}
+        assert _power_members(parts, designated_pins={"C1": SupplyPin("OSC1", "1")}) == {
+            "OSC1": ["C1"]
+        }
+
+    def test_oscillator_designation_is_checked_before_greedy_pairing(self):
+        from kicad_tools.placement.decoupling import SupplyPin
+
+        osc = _rail_ic("OSC1", 10.0)
+        parts = [osc, _rail_ic("U2", 50.0), _rail_cap("C1", 51.0), _rail_cap("C2", 11.0)]
+        designated = {"C1": SupplyPin("OSC1", "1")}
+        # C1 takes the oscillator's pin first, leaving the free pin on U2 for C2.
+        assert _power_members(parts, designated_pins=designated) == {"OSC1": ["C1"], "U2": ["C2"]}
+
+        # If the PCB puts the oscillator on a different supply, both caps go to U2.
+        osc.pins[0].net = 3
+        osc.pins[0].net_name = "+5V"
+        assert _power_members(parts, designated_pins=designated) == {"U2": ["C1", "C2"]}
 
     def test_board_06_no_longer_gives_one_ic_the_whole_rail(self):
         """Swapping two footprints used to move all 17 capacitors (issue #12128)."""

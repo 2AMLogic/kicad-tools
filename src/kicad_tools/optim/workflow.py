@@ -207,11 +207,6 @@ class WorkflowConfig:
     # Fixed components (list of reference designators)
     fixed_refs: list[str] = field(default_factory=list)
 
-    # Bypass capacitor reference -> the IC supply pin its schematic designates
-    # (issue #12128). With ``enable_clustering``, those capacitors are
-    # clustered with that pin instead of the one the distance pairing picks.
-    designated_pins: dict[str, SupplyPin] = field(default_factory=dict)
-
     # Routing-based fitness (KiCad-2 / Issue #2720).
     # When True, the evolutionary / hybrid strategies construct a
     # ``CppAstarRoutingEvaluator`` from the loaded PCB and inject it into the
@@ -229,6 +224,9 @@ class WorkflowConfig:
     # attempt to derive the path from the loaded PCB; if the PCB has no path
     # (was constructed in-memory), ``use_routing_fitness`` becomes a no-op.
     pcb_path_for_routing: Path | None = None
+
+    # Bypass capacitor reference -> schematic supply pin for clustering (#12128).
+    designated_pins: dict[str, SupplyPin] = field(default_factory=dict)
 
 
 class OptimizationWorkflow:

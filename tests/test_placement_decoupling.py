@@ -571,6 +571,43 @@ class TestOptimizePlacementWiring:
 
 
 class TestPhysicsClusterSprings:
+    @pytest.mark.parametrize("rail", ["+3.3V", "MCU_SUPPLY"])
+    def test_cluster_springs_use_pcb_pin_types(self, decap_pcb, rail):
+        from kicad_tools.optim import PlacementOptimizer
+        from kicad_tools.optim.bottom_up_placement import place_hierarchical_from_pcb
+        from kicad_tools.schema.pcb import PCB
+
+        # C1 is nearer EN (U1.3) than VDD (U1.1). Only VDD is a supply pin.
+        decap_pcb.write_text(
+            _DECAP_PCB.replace("+3V3", rail).replace("(at 26.0 26.0 0)", "(at 16 20 0)")
+        )
+        pcb = PCB.load(str(decap_pcb))
+        optimizer = PlacementOptimizer.from_pcb(pcb, enable_clustering=True)
+        springs = [
+            (s.comp2_ref, s.comp1_ref, s.pin1_num)
+            for s in optimizer.springs
+            if s.net_name == "_cluster_power"
+        ]
+        assert springs == [("C1", "U1", "1")]
+
+        [layout] = place_hierarchical_from_pcb(pcb).clusters
+        assert layout.cluster.anchor == "U1"
+        assert layout.cluster.member_pins == {"C1": "1"}
+
+    def test_switch_node_pin_function_does_not_establish_a_supply(self, decap_pcb):
+        from kicad_tools.optim import PlacementOptimizer
+        from kicad_tools.schema.pcb import PCB
+
+        # A regulator's SW pin can be typed power_out without being a supply.
+        decap_pcb.write_text(
+            _DECAP_PCB.replace("+3V3", "BUCK_NODE").replace(
+                '(pinfunction "VDD") (pintype "power_in")',
+                '(pinfunction "SW") (pintype "power_out")',
+            )
+        )
+        optimizer = PlacementOptimizer.from_pcb(PCB.load(str(decap_pcb)), enable_clustering=True)
+        assert not any(s.net_name == "_cluster_power" for s in optimizer.springs)
+
     def test_power_cluster_springs_spread_caps_over_supply_pins(self):
         from kicad_tools.optim.components import (
             ClusterType,

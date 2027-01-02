@@ -441,6 +441,8 @@ def _is_ic(reference: str) -> bool:
 def identify_decoupling_groups(
     nets: Sequence[Net],
     pin_types: Mapping[PadKey, tuple[str, str]] | None = None,
+    *,
+    designated_pins: Mapping[str, SupplyPin] | None = None,
 ) -> list[DecouplingGroup]:
     """Find the decoupling caps and the IC supply pins they serve.
 
@@ -450,6 +452,9 @@ def identify_decoupling_groups(
         pin_types: Optional ``(reference, pad) -> (pintype, pinfunction)`` map
             from the PCB's schematic pin annotations. Missing or empty entries
             fall back to the name heuristics.
+        designated_pins: Schematic capacitor-to-supply-pin pairs. A pair
+            on the same PCB rail identifies a supply even when the names
+            alone would miss it (for example, a powered oscillator).
 
     Returns:
         One :class:`DecouplingGroup` per supply net that has at least one
@@ -464,6 +469,7 @@ def identify_decoupling_groups(
     )
 
     types = pin_types or {}
+    designated = designated_pins or {}
 
     # reference -> {pad: net name}
     pad_nets: dict[str, dict[str, str]] = {}
@@ -471,53 +477,59 @@ def identify_decoupling_groups(
         for ref, pad in net.pins:
             pad_nets.setdefault(ref, {})[pad] = net.name
 
-    def is_supply(net: Net) -> bool:
-        if is_ground_rail_name(net.name):
-            return False
-        if is_power_rail_name(net.name):
-            return True
-        return any(
-            _is_ic(ref) and is_power_rail_pin(*types.get((ref, pad), ("", "")))
-            for ref, pad in net.pins
-        )
-
     groups: list[DecouplingGroup] = []
     for net in nets:
-        if not is_supply(net):
+        if is_ground_rail_name(net.name):
             continue
 
+        pads = set(net.pins)
+        targets: set[PadKey] = set()
         caps: list[DecouplingCap] = []
-        for ref, pad in net.pins:
-            if not _is_capacitor(ref):
-                continue
-            cap_pads = pad_nets.get(ref, {})
+        for ref, pad in pads:
+            cap_pads = pad_nets[ref]
             if len(cap_pads) != 2:
                 continue
             (other_pad, other_net) = next((p, n) for p, n in cap_pads.items() if p != pad)
-            if is_ground_rail_name(other_net):
-                caps.append(DecouplingCap(reference=ref, supply_pad=pad, ground_pad=other_pad))
+            if not is_ground_rail_name(other_net):
+                continue
+            # The schematic knows the symbol kinds. Check connectivity here
+            # before letting that evidence override reference prefixes.
+            target = designated.get(ref)
+            if target and target.reference != ref and (target.reference, target.pad) in pads:
+                targets.add((target.reference, target.pad))
+            elif not _is_capacitor(ref):
+                continue
+            caps.append(DecouplingCap(reference=ref, supply_pad=pad, ground_pad=other_pad))
 
-        ic_pins = [(ref, pad) for ref, pad in net.pins if _is_ic(ref)]
-        # Pin-type filter: once any IC pin on the net is typed as a supply,
-        # pins typed as something else (an EN or sense input tied to the rail)
-        # are not decoupling targets. Untyped pins stay in.
-        typed_power = [key for key in ic_pins if types.get(key, ("", ""))[0] in POWER_PIN_TYPES]
-        if typed_power:
-            ic_pins = [
+        if not caps:
+            continue
+        ic_pins = {key for key in pads if _is_ic(key[0])} | targets
+        if (
+            not targets
+            and not is_power_rail_name(net.name)
+            and not any(is_power_rail_pin(*types.get(key, ("", ""))) for key in ic_pins)
+        ):
+            continue
+
+        # Once the schematic or a PCB annotation identifies a supply pin,
+        # exclude pins typed as something else (e.g. EN tied high).
+        # Untyped pins stay in.
+        if targets or any(types.get(key, ("", ""))[0] in POWER_PIN_TYPES for key in ic_pins):
+            ic_pins = {
                 key
                 for key in ic_pins
                 if not types.get(key, ("", ""))[0] or types.get(key, ("", ""))[0] in POWER_PIN_TYPES
-            ]
+            }
 
-        if caps and ic_pins:
+        if ic_pins:
             groups.append(
                 DecouplingGroup(
                     net=net.name,
                     caps=tuple(sorted(caps, key=lambda c: (c.reference, c.supply_pad))),
-                    pins=tuple(SupplyPin(ref, pad) for ref, pad in sorted(set(ic_pins))),
+                    pins=tuple(SupplyPin(ref, pad) for ref, pad in sorted(ic_pins)),
                 )
             )
-    return groups
+    return designate_cap_pins(groups, designated) if designated else groups
 
 
 def apply_cap_associations(
@@ -543,11 +555,10 @@ def designate_cap_pins(
 ) -> list[DecouplingGroup]:
     """Attach ``cap reference -> supply pin`` designations to *groups*.
 
-    The mapping form of :func:`apply_cap_associations`, for callers that hold
-    the designations without the schematic records they came from (the
-    ``kct placement optimize --cluster`` detector, issue #12128). The same
-    rule applies: a designation is used only when its pin is one of the
-    group's own supply pins and its cap is one of the group's caps.
+    The mapping form of :func:`apply_cap_associations`. Both the capacitor
+    and pin must already belong to the group. Pass designations to
+    :func:`identify_decoupling_groups` to include schematic supply pins
+    that the reference heuristics alone would miss.
     """
     if not designated:
         return list(groups)

@@ -178,26 +178,29 @@ class ClusterDetector:
         from kicad_tools.placement.cost import Net
         from kicad_tools.placement.decoupling import (
             assign_caps_to_pins,
-            designate_cap_pins,
             identify_decoupling_groups,
         )
 
         net_names: dict[int, str] = {}
+        pin_types: dict[tuple[str, str], tuple[str, str]] = {}
         positions: dict[tuple[str, str], tuple[float, float]] = {}
         for comp in self.components:
             for pin in comp.pins:
-                net_names[pin.net] = pin.net_name
-                positions.setdefault((comp.ref, pin.number), (pin.x, pin.y))
+                if pin.net_name:
+                    net_names[pin.net] = pin.net_name
+                key = (comp.ref, pin.number)
+                if pin.pintype:
+                    pin_types[key] = (pin.pintype, pin.pinfunction)
+                positions.setdefault(key, (pin.x, pin.y))
         groups = identify_decoupling_groups(
-            [
-                Net(net_names[net], tuple(dict.fromkeys(pins)))
-                for net, pins in self._net_to_pins.items()
-            ]
+            [Net(net_names.get(net, ""), pins) for net, pins in self._net_to_pins.items()],
+            pin_types=pin_types,
+            designated_pins=designated_pins,
         )
 
         # IC reference -> {capacitor reference: the IC pin it was given}
         served: dict[str, dict[str, str]] = {}
-        for group in designate_cap_pins(groups, designated_pins or {}):
+        for group in groups:
             for cap, supply_pin, _ in assign_caps_to_pins(group, positions):
                 served.setdefault(supply_pin.reference, {})[cap.reference] = supply_pin.pad
 

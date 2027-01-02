@@ -388,6 +388,8 @@ class PlacementOptimizer:
                         y=fp.position[1] + p.position[1],
                         net=p.net_number,
                         net_name=p.net_name,
+                        pintype=p.pintype,
+                        pinfunction=p.pinfunction,
                     )
                     for p in fp.pads
                 ],

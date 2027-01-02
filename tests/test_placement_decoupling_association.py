@@ -438,7 +438,7 @@ def placement_mode(request, monkeypatch):
     return []
 
 
-def _placement_result(capsys, source, mode, *options, fixed="U2"):
+def _placement_result(capsys, source, mode, *options, fixed="U2", iterations=1):
     import json
 
     from kicad_tools.cli import main
@@ -451,7 +451,7 @@ def _placement_result(capsys, source, mode, *options, fixed="U2"):
             "--fixed",
             fixed,
             "--iterations",
-            "1",
+            str(iterations),
             "--format",
             "json",
             *mode,
@@ -675,6 +675,33 @@ def test_placement_optimize_cluster_follows_designated_pins(
         if s.net_name == "_cluster_power"
     }
     assert springs == {"C1": ("U1", "1"), "C2": ("U2", "1")}
+
+
+def test_cluster_saves_with_a_designated_oscillator(tmp_path, capsys):
+    """Pulling C1 towards U2 instead of OSC1 moves U2 too far from fixed C2."""
+    from tests.test_bypass_distance_rule import _board
+
+    source = _board(tmp_path, c1=23.5, c2=63.5)
+    schematic = source.with_suffix(".kicad_sch")
+    schematic.write_text(
+        schematic.read_text()
+        .replace("U1", "OSC1")
+        .replace('(lib_id "Test:IC")', '(lib_id "Oscillator:Osc")', 1)
+        .replace("+3V3", "+3.3V")
+    )
+    board = source.read_text().rstrip()[:-1].replace("U1", "OSC1").replace("+3V3", "+3.3V")
+    source.write_text(
+        board
+        + """
+        (gr_rect (start 0 0) (end 80 30) (stroke (width 0.05) (type default))
+          (fill none) (layer "Edge.Cuts")))
+        """
+    )
+    output = tmp_path / "placed.kicad_pcb"
+    rc, result = _placement_result(
+        capsys, source, ["--cluster"], "-o", str(output), fixed="OSC1,C2", iterations=38
+    )
+    assert rc == 0 and result["success"] and output.is_file(), result
 
 
 def test_placement_optimize_no_designations(swapped_board, placement_mode, tmp_path, capsys):

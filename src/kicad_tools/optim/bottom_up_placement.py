@@ -41,7 +41,7 @@ Reference: see PR linked from issue #2721 for the comparison study.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from kicad_tools.optim.clustering import detect_functional_clusters
@@ -161,12 +161,10 @@ def _build_clusters(
             # Skip a whole cluster whose anchor was already claimed.
             continue
         members = [m for m in cluster.members if m not in seen]
-        new_cluster = FunctionalCluster(
-            cluster_type=cluster.cluster_type,
-            anchor=anchor,
+        new_cluster = replace(
+            cluster,
             members=members,
-            max_distance_mm=cluster.max_distance_mm,
-            anchor_pin=cluster.anchor_pin,
+            member_pins={m: cluster.member_pins[m] for m in members if m in cluster.member_pins},
         )
         deduped.append(new_cluster)
         seen.add(anchor)
@@ -586,6 +584,8 @@ def place_hierarchical_from_pcb(
                     y=fp.position[1] + p.position[1],
                     net=p.net_number,
                     net_name=p.net_name,
+                    pintype=p.pintype,
+                    pinfunction=p.pinfunction,
                 )
                 for p in fp.pads
             ],

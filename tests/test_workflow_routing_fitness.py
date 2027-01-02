@@ -10,6 +10,7 @@ unchanged.
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from kicad_tools.optim.workflow import OptimizationWorkflow, WorkflowConfig
@@ -20,6 +21,15 @@ from kicad_tools.optim.workflow import OptimizationWorkflow, WorkflowConfig
 
 
 class TestWorkflowConfigDefaults:
+    def test_positional_routing_arguments_survive_clustering_options(self):
+        path = Path("source.kicad_pcb")
+        config = WorkflowConfig(
+            "hybrid", 0.0, 1, False, False, 1, 4, True, False, None, [], True, path
+        )
+        assert config.use_routing_fitness is True
+        assert config.pcb_path_for_routing == path
+        assert config.designated_pins == {}
+
     def test_use_routing_fitness_defaults_false(self):
         """Default off — production runs are unchanged until A/B validates."""
         c = WorkflowConfig()

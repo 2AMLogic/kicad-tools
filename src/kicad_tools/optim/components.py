@@ -40,6 +40,9 @@ class Pin:
     y: float
     net: int = 0
     net_name: str = ""
+    # Schematic pad annotations, empty on unannotated boards.
+    pintype: str = ""
+    pinfunction: str = ""
 
 
 @dataclass
