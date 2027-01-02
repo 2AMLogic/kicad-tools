@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from ..layers import LayerStack
+from ..mfr_limits import tier_supports_via_in_pad
 from ..primitives import Pad, Route, Segment, Via, pad_half_extents
 from ..rules import DesignRules, layer_permitted
 from .geometry import (
@@ -841,23 +842,8 @@ class MeshPathfinder:
 
     @property
     def _via_in_pad_allowed(self) -> bool:
-        """Whether the configured fab tier permits via-in-pad (else OFF).
-
-        Read from the real fab model exactly as the grid escape router does:
-        ``rules.manufacturer`` -> ``MfrLimits.via_in_pad_supported`` (base
-        ``jlcpcb`` = False, ``jlcpcb-tier1`` = True).  With no manufacturer
-        configured the conservative default is False, so pad-site vias are
-        pruned and only free-space portal-midpoint through-vias are injected.
-        """
-        mfr = self.rules.manufacturer
-        if not mfr:
-            return False
-        try:
-            from ..mfr_limits import get_mfr_limits
-
-            return bool(get_mfr_limits(mfr).via_in_pad_supported)
-        except Exception:
-            return False
+        """Tier gate for same-net pad-site vias (:func:`tier_supports_via_in_pad`)."""
+        return tier_supports_via_in_pad(self.rules.manufacturer)
 
     def _blocked_layers(self, net_class: object | None) -> frozenset[int]:
         """Routing-graph layer indices no copper may be laid on (issue #6360).
