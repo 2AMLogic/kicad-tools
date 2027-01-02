@@ -2,9 +2,9 @@
 
 ``kct pcb add-fiducials`` searches each requested board side for copper-free
 sites near the board corners, clear of same-side silkscreen, outside every courtyard and at least
-``--edge-margin`` from the board edge, then inserts stock ``Fiducial``
-footprints with unprinted silk references and flags ``board_only`` / ``exclude_from_bom`` /
-``exclude_from_pos_files`` so BOM, CPL and schematic parity stay clean.
+``--edge-margin`` from every board edge (a cutout's rim counts, so no site lands in an opening),
+then inserts stock ``Fiducial`` footprints with unprinted silk references and flags ``board_only`` /
+``exclude_from_bom`` / ``exclude_from_pos_files`` so BOM, CPL and schematic parity stay clean.
 
 Zone fills are not treated as obstacles (a fiducial inside a pour gets a
 clearance void from the pour); keepout rule areas that forbid footprints,
@@ -164,47 +164,70 @@ def _corner_targets(bounds, margin: float) -> dict[str, tuple[float, float]]:
     }
 
 
+def _primary_outline(pcb):
+    """The largest closed Edge.Cuts contour as a polygon, in ``PCB.load``'s board-relative frame."""
+    from shapely.geometry import Polygon
+
+    outline = pcb.get_board_outline()
+    if len(outline) < 3:
+        raise ValueError("board has no closed Edge.Cuts outline to place fiducials inside")
+    return Polygon(outline).buffer(0)
+
+
+def eligible_sites(pcb, obstacles, keepout: float, edge_margin: float) -> list[tuple[float, float]]:
+    """Every grid site a fiducial centre may occupy, in grid order (board-relative mm).
+
+    The 0.5 mm grid spans the primary outline's bounds. A site qualifies when it
+    lies at least ``edge_margin`` inside the laminate and its ``keepout`` disc
+    misses every geometry in ``obstacles`` (the caller's copper, courtyard, ink,
+    rule-area and other-fiducial model; see :func:`_build_obstacles`).
+
+    The laminate is ``board_material_geometry``, which measures every Edge.Cuts
+    contour, so the rim around a cutout is inset like the outer edge and no
+    site lands in an opening (Issue #12150). When that function refuses the
+    outline -- one the schema closes across a small gap, or a curve it cannot
+    measure -- the single primary outline is used as before.
+
+    Raises:
+        ValueError: if the board has no closed outline or nothing is left after
+            the inset.
+    """
+    from shapely.geometry import Point
+    from shapely.strtree import STRtree  # type: ignore[import-untyped]
+
+    from kicad_tools.analysis.layout_quality import board_material_geometry
+
+    board = _primary_outline(pcb)
+    material = board_material_geometry(pcb)
+    inner = (board if material is None else material).buffer(-edge_margin)
+    if inner.is_empty:
+        raise ValueError(f"board is too small for an edge margin of {edge_margin} mm")
+    tree = STRtree(obstacles) if obstacles else None
+
+    x0, y0, x1, y1 = board.bounds
+    sites: list[tuple[float, float]] = []
+    for i in range(int((x1 - x0) / _GRID_STEP_MM) + 2):
+        for j in range(int((y1 - y0) / _GRID_STEP_MM) + 2):
+            x, y = x0 + i * _GRID_STEP_MM, y0 + j * _GRID_STEP_MM
+            pt = Point(x, y)
+            if not inner.contains(pt):
+                continue
+            if tree is not None:
+                disc = pt.buffer(keepout)
+                if any(disc.intersects(obstacles[k]) for k in tree.query(disc)):
+                    continue
+            sites.append((x, y))
+    return sites
+
+
 def find_sites(pcb, side: str, count: int, keepout: float, edge_margin: float):
     """Find ``count`` free fiducial sites on ``side`` (board-relative mm, the frame PCB.load uses).
 
     Raises:
         ValueError: if fewer than ``count`` sites exist or they are collinear.
     """
-    from shapely.geometry import Point, Polygon
-    from shapely.strtree import STRtree  # type: ignore[import-untyped]
-
-    # PCB.load exposes outline, footprints, tracks and vias in one board-relative frame.
-    outline = pcb.get_board_outline()
-    if len(outline) < 3:
-        raise ValueError("board has no closed Edge.Cuts outline to place fiducials inside")
-    board = Polygon(outline).buffer(0)
-    inner = board.buffer(-edge_margin)
-    if inner.is_empty:
-        raise ValueError(f"board is too small for an edge margin of {edge_margin} mm")
-    obstacles = _build_obstacles(pcb, side, keepout)
-    tree = STRtree(obstacles) if obstacles else None
-
-    x0, y0, x1, y1 = board.bounds
-    targets = _corner_targets((x0, y0, x1, y1), edge_margin)
-
-    def free(x: float, y: float) -> bool:
-        pt = Point(x, y)
-        if not inner.contains(pt):
-            return False
-        if tree is None:
-            return True
-        disc = pt.buffer(keepout)
-        return not any(disc.intersects(obstacles[i]) for i in tree.query(disc))
-
-    # Candidate grid, computed once.
-    cands = []
-    nx = int((x1 - x0) / _GRID_STEP_MM) + 1
-    ny = int((y1 - y0) / _GRID_STEP_MM) + 1
-    for i in range(nx + 1):
-        for j in range(ny + 1):
-            x, y = x0 + i * _GRID_STEP_MM, y0 + j * _GRID_STEP_MM
-            if free(x, y):
-                cands.append((x, y))
+    cands = eligible_sites(pcb, _build_obstacles(pcb, side, keepout), keepout, edge_margin)
+    targets = _corner_targets(_primary_outline(pcb).bounds, edge_margin)
 
     chosen: list[tuple[float, float]] = []
     for name in _CORNER_ORDER:

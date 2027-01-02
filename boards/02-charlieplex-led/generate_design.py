@@ -463,23 +463,23 @@ def clear_fiducial_tht_spacing(
     2.65 mm from J2.5, inside the rule's observed JLC band, and shipped as a
     reviewed warning. A fiducial inside the band moves to the nearest site
     that is free by the placer's own model (its copper keepout, edge margin
-    and 0.5 mm grid) and keeps its copper at least ``FIDUCIAL_THT_SPACING_MM``
-    from every through-hole pad. Nothing else on the board moves, and the
-    board-ID silkscreen placed afterwards sees the fiducial at its new site.
+    and 0.5 mm grid, through the shared ``eligible_sites`` scan) and keeps its
+    copper at least ``FIDUCIAL_THT_SPACING_MM`` from every through-hole pad.
+    Nothing else on the board moves, and the board-ID silkscreen placed
+    afterwards sees the fiducial at its new site.
     Returns ``(reference, old site, new site)`` for each fiducial moved.
     """
     from shapely.affinity import translate
-    from shapely.geometry import Point, Polygon
-    from shapely.strtree import STRtree
+    from shapely.geometry import Point
 
     from kicad_tools.cli.pcb_add_fiducials import (
-        _GRID_STEP_MM,
         _MIN_SPACING_MM,
         DEFAULT_EDGE_MARGIN_MM,
         DEFAULT_KEEPOUT_MM,
         _build_obstacles,
         _collinear,
         _is_fiducial,
+        eligible_sites,
     )
     from kicad_tools.geometry.copper import pad_copper_outline
     from kicad_tools.schema.pcb import PCB
@@ -488,9 +488,6 @@ def clear_fiducial_tht_spacing(
     if WARNING_MM != FIDUCIAL_THT_SPACING_MM:
         raise RuntimeError("Board02 fiducial seating band drifted from tht_smd_spacing; re-review")
     pcb = PCB.load(routed_path)
-    board = Polygon(pcb.get_board_outline()).buffer(0)
-    inner = board.buffer(-DEFAULT_EDGE_MARGIN_MM)
-    x0, y0, x1, y1 = board.bounds
     fiducials = [fp for fp in pcb.footprints if _is_fiducial(fp)]
     # Pad outlines are built in the footprint frame, so a fiducial's own copper
     # translates with its origin and the THT copper stays absolute.
@@ -510,26 +507,16 @@ def clear_fiducial_tht_spacing(
         obstacles = [
             g for g in _build_obstacles(pcb, side, DEFAULT_KEEPOUT_MM) if not g.equals(seated)
         ]
-        tree = STRtree(obstacles)
         others = [other.position for other in fiducials if other is not fp]
         relative = [translate(s, -fp.position[0], -fp.position[1]) for s in copper]
         sites = []
-        for i in range(int((x1 - x0) / _GRID_STEP_MM) + 2):
-            for j in range(int((y1 - y0) / _GRID_STEP_MM) + 2):
-                x, y = x0 + i * _GRID_STEP_MM, y0 + j * _GRID_STEP_MM
-                disc = Point(x, y).buffer(DEFAULT_KEEPOUT_MM)
-                if not inner.contains(Point(x, y)) or any(
-                    disc.intersects(obstacles[k]) for k in tree.query(disc)
-                ):
-                    continue
-                moved = [translate(s, x, y) for s in relative]
-                if any(
-                    s.distance(tht) < FIDUCIAL_THT_SPACING_MM for s in moved for tht in tht_copper
-                ):
-                    continue
-                if any(math.hypot(x - ox, y - oy) < _MIN_SPACING_MM for ox, oy in others):
-                    continue
-                sites.append((x, y))
+        for x, y in eligible_sites(pcb, obstacles, DEFAULT_KEEPOUT_MM, DEFAULT_EDGE_MARGIN_MM):
+            moved = [translate(s, x, y) for s in relative]
+            if any(s.distance(tht) < FIDUCIAL_THT_SPACING_MM for s in moved for tht in tht_copper):
+                continue
+            if any(math.hypot(x - ox, y - oy) < _MIN_SPACING_MM for ox, oy in others):
+                continue
+            sites.append((x, y))
         if not sites:
             raise RuntimeError(f"Board02 fiducial {fp.reference} has no site clear of THT pads")
         old = fp.position

@@ -5,7 +5,12 @@ import math
 
 import pytest
 
-from kicad_tools.cli.pcb_add_fiducials import _collinear, _is_fiducial, run_add_fiducials
+from kicad_tools.cli.pcb_add_fiducials import (
+    _collinear,
+    _is_fiducial,
+    eligible_sites,
+    run_add_fiducials,
+)
 from kicad_tools.schema.pcb import PCB
 
 
@@ -197,6 +202,102 @@ def test_nonzero_origin_avoids_track(tmp_path):
         x, y = f.position
         dx = max(3 - x, 0, x - 12)
         assert (dx**2 + (y - 3) ** 2) ** 0.5 >= 2.0
+
+
+def test_eligible_sites_are_in_grid_order(tmp_path):
+    p = _write(tmp_path, _board())
+    sites = eligible_sites(PCB.load(p), [], 2.0, 3.0)
+    assert sites[:3] == [(3.5, 3.5), (3.5, 4.0), (3.5, 4.5)]
+    assert sites == sorted(sites)  # x-major, then y: the order both scans walk
+
+
+def test_eligible_sites_needs_a_closed_outline(tmp_path):
+    p = _write(tmp_path, '(kicad_pcb (version 20240108) (generator "test") (net 0 ""))')
+    with pytest.raises(ValueError, match="no closed Edge.Cuts outline"):
+        eligible_sites(PCB.load(p), [], 2.0, 3.0)
+
+
+def _sheet_rim(site, origin=(100, 80), size=(30, 20)) -> float:
+    """Distance from a board-relative ``site`` to the nearest outer board edge, in mm."""
+    x, y = site[0] + origin[0], site[1] + origin[1]
+    x0, y0 = origin
+    return min(x - x0, y - y0, x0 + size[0] - x, y0 + size[1] - y)
+
+
+# Each opening spans sheet (102, 82) to (108, 88): 2 mm in from the top-left
+# corner of the 30 x 20 mm board at (100, 80), so its 3 mm rim swallows the
+# placer's usual (3.5, 3.5) site.
+_CUTOUT_RECT = (
+    "(gr_rect (start 102 82) (end 108 88) (stroke (width 0.1) (type default)) "
+    '(fill none) (layer "Edge.Cuts"))'
+)
+_CUTOUT_CIRCLE = (
+    "(gr_circle (center 105 85) (end 108 85) (stroke (width 0.1) (type default)) "
+    '(fill none) (layer "Edge.Cuts"))'
+)
+_CUTOUT_FP_RECT = (
+    '(footprint "Conn:Cutout" (layer "F.Cu") (at 105 85) '
+    '(property "Reference" "X1" (at 0 0 0) (layer "F.Fab")) '
+    "(fp_rect (start -3 -3) (end 3 3) (stroke (width 0.1) (type default)) "
+    '(fill none) (layer "Edge.Cuts")))'
+)
+
+
+def _cutout_board(extra: str) -> str:
+    """The issue's 30 x 20 mm board at (100, 80), with ``extra`` graphics."""
+    return _board(width=30, height=20, origin=(100, 80), extra=extra)
+
+
+@pytest.mark.parametrize(
+    "cutout,first",
+    [
+        pytest.param(_CUTOUT_RECT, (3.5, 11.5), id="gr_rect"),
+        pytest.param(_CUTOUT_CIRCLE, (3.5, 11.0), id="gr_circle"),
+        pytest.param(_CUTOUT_FP_RECT, (3.5, 11.5), id="fp_rect"),
+    ],
+)
+def test_sites_clear_the_rim_of_a_cutout(tmp_path, capsys, cutout, first):
+    """Issue #12150: insetting only the largest contour put FID1 inside an opening."""
+    from shapely.geometry import Point, box
+
+    opening = box(102, 82, 108, 88)
+    p = _write(tmp_path, _cutout_board(cutout))
+    assert run_add_fiducials(p, sides="front", dry_run=True, output_format="json") == 0
+    plan = [(f["x"], f["y"]) for f in json.loads(capsys.readouterr().out)["fiducials"]]
+    assert run_add_fiducials(p, sides="front", output_format="json") == 0
+    saved = [(f["x"], f["y"]) for f in json.loads(capsys.readouterr().out)["fiducials"]]
+    assert plan == saved == [first, (26.5, 16.5), (3.5, 16.5)]
+    for x, y in [f.position for f in _fids(p)]:  # the reloaded file, board-relative
+        assert _sheet_rim((x, y)) >= 3.0
+        assert opening.distance(Point(x + 100, y + 80)) >= 3.0
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_cutout_rim_narrower_than_the_edge_margin_fails_without_writing(tmp_path, capsys, dry_run):
+    """A 1 mm rim around an opening is board material, but not 3 mm of it."""
+    rim = (
+        "(gr_rect (start 101 81) (end 129 99) (stroke (width 0.1) (type default)) "
+        '(fill none) (layer "Edge.Cuts"))'
+    )
+    p = _write(tmp_path, _cutout_board(rim))
+    before = p.read_text()
+    assert run_add_fiducials(p, sides="front", dry_run=dry_run, output_format="json") == 1
+    assert "edge margin" in json.loads(capsys.readouterr().out)["error"]
+    assert p.read_text() == before
+
+
+def test_small_closure_gap_keeps_the_single_outline_behaviour(tmp_path):
+    """The material scan refuses a 0.001 mm gap the schema joins; the outline still serves."""
+    solid = _write(tmp_path, _board())
+    assert run_add_fiducials(solid, sides="front") == 0
+    expected = [f.position for f in _fids(solid)]
+    assert expected == [(3.5, 3.5), (56.5, 36.5), (3.5, 36.5)]
+
+    gapped = _board().replace("(end 0 0)", "(end 0 0.001)")  # last edge stops short
+    (tmp_path / "gapped").mkdir()
+    other = _write(tmp_path / "gapped", gapped)
+    assert run_add_fiducials(other, sides="front") == 0
+    assert [f.position for f in _fids(other)] == expected
 
 
 @pytest.mark.parametrize("owner", ["board", "footprint"])
