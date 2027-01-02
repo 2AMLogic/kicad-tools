@@ -29,8 +29,7 @@ from pathlib import Path
 from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.core.layers import get_copper_layers
 from kicad_tools.core.sexp_file import save_pcb
-from kicad_tools.manufacturers import get_all_manufacturer_names
-from kicad_tools.manufacturers.base import load_design_rules_from_yaml
+from kicad_tools.manufacturers import DesignRules, get_all_manufacturer_names, get_profile
 from kicad_tools.schema.pcb import _find_all_footprints
 from kicad_tools.sexp.parser import SExp, parse_file
 
@@ -116,43 +115,27 @@ def get_design_rules(
         return drill, diameter, 0.0, 0.2
 
     if mfr:
-        try:
-            rules_dict = load_design_rules_from_yaml(mfr)
-            # Build key like "2layer_1oz"
-            key = f"{layers}layer_{int(copper)}oz"
-            if key in rules_dict:
-                rules = rules_dict[key]
-            else:
-                # Try without copper weight
-                key = f"{layers}layer_1oz"
-                if key in rules_dict:
-                    rules = rules_dict[key]
-                else:
-                    # Fall back to first available
-                    rules = list(rules_dict.values())[0]
-
+        rules = get_mfr_design_rules(mfr, layers, copper)
+        if rules is not None:
             target_drill = drill if drill is not None else rules.min_via_drill_mm
             min_annular_ring = rules.min_annular_ring_mm
-            mfr_min_diameter = rules.min_via_diameter_mm
             annular_ring_min_diameter = target_drill + 2 * min_annular_ring
-            effective_min_diameter = max(mfr_min_diameter, annular_ring_min_diameter)
+            effective_min_diameter = max(rules.min_via_diameter_mm, annular_ring_min_diameter)
             target_diameter = diameter if diameter is not None else effective_min_diameter
-            min_clearance = rules.min_clearance_mm
-            return target_drill, target_diameter, min_annular_ring, min_clearance
-        except FileNotFoundError:
-            print(f"Warning: No configuration found for manufacturer '{mfr}'", file=sys.stderr)
+            return target_drill, target_diameter, min_annular_ring, rules.min_clearance_mm
+        print(f"Warning: No configuration found for manufacturer '{mfr}'", file=sys.stderr)
 
     # Default values if nothing specified
     return drill or 0.3, diameter or 0.6, 0.0, 0.2
 
 
-def get_mfr_design_rules(mfr: str, layers: int, copper: float):
+def get_mfr_design_rules(mfr: str, layers: int, copper: float) -> DesignRules | None:
     """Load the full :class:`DesignRules` object for a manufacturer/stackup.
 
-    Unlike :func:`get_design_rules` (which returns only the scalar via
-    drill/diameter/clearance tuple used by the resize path), the relocation
-    path needs the whole rules object -- specifically ``min_clearance_mm``,
-    ``min_hole_to_hole_mm``, and the ``via_in_pad_supported`` capability flag.
+    Shared by both passes: :func:`get_design_rules` derives the resize targets
+    from it, and the relocation path uses the whole rules object --
+    specifically ``min_clearance_mm``, ``min_hole_to_hole_mm``, and the
+    ``via_in_pad_supported`` capability flag.
 
     Resolves through the manufacturer *profile* registry (not the raw YAML
     loader) so capability-tier aliases such as ``jlcpcb-tier1`` /
@@ -163,8 +146,6 @@ def get_mfr_design_rules(mfr: str, layers: int, copper: float):
         The matching ``DesignRules`` for the stackup, or ``None`` when the
         manufacturer is unknown.
     """
-    from kicad_tools.manufacturers import get_profile
-
     try:
         profile = get_profile(mfr)
     except ValueError:
