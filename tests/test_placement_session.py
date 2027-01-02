@@ -2,10 +2,12 @@
 
 import json
 import threading
+from io import StringIO
 from pathlib import Path
 
 import pytest
 
+from kicad_tools.cli import placement_cmd
 from kicad_tools.optim import (
     MoveResult,
     PlacementSession,
@@ -400,6 +402,15 @@ class TestJSONAPI:
         response = json.loads(response_str)
         assert response["success"] is True
 
+    def test_commit_json_in_memory(self, session: PlacementSession, placement_test_pcb: Path):
+        """The library API commits in memory unless a caller provides a save step."""
+        original = placement_test_pcb.read_bytes()
+        session.apply_move("C1", 25, 30)
+        response = json.loads(process_json_request(session, {"action": "commit"}))
+        assert response == {"success": True, "result": {"committed": True}}
+        assert session.pcb.get_footprint("C1").position == (25, 30)
+        assert placement_test_pcb.read_bytes() == original
+
     def test_rollback_json(self, session: PlacementSession):
         """Test rollback via JSON API."""
         session.apply_move("C1", 130.0, 130.0)
@@ -445,6 +456,57 @@ class TestJSONAPI:
         response_str = process_json_request(session, request)
         response = json.loads(response_str)
         assert response["success"] is True
+
+
+class TestPlacementRefineCLI:
+    """Drive both refine interfaces through stdin and check the saved PCB (#12383)."""
+
+    APPLY = '{"action":"apply_move","reference":"C1","x":25,"y":30}\n'
+    COMMIT = '{"action":"commit"}\n'
+
+    @pytest.fixture
+    def run_refine(self, placement_test_pcb, monkeypatch, capsys):
+        def run(commands: str, *args: str) -> str:
+            monkeypatch.setattr("sys.stdin", StringIO(commands))
+            assert placement_cmd.main(["refine", str(placement_test_pcb), "-q", *args]) == 0
+            return capsys.readouterr().out
+
+        return run
+
+    def test_json_commit_to_output(self, run_refine, placement_test_pcb, tmp_path):
+        output = tmp_path / "out.kicad_pcb"
+        original = placement_test_pcb.read_bytes()
+        stdout = run_refine(self.APPLY + self.COMMIT, "--json", "-o", str(output))
+        applied, committed = map(json.loads, stdout.splitlines())
+        assert applied["result"]["success"] is True
+        assert committed == {"success": True, "result": {"committed": True}}
+        assert PCB.load(output).get_footprint("C1").position == (25, 30)
+        assert placement_test_pcb.read_bytes() == original
+
+    def test_json_commit_in_place(self, run_refine, placement_test_pcb):
+        run_refine(self.APPLY + self.COMMIT, "--format", "json")
+        assert PCB.load(placement_test_pcb).get_footprint("C1").position == (25, 30)
+
+    def test_json_without_commit_writes_nothing(self, run_refine, placement_test_pcb, tmp_path):
+        output = tmp_path / "out.kicad_pcb"
+        original = placement_test_pcb.read_bytes()
+        stdout = run_refine(self.APPLY, "--json", "-o", str(output))
+        assert json.loads(stdout)["result"]["success"] is True
+        assert not output.exists()
+        assert placement_test_pcb.read_bytes() == original
+
+    def test_json_commit_reports_save_failure(self, run_refine, tmp_path):
+        # A directory cannot be used as the output file.
+        stdout = run_refine(self.APPLY + self.COMMIT, "--json", "-o", str(tmp_path))
+        _, committed = map(json.loads, stdout.splitlines())
+        assert committed["success"] is False
+        assert committed["error"]
+
+    def test_text_commit_counts_pending_moves(self, run_refine, tmp_path):
+        output = tmp_path / "out.kicad_pcb"
+        stdout = run_refine("apply C1 25 30\ncommit\nquit\n", "-o", str(output))
+        assert f"Committed 1 move(s) to {output}" in stdout
+        assert PCB.load(output).get_footprint("C1").position == (25, 30)
 
 
 class TestViolation:

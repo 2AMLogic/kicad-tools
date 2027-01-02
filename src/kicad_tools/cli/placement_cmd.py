@@ -569,6 +569,14 @@ def cmd_refine(args) -> int:
         print(f"  Initial score: {status['initial_score']:.4f}")
         print(f"  Violations: {status['violations']}")
 
+    output_path = Path(args.output) if args.output else pcb_path
+
+    def commit_and_save() -> int:
+        count = len(session.pending_moves)
+        session.commit()
+        pcb.save(output_path)
+        return count
+
     # JSON mode - read commands from stdin, write responses to stdout
     if args.json:
         if not quiet:
@@ -581,7 +589,7 @@ def cmd_refine(args) -> int:
             if line.lower() in ("quit", "exit"):
                 break
 
-            response = process_json_request(session, line)
+            response = process_json_request(session, line, commit=commit_and_save)
             print(response)
             sys.stdout.flush()
 
@@ -600,8 +608,6 @@ def cmd_refine(args) -> int:
         print("  rollback                        - Discard all changes")
         print("  quit                            - Exit (without saving)")
         print()
-
-    output_path = Path(args.output) if args.output else pcb_path
 
     while True:
         try:
@@ -707,9 +713,8 @@ def cmd_refine(args) -> int:
                 if not session.pending_moves:
                     print("No pending moves to commit")
                     continue
-                session.commit()
-                pcb.save(str(output_path))
-                print(f"Committed {len(session.pending_moves)} move(s) to {output_path}")
+                count = commit_and_save()
+                print(f"Committed {count} move(s) to {output_path}")
 
             elif cmd == "rollback":
                 if not session.pending_moves:
