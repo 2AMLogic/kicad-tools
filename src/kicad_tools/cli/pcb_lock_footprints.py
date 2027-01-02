@@ -21,7 +21,6 @@ no-op; the command remains idempotent.
 from __future__ import annotations
 
 import json
-import math
 import sys
 from pathlib import Path
 
@@ -192,72 +191,35 @@ def _find_perimeter_footprints(
 ) -> list[str]:
     """Return refs of footprints whose bbox touches the board outline.
 
-    Uses the axis-aligned bounding box of the Edge.Cuts outline.  A
-    footprint is considered to touch the perimeter when its own pad-derived
-    bbox is within ``tolerance_mm`` of any edge of the board bbox.
+    A footprint's bounding box reaches the margin of the axis-aligned
+    Edge.Cuts box as soon as any one pad reaches it.
     """
+    from kicad_tools.validate.clearance_shapes import pad_shape, shape_extent_bounds
+
     outline = pcb.get_board_outline()
     if not outline:
         return []
 
     xs = [p[0] for p in outline]
     ys = [p[1] for p in outline]
-    bmin_x, bmax_x = min(xs), max(xs)
-    bmin_y, bmax_y = min(ys), max(ys)
+    left, right = min(xs) + tolerance_mm, max(xs) - tolerance_mm
+    top, bottom = min(ys) + tolerance_mm, max(ys) - tolerance_mm
 
-    tol = tolerance_mm
     perimeter_refs: list[str] = []
-
     for fp in pcb.footprints:
-        bbox = _footprint_bbox(fp)
-        if bbox is None:
-            continue
-        fmin_x, fmin_y, fmax_x, fmax_y = bbox
-        touches = (
-            (fmin_x <= bmin_x + tol)
-            or (fmax_x >= bmax_x - tol)
-            or (fmin_y <= bmin_y + tol)
-            or (fmax_y >= bmax_y - tol)
-        )
-        if touches:
-            perimeter_refs.append(fp.reference)
+        for pad in fp.pads:
+            shape = pad_shape(pad, fp)
+            bounds = shape_extent_bounds(shape)
+            if bounds is None:
+                # Degenerate pads have no copper extent. Keep their nominal size.
+                hw, hh = pad.size[0] / 2, pad.size[1] / 2
+                bounds = (shape.cx - hw, shape.cy - hh, shape.cx + hw, shape.cy + hh)
+            min_x, min_y, max_x, max_y = bounds
+            if min_x <= left or max_x >= right or min_y <= top or max_y >= bottom:
+                perimeter_refs.append(fp.reference)
+                break
 
     return perimeter_refs
-
-
-def _footprint_bbox(fp) -> tuple[float, float, float, float] | None:
-    """Compute (min_x, min_y, max_x, max_y) bbox for a footprint.
-
-    Pads carry footprint-local coordinates; this rotates them by the
-    footprint rotation and offsets by the footprint position to land in
-    board-relative coordinates that match ``get_board_outline()``.
-    Returns None if the footprint has no pads.
-    """
-    if not fp.pads:
-        return None
-
-    cos_a = math.cos(math.radians(fp.rotation))
-    sin_a = math.sin(math.radians(fp.rotation))
-
-    min_x = float("inf")
-    min_y = float("inf")
-    max_x = float("-inf")
-    max_y = float("-inf")
-
-    for pad in fp.pads:
-        lx, ly = pad.position
-        rx = lx * cos_a - ly * sin_a
-        ry = lx * sin_a + ly * cos_a
-        ax = fp.position[0] + rx
-        ay = fp.position[1] + ry
-        hw = pad.size[0] / 2
-        hh = pad.size[1] / 2
-        min_x = min(min_x, ax - hw)
-        min_y = min(min_y, ay - hh)
-        max_x = max(max_x, ax + hw)
-        max_y = max(max_y, ay + hh)
-
-    return (min_x, min_y, max_x, max_y)
 
 
 def _print_error(message: str, output_format: str) -> None:

@@ -62,9 +62,28 @@ MINIMAL_PCB = """(kicad_pcb
 """
 
 
-def _write_pcb(tmp_path: Path) -> Path:
+# J1 and J2 have opposite local offsets. At 90 degrees their pad centres
+# land at y=2 and y=4 respectively. J3's long axis points along board Y.
+ROTATED_PADS_PCB = """(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts") (width 0.05))
+  (footprint "Test:J1" (layer "F.Cu") (at 3 3 90)
+    (property "Reference" "J1")
+    (pad "1" smd rect (at 1 0 90) (size 1 1) (layers "F.Cu")))
+  (footprint "Test:J2" (layer "F.Cu") (at 7 3 90)
+    (property "Reference" "J2")
+    (pad "1" smd rect (at -1 0 90) (size 1 1) (layers "F.Cu")))
+  (footprint "Test:J3" (layer "F.Cu") (at 5 7)
+    (property "Reference" "J3")
+    (pad "1" smd rect (at 0 0 90) (size 3 1) (layers "F.Cu")))
+)
+"""
+
+
+def _write_pcb(tmp_path: Path, content: str = MINIMAL_PCB) -> Path:
     pcb = tmp_path / "test.kicad_pcb"
-    pcb.write_text(MINIMAL_PCB)
+    pcb.write_text(content)
     return pcb
 
 
@@ -147,6 +166,62 @@ class TestRunLockFootprints:
         assert board.get_footprint("J2").locked is True
         # U1 is at the center (5,5) → bbox well inside the board.
         assert board.get_footprint("U1").locked is False
+
+    def test_rotated_perimeter_locks_seen_by_optimizer(self, tmp_path, capsys):
+        """Lock and unlock the same edge parts after saving and reloading (Issue #12113)."""
+        from kicad_tools.cli.optimize_placement_cmd import _locked_refs
+        from kicad_tools.cli.pcb_lock_footprints import run_lock_footprints
+
+        pcb = _write_pcb(tmp_path, ROTATED_PADS_PCB)
+        assert run_lock_footprints(pcb, all_perimeter=True, output_format="json") == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["targets"] == ["J1", "J3"]
+        assert report["written"] is True
+        assert _locked_refs(str(pcb)) == {"J1", "J3"}
+
+        # Explicit references can still lock an interior part. Unlocking
+        # the perimeter must leave that lock in place.
+        assert run_lock_footprints(pcb, refs=["J2"]) == 0
+        assert _locked_refs(str(pcb)) == {"J1", "J2", "J3"}
+        assert run_lock_footprints(pcb, all_perimeter=True, unlock=True) == 0
+        assert _locked_refs(str(pcb)) == {"J2"}
+
+    def test_rotated_perimeter_inclusive_margin(self, tmp_path):
+        """J1 and J3 reach exactly 1.5 mm from opposite board edges."""
+        from kicad_tools.cli.pcb_lock_footprints import _find_perimeter_footprints
+        from kicad_tools.schema.pcb import PCB
+
+        board = PCB.load(_write_pcb(tmp_path, ROTATED_PADS_PCB))
+        assert _find_perimeter_footprints(board, tolerance_mm=1.5) == ["J1", "J3"]
+        assert _find_perimeter_footprints(board, tolerance_mm=1.49) == []
+
+    def test_perimeter_circle_and_degenerate_pad(self, tmp_path):
+        """A rotated circle stays 2.1 mm inboard. A zero-width pad keeps its nominal height."""
+        from kicad_tools.cli.pcb_lock_footprints import _find_perimeter_footprints
+        from kicad_tools.schema.pcb import PCB
+
+        contents = """(kicad_pcb
+          (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts") (width 0.05))
+          (footprint "Test:Circle" (layer "F.Cu") (at 5 7.4)
+            (property "Reference" "J1")
+            (pad "1" smd circle (at 0 0 45) (size 1 1) (layers "F.Cu")))
+          (footprint "Test:Degenerate" (layer "F.Cu") (at 5 3)
+            (property "Reference" "J2")
+            (pad "1" smd rect (at 0 0) (size 0 2) (layers "F.Cu")))
+          (footprint "Test:Padless" (layer "F.Cu") (at 0 0)
+            (property "Reference" "J3"))
+        )"""
+        board = PCB.load(_write_pcb(tmp_path, contents))
+        assert _find_perimeter_footprints(board) == ["J2"]
+
+    def test_mirrored_perimeter_pad(self, capsys):
+        """Pad 12 on the flipped U1 reaches y=18.063 on a 20 mm board."""
+        from kicad_tools.cli.pcb_lock_footprints import run_lock_footprints
+
+        pcb = Path(__file__).parent / "fixtures" / "mirror_flip" / "mirror_back_lr.kicad_pcb"
+        rc = run_lock_footprints(pcb, all_perimeter=True, dry_run=True, output_format="json")
+        assert rc == 0
+        assert json.loads(capsys.readouterr().out)["targets"] == ["U1"]
 
     def test_all_perimeter_with_custom_margin(self, tmp_path):
         """Wider margin can pull in central footprints; narrow excludes."""
