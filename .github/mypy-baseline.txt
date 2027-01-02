@@ -213,9 +213,6 @@ src/kicad_tools/cli/sch_validate.py	var-annotated	Need type annotation for "by_c
 src/kicad_tools/cli/sch_validate.py	var-annotated	Need type annotation for "label_map" (hint: "label_map: dict[<type>, <type>] = ...")
 src/kicad_tools/cli/stitch_cmd.py	arg-type	Argument "layer" to "PadInfo" has incompatible type "str | None"; expected "str"
 src/kicad_tools/cli/stitch_cmd.py	arg-type	Argument "layer" to "PadInfo" has incompatible type "str | None"; expected "str"
-src/kicad_tools/cli/stitch_cmd.py	arg-type	Argument "other_net_filled_polygons" to "point_clear_of_copper" has incompatible type "list[FilledPolygon] | None"; expected "list[FilledPolygonLike] | None"
-src/kicad_tools/cli/stitch_cmd.py	arg-type	Argument "other_net_pads" to "point_clear_of_copper" has incompatible type "list[tuple[float, float, float, int]]"; expected "list[tuple[float, float, float, int] | tuple[float, float, float, float, int]] | None"
-src/kicad_tools/cli/stitch_cmd.py	arg-type	Argument "other_net_tracks" to "point_clear_of_copper" has incompatible type "list[TrackSegment]"; expected "list[TrackSegmentLike] | None"
 src/kicad_tools/cli/stitch_cmd.py	assignment	Incompatible types in assignment (expression has type "str | None", variable has type "str")
 src/kicad_tools/cli/stitch_cmd.py	index	Value of type "tuple[float, float] | None" is not indexable
 src/kicad_tools/cli/stitch_cmd.py	index	Value of type "tuple[float, float] | None" is not indexable
@@ -719,8 +716,6 @@ src/kicad_tools/router/diffpair_routing.py	no-redef	Attribute "last_best_state" 
 src/kicad_tools/router/diffpair_routing.py	operator	"object" not callable
 src/kicad_tools/router/diffpair_routing.py	valid-type	Function "builtins.any" is not valid as a type
 src/kicad_tools/router/diffpair_routing.py	var-annotated	Need type annotation for "stub_failed"
-src/kicad_tools/router/escape.py	arg-type	Argument "other_net_pads" to "point_clear_of_copper" has incompatible type "list[tuple[float, float, float, float, int]]"; expected "list[tuple[float, float, float, int] | tuple[float, float, float, float, int]] | None"
-src/kicad_tools/router/escape.py	arg-type	Argument "other_net_tracks" to "point_clear_of_copper" has incompatible type "list[_SegmentAdapter]"; expected "list[TrackSegmentLike] | None"
 src/kicad_tools/router/escape.py	no-any-return	Returning Any from function declared to return "float"
 src/kicad_tools/router/failure_analysis.py	no-any-return	Returning Any from function declared to return "ndarray[tuple[Any, ...], dtype[Any]]"
 src/kicad_tools/router/failure_analysis.py	no-any-return	Returning Any from function declared to return "str | None"
@@ -774,7 +769,6 @@ src/kicad_tools/router/parallel.py	union-attr	Item "None" of "Pad | None" has no
 src/kicad_tools/router/path.py	no-any-return	Returning Any from function declared to return "float"
 src/kicad_tools/router/pathfinder.py	arg-type	Argument "key" to "max" has incompatible type overloaded function; expected "Callable[[tuple[int, int]], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
 src/kicad_tools/router/pathfinder.py	arg-type	Argument "other_net_pads" to "point_clear_of_copper" has incompatible type "list[tuple[float, float, float, float, int]]"; expected "list[tuple[float, float, float, int] | tuple[float, float, float, float, int]] | None"
-src/kicad_tools/router/pathfinder.py	arg-type	Argument "other_net_tracks" to "point_clear_of_copper" has incompatible type "list[_SegmentAdapter]"; expected "list[TrackSegmentLike] | None"
 src/kicad_tools/router/pathfinder.py	operator	Unsupported left operand type for * ("None")
 src/kicad_tools/router/pathfinder.py	operator	Unsupported operand types for * ("None" and "int")
 src/kicad_tools/router/pathfinder.py	operator	Unsupported operand types for * ("int" and "None")

@@ -73,6 +73,7 @@ from kicad_tools.router.via_clearance import (
     same_net_pad_gap_acceptable,
     same_net_segment_pad_gap_acceptable,
 )
+from kicad_tools.router.via_clearance import point_clear_of_copper as check_via_clearance
 from kicad_tools.schema.pcb import _is_footprint_tag
 from kicad_tools.sexp import SExp
 from kicad_tools.sexp.builders import fmt, segment_node, via_node
@@ -5373,73 +5374,6 @@ def _point_has_edge_margin(
         if dist < margin:
             return False
     return True
-
-
-def check_via_clearance(
-    x: float,
-    y: float,
-    via_size: float,
-    clearance: float,
-    other_net_tracks: list[TrackSegment],
-    other_net_vias: list[tuple[float, float, float, int]],
-    other_net_pads: list[tuple[float, float, float, int]],
-    same_net_vias: list[tuple[float, float]],
-    other_net_filled_polygons: list[FilledPolygon] | None = None,
-    via_drill: float = 0.0,
-    other_net_drills: list[tuple[float, float, float, int]] | None = None,
-    hole_to_copper_clearance: float = 0.0,
-    min_hole_to_hole: float = 0.0,
-) -> bool:
-    """Check if a via at (x, y) passes all clearance checks.
-
-    Issue #2944: The body of this function has been factored into
-    :func:`kicad_tools.router.via_clearance.point_clear_of_copper` so the
-    router escape pipeline can share the same precise world-coordinate
-    predicate.  This wrapper is kept for backward compatibility with
-    existing stitch-cmd call sites and tests; new code should import the
-    shared helper directly.
-
-    Args:
-        x, y: Proposed via position
-        via_size: Via pad diameter in mm
-        clearance: Minimum clearance from existing copper in mm
-        other_net_tracks: Track segments on other nets
-        other_net_vias: Vias on other nets as (x, y, size, net_num)
-        other_net_pads: Pads on other nets as (x, y, radius, net_num)
-        same_net_vias: Existing same-net vias as (x, y) for stacking prevention
-        other_net_filled_polygons: Filled polygons from other-net zone fills
-        via_drill: Drill diameter of the candidate via in mm.  When ``> 0``
-            with ``hole_to_copper_clearance > 0`` the copper checks also
-            enforce the KiCad ``hole_clearance`` band on the drill edge
-            (Issue #4010).
-        other_net_drills: Foreign-net drill registry as
-            ``(x, y, drill, net_num)``; when supplied with ``via_drill > 0``
-            and ``min_hole_to_hole > 0`` the candidate drill must clear
-            every foreign drill edge-to-edge (Issue #3855).
-        hole_to_copper_clearance: KiCad ``hole_clearance`` band in mm
-            (typically :data:`KICAD_HOLE_TO_COPPER_CLEARANCE`).
-        min_hole_to_hole: Minimum drill edge-to-edge spacing in mm.
-
-    Returns:
-        True if the position is clear for via placement
-    """
-    from kicad_tools.router.via_clearance import point_clear_of_copper
-
-    return point_clear_of_copper(
-        x=x,
-        y=y,
-        via_size=via_size,
-        clearance=clearance,
-        other_net_tracks=other_net_tracks,
-        other_net_vias=other_net_vias,
-        other_net_pads=other_net_pads,
-        same_net_vias=same_net_vias,
-        other_net_filled_polygons=other_net_filled_polygons,
-        via_drill=via_drill,
-        other_net_drills=other_net_drills,
-        hole_to_copper_clearance=hole_to_copper_clearance,
-        min_hole_to_hole=min_hole_to_hole,
-    )
 
 
 def _matches_footprint_pattern(footprint_name: str, patterns: tuple[str, ...]) -> bool:

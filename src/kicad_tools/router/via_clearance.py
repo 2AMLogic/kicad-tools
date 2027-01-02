@@ -4,7 +4,8 @@ This module hosts the canonical "is it safe to place a via at (x, y)?"
 geometry check used by:
 
 * :mod:`kicad_tools.cli.stitch_cmd` -- stitching power/ground planes (the
-  ``check_via_clearance`` function in that module is now a thin wrapper).
+  ``check_via_clearance`` name in that module is now a direct alias of
+  :func:`point_clear_of_copper`, Issue #12371).
 * :class:`kicad_tools.router.escape.EscapeRouter` -- per-pad escape via
   placement and in-pad via rescue.
 
@@ -58,13 +59,26 @@ class TrackSegmentLike(Protocol):
     The router's :class:`Segment` and the stitcher's
     :class:`TrackSegment` are both compatible -- the helper only reads
     ``start_x``, ``start_y``, ``end_x``, ``end_y`` and ``width``.
+
+    The members are declared read-only so both mutable dataclasses and
+    ``frozen=True`` adapters (``escape._SegmentAdapter``,
+    ``pathfinder._SegmentAdapter``) satisfy the protocol (Issue #12371).
     """
 
-    start_x: float
-    start_y: float
-    end_x: float
-    end_y: float
-    width: float
+    @property
+    def start_x(self) -> float: ...
+
+    @property
+    def start_y(self) -> float: ...
+
+    @property
+    def end_x(self) -> float: ...
+
+    @property
+    def end_y(self) -> float: ...
+
+    @property
+    def width(self) -> float: ...
 
 
 class FilledPolygonLike(Protocol):
@@ -190,7 +204,7 @@ def _point_clear_of_filled_polygons(
     px: float,
     py: float,
     radius: float,
-    filled_polygons: list[FilledPolygonLike],
+    filled_polygons: Sequence[FilledPolygonLike],
     clearance: float,
 ) -> bool:
     """Return True iff a circular copper object at (px, py) clears all
@@ -259,11 +273,11 @@ def point_clear_of_copper(
     y: float,
     via_size: float,
     clearance: float,
-    other_net_tracks: list[TrackSegmentLike] | None = None,
+    other_net_tracks: Sequence[TrackSegmentLike] | None = None,
     other_net_vias: list[tuple[float, float, float, int]] | None = None,
-    other_net_pads: list[ForeignPadTuple] | None = None,
+    other_net_pads: Sequence[ForeignPadTuple] | None = None,
     same_net_vias: list[tuple[float, float]] | None = None,
-    other_net_filled_polygons: list[FilledPolygonLike] | None = None,
+    other_net_filled_polygons: Sequence[FilledPolygonLike] | None = None,
     via_drill: float = 0.0,
     other_net_drills: list[tuple[float, float, float, int]] | None = None,
     hole_to_copper_clearance: float = 0.0,

@@ -58,6 +58,7 @@ from kicad_tools.cli.stitch_cmd import (
     trace_to_track_segments,
 )
 from kicad_tools.core.sexp_file import load_pcb
+from kicad_tools.router.via_clearance import point_clear_of_copper
 
 
 class TestStitchModuleImport:
@@ -3309,6 +3310,12 @@ class TestGenerateGridPositions:
 
 class TestCheckViaClearance:
     """Tests for the check_via_clearance function."""
+
+    def test_compat_name_is_shared_predicate(self):
+        """Issue #12371: ``check_via_clearance`` is the shared predicate itself,
+        not a second signature that can drift from
+        :func:`kicad_tools.router.via_clearance.point_clear_of_copper`."""
+        assert check_via_clearance is point_clear_of_copper
 
     def test_clear_position(self):
         """A position with no nearby copper should pass clearance."""
