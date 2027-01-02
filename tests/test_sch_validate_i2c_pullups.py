@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from kicad_tools.cli.sch_validate import (
     _is_i2c_net,
     _is_resistor,
@@ -496,3 +498,39 @@ class TestCheckI2CPullups:
         warnings = [i for i in issues if i.category == "i2c_pullups" and i.severity == "warning"]
         assert len(warnings) == 1
         assert warnings[0].location != ""
+
+
+def _sda_warnings(tmp_path: Path, resistor_far_net: str) -> list:
+    """i2c_pullups warnings for an SDA net with one resistor to *resistor_far_net*."""
+    components = [
+        {
+            "ref": "U1",
+            "lib_id": "IC:DAC",
+            "pins": [("1", "SDA", "bidirectional")],
+            "pin_nets": {"1": "SDA"},
+        },
+        {
+            "ref": "R1",
+            "lib_id": "Device:R",
+            "pins": [("1", "~", "passive"), ("2", "~", "passive")],
+            "pin_nets": {"1": "SDA", "2": resistor_far_net},
+        },
+    ]
+    sch_path = tmp_path / "pullup_rail.kicad_sch"
+    sch_path.write_text(_build_schematic(components))
+    issues = check_i2c_pullups(str(sch_path))
+    return [i for i in issues if i.category == "i2c_pullups" and i.severity == "warning"]
+
+
+class TestPullupRailSpellings:
+    """Pull-up rails are recognised by the shared rail classifier (issue #12104)."""
+
+    @pytest.mark.parametrize("rail", ["+1V8", "+3V3A", "VBAT", "VSYS"])
+    def test_pullup_to_supply_accepted(self, tmp_path: Path, rail: str):
+        assert _sda_warnings(tmp_path, rail) == []
+
+    @pytest.mark.parametrize("net", ["PG_3V3", "3V3_SENSE", "-5V", "VEE"])
+    def test_resistor_to_signal_or_negative_supply_is_not_a_pullup(self, tmp_path: Path, net: str):
+        warnings = _sda_warnings(tmp_path, net)
+        assert len(warnings) == 1
+        assert "'SDA'" in warnings[0].message

@@ -41,6 +41,7 @@ from kicad_tools.erc.cross_sheet import (
     reattribute_symbol_violations,
     reattribute_wire_dangling_violations,
 )
+from kicad_tools.router.net_class import is_ground_rail_name, is_power_rail_name
 from kicad_tools.schema import Schematic
 from kicad_tools.schema.hierarchy import HierarchyNode, build_hierarchy
 from kicad_tools.schematic.blocks.interface.debug import DebugHeader
@@ -1103,7 +1104,8 @@ def check_duplicate_references(schematic_path: str) -> list[ValidationIssue]:
 # Pin-net semantic mismatch detection
 # ---------------------------------------------------------------------------
 
-# Power-positive keywords (case-insensitive matching)
+# Power-positive *pin-name* keywords (case-insensitive matching).  Net names
+# go through ``_is_power_positive_net`` / ``_is_power_negative_net`` instead.
 _POWER_POSITIVE_KEYWORDS: frozenset[str] = frozenset(
     {
         "VCC",
@@ -1120,7 +1122,7 @@ _POWER_POSITIVE_KEYWORDS: frozenset[str] = frozenset(
     }
 )
 
-# Power-negative keywords
+# Power-negative *pin-name* keywords
 _POWER_NEGATIVE_KEYWORDS: frozenset[str] = frozenset(
     {
         "GND",
@@ -1368,8 +1370,7 @@ def check_i2c_pullups(
 
     A pull-up is considered present when a component whose ``lib_id``
     indicates a resistor (via ``_is_resistor``) has one pin on the I2C net
-    and another pin on a net whose name tokenizes to a power-positive keyword
-    (using ``_POWER_POSITIVE_KEYWORDS``).
+    and another pin on a positive supply rail (``_is_power_positive_net``).
     """
     issues: list[ValidationIssue] = []
 
@@ -1427,22 +1428,6 @@ def check_i2c_pullups(
         # Determine which I2C nets have a valid pull-up resistor.
         # A valid pull-up: resistor has one pin on the I2C net AND another
         # pin on a power-positive net.
-        def _is_power_positive_net(net_name: str) -> bool:
-            # Tokenize as-is first
-            tokens = _tokenize_name(net_name)
-            if tokens & _POWER_POSITIVE_KEYWORDS:
-                return True
-            # Strip leading +/- (common in power net names like +3V3, +5V)
-            stripped = net_name.lstrip("+-")
-            if stripped != net_name:
-                tokens2 = _tokenize_name(stripped)
-                if tokens2 & _POWER_POSITIVE_KEYWORDS:
-                    return True
-            # Match common voltage patterns: +3.3V, +5V, +1.8V, etc.
-            if re.match(r"^\+?\d+(\.\d+)?V$", net_name):
-                return True
-            return False
-
         i2c_nets_with_pullup: set[str] = set()
         for _ref, pin_net_list in resistor_pin_nets.items():
             net_set = set(pin_net_list)
@@ -2172,42 +2157,30 @@ def check_power_net_shorts(
 # ---------------------------------------------------------------------------
 
 
-def _is_power_positive_net(net_name: str) -> bool:
-    """Return True if *net_name* represents a positive power rail.
+# Supplies that ``is_power_rail_name`` accepts but that are not *positive*
+# rails: a negative supply (``-12V``, ``VEE``, ``AVEE``) or a supply return
+# (``VIN_RTN``, ``VOUT_N``, ``12V_RET1``).  Matched on the sheet-local name.
+_NON_POSITIVE_SUPPLY_RE = re.compile(
+    r"^(?:-|(?:A|D|P|IO)?VEE)|_(?:RTN|RET|RETURN|NEG|N)\d*(?:_|$)", re.IGNORECASE
+)
 
-    Checks tokenized keywords against ``_POWER_POSITIVE_KEYWORDS`` and
-    common voltage patterns like ``+3.3V``, ``+5V``, ``3V3``, etc.
+
+def _is_power_positive_net(net_name: str) -> bool:
+    """Return True if *net_name* names a positive supply rail.
+
+    The name matching is the shared :func:`is_power_rail_name` (issue #5939).
+    That function answers "is this a supply?", so negative supplies and supply
+    returns are excluded here: a ``GND``/``VSS`` pin legitimately sits on them.
     """
-    tokens = _tokenize_name(net_name)
-    if tokens & _POWER_POSITIVE_KEYWORDS:
-        return True
-    # Strip leading +/- (common in power net names like +3V3, +5V)
-    stripped = net_name.lstrip("+-")
-    if stripped != net_name:
-        tokens2 = _tokenize_name(stripped)
-        if tokens2 & _POWER_POSITIVE_KEYWORDS:
-            return True
-    # Match common voltage patterns: +3.3V, +5V, +1.8V, etc.
-    if re.match(r"^\+?\d+(\.\d+)?V$", net_name):
-        return True
-    return False
+    if not is_power_rail_name(net_name):
+        return False
+    local_name = net_name.strip().rsplit("/", 1)[-1].strip()
+    return not _NON_POSITIVE_SUPPLY_RE.search(local_name)
 
 
 def _is_power_negative_net(net_name: str) -> bool:
-    """Return True if *net_name* represents a ground/negative rail.
-
-    Checks tokenized keywords against ``_POWER_NEGATIVE_KEYWORDS``.
-    """
-    tokens = _tokenize_name(net_name)
-    if tokens & _POWER_NEGATIVE_KEYWORDS:
-        return True
-    # Strip leading +/- just in case
-    stripped = net_name.lstrip("+-")
-    if stripped != net_name:
-        tokens2 = _tokenize_name(stripped)
-        if tokens2 & _POWER_NEGATIVE_KEYWORDS:
-            return True
-    return False
+    """Return True if *net_name* names a ground rail (:func:`is_ground_rail_name`)."""
+    return is_ground_rail_name(net_name)
 
 
 def check_power_pin_polarity(

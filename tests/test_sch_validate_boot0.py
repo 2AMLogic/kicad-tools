@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from kicad_tools.cli.sch_validate import (
     _is_boot0_pin,
     _is_stm32_symbol,
@@ -523,3 +525,26 @@ class TestCheckBoot0Pulldown:
         errors = [i for i in issues if i.category == "boot0_pulldown" and i.severity == "error"]
         assert len(errors) >= 1
         assert any("MOSI" in e.message for e in errors)
+
+    @pytest.mark.parametrize("gnd_net", ["VSSA", "GNDPWR"])
+    def test_pulldown_to_ground_spelling_accepted(self, tmp_path: Path, gnd_net: str):
+        """Ground rails are recognised by the shared classifier (issue #12104)."""
+        components = [
+            {
+                "ref": "U1",
+                "lib_id": "MCU_ST_STM32:STM32F401",
+                "pins": [("1", "BOOT0", "input"), ("2", "VDD", "power_in")],
+                "pin_nets": {"1": "BOOT0", "2": "+3.3V"},
+            },
+            {
+                "ref": "R1",
+                "lib_id": "Device:R",
+                "pins": [("1", "~", "passive"), ("2", "~", "passive")],
+                "pin_nets": {"1": "BOOT0", "2": gnd_net},
+            },
+        ]
+        sch_path = tmp_path / "pulldown_spelling.kicad_sch"
+        sch_path.write_text(_build_schematic(components))
+
+        issues = check_boot0_pulldown(str(sch_path))
+        assert [i for i in issues if i.category == "boot0_pulldown"] == []

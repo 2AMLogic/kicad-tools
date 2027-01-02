@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from kicad_tools.cli.sch_validate import (
     _is_capacitor,
     _is_nrst_pin,
@@ -368,3 +370,12 @@ class TestCheckNrstFilterCap:
         issues = check_nrst_filter_cap(str(sch_file))
         warnings = [i for i in issues if i.severity == "warning" and i.category == "nrst_filter"]
         assert len(warnings) == 0
+
+    @pytest.mark.parametrize("gnd_net", ["VSSA", "GNDPWR"])
+    def test_cap_to_ground_spelling_accepted(self, tmp_path: Path, gnd_net: str):
+        """Ground rails are recognised by the shared classifier (issue #12104)."""
+        sch_file = tmp_path / "test.kicad_sch"
+        sch_file.write_text(_make_nrst_schematic(cap_present=True, gnd_net=gnd_net))
+
+        issues = check_nrst_filter_cap(str(sch_file))
+        assert [i for i in issues if i.category == "nrst_filter"] == []
