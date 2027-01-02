@@ -63,13 +63,21 @@ collision checks never cross sheet files.
 Determinism: findings are sorted by (sheet file name, reference, field
 name, rule id, message), and all measured values are rendered with fixed
 precision, so repeated runs are byte-identical for CI.
+
+Shared inputs (Issue #12100): every rule of the ``sch_fields`` category --
+the two here and ``sch_wire_through_symbol`` -- runs through
+:func:`_run_sheet_rules`, which parses each sheet file and places its symbols
+once per call, however many rules are run.  Nothing is kept between calls.
 """
 
 from __future__ import annotations
 
+import functools
 import sys
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kicad_tools.schema.field_geometry import (
     BBox,
@@ -79,6 +87,11 @@ from kicad_tools.schema.field_geometry import (
 from kicad_tools.sexp import SExp
 
 from ..violations import DRCResults, DRCViolation
+
+if TYPE_CHECKING:
+    from kicad_tools.schema import Schematic
+    from kicad_tools.schema.library import LibrarySymbol
+    from kicad_tools.schema.symbol import SymbolInstance
 
 __all__ = [
     "DEFAULT_SCH_FIELD_THRESHOLD_MM",
@@ -207,17 +220,54 @@ class _FieldRecord:
     text_bbox: BBox
 
 
-def _sheet_files(root: Path) -> list[Path]:
+@dataclass(frozen=True)
+class _Placement:
+    """One in-scope symbol of a sheet, resolved and placed."""
+
+    #: The placed ``(symbol ...)`` node.
+    sexp: SExp
+    inst: SymbolInstance
+    lib_sym: LibrarySymbol
+    #: Body box in sheet coordinates (rotation, mirror and unit applied).
+    bbox: BBox
+
+
+@dataclass(frozen=True)
+class _PlacedSheet:
+    """One loaded sheet with its symbols placed, as every ``sch_fields`` rule sees it."""
+
+    schematic: Schematic
+    placements: tuple[_Placement, ...]
+    #: ``(reference, lib_id)`` of symbols whose ``lib_id`` is not in the
+    #: embedded ``lib_symbols``; each rule warns about them under its own label.
+    unresolved: tuple[tuple[str, str], ...]
+
+
+#: ``(sheet_path, sheet) -> [(sort_key, violation)]``.
+_SheetLint = Callable[[Path, _PlacedSheet], list[tuple[tuple, DRCViolation]]]
+
+
+@dataclass(frozen=True)
+class _SheetRule:
+    """One rule of the ``sch_fields`` category, as :func:`_run_sheet_rules` runs it."""
+
+    #: Prefix of the rule's own stderr warnings.
+    label: str
+    #: Rule ids the rule accounts for in ``rules_checked_by_rule``.
+    rule_ids: tuple[str, ...]
+    lint: _SheetLint
+
+
+def _sheet_files(root: Path, load: Callable[[Path], Schematic]) -> list[Path]:
     """Enumerate the root sheet plus all reachable sub-sheet files.
 
     Breadth-first over each sheet's ``(sheet ...)`` nodes, resolving the
     ``Sheetfile`` property relative to the referencing sheet's directory.
     Each unique resolved file is returned once; missing or unparseable
     sheets are skipped with a stderr warning (never a crash), and a
-    visited set guards against sheet cycles.
+    visited set guards against sheet cycles.  *load* is the caller's
+    loader, called with the resolved path.
     """
-    from kicad_tools.schema import Schematic
-
     ordered: list[Path] = []
     visited: set[Path] = set()
     queue: list[Path] = [root.resolve()]
@@ -235,10 +285,10 @@ def _sheet_files(root: Path) -> list[Path]:
             continue
         ordered.append(sheet_path)
         try:
-            schematic = Schematic.load(sheet_path)
+            schematic = load(sheet_path)
         except Exception as exc:
-            # Already appended: the caller's per-sheet lint re-loads and
-            # re-warns; keep enumeration resilient either way.
+            # Already appended: the caller's per-sheet lint loads it again
+            # and re-warns; keep enumeration resilient either way.
             print(
                 f"Warning: sch_fields: could not parse {sheet_path.name} "
                 f"for sheet enumeration ({exc})",
@@ -256,23 +306,98 @@ def _sheet_files(root: Path) -> list[Path]:
     return ordered
 
 
-def _lint_sheet(
-    sheet_path: Path,
-    threshold_mm: float,
-) -> list[tuple[tuple, DRCViolation]]:
-    """Lint one sheet file; return (sort_key, violation) pairs."""
-    from kicad_tools.schema import Schematic
+def _place_symbols(schematic: Schematic) -> _PlacedSheet:
+    """Resolve and place the in-scope symbols of one loaded sheet.
+
+    Power/virtual symbols (Reference starting with ``#``) are out of scope
+    for every ``sch_fields`` rule (mirrors ``kct sch tidy``) and are dropped
+    here; anything a single rule excludes beyond that stays in that rule.
+    """
     from kicad_tools.schema.symbol import SymbolInstance
 
-    try:
-        schematic = Schematic.load(sheet_path)
-    except Exception as exc:
-        print(
-            f"Warning: sch_fields: could not parse {sheet_path.name} ({exc}); skipped",
-            file=sys.stderr,
-        )
-        return []
+    placements: list[_Placement] = []
+    unresolved: list[tuple[str, str]] = []
+    for sym_sexp in schematic.sexp.find_children("symbol"):
+        inst = SymbolInstance.from_sexp(sym_sexp)
+        reference = inst.reference
+        if reference.startswith("#"):
+            continue
 
+        lib_sym = schematic.get_lib_symbol_resolved(inst.lib_id)
+        if lib_sym is None:
+            unresolved.append((reference, inst.lib_id))
+            continue
+
+        bbox = placed_body_bbox(
+            lib_sym,
+            inst.position,
+            rotation=inst.rotation,
+            mirror=inst.mirror,
+            unit=inst.unit,
+        )
+        placements.append(_Placement(sexp=sym_sexp, inst=inst, lib_sym=lib_sym, bbox=bbox))
+    return _PlacedSheet(schematic, tuple(placements), tuple(unresolved))
+
+
+def _run_sheet_rules(sch_path: Path, rules: Sequence[_SheetRule]) -> DRCResults:
+    """Run *rules* over the sheet hierarchy under *sch_path*, in order.
+
+    Each rule keeps its own breadth-first enumeration, its own warnings and
+    its own sort, so the result is what running the rules one after another
+    and merging gives.  What they share is the work: a sheet is parsed once
+    and its symbols placed once for the whole call (Issue #12100).
+
+    Both caches live only for this call, so a later call reads the files
+    again; until it returns, every loaded sheet and its placements stay in
+    memory.  ``functools.cache`` does not remember a load that raised, so a
+    sheet that failed during enumeration is still attempted again by each
+    lint, as it was when every pass loaded for itself.
+    """
+    from kicad_tools.schema import Schematic
+
+    load = functools.cache(Schematic.load)  # keyed by resolved sheet path
+    place = functools.cache(_place_symbols)  # keyed by loaded sheet
+
+    results = DRCResults()
+    for rule in rules:
+        results.rules_checked += len(rule.rule_ids)
+        for rule_id in rule.rule_ids:
+            results.rules_checked_by_rule[rule_id] = (
+                results.rules_checked_by_rule.get(rule_id, 0) + 1
+            )
+
+        findings: list[tuple[tuple, DRCViolation]] = []
+        for sheet_path in _sheet_files(sch_path, load):
+            try:
+                schematic = load(sheet_path)
+            except Exception as exc:
+                print(
+                    f"Warning: {rule.label}: could not parse {sheet_path.name} ({exc}); skipped",
+                    file=sys.stderr,
+                )
+                continue
+
+            sheet = place(schematic)
+            for reference, lib_id in sheet.unresolved:
+                print(
+                    f"Warning: {rule.label}: {sheet_path.name}: {reference}: lib_id "
+                    f"'{lib_id}' not found in embedded lib_symbols; skipped",
+                    file=sys.stderr,
+                )
+            findings.extend(rule.lint(sheet_path, sheet))
+
+        findings.sort(key=lambda pair: pair[0])
+        for _, violation in findings:
+            results.add(violation)
+    return results
+
+
+def _lint_sheet(
+    sheet_path: Path,
+    sheet: _PlacedSheet,
+    threshold_mm: float,
+) -> list[tuple[tuple, DRCViolation]]:
+    """Lint one placed sheet; return (sort_key, violation) pairs."""
     sheet_name = sheet_path.name
     findings: list[tuple[tuple, DRCViolation]] = []
 
@@ -284,33 +409,12 @@ def _lint_sheet(
     # Pass 1: collect per-symbol body bboxes and visible in-scope fields.
     bodies: list[tuple[str, BBox]] = []  # (reference, body bbox)
     fields: list[_FieldRecord] = []
-    for sym_sexp in schematic.sexp.find_children("symbol"):
-        inst = SymbolInstance.from_sexp(sym_sexp)
-        reference = inst.reference
-
-        if reference.startswith("#"):
-            # Power/virtual symbols: fully out of scope (mirrors sch tidy).
-            continue
-
-        lib_sym = schematic.get_lib_symbol_resolved(inst.lib_id)
-        if lib_sym is None:
-            print(
-                f"Warning: sch_fields: {sheet_name}: {reference}: lib_id "
-                f"'{inst.lib_id}' not found in embedded lib_symbols; skipped",
-                file=sys.stderr,
-            )
-            continue
-
-        bbox = placed_body_bbox(
-            lib_sym,
-            inst.position,
-            rotation=inst.rotation,
-            mirror=inst.mirror,
-            unit=inst.unit,
-        )
+    for placement in sheet.placements:
+        reference = placement.inst.reference
+        bbox = placement.bbox
 
         symbol_fields: list[_FieldRecord] = []
-        for prop_sexp in sym_sexp.find_children("property"):
+        for prop_sexp in placement.sexp.find_children("property"):
             field_name = prop_sexp.get_string(0) or ""
             if field_name not in LINT_FIELDS:
                 continue
@@ -419,6 +523,15 @@ def _lint_sheet(
     return findings
 
 
+def _fields_rule(threshold_mm: float) -> _SheetRule:
+    """The two field-geometry rules at *threshold_mm*, for :func:`_run_sheet_rules`."""
+    return _SheetRule(
+        label="sch_fields",
+        rule_ids=(RULE_FIELD_OFFSET, RULE_FIELD_OVERLAP),
+        lint=functools.partial(_lint_sheet, threshold_mm=threshold_mm),
+    )
+
+
 def check_schematic_fields(
     sch_path: Path,
     threshold_mm: float = DEFAULT_SCH_FIELD_THRESHOLD_MM,
@@ -437,16 +550,4 @@ def check_schematic_fields(
         deterministically sorted by (sheet file name, reference, field
         name, rule id).
     """
-    results = DRCResults()
-    results.rules_checked = 2
-    results.rules_checked_by_rule[RULE_FIELD_OFFSET] = 1
-    results.rules_checked_by_rule[RULE_FIELD_OVERLAP] = 1
-
-    findings: list[tuple[tuple, DRCViolation]] = []
-    for sheet_path in _sheet_files(sch_path):
-        findings.extend(_lint_sheet(sheet_path, threshold_mm))
-
-    findings.sort(key=lambda pair: pair[0])
-    for _, violation in findings:
-        results.add(violation)
-    return results
+    return _run_sheet_rules(sch_path, (_fields_rule(threshold_mm),))

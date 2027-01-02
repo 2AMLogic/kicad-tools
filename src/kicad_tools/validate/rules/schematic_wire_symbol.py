@@ -11,7 +11,8 @@ Scope and semantics:
 
 * Body boxes come from :func:`kicad_tools.schema.field_geometry.placed_body_bbox`
   (rotation, mirror and placed unit already applied), the same box the
-  ``sch_fields`` rules use.
+  ``sch_fields`` rules use; the category places each symbol once for all of
+  its rules (Issue #12100).
 * A wire is exempt from a symbol when one of its endpoints lands on one of
   that symbol's own pins -- a connection stub into the part is not a crossing.
 * A wire that only touches the box edge, or runs along it, does not fire; the
@@ -35,13 +36,12 @@ symbol reference) and values are rendered with fixed precision.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-from kicad_tools.schema.field_geometry import BBox, placed_body_bbox
+from kicad_tools.schema.field_geometry import BBox
 
 from ..violations import DRCResults, DRCViolation
-from .schematic_fields import _sheet_files
+from .schematic_fields import _PlacedSheet, _run_sheet_rules, _SheetRule
 
 __all__ = [
     "RULE_WIRE_THROUGH_SYMBOL",
@@ -91,46 +91,15 @@ def _near(a: tuple[float, float], b: tuple[float, float]) -> bool:
     return abs(a[0] - b[0]) <= _PIN_EPS_MM and abs(a[1] - b[1]) <= _PIN_EPS_MM
 
 
-def _lint_sheet(sheet_path: Path) -> list[tuple[tuple, DRCViolation]]:
-    """Lint one sheet file; return (sort_key, violation) pairs."""
-    from kicad_tools.schema import Schematic
-    from kicad_tools.schema.symbol import SymbolInstance
-
-    try:
-        schematic = Schematic.load(sheet_path)
-    except Exception as exc:
-        print(
-            f"Warning: sch_wire_through_symbol: could not parse {sheet_path.name} ({exc}); skipped",
-            file=sys.stderr,
-        )
-        return []
-
+def _lint_sheet(sheet_path: Path, sheet: _PlacedSheet) -> list[tuple[tuple, DRCViolation]]:
+    """Lint one placed sheet; return (sort_key, violation) pairs."""
     sheet_name = sheet_path.name
 
     # (reference, shrunk body box, pin positions)
     bodies: list[tuple[str, BBox, list[tuple[float, float]]]] = []
-    for sym_sexp in schematic.sexp.find_children("symbol"):
-        inst = SymbolInstance.from_sexp(sym_sexp)
-        reference = inst.reference
-        if reference.startswith("#"):
-            continue
-
-        lib_sym = schematic.get_lib_symbol_resolved(inst.lib_id)
-        if lib_sym is None:
-            print(
-                f"Warning: sch_wire_through_symbol: {sheet_name}: {reference}: lib_id "
-                f"'{inst.lib_id}' not found in embedded lib_symbols; skipped",
-                file=sys.stderr,
-            )
-            continue
-
-        min_x, min_y, max_x, max_y = placed_body_bbox(
-            lib_sym,
-            inst.position,
-            rotation=inst.rotation,
-            mirror=inst.mirror,
-            unit=inst.unit,
-        )
+    for placement in sheet.placements:
+        inst = placement.inst
+        min_x, min_y, max_x, max_y = placement.bbox
         if max_x - min_x <= 2 * _EDGE_EPS_MM or max_y - min_y <= 2 * _EDGE_EPS_MM:
             continue  # No interior to cross.
         shrunk = (
@@ -140,12 +109,14 @@ def _lint_sheet(sheet_path: Path) -> list[tuple[tuple, DRCViolation]]:
             max_y - _EDGE_EPS_MM,
         )
         pins = list(
-            lib_sym.get_all_pin_positions(inst.position, inst.rotation, inst.mirror).values()
+            placement.lib_sym.get_all_pin_positions(
+                inst.position, inst.rotation, inst.mirror
+            ).values()
         )
-        bodies.append((reference, shrunk, pins))
+        bodies.append((inst.reference, shrunk, pins))
 
     findings: list[tuple[tuple, DRCViolation]] = []
-    for wire in schematic.wires:
+    for wire in sheet.schematic.wires:
         for reference, box, pins in bodies:
             if any(_near(wire.start, p) or _near(wire.end, p) for p in pins):
                 continue  # Connection stub into this symbol's own pin.
@@ -171,6 +142,14 @@ def _lint_sheet(sheet_path: Path) -> list[tuple[tuple, DRCViolation]]:
     return findings
 
 
+#: The rule as :func:`~.schematic_fields._run_sheet_rules` runs it.
+_WIRE_RULE = _SheetRule(
+    label=RULE_WIRE_THROUGH_SYMBOL,
+    rule_ids=(RULE_WIRE_THROUGH_SYMBOL,),
+    lint=_lint_sheet,
+)
+
+
 def check_schematic_wire_symbol(sch_path: Path) -> DRCResults:
     """Run the wire-through-symbol lint (Issue #7996).
 
@@ -181,15 +160,4 @@ def check_schematic_wire_symbol(sch_path: Path) -> DRCResults:
         :class:`DRCResults` with only WARNING-severity findings, sorted
         deterministically.
     """
-    results = DRCResults()
-    results.rules_checked = 1
-    results.rules_checked_by_rule[RULE_WIRE_THROUGH_SYMBOL] = 1
-
-    findings: list[tuple[tuple, DRCViolation]] = []
-    for sheet_path in _sheet_files(sch_path):
-        findings.extend(_lint_sheet(sheet_path))
-
-    findings.sort(key=lambda pair: pair[0])
-    for _, violation in findings:
-        results.add(violation)
-    return results
+    return _run_sheet_rules(sch_path, (_WIRE_RULE,))
