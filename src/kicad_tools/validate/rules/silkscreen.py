@@ -1904,7 +1904,7 @@ def iter_drill_holes(
             )
     for footprint in footprints:
         for pad in footprint.pads:
-            if pad.type not in ("thru_hole", "np_thru_hole") or not pad.drill:
+            if pad.type not in ("thru_hole", "np_thru_hole"):
                 continue
             geom = _hole_geometry(pad, footprint)
             if geom is not None and not geom.is_empty:
