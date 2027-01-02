@@ -45,8 +45,11 @@ vertices on the consumer board were all on outer layers (F.Cu/B.Cu), so
 inner-layer behaviour was never observed from the fab either way; the rule
 still reports inner-layer acute corners like outer ones because the angle
 geometry of an acid trap is layer-independent and the findings are
-warnings (a plain ``kct check`` still exits 0).  The same-net through-via
-burial exemption applies on inner layers via :func:`_covers_layer`.
+warnings (a plain ``kct check`` still exits 0).  The same-net burial
+exemption applies there too, on the layers the pad or via really has copper
+on: :func:`_copper_discs` resolves them per object (issue #12158), so a
+through via or ``*.Cu`` pad exempts every layer, a blind or buried via the
+layers of its span, and an outer-layers-only pad neither inner layer.
 
 Rule ID generated:
     - sharp_trace_corner: two same-net, same-layer segments meet at an angle
@@ -76,8 +79,18 @@ if TYPE_CHECKING:
 SHARP_TRACE_CORNER_RULE_ID = "sharp_trace_corner"
 
 
-def _copper_discs(pcb: PCB) -> list[tuple[str, tuple[str, ...], float, float, float, Any]]:
+def _copper_discs(pcb: PCB) -> list[tuple[str, frozenset[str], float, float, float, Any]]:
     """``(net_name, layers, x, y, radius, outline)`` of pad/via copper that can bury a vertex.
+
+    ``layers`` is the set of copper layers the object has copper on, resolved
+    here while its type is still known (issue #12158).  The same tokens mean
+    different things on the two: a pad's are selectors (``*.Cu``, ``F&B.Cu``
+    or literal names -- :func:`~kicad_tools.core.layers.pad_copper_layers`),
+    so ``"F.Cu" "B.Cu"`` is copper on the two outer layers only, while a via's
+    pair is a span whose barrel is copper on every layer between its ends
+    (:func:`~kicad_tools.core.layers.via_spans_layer`).  Both are expanded
+    against KiCad's full copper stack rather than the board's layer table, so
+    the result does not depend on how that table types its layers.
 
     A pad's ``outline`` is its true copper shape (the clearance kernel's
     polygon, roundrect/oval honoured), so a vertex anywhere inside the pad
@@ -88,10 +101,12 @@ def _copper_discs(pcb: PCB) -> list[tuple[str, tuple[str, ...], float, float, fl
     under copper.  Vias are discs (``outline`` is ``None``).
     """
     from kicad_tools.core.geometry import rotate_pad_offset
+    from kicad_tools.core.layers import COPPER_LAYER_ORDER, pad_copper_layers, via_spans_layer
 
     from .clearance import CopperElement
 
-    discs: list[tuple[str, tuple[str, ...], float, float, float, Any]] = []
+    stack = list(COPPER_LAYER_ORDER)
+    discs: list[tuple[str, frozenset[str], float, float, float, Any]] = []
     # ``getattr``: rule tests drive this with duck-typed boards that carry
     # tracks and vias but no footprints.
     for fp in getattr(pcb, "footprints", None) or []:
@@ -104,37 +119,28 @@ def _copper_discs(pcb: PCB) -> list[tuple[str, tuple[str, ...], float, float, fl
             discs.append(
                 (
                     pad.net_name,
-                    tuple(pad.layers),
+                    pad_copper_layers(pad.layers, stack),
                     fp.position[0] + dx,
                     fp.position[1] + dy,
                     min(pad.size) / 2,
                     outline,
                 )
             )
+    # A board has thousands of vias on a handful of distinct layer pairs.
+    spans: dict[tuple[str, ...], frozenset[str]] = {}
     for via in pcb.vias:
-        discs.append(
-            (via.net_name, tuple(via.layers), via.position[0], via.position[1], via.size / 2, None)
-        )
+        pair = tuple(via.layers)
+        layers = spans.get(pair)
+        if layers is None:
+            layers = spans[pair] = frozenset(name for name in stack if via_spans_layer(pair, name))
+        discs.append((via.net_name, layers, via.position[0], via.position[1], via.size / 2, None))
     return discs
-
-
-def _covers_layer(d_layers: tuple[str, ...], layer: str) -> bool:
-    """True when pad/via copper with ``d_layers`` exists on ``layer``.
-
-    A through-via (outer layers listed) or a ``*.Cu`` through-hole pad spans
-    every copper layer of the stack, including inner ones.
-    """
-    if layer in d_layers or "*.Cu" in d_layers:
-        return True
-    return "F.Cu" in d_layers and "B.Cu" in d_layers and layer.endswith(".Cu")
 
 
 def _is_buried(discs, net_name: str, layer: str, point: tuple[float, float]) -> bool:
     candidate = None
     for d_net, d_layers, x, y, r, outline in discs:
-        if d_net != net_name:
-            continue
-        if not _covers_layer(d_layers, layer):
+        if d_net != net_name or layer not in d_layers:
             continue
         if math.dist(point, (x, y)) <= r:
             return True
@@ -269,7 +275,7 @@ def sharp_vertex(
     *,
     added: Sequence[Any] = (),
     removed: Sequence[Any] = (),
-    copper_discs: Sequence[tuple[str, tuple[str, ...], float, float, float, Any]] | None = None,
+    copper_discs: Sequence[tuple[str, frozenset[str], float, float, float, Any]] | None = None,
 ) -> tuple[float, str] | None:
     """``(angle, corner_class)`` were ``sharp_trace_corner`` to report ``point``.
 

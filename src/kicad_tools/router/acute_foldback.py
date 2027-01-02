@@ -172,7 +172,10 @@ class CopperDisc:
         radius: Inscribed radius in mm.
         layers: Copper layers the pad/via copper exists on.  A disc listing
             both outer layers is a through pad/via and covers every copper
-            layer of the stack, inner ones included.
+            layer of the stack, inner ones included.  Nothing else is
+            inferred: a blind or buried via must list every layer of its
+            drilled span, or it is invisible on the layers in between
+            (Issue #12158).
         net: Router net id the copper belongs to.
     """
 
