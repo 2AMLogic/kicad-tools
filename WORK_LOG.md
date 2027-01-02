@@ -18,8 +18,65 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2027-01-02
+
+- **Issue #12067** (closed): Parse each .kicad_dru condition once instead of on every clearance lookup
+- **PR #12086**: perf(router): reuse parsed .kicad_dru conditions across clearance lookups
+- **Issue #12072** (closed): Skip unselected nets when computing report lengths for kct retune-lengths
+- **PR #12083**: perf: measure only selected nets for retune-lengths reports
+- **Issue #12052** (closed): Share post-route DRC and auto-fix across the four kct route paths
+- **PR #12093**: refactor(route): share post-route DRC and auto-fix across the four kct route paths
+- **Issue #12073** (closed): Consolidate schematic and PCB path resolution for LVS, placement and consistency checks
+- **PR #12082**: refactor(validate): share schematic and PCB input handling across three modes
+- **Issue #12060** (closed): Reuse each sheet’s pin map across ten schematic validation rules
+- **PR #12087**: perf(sch): resolve each sheet's pin map once per validate run
+- **Issue #12065** (closed): Share high-voltage option definitions across the audit and readiness parsers
+- **PR #12090**: refactor(cli): declare the high-voltage options once for audit and readiness
+- **Issue #12071** (closed): Reuse the sharp-corner pair search in kct detect-mistakes to skip distant traces
+- **PR #12089**: perf(detect-mistakes): search acid-trap junctions spatially instead of pair by pair
+- **Issue #12058** (closed): Remove the second hierarchical BOM walk from kct validate --consistency
+- **PR #12079**: perf(validate): collect the schematic components once per consistency check
+- **Issue #12066** (closed): Skip cross-net pad pairs and hole scans in missing_plated_hole
+- **PR #12084**: perf(check): skip cross-net pad pairs and hole scans in missing_plated_hole
+- **Issue #12070** (closed): sch add-pull-resistor can short another pin at the bend of an L-shaped reroute
+- **PR #12081**: fix(sch): keep add-pull-resistor wires off unrelated pins
+- **Issue #12056** (closed): Remove five local copies of _find_all_footprints from the PCB tools
+- **PR #12078**: refactor(pcb): remove five local copies of _find_all_footprints
+- **Issue #12059** (closed): Remove repeated sub-sheet parsing from report narrative collection
+- **PR #12077**: perf(report): parse each child sheet once per narrative collection
+- **Issue #12062** (closed): Share Gerber film conflict handling between flat-link and formed-lead export checks
+- **PR #12075**: refactor: share film acceptance between the flat-link and formed-lead clearance checks
+- **Issue #12053** (closed): Remove the test-only orphaned-footprint check from kct audit and test the live message instead
+- **PR #12074**: refactor(audit): remove the unused orphaned footprint check
+
 ### 2027-01-01
 
+- **Issue #12040** (closed): Share the silkscreen traversal and stop rebuilding footprint strokes in check_silk_overlap
+- **PR #12069**: refactor(validate): share one silkscreen traversal across the silk rules
+- **Issue #12043** (closed): Build copper geometry once for the 2 oz fab gap and mask-bridge checks
+- **PR #12063**: perf(check): collect the board copper once for the fab gap and mask-bridge checks
+- **Issue #12041** (closed): Share one pin lookup across kct sch editing commands: the copies edit the wrong net on multi-unit parts
+- **PR #12049**: fix(sch): edit the correct pins on multi-unit parts
+- **Issue #12039** (closed): Retire three segment clearance helpers and move 21 tests to the live kernel
+- **PR #12061**: refactor(validate): retire three segment clearance helpers and move 21 tests to the live kernel
+- **Issue #12036** (closed): Share the open-wedge calculation between router fold-back repair and sharp_trace_corner
+- **PR #12054**: refactor(router,check): share the open-wedge predicate between fold-back repair and sharp_trace_corner
+- **Issue #12027** (closed): Remove the unused Reconciler._apply_action method and stale sync mocks
+- **PR #12046**: refactor(sync): remove unused Reconciler._apply_action and stale CLI mocks
+- **Issue #12034** (closed): Share sync drift formatting between kct build and kct pipeline
+- **PR #12048**: refactor(cli): share sync drift formatting between build and pipeline
+- **PR #12051**: chore(release): v0.41.1
+- **Issue #12028** (closed): Remove obsolete radius searches from ClearanceRepairer and test indexed pad lookup
+- **PR #12047**: refactor(drc): remove obsolete clearance searches and test indexed pad lookup
+- **Issue #12030** (closed): Share the pick-and-place CSV writer between JLCPCB and Seeed
+- **PR #12044**: refactor(export): share the JLCPCB and Seeed pick-and-place CSV writer
+- **Issue #12032** (closed): Reuse match-group helpers for routed geometry and defect copper in differential-pair skew
+- **PR #12045**: refactor(validate): share skew measurement helpers across pairs and match groups
+- **Issue #12029** (closed): tht_smd_spacing misses a THT-to-SMD error when both pads lack UUIDs and their footprints share a reference
+- **PR #12035**: fix(check): catch THT-to-SMD gaps across footprints with matching pad IDs
+- **Issue #12023** (closed): net-status: remove redundant endpoint scans from legacy connectivity analysis
+- **PR #12031**: perf(net-status): drop redundant endpoint scans from the legacy graph
+- **Issue #12037** (closed): Share the open-wedge calculation between sharp_trace_corner and router fold-back repair
 - **PR #12025**: refactor(validate): remove four retired pad and via clearance helpers and test the live calculation
 - **Issue #12024** (closed): Remove four retired pad and via clearance helpers and test the live calculation
 
@@ -3568,29 +3625,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **Issue #8258** (closed): kct route --timeout: timeout.json 'checkpoint' names a moved file when -o is relative; --export-failed-nets not written on timeout
 - **Issue #8250** (closed): optimize-traces still breaks connectivity on finished boards: 45° chamfer at shared vertices, keepouts/NPTH not modelled, no connectivity check
 - **Issue #8248** (closed): kct route: targeted rip-up frees the witnessed blocker but the access-loss victim still has no relief path (TO-220 centre pins under HV clearance), 0/15 rescued per iteration
-
-### 2026-11-02
-
-- **PR #8225**: fix: restore tracked renders and warn on dirty tree in deploy-site.sh
-- **PR #8224**: docs: refresh deploy-site.sh auth docs and default verify URL to kicad-tools.org
-- **PR #8212**: fix: report kept vs attempted nets and per-rule violations in optimize-traces --drc-aware
-- **Issue #8220** (closed): deploy-site.sh leaves the working tree dirty: re-renders committed board images, untracked .wrangler/
-- **Issue #8221** (closed): deploy-site.sh header and verify default are stale: custom domain is live, token auth undocumented
-- **Issue #8207** (closed): optimize-traces --drc-aware: every net rolled back on a clean HV board (0 -> 151 errors), summary still claims 84 optimized, no per-net diagnostics
-- **PR #8213**: fix: auto-match LCSC in parts availability and account for all BOM lines
-- **PR #8205**: fix: resolve net-class-map sidecar in kct report generate
-- **PR #8210**: fix(optimizer): match and emit name-only net refs in replace_segments
-- **PR #8206**: fix: fail export when the report extra is missing
-- **Issue #8208** (closed): parts availability: reports an export-auto-matched line as MISSING; '8/57 available' summary leaves most BOM lines unaccounted for
-- **Issue #8209** (closed): optimize-traces: on KiCad-10 name-only boards, replace_segments keeps the originals and appends (net 0) copper
-- **Issue #8204** (closed): report generate: does not resolve the net-class-map sidecar, so sidecar-gated DRC rules run inactive
-- **Issue #8203** (closed): export: missing 'report' extra silently skips the design report and still exits 0
-- **PR #8201**: chore(loom): resync installed Loom to v0.19.1254
-- **PR #8105**: docs(site): refresh kicad-tools.org homepage for v0.25.0
-- **PR #8197**: chore(deps-dev): Bump vitest from 5.0.4 to 5.0.5 in /site in the npm-minor-patch group across 1 directory
-- **PR #8199**: chore(deps): Bump astro from 7.3.8 to 7.4.1 in /site
-- **PR #8198**: chore(deps-dev): Bump @astrojs/check from 0.9.10 to 0.9.11 in /site
-- **PR #8196**: chore(deps): Bump the uv-minor-patch group across 1 directory with 2 updates
 
 ### 2026-07-20 (evening)
 
