@@ -176,64 +176,113 @@ def _primary_outline(pcb):
     return Polygon(outline).buffer(0)
 
 
-def _cutout_area(edges):
-    """Fill every closed face, refusing open paths even when they touch a loop."""
-    from shapely.geometry import LineString, MultiLineString
-    from shapely.ops import polygonize_full, unary_union  # type: ignore[import-untyped]
+_OPEN_CONTOUR = (
+    "Edge.Cuts has an open contour besides the board outline; close or remove it "
+    "so fiducials can be kept off board cutouts"
+)
 
-    open_contour = (
-        "Edge.Cuts has an open contour besides the board outline; close or remove it "
-        "so fiducials can be kept off board cutouts"
-    )
-    # Check the original endpoints before splitting crossings. A stray line
-    # across a closed loop could otherwise look like two closed faces. Only
-    # bridge unmatched ends, since arc chords can be shorter than the tolerance.
-    lines = MultiLineString(edges)
-    ends = list(lines.boundary.geoms)
-    bridges = []
+
+def _edge_contours(edges):
+    """Split Edge.Cuts edges into contours: groups of edges sharing endpoints.
+
+    Ends left over within the schema's join tolerance are first moved onto each
+    other. Contours are told apart by connectivity alone, never by distance, so
+    an opening stays separate however close it runs to the board's outer edge.
+    """
+    from shapely.geometry import MultiLineString
+
+    # An unmatched end belongs to an odd number of edges. Only those move, since
+    # arc chords can be shorter than the tolerance.
+    ends = [end.coords[0] for end in MultiLineString(edges).boundary.geoms]
+    moved = {}
     while ends:
         start = ends.pop()
-        mates = [end for end in ends if start.distance(end) <= _JOIN_TOLERANCE_MM]
+        mates = [end for end in ends if math.dist(start, end) <= _JOIN_TOLERANCE_MM]
         if len(mates) != 1:
-            raise ValueError(open_contour)
-        end = mates[0]
-        ends.remove(end)
-        bridges.append(LineString([start, end]))
+            raise ValueError(_OPEN_CONTOUR)
+        ends.remove(mates[0])
+        moved[mates[0]] = start
 
-    # Union splits crossings and removes duplicate edges. Check for leftovers
-    # again, since a doubled open path also has an even degree at every vertex.
-    faces, cuts, dangles, invalid = polygonize_full(unary_union([lines, *bridges]))
-    if faces.is_empty or any(not part.is_empty for part in (cuts, dangles, invalid)):
-        raise ValueError(open_contour)
-    return unary_union(faces.geoms)
+    parent: dict[tuple[float, float], tuple[float, float]] = {}
+
+    def find(point):
+        parent.setdefault(point, point)
+        while parent[point] != point:
+            parent[point] = parent[parent[point]]
+            point = parent[point]
+        return point
+
+    joined = [(moved.get(a, a), moved.get(b, b)) for a, b in edges]
+    for a, b in joined:
+        parent[find(a)] = find(b)
+    contours: dict[tuple[float, float], list] = {}
+    for a, b in joined:
+        if a != b:
+            contours.setdefault(find(a), []).append((a, b))
+    return list(contours.values())
+
+
+def _contour_faces(contour):
+    """Every closed face of one contour, refusing open paths even when they touch a loop."""
+    from shapely.geometry import MultiLineString
+    from shapely.ops import polygonize_full, unary_union  # type: ignore[import-untyped]
+
+    # Union splits crossings and removes duplicate edges. A doubled open path
+    # has no unmatched end, so look for leftovers here too.
+    faces, *leftovers = polygonize_full(unary_union(MultiLineString(contour)))
+    if faces.is_empty or any(not part.is_empty for part in leftovers):
+        raise ValueError(_OPEN_CONTOUR)
+    return list(faces.geoms)
 
 
 def _laminate(pcb):
     """Solid board material in board-relative mm.
 
     When ``board_material_geometry`` cannot resolve the contours (e.g. small
-    closure gaps, duplicate or overlapping cutouts, ``fp_curve``), subtract
-    every other contour from the tessellated primary outline. An open path
-    beyond the schema's 0.01 mm join tolerance makes placement unsafe.
-    """
-    from shapely.geometry import LineString, Polygon
+    closure gaps, duplicate or overlapping cutouts, ``fp_curve``), fill the
+    largest contour and subtract the area of every other one. Both paths read
+    the same curve-aware edges, so a rounded outer edge stays rounded.
 
-    from kicad_tools.analysis.layout_quality import board_material_geometry
+    Raises:
+        ValueError: if a contour is open beyond the schema's 0.01 mm join
+            tolerance, cannot be measured, or the largest one is not the
+            outline ``PCB.get_board_outline`` found.
+    """
+    from shapely.geometry import MultiLineString
+    from shapely.ops import unary_union
+
+    from kicad_tools.analysis.layout_quality import (
+        _cluster_endpoints,
+        _edge_cuts_segments,
+        board_material_geometry,
+    )
 
     material = board_material_geometry(pcb)
     if material is not None:
         return material
 
-    # The grid's primary outline represents a standalone arc with two chords.
-    # For containment that can put a site inside a concave notch.
+    edges = [
+        (a, b) for a, b in _cluster_endpoints(_edge_cuts_segments(pcb, strict=False)) if a != b
+    ]
+
+    def extent(contour):
+        x0, y0, x1, y1 = MultiLineString(contour).bounds
+        return (x1 - x0) * (y1 - y0)
+
+    outer, *others = sorted(_edge_contours(edges), key=extent, reverse=True)
+    # Moving gapped ends together can fold a chord into a sliver; only real
+    # faces count. A duplicated or self-crossing outer edge is not an outline.
+    faces = [face for face in _contour_faces(outer) if face.area > _JOIN_TOLERANCE_MM**2]
     outline, error = pcb.get_board_outline_tessellated()
-    board = Polygon(outline)
-    if board.is_empty or not board.is_valid:
+    slack = 2 * _JOIN_TOLERANCE_MM + error
+    if len(faces) != 1 or any(
+        abs(a - b) > slack
+        for a, b in zip(faces[0].bounds, MultiLineString([outline]).bounds, strict=True)
+    ):
         raise ValueError("board has no valid Edge.Cuts outline to place fiducials inside")
-    edges = pcb.get_board_outline_segments()
-    rim = board.exterior.buffer(_JOIN_TOLERANCE_MM + error + getattr(edges, "max_error_mm", 0.0))
-    others = [edge for edge in map(LineString, edges) if not rim.covers(edge)]
-    return board.difference(_cutout_area(others)) if others else board
+    return faces[0].difference(
+        unary_union([face for contour in others for face in _contour_faces(contour)])
+    )
 
 
 def eligible_sites(pcb, obstacles, keepout: float, edge_margin: float) -> list[tuple[float, float]]:

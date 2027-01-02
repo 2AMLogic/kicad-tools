@@ -351,6 +351,18 @@ def _edge_rect(x0, y0, x1, y1, gap=0.0) -> str:
     )
 
 
+def _closed_footprint_slot(x, y, rotation=0) -> str:
+    """A 2 x 13 mm slot with an ``fp_curve`` end, which the material scan refuses."""
+    return (
+        f'(footprint "Conn:Slot" (layer "F.Cu") (at {x} {y} {rotation}) '
+        '(property "Reference" "X1" (at 0 0 0) (layer "F.Fab")) '
+        '(fp_line (start 0 0) (end 2 0) (layer "Edge.Cuts")) '
+        '(fp_line (start 2 0) (end 2 13) (layer "Edge.Cuts")) '
+        '(fp_curve (pts (xy 2 13) (xy 2 14) (xy 0 14) (xy 0 13)) (layer "Edge.Cuts")) '
+        '(fp_line (start 0 13) (end 0 0) (layer "Edge.Cuts")))'
+    )
+
+
 _STRAY_LINE = (
     '(gr_line (start 115 90) (end 120 90) (stroke (width 0.1) (type default)) (layer "Edge.Cuts"))'
 )
@@ -363,12 +375,7 @@ _BIG_CUTOUT = _edge_rect(102, 82, 114, 94)  # wide enough to hold a whole 3 mm m
     [
         pytest.param(_edge_rect(4.5, 2, 6.5, 15, gap=0.005), id="gapped-slot"),
         pytest.param(
-            '(footprint "Conn:Slot" (layer "F.Cu") (at 4.5 2) '
-            '(property "Reference" "X1" (at 0 0 0) (layer "F.Fab")) '
-            '(fp_line (start 0 0) (end 2 0) (layer "Edge.Cuts")) '
-            '(fp_line (start 2 0) (end 2 13) (layer "Edge.Cuts")) '
-            '(fp_curve (pts (xy 2 13) (xy 2 14) (xy 0 14) (xy 0 13)) (layer "Edge.Cuts")) '
-            '(fp_line (start 0 13) (end 0 0) (layer "Edge.Cuts")))',
+            _closed_footprint_slot(4.5, 2),
             id="closed-footprint-slot",
         ),
     ],
@@ -390,6 +397,104 @@ def test_fallback_keeps_saved_sites_clear_of_semicircular_notch(tmp_path, slot):
     assert len(sites) == 3
     for x, y in sites:
         assert math.hypot(x - 28, y) >= 20 + 3
+
+
+def _rect_outline_board(tmp_path, radius, extra=""):
+    """A 60 x 50 mm board whose outer edge is one ``gr_rect`` with rounded corners."""
+    return _write(
+        tmp_path,
+        '(kicad_pcb (version 20240108) (generator "test") (net 0 "") '
+        f"(gr_rect (start 0 0) (end 60 50) (radius {radius}) "
+        '(stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))'
+        f"{extra})",
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param(_closed_footprint_slot(20, 10), id="closed-footprint-slot"),
+        pytest.param(_edge_rect(20, 10, 22, 23) * 2, id="duplicated-cutout"),
+        pytest.param(_edge_rect(20, 10, 22, 23, gap=0.005), id="gapped-cutout"),
+    ],
+)
+@pytest.mark.parametrize("radius", [10, 14])
+def test_fallback_keeps_the_radius_of_a_rounded_outer_rect(tmp_path, extra, radius):
+    """An unrelated cutout squared the outer corners: FID1 landed 0.849 mm off the board."""
+    from kicad_tools.analysis.layout_quality import board_material_geometry
+
+    plain = _rect_outline_board(tmp_path, radius)
+    assert run_add_fiducials(plain, sides="front") == 0
+    expected = [fp.position for fp in _fids(plain)]
+
+    (tmp_path / "cutout").mkdir()
+    p = _rect_outline_board(tmp_path / "cutout", radius, extra)
+    assert board_material_geometry(PCB.load(p)) is None
+    assert run_add_fiducials(p, sides="front") == 0
+    sites = [fp.position for fp in _fids(p)]
+    assert sites == expected  # the cutout is nowhere near the three corners
+    for x, y in sites:
+        # Inside the true outline by 3 mm: distance to the rectangle of corner centres.
+        dx = max(radius - x, x - (60 - radius), 0)
+        dy = max(radius - y, y - (50 - radius), 0)
+        assert radius - math.hypot(dx, dy) >= 3.0
+
+
+def test_fallback_places_a_rotated_footprint_curve_in_the_board_frame(tmp_path):
+    """Rotated by 90 degrees, the slot runs along +x from (4.5, 6) and covers y 4 to 6."""
+    from shapely.geometry import Point, box
+
+    p = _write(tmp_path, _board(extra=_closed_footprint_slot(4.5, 6, 90)))
+    assert run_add_fiducials(p, sides="front") == 0
+    sites = [fp.position for fp in _fids(p)]
+    assert len(sites) == 3
+    for x, y in sites:
+        assert box(4.5, 4, 17.5, 6).distance(Point(x, y)) >= 3.0
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("inset", [0.009, 0.1])
+def test_opening_hugging_a_gapped_outer_edge_fails_without_writing(
+    tmp_path, capsys, inset, dry_run
+):
+    """All four inner edges lie within the join tolerance of the outer edge."""
+    from kicad_tools.analysis.layout_quality import board_material_geometry
+
+    text = _cutout_board(
+        f"(gr_rect (start {100 + inset} {80 + inset}) (end {130 - inset} {100 - inset}) "
+        '(stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))'
+    )
+    assert text.count("(end 100 80)") == 1
+    p = _write(tmp_path, text.replace("(end 100 80)", "(end 100 80.001)"))
+    assert board_material_geometry(PCB.load(p)) is None
+    before = p.read_text()
+    assert run_add_fiducials(p, sides="front", dry_run=dry_run, output_format="json") == 1
+    assert "edge margin" in json.loads(capsys.readouterr().out)["error"]
+    assert p.read_text() == before
+
+
+@pytest.mark.parametrize(
+    "last_edge",
+    [
+        pytest.param('(gr_line (start 0 40) (end 0 -0.005) (layer "Edge.Cuts"))', id="overshoot"),
+        pytest.param(
+            '(gr_arc (start 0 40) (mid 0 20) (end 0 0) (layer "Edge.Cuts"))', id="collinear-arc"
+        ),
+    ],
+)
+def test_lone_outline_the_material_scan_refuses_still_serves(tmp_path, last_edge):
+    from kicad_tools.analysis.layout_quality import board_material_geometry
+
+    lines = _board().splitlines()
+    index = next(i for i, line in enumerate(lines) if "(start 0 40) (end 0 0)" in line)
+    lines[index] = last_edge
+    p = _write(tmp_path, "\n".join(lines))
+    assert board_material_geometry(PCB.load(p)) is None
+    assert run_add_fiducials(p, sides="front") == 0
+    # The overshoot also moves the board origin by its 5 um.
+    expected = [(3.5, 3.5), (56.5, 36.5), (3.5, 36.5)]
+    for fid, site in zip(_fids(p), expected, strict=True):
+        assert fid.position == pytest.approx(site, abs=0.01)
 
 
 @pytest.mark.parametrize(
