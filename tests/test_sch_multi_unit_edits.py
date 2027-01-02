@@ -15,6 +15,7 @@ from kicad_tools.cli import (
     sch_reconnect_pin,
     sch_remove_component,
 )
+from kicad_tools.operations.netlist import build_netlist_from_schematic
 from kicad_tools.schema import Schematic
 
 # U1A and U1B have outputs at the same local offset, wired to different nets.
@@ -86,10 +87,10 @@ def test_pull_resistor_connects_to_second_input(sheet):
     assert (96.52, 50.8) in {w.start for w in Schematic.load(sheet).wires}
 
 
-@pytest.mark.parametrize("swap_units", [False, True], ids=["unit1_first", "unit2_first"])
-def test_pull_resistor_reroutes_away_from_the_unit_that_owns_the_pin(sheet, swap_units):
-    # INB now sits at (99.06, 55.88), left of its unit's center, and a wire blocks
-    # the straight path down. Turning towards the center would land on shared pin 8.
+@pytest.fixture(params=[False, True], ids=["unit1_first", "unit2_first"])
+def inb_sheet(sheet, request):
+    """Place INB at (99.06, 55.88), on the same row as shared pin 8 at x=101.6."""
+    swap_units = request.param
     text = MULTI_UNIT.replace(
         '(at -5.08 0 0) (length 2.54) (name "INB")',
         '(at -2.54 -5.08 90) (length 2.54) (name "INB")',
@@ -102,15 +103,133 @@ def test_pull_resistor_reroutes_away_from_the_unit_that_owns_the_pin(sheet, swap
     sheet.write_text(text)
     sch = Schematic.load(sheet)
     assert [sym.unit for sym in sch.symbols] == ([2, 1] if swap_units else [1, 2])
+    return sch
+
+
+def _pull_down_inb(sheet, *options):
+    args = [str(sheet), "--ref", "U1", "--pin", "5", "--direction", "down"]
+    return sch_add_pull_resistor.main([*args, "--value", "10k", "--offset", "7.62", *options])
+
+
+def _assert_inb_connectivity(sheet, signal_name=None):
+    netlist = build_netlist_from_schematic(sheet, include_symbol_pins=True)
+    signal = netlist.get_net_by_pin("U1", "5")
+    assert signal is not None
+    assert sorted((n.reference, n.pin) for n in signal.nodes) == [("R1", "1"), ("U1", "5")]
+    if signal_name:
+        assert signal.name == signal_name
+    outb = netlist.get_net("OUTB")
+    assert outb is not None
+    assert [(n.reference, n.pin) for n in outb.nodes] == [("U1", "7")]
+
+
+def test_pull_resistor_reroutes_away_from_the_unit_that_owns_the_pin(sheet, inb_sheet):
+    sch = inb_sheet
     sch.add_wire((97.79, 57.15), (100.33, 57.15))
     sch.save()
     before = {(w.start, w.end) for w in sch.wires}
 
-    args = [str(sheet), "--ref", "U1", "--pin", "5", "--direction", "down"]
-    assert sch_add_pull_resistor.main([*args, "--value", "10k", "--offset", "7.62"]) == 0
+    assert _pull_down_inb(sheet) == 0
     added = [w for w in Schematic.load(sheet).wires if (w.start, w.end) not in before]
     assert ((99.06, 55.88), (96.52, 55.88)) in {(w.start, w.end) for w in added}
     assert not any(w.contains_point((101.6, 55.88)) for w in added)
+    _assert_inb_connectivity(sheet)
+
+
+@pytest.mark.parametrize(
+    ("blocked", "contact", "wire_start"),
+    [
+        pytest.param(False, (99.06, 59.69), (99.06, 64.77), id="straight_pin"),
+        pytest.param(True, (96.52, 59.69), (96.52, 64.77), id="rerouted_pin"),
+        pytest.param(True, (96.52, 58.42), (97.79, 58.42), id="vertical_leg"),
+    ],
+)
+@pytest.mark.parametrize("wire", [False, True], ids=["label", "wire"])
+def test_pull_resistor_routes_around_outb(sheet, inb_sheet, blocked, contact, wire_start, wire):
+    if blocked:
+        inb_sheet.add_wire((97.79, 57.15), (100.33, 57.15))
+    if wire:
+        inb_sheet.add_wire(wire_start, contact)
+    inb_sheet.add_label("OUTB", wire_start if wire else contact)
+    inb_sheet.save()
+
+    assert _pull_down_inb(sheet) == 0
+    _assert_inb_connectivity(sheet)
+
+
+def test_pull_resistor_can_turn_right_when_the_left_bend_is_occupied(sheet, inb_sheet):
+    # Block only the straight column, leaving room to turn before pin 8.
+    inb_sheet.add_label("OUTB", (99.06, 57.15))
+    inb_sheet.add_wire((97.79, 50.8), (97.79, 55.88))
+    inb_sheet.add_label("OUTB", (97.79, 50.8))
+    inb_sheet.save()
+
+    assert _pull_down_inb(sheet) == 0
+    _assert_inb_connectivity(sheet)
+
+
+@pytest.mark.parametrize(
+    ("add_label", "anchor", "wire_end"),
+    [
+        pytest.param(Schematic.add_label, (96.52, 50.8), (96.52, 55.88), id="wire_at_bend"),
+        pytest.param(Schematic.add_label, (96.52, 55.88), None, id="local_at_bend"),
+        pytest.param(Schematic.add_global_label, (96.52, 55.88), None, id="global_at_bend"),
+        pytest.param(Schematic.add_hierarchical_label, (96.52, 55.88), None, id="hier_at_bend"),
+        pytest.param(Schematic.add_label, (97.79, 55.88), None, id="horizontal_label"),
+        pytest.param(Schematic.add_label, (97.79, 50.8), (97.79, 55.88), id="horizontal_wire"),
+    ],
+)
+def test_pull_resistor_avoids_outb_along_first_leg_and_bend(
+    sheet, inb_sheet, add_label, anchor, wire_end, capsys
+):
+    # The blocker rules out the three closest columns. Every further route to
+    # the left touches OUTB, and routes to the right would touch shared pin 8.
+    inb_sheet.add_wire((97.79, 57.15), (100.33, 57.15))
+    if wire_end:
+        inb_sheet.add_wire(anchor, wire_end)
+    add_label(inb_sheet, "OUTB", anchor)
+    inb_sheet.save()
+    before = sheet.read_bytes()
+
+    assert _pull_down_inb(sheet) == 1
+    assert "Cannot find a clear wire path" in capsys.readouterr().err
+    assert sheet.read_bytes() == before
+
+
+def test_pull_resistor_only_open_column_has_wire_at_bend(sheet, inb_sheet, capsys):
+    inb_sheet.add_wire((92.71, 57.15), (95.25, 57.15))
+    inb_sheet.add_wire((97.79, 57.15), (105.41, 57.15))
+    inb_sheet.add_wire((96.52, 50.8), (96.52, 55.88))
+    inb_sheet.add_label("OUTB", (96.52, 50.8))
+    inb_sheet.save()
+    before = sheet.read_bytes()
+
+    assert _pull_down_inb(sheet) == 1
+    assert "Cannot find a clear wire path" in capsys.readouterr().err
+    assert sheet.read_bytes() == before
+
+
+@pytest.mark.parametrize("blocked", [False, True], ids=["straight", "rerouted"])
+@pytest.mark.parametrize("wire", [False, True], ids=["label", "wire"])
+def test_pull_resistor_keeps_input_at_target_pin(sheet, inb_sheet, blocked, wire):
+    if blocked:
+        inb_sheet.add_wire((97.79, 57.15), (100.33, 57.15))
+    if wire:
+        inb_sheet.add_wire((99.06, 50.8), (99.06, 55.88))
+    inb_sheet.add_label("INPUT", (99.06, 50.8 if wire else 55.88))
+    inb_sheet.save()
+
+    assert _pull_down_inb(sheet) == 0
+    _assert_inb_connectivity(sheet, "INPUT")
+
+
+def test_force_keeps_straight_wire_despite_endpoint_label(sheet, inb_sheet):
+    inb_sheet.add_label("OUTB", (99.06, 59.69))
+    inb_sheet.save()
+    assert _pull_down_inb(sheet, "--force") == 0
+    assert ((99.06, 55.88), (99.06, 59.69)) in {
+        (w.start, w.end) for w in Schematic.load(sheet).wires
+    }
 
 
 def test_explicit_no_connect_marks_second_input(sheet):

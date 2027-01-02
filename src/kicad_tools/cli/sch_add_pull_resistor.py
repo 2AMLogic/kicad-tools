@@ -34,17 +34,21 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from kicad_tools.cli.sch_json import add_format_flag, record, run_with_json_summary
-from kicad_tools.cli.sch_wire_common import resolve_placed_pin
+from kicad_tools.cli.sch_wire_common import resolve_placed_pin, resolve_symbol_pins
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
 from kicad_tools.schema import LibraryManager, Schematic
 from kicad_tools.schema.instances import build_instance_path, find_project_name
 from kicad_tools.schema.wire import Wire
 from kicad_tools.schematic.grid import snap_to_grid
+
+Point = tuple[float, float]
 
 
 @dataclass
@@ -86,9 +90,8 @@ def _segments_intersect(
 
     Uses the standard cross-product orientation test.  When
     *exclude_endpoints* is True (default), touching only at shared
-    endpoints is **not** considered an intersection -- this avoids
-    false positives when the planned wire starts or ends on an existing
-    wire endpoint (which is a valid KiCad T-junction, not a crossing).
+    endpoints is **not** considered an intersection. Electrical contact
+    checks must include shared endpoints.
     """
     d1 = _cross(p3, p4, p1)
     d2 = _cross(p3, p4, p2)
@@ -127,21 +130,44 @@ def _pt_eq(a: tuple[float, float], b: tuple[float, float], tol: float = 0.01) ->
     return abs(a[0] - b[0]) < tol and abs(a[1] - b[1]) < tol
 
 
+def _other_pin_positions(
+    sch: Schematic, lib_manager: LibraryManager, target_pin: Point
+) -> list[tuple[Point, str]]:
+    """Resolve placed units once, excluding pins already stacked on the target."""
+    positions = []
+    for symbol in sch.symbols:
+        pins = resolve_symbol_pins(symbol, lib_manager)
+        if pins is None:
+            continue
+        for number, pos in pins.positions.items():
+            if not _pt_eq(pos, target_pin, tol=1e-6):
+                positions.append((pos, f"{symbol.reference}.{number}"))
+    return positions
+
+
 def _check_wire_path_crossings(
     sch: Schematic,
-    wire_start: tuple[float, float],
-    wire_end: tuple[float, float],
+    wire_start: Point,
+    wire_end: Point,
+    *,
+    target_pin: Point | None = None,
+    other_pins: Sequence[tuple[Point, str]] = (),
 ) -> list[str]:
-    """Check if a planned wire segment crosses existing wires or labels.
+    """Report contacts with wires, labels and pins, including both ends.
 
-    Returns a list of warning strings, one per crossing detected.
+    An existing wire endpoint or label at the target pin is already on
+    the intended net. A bend is a new connection point.
     """
     warnings: list[str] = []
     path_wire = Wire(start=wire_start, end=wire_end)
+    allow_start = target_pin is not None and _pt_eq(wire_start, target_pin, tol=1e-6)
 
-    # Check wire-to-wire crossings
     for existing in sch.wires:
-        if _segments_intersect(wire_start, wire_end, existing.start, existing.end):
+        if allow_start and wire_start in (existing.start, existing.end):
+            continue
+        if _segments_intersect(
+            wire_start, wire_end, existing.start, existing.end, exclude_endpoints=False
+        ):
             warnings.append(
                 f"Wire path ({wire_start[0]:.2f},{wire_start[1]:.2f})->"
                 f"({wire_end[0]:.2f},{wire_end[1]:.2f}) crosses existing wire "
@@ -149,44 +175,36 @@ def _check_wire_path_crossings(
                 f"({existing.end[0]:.2f},{existing.end[1]:.2f})"
             )
 
-    # Check labels on the wire path
-    for label in sch.labels:
-        if path_wire.contains_point(label.position, tolerance=0.1):
-            if not (_pt_eq(label.position, wire_start) or _pt_eq(label.position, wire_end)):
+    for kind, labels in (
+        ("label", sch.labels),
+        ("global label", sch.global_labels),
+        ("hierarchical label", sch.hierarchical_labels),
+    ):
+        for label in labels:
+            if allow_start and label.position == wire_start:
+                continue
+            if path_wire.contains_point(label.position):
                 warnings.append(
-                    f"Wire path crosses label '{label.text}' at "
+                    f"Wire path crosses {kind} '{label.text}' at "
                     f"({label.position[0]:.2f},{label.position[1]:.2f})"
                 )
 
-    for glabel in sch.global_labels:
-        if path_wire.contains_point(glabel.position, tolerance=0.1):
-            if not (_pt_eq(glabel.position, wire_start) or _pt_eq(glabel.position, wire_end)):
-                warnings.append(
-                    f"Wire path crosses global label '{glabel.text}' at "
-                    f"({glabel.position[0]:.2f},{glabel.position[1]:.2f})"
-                )
-
-    for hlabel in sch.hierarchical_labels:
-        if path_wire.contains_point(hlabel.position, tolerance=0.1):
-            if not (_pt_eq(hlabel.position, wire_start) or _pt_eq(hlabel.position, wire_end)):
-                warnings.append(
-                    f"Wire path crosses hierarchical label '{hlabel.text}' at "
-                    f"({hlabel.position[0]:.2f},{hlabel.position[1]:.2f})"
-                )
+    for pos, name in other_pins:
+        if path_wire.contains_point(pos):
+            warnings.append(f"Wire path touches pin {name} at ({pos[0]:.2f},{pos[1]:.2f})")
 
     return warnings
 
 
 def _find_clear_offset(
-    sch: Schematic,
-    pin_pos: tuple[float, float],
+    check_segment: Callable[[Point, Point], list[str]],
+    pin_pos: Point,
     ic_center_x: float,
-    wire_start_y: float,
     wire_end_y: float,
     grid: float = 1.27,
     max_steps: int = 4,
 ) -> float | None:
-    """Find a horizontal X offset that avoids wire crossings.
+    """Find a column where both legs of the L-shaped route are clear.
 
     Tries offsets away from *ic_center_x* first, then toward it.
     Returns the snapped X coordinate of a clear column, or ``None``
@@ -202,11 +220,9 @@ def _find_clear_offset(
     for step in range(1, max_steps + 1):
         for direction in (primary_dir, -primary_dir):
             candidate_x = snap_to_grid(pin_x + direction * step * grid)
-            # Check vertical segment at candidate_x
-            seg_start = (candidate_x, wire_start_y)
-            seg_end = (candidate_x, wire_end_y)
-            crossings = _check_wire_path_crossings(sch, seg_start, seg_end)
-            if not crossings:
+            corner = (candidate_x, pin_pos[1])
+            end = (candidate_x, wire_end_y)
+            if not check_segment(pin_pos, corner) and not check_segment(corner, end):
                 return candidate_x
 
     return None
@@ -448,27 +464,28 @@ def run_add_pull_resistor(args) -> int:
     power_pos_snapped = (snap_to_grid(power_x), snap_to_grid(power_y))
 
     # Build list of wire segments to place: each is (start, end)
-    wire_segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    wire_segments: list[tuple[Point, Point]] = []
     rerouted = False
 
-    # Check the IC-side wire for crossings
-    ic_wire_crossings = _check_wire_path_crossings(sch, ic_pin_snapped, ic_side_snapped)
-
-    if ic_wire_crossings and not force:
-        # Try L-shaped reroute: find a clear vertical column, then route
-        # horizontally from IC pin to the column, then vertically to resistor
+    # A detour around a wire can land on another pin. Use the same checks
+    # for the straight wire and both detour legs.
+    check_signal = partial(
+        _check_wire_path_crossings,
+        sch,
+        target_pin=pin_pos,
+        other_pins=() if force else _other_pin_positions(sch, lib_manager, pin_pos),
+    )
+    if not force and (ic_wire_crossings := check_signal(ic_pin_snapped, ic_side_snapped)):
         clear_x = _find_clear_offset(
-            sch,
+            check_signal,
             ic_pin_snapped,
             ic_symbol.position[0],
-            wire_start_y=ic_pin_snapped[1],
             wire_end_y=ic_side_snapped[1],
         )
 
         if clear_x is not None:
             rerouted = True
             # Shift the resistor and power symbol to the new column
-            clear_x - res_x
             res_x = clear_x
             res_position = (res_x, res_y)
 
@@ -507,7 +524,7 @@ def run_add_pull_resistor(args) -> int:
 
             print(
                 f"Note: Rerouted wire via L-shape at x={clear_x:.2f} "
-                f"to avoid crossing existing wires",
+                f"to avoid existing wires, labels or pins",
                 file=sys.stderr,
             )
         else:
@@ -526,7 +543,9 @@ def run_add_pull_resistor(args) -> int:
         wire_segments.append((ic_pin_snapped, ic_side_snapped))
 
     # Check the power-side wire for crossings (always straight -- shorter segment)
-    power_wire_crossings = _check_wire_path_crossings(sch, power_side_snapped, power_pos_snapped)
+    power_wire_crossings = _check_wire_path_crossings(
+        sch, power_side_snapped, power_pos_snapped, target_pin=power_side_snapped
+    )
     if power_wire_crossings and not force:
         for warning in power_wire_crossings:
             print(f"Warning: {warning}", file=sys.stderr)
