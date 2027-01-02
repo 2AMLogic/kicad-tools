@@ -83,6 +83,7 @@ from kicad_tools.placement.seed import force_directed_placement, random_placemen
 from kicad_tools.placement.strategy import PlacementStrategy, StrategyConfig
 from kicad_tools.placement.vector import (
     ComponentDef,
+    PlacedComponent,
     PlacementVector,
     bounds,
     decode,
@@ -205,16 +206,12 @@ def _write_placements_to_pcb_atomic(
         raise
 
 
-def _vector_to_placements(
-    vector: PlacementVector,
-    components: Sequence[ComponentDef],
-) -> list[ComponentPlacement]:
-    """Convert a PlacementVector to a list of ComponentPlacement for cost evaluation.
+def _component_placements(placed: Sequence[PlacedComponent]) -> list[ComponentPlacement]:
+    """Convert decoded components to the ComponentPlacement list the cost module uses.
 
-    The cost module uses ComponentPlacement (reference, x, y, rotation) while
-    the vector module uses PlacedComponent. This bridges the two.
+    Takes the decoded list rather than a vector so callers that also need the
+    transformed pads can reuse their single ``decode``.
     """
-    placed = decode(vector, components)
     return [
         ComponentPlacement(
             reference=p.reference,
@@ -266,9 +263,7 @@ def _evaluate(
     if fixed_sides is not None:
         vector = _with_sides(vector, fixed_sides)
     placed = decode(vector, components)
-    placements = [
-        ComponentPlacement(reference=p.reference, x=p.x, y=p.y, rotation=p.rotation) for p in placed
-    ]
+    placements = _component_placements(placed)
     pad_map = build_pad_position_map(placed) if (pad_anchored or decoupling_groups) else None
     pad_positions = pad_map if pad_anchored else None
     return evaluate_placement(
@@ -856,9 +851,7 @@ def _decoupling_report(
     if not groups:
         return []
     placed = decode(vector, components)
-    placements = [
-        ComponentPlacement(reference=p.reference, x=p.x, y=p.y, rotation=p.rotation) for p in placed
-    ]
+    placements = _component_placements(placed)
     return [
         {
             "net": net,
@@ -1214,7 +1207,7 @@ def _read_current_vector(
         ``components`` order. Components absent from the PCB (should not happen
         for vectors derived from the same file) default to the origin.
     """
-    from kicad_tools.placement.vector import PlacedComponent, encode
+    from kicad_tools.placement.vector import encode
     from kicad_tools.schema.pcb import PCB as SchemaPCB
 
     pcb = SchemaPCB.load(pcb_path)
