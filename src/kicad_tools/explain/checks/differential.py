@@ -25,15 +25,18 @@ MAX_USB_SKEW_MM = 2.0
 # Maximum length mismatch for general differential pairs (mm)
 MAX_GENERAL_SKEW_MM = 5.0
 
-# Match the last polarity token in the sheet-local name (DP_TXP, USB_DP1,
-# USB_D+_CONN). D+, TX, RX and LVDS tokens may follow any prefix (USB_SSTXP).
-# DP may too at the end of a name (HSDP); before a suffix it needs a separator
-# or a USB prefix, so that ADP_EN and ADM_EN aren't a pair.
+# Match the last signal and polarity in the sheet-local name (DP_TXP, USB_DP1,
+# USB_D+_CONN, USB_DPLUS). D+, DPLUS, TX, RX and LVDS may follow any prefix
+# (USB_SSTXP). DP may too at the end of a name (HSDP); before a suffix it needs
+# a separator or a USB prefix, so that ADP_EN and ADM_EN aren't a pair. After
+# the polarity, allow a port number or letter, then a separator and any suffix.
 _LEGACY_POSITIVE = re.compile(
-    r"(?:.*(?=D\+|[TR]X|LVDS|DP\d*\)?$)|(?:.*[/_.-])?(?:USB\d*|U|HS|FS|OTG)?)"
-    r"(D[+P]|[TR]X[+P]|LVDS\+)\d*(?:[.)_-][^/]*)?",
+    r"(?:.*(?=D\+|DPLUS|[TR]X|LVDS|DP\d*\)?$)|(?:.*[^A-Z0-9])?(?:USB[A-Z0-9]*|U|HS|FS|OTG)?)"
+    r"(D|[TR]X|LVDS)(\+|PLUS|POS|P)"
+    r"(?:(?<=\+)[^/]*|\d*[A-Z]?(?:[^A-Z0-9/][^/]*)?)",
     re.IGNORECASE,
 )
+_NEGATIVE = {"+": "-", "PLUS": "MINUS", "POS": "NEG", "P": "N"}
 
 
 def _find_differential_pairs(pcb: PCB) -> list[tuple[str, str, bool]]:
@@ -67,14 +70,18 @@ def _find_differential_pairs(pcb: PCB) -> list[tuple[str, str, bool]]:
         if not match:
             continue
         # Change only the polarity, keeping the port, sheet and suffix intact.
-        token = match.group(1)
-        polarity = {"DP": "M", "TXP": "N", "RXP": "N"}.get(token.upper(), "-")
-        if token.endswith("p"):
-            polarity = polarity.lower()
-        partner = key[: match.end(1) - 1] + polarity + key[match.end(1) :]
+        signal, positive = match.groups()
+        negative = _NEGATIVE[positive.upper()]
+        if signal.upper() == "D" and negative == "N":
+            negative = "M"  # The router already pairs DP with DN.
+        if positive.islower():
+            negative = negative.lower()
+        elif not positive.isupper():
+            negative = negative.title()
+        partner = key[: match.start(2)] + negative + key[match.end(2) :]
         negatives = remaining.get(partner, [])
         if len(positives) == len(negatives) == 1:
-            is_usb = token.upper().startswith("D") or "USB" in key.upper()
+            is_usb = signal.upper() == "D" or "USB" in key.upper()
             pairs.append((positives[0], negatives[0], is_usb))
 
     return pairs
