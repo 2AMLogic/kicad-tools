@@ -32,13 +32,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from ...router.net_class import rail_voltage_from_name
+from ...router.net_class import is_ground_rail_name, rail_voltage_from_name
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
 
 if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
-    from kicad_tools.schema.pcb import PCB, Footprint
+    from kicad_tools.schema.pcb import PCB, Footprint, Pad
 
 LED_DRIVE_CURRENT_RULE_ID = "led_drive_current"
 LED_DRIVE_CURRENT_UNCHECKED_RULE_ID = "led_drive_current_unchecked"
@@ -113,6 +113,15 @@ _POWER_PIN_RE = re.compile(
     r"^(?:VDD|VCC|AVDD|DVDD|AVCC|DVCC|V\+|VIN|VSUP)[0-9_A-Z]*$",
     re.IGNORECASE,
 )
+
+# Return pins whose names carry no ground word, including exposed pads.
+_RETURN_PIN_RE = re.compile(
+    r"^(?:EP(?:AD)?|PAD|TH(?:ERMAL)?_?PAD|RTN|RETURN|COM|V-|VEE)(?:_?\d+)?$",
+    re.IGNORECASE,
+)
+# KiCad types that say nothing about whether a pin is a supply. Libraries give
+# the second and later pins of a stacked supply the type "passive".
+_UNTYPED_PINS = {"", "passive", "unspecified", "free"}
 
 _RES_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
 _RES_OHM = r"(?i:Ω|ohms?|R)"
@@ -362,6 +371,14 @@ def _is_ground_net(net_name: str | None) -> bool:
     return bool(_GROUND_NET_RE.match(leaf))
 
 
+def _is_return_pin(pin_name: str | None) -> bool:
+    """Whether a pin function names an IC's ground, such as ``GNDPWR`` or ``GND/EP``."""
+    return any(
+        _is_ground_net(part) or is_ground_rail_name(part) or bool(_RETURN_PIN_RE.match(part))
+        for part in (pin_name or "").strip().split("/")
+    )
+
+
 def parse_resistance_ohms(raw: str | None) -> float | None:
     """Parse a resistor value string into ohms, or ``None`` if unparseable.
 
@@ -576,7 +593,7 @@ def _has_ground_connection(fp: Footprint, voltage: VoltageLookup) -> bool:
     for pad in fp.pads:
         terminal = (pad.pinfunction or "").upper()
         ground_pin = (
-            _is_ic_footprint(fp) and (pad.pintype == "power_in" or _is_ground_net(terminal))
+            _is_ic_footprint(fp) and (pad.pintype == "power_in" or _is_return_pin(terminal))
         ) or (_is_transistor_footprint(fp) and terminal in {"S", "SOURCE", "E", "EMITTER"})
         if ground_pin and pad.net_name and voltage(pad.net_name.strip())[0] == 0.0:
             return True
@@ -599,7 +616,7 @@ def _resolve_ic_io_voltage(
     candidates: list[tuple[float, str]] = []
     for pad in power_pads:
         net_name = (pad.net_name or "").strip()
-        if not io_pads and (_is_ground_net(pad.pinfunction) or _is_ground_net(net_name)):
+        if not io_pads and (_is_return_pin(pad.pinfunction) or _is_ground_net(net_name)):
             continue
         v, _ = voltage(net_name)
         if v is not None and v > 0:
@@ -660,43 +677,43 @@ def _can_drive(fp: Footprint, net: str, *, sink: bool) -> bool:
     return False
 
 
-def _is_supply_net(net: str, net_index: dict[str, list[Footprint]]) -> bool:
-    """Whether a fitted part sources power onto the net or an IC is powered from it."""
-    for fp in net_index.get(net, ()):
-        if fp.dnp:
-            continue
-        for pad in fp.pads:
-            terminal = (pad.pinfunction or "").strip()
-            # A ground pin can sit on a switched return such as 12V_RTN.
-            if (pad.net_name or "").strip() != net or _is_ground_net(terminal):
-                continue
-            if pad.pintype == "power_out" or (
-                _is_ic_footprint(fp)
-                and (
-                    pad.pintype == "power_in"
-                    or _IO_SUPPLY_PIN_RE.match(terminal)
-                    or _POWER_PIN_RE.match(terminal)
-                )
-            ):
-                return True
-    return False
+def _powers_ic(pad: Pad) -> bool:
+    """Whether an IC draws its supply, not its ground return, through this pad."""
+    name = (pad.pinfunction or "").strip()
+    pin_type = (pad.pintype or "").strip().lower()
+    if _is_return_pin(name):
+        return False
+    if pin_type in _UNTYPED_PINS:
+        return bool(_IO_SUPPLY_PIN_RE.match(name) or _POWER_PIN_RE.match(name))
+    # A typed signal pin is not a supply, even when it is called VDD_OK.
+    return pin_type == "power_in"
 
 
 def _has_signal_driver(
     net: str, net_index: dict[str, list[Footprint]], fixed_voltage: VoltageLookup
 ) -> bool:
     """A GPIO or low-side switch can drive a net named after its supply."""
-    if _is_supply_net(net, net_index):
+    fitted = [fp for fp in net_index.get(net, ()) if not fp.dnp]
+    pads = [(fp, pad) for fp in fitted for pad in fp.pads if (pad.net_name or "").strip() == net]
+    if any(pad.pintype == "power_out" for _, pad in pads):
+        return False
+    # A drain can also feed a switched supply. Only a grounded source (or
+    # emitter) identifies a low-side switch. It outranks the loads on the net,
+    # because their ground pins sit on a switched return such as 12V_RTN.
+    if any(
+        _is_transistor_footprint(fp)
+        and _can_drive(fp, net, sink=True)
+        and _has_ground_connection(fp, fixed_voltage)
+        for fp in fitted
+    ):
+        return True
+    if any(_is_ic_footprint(fp) and _powers_ic(pad) for fp, pad in pads):
         # A GPIO here is strapped to the rail; it does not set its voltage.
         return False
-    for fp in net_index.get(net, ()):
-        if not (_can_drive(fp, net, sink=False) or _can_drive(fp, net, sink=True)):
-            continue
-        # A drain can also feed a switched supply. Only a grounded source
-        # (or emitter) identifies a low-side switch.
-        if _is_ic_footprint(fp) or _has_ground_connection(fp, fixed_voltage):
-            return True
-    return False
+    return any(
+        _is_ic_footprint(fp) and (_can_drive(fp, net, sink=False) or _can_drive(fp, net, sink=True))
+        for fp in fitted
+    )
 
 
 def _has_forward_control(
