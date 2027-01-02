@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2027-01-02T04:36:59Z (snapshot; compare against live labels)_
+_Generated: 2027-01-02T09:43:23Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,47 +18,20 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#12153**: Share pad_copper_layers for F&B.Cu pads so checked via moves cannot short VCC to GND
+- **#12203**: Remove two clearance filters that let kct pcb move-via --check short a buried via to a through via
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-- **#12101**: Remove three resistance parsers that misread shunt values: kct placement optimize --thermal ignores 5mR
-- **#12104**: Remove two power-rail name matchers from kct sch validate: they miss a GND pin on +1V8 and flag VSS on -5V
-- **#12108**: Replace 26 library-name checks for power symbols with the shared one: kct sch reconnect-pin can rename a whole net
 - **#12111**: Remove the old via-sliding code from kct fix-drc: it skips hole-to-hole findings and moves unrelated vias *(held)*
-- **#12115**: Remove the placement optimizer's own pad rotation code: it scores wires to the wrong pads on boards with rotated parts
-- **#12133**: Reuse pad_mask_margin so solder_mask_clearance honors footprint overrides under --strict
-- **#12135**: Remove the duplicate LCSC lookup that makes kct cpl-compare report a replacement on an unchanged board
 - **#12137**: Use one parser for voltages in net names: kct analyze electrical-rating fails capacitors on EN_12V, kct check skips LEDs on +3V3_A
-- **#12138**: Remove two via ring calculations that miss thin inner layers in kct check and kct audit
-- **#12144**: Share placement center lookup between export and readiness when the BOM adds a library prefix
-- **#12149**: Remove five DNP checks that make kct bom --validate and cost estimates depend on symbol order
-- **#12150**: Share the fiducial site search so kct pcb add-fiducials stops placing marks inside board cutouts
-- **#12151**: Remove the private PCB parser behind kct reason: it crashes on boards that store nets by name, including 26 of our 47
-- **#12154**: Remove the private power-net regex from kct pcb strip: --layers deletes VM, VIN and AGND traces it promises to keep
-- **#12155**: Remove six copper layer-type lists that make kct check miss shorts on mixed and jumper layers
-- **#12157**: Remove two regex zone scans from kct route: a ground plane drawn as one zone on two layers can get signal traces
-- **#12158**: Remove the layer shortcuts that let router cleanup disconnect a trace from a blind via
-- **#12159**: Remove the private differential-pair matcher from kct detect-mistakes: it misses three USB3 length errors on board 06
-- **#12161**: Remove the single-layer zone check that lets kct fix-vias disconnect GND on multilayer pours
-- **#12162**: Remove the private sheet scan from kct export and readiness: KiCad 6 sub-sheets are left out of the project ZIP
-- **#12164**: Remove the second connectivity graph from Schematic.validate_power_nets: it reports 100 false power problems on our boards
-- **#12165**: Use the shared outline bounds in kct route --placement-feedback: it refuses valid part moves on polygon and round boards
-- **#12170**: Share mask expansion between via_at_pad_edge and via relocation to catch a 0.05 mm drill overlap
-- **#12171**: Share rotated pad bounds so kct stitch --avoid-pad-overlap stops drilling into neighboring pads
-- **#12172**: Remove the board-file rule scan behind kct route-auto: it misses the project minimums, so tracks and vias fail KiCad DRC
-- **#12183**: Router cleanup opens a net whose track bends on the second face of a two-sided surface pad
-- **#12194**: Use one via span in kct fix-drc so mask repairs respect inner-layer clearances
-- **#12197**: Remove the duplicate exposure test that makes silkscreen_over_pad blame an unnamed stencil window
-- **#12203**: Remove two clearance filters that let kct pcb move-via --check short a buried via to a through via
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#12144**: Share placement center lookup between export and readiness when the BOM adds a library prefix
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -70,70 +43,36 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#12101**: Remove three resistance parsers that misread shunt values: kct placement optimize --thermal ignores 5mR
-- **#12104**: Remove two power-rail name matchers from kct sch validate: they miss a GND pin on +1V8 and flag VSS on -5V
-- **#12108**: Replace 26 library-name checks for power symbols with the shared one: kct sch reconnect-pin can rename a whole net
-- **#12115**: Remove the placement optimizer's own pad rotation code: it scores wires to the wrong pads on boards with rotated parts
-- **#12128**: Remove the private bypass-capacitor detector behind kct placement optimize --cluster: it gives one IC every capacitor on a rail
-- **#12133**: Reuse pad_mask_margin so solder_mask_clearance honors footprint overrides under --strict
-- **#12135**: Remove the duplicate LCSC lookup that makes kct cpl-compare report a replacement on an unchanged board
 - **#12137**: Use one parser for voltages in net names: kct analyze electrical-rating fails capacitors on EN_12V, kct check skips LEDs on +3V3_A
-- **#12138**: Remove two via ring calculations that miss thin inner layers in kct check and kct audit
-- **#12149**: Remove five DNP checks that make kct bom --validate and cost estimates depend on symbol order
-- **#12150**: Share the fiducial site search so kct pcb add-fiducials stops placing marks inside board cutouts
-- **#12151**: Remove the private PCB parser behind kct reason: it crashes on boards that store nets by name, including 26 of our 47
-- **#12153**: Share pad_copper_layers for F&B.Cu pads so checked via moves cannot short VCC to GND
-- **#12154**: Remove the private power-net regex from kct pcb strip: --layers deletes VM, VIN and AGND traces it promises to keep
-- **#12155**: Remove six copper layer-type lists that make kct check miss shorts on mixed and jumper layers
-- **#12156**: Remove the private outline scan from kct pcb center-on-sheet: it measures a 50 mm round board as 25 x 0 mm
-- **#12157**: Remove two regex zone scans from kct route: a ground plane drawn as one zone on two layers can get signal traces
-- **#12158**: Remove the layer shortcuts that let router cleanup disconnect a trace from a blind via
-- **#12159**: Remove the private differential-pair matcher from kct detect-mistakes: it misses three USB3 length errors on board 06
-- **#12161**: Remove the single-layer zone check that lets kct fix-vias disconnect GND on multilayer pours
-- **#12162**: Remove the private sheet scan from kct export and readiness: KiCad 6 sub-sheets are left out of the project ZIP
-- **#12164**: Remove the second connectivity graph from Schematic.validate_power_nets: it reports 100 false power problems on our boards
-- **#12165**: Use the shared outline bounds in kct route --placement-feedback: it refuses valid part moves on polygon and round boards
-- **#12170**: Share mask expansion between via_at_pad_edge and via relocation to catch a 0.05 mm drill overlap
-- **#12171**: Share rotated pad bounds so kct stitch --avoid-pad-overlap stops drilling into neighboring pads
-- **#12172**: Remove the board-file rule scan behind kct route-auto: it misses the project minimums, so tracks and vias fail KiCad DRC
-- **#12173**: Remove repeated graph searches from the redundant copper rule in kct check
-- **#12183**: Router cleanup opens a net whose track bends on the second face of a two-sided surface pad
-- **#12190**: kct pcb center-on-sheet moves a board 0.05 mm on every run when its centre is half a grid step off
-- **#12195**: validate_power_nets reports undriven power pins on units that do not carry them
-- **#12196**: extract_netlist leaves a wire off the net when a label sits where two wires cross
+- **#12203**: Remove two clearance filters that let kct pcb move-via --check short a buried via to a through via
+- **#12297**: Use the shared segment distance in copper connectivity and inspection
+- **#12315**: Use one clamped segment projection for via warnings and reroute obstacles
+- **#12327**: Collect schematic anchors once in sch cleanup-wires
+- **#12328**: Remove unused _get_port_letter from datasheet pin layout
+- **#12330**: Skip discarded component and property checks in kct sync analysis
+- **#12334**: Remove the uncalled PlacementOptimizer.compute_boundary_force(): its test covers a force model that placement never runs
+- **#12339**: Remove the uncalled PCBEditor.add_silkscreen_text(): its B.SilkS text is not mirrored, unlike kct pcb add-board-info
+- **#12340**: Use the shared Edge.Cuts reader for board metrics and pour-slot laminate geometry
+- **#12345**: Remove the deprecated router/lattice/gateway.py alias, due to go with the now-closed #6448
+- **#12347**: refactor(router): remove test-only _get_shortest_mst_edge_distance
+- **#12348**: Remove the uncalled count_rotation_corrections(), superseded by the CPL row review count
+- **#12349**: Share pre-edit waiver snapshots between pcb prune and fix-drc
+- **#12351**: Use one stroked-fill fragment search for copper connectivity and the Board 06 pour audit
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#12121**: fix(sch): read rail names in kct sch validate with the shared classifier
-- **#12129**: fix(optim): read shunt values with the shared resistance parser
-- **#12148**: fix(sch): recognise power symbols from any library in kct sch commands
-- **#12167**: fix: score placement wires at the pads KiCad gives rotated parts
-- **#12174**: fix(validate): honor footprint solder mask margins in manufacturer checks
-- **#12178**: fix(explain): check each differential pair independently in detect-mistakes
-- **#12191**: fix: measure round boards and footprint outlines at full size in kct pcb center-on-sheet
-- **#12192**: fix(export): resolve the CPL's footprint LCSC fallback with the BOM's alias rule
-- **#12198**: fix(schematic): validate power nets on the netlist's connectivity
-- **#12199**: fix(reason): read and edit boards through the shared PCB model
-- **#12202**: perf(drc): label redundant-copper runs once instead of searching per node
-- **#12205**: fix(schematic): check power pins only on the unit that carries them
-- **#12206**: fix(router): keep a track on the second face of a two-sided surface pad
-- **#12207**: fix: measure polygon, round and arc outlines correctly in kct route --placement-feedback
-- **#12208**: fix(pcb): keep center-on-sheet stable at half-grid offsets
-- **#12210**: fix(check): count mixed and jumper layers as copper in every layer reader
-- **#12211**: fix(stitch): size same-net pad boxes from the pad's own angle
-- **#12212**: fix(schematic): join every wire under a label in the netlist graph
+- **#12305**: refactor(geometry): use the shared segment distance in copper connectivity and inspection
+- **#12352**: refactor: remove uncalled PCBEditor.add_silkscreen_text()
+- **#12353**: refactor(sch): collect anchors once per cleanup-wires scan
+- **#12354**: refactor(export): remove the uncalled count_rotation_corrections()
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
 - **#12022**: chore(loom): resync installed Loom to v0.20.217 *(held: champion merge-risk hold)*
-- **#12184**: fix(router,check): stop fold-back cleanup disconnecting a track from a blind via — closes #12158
-- **#12186**: fix(drc): measure via rings on every layer the barrel crosses — closes #12138
-- **#12187**: fix(pcb): keep supply rails in kct pcb strip --layers with the shared rail-name rules — closes #12154
-- **#12189**: fix(bom): drop DNP parts one by one in validation, cost estimates and suggestions — closes #12149
 
 ## Proposed
 
@@ -143,10 +82,7 @@ Issues carrying `loom:curated`.
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#12183**: Router cleanup opens a net whose track bends on the second face of a two-sided surface pad *(curated)*
-- **#12190**: kct pcb center-on-sheet moves a board 0.05 mm on every run when its centre is half a grid step off *(curated)*
-- **#12195**: validate_power_nets reports undriven power pins on units that do not carry them *(curated)*
-- **#12196**: extract_netlist leaves a wire off the net when a label sits where two wires cross *(curated)*
+- **#12333**: Remove carry_record(), left uncalled when reinforce sidecar publication became staged *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -158,16 +94,66 @@ Issues carrying `loom:curated`.
 - **#12111**: Remove the old via-sliding code from kct fix-drc: it skips hole-to-hole findings and moves unrelated vias *(hermit)* *(held)*
 - **#12122**: Remove the unused kicad_tools.design package: it reports success while stacking parts on top of each other *(hermit)* *(held)*
 - **#12166**: Remove the unreachable interactive HTML report: it always says "No DRC violations found" and draws every pad in the wrong place *(hermit)* *(held)*
-- **#12194**: Use one via span in kct fix-drc so mask repairs respect inner-layer clearances *(hermit)*
-- **#12197**: Remove the duplicate exposure test that makes silkscreen_over_pad blame an unnamed stencil window *(hermit)*
-- **#12200**: Remove the unused multi-fidelity placement evaluator: its global-route level reports 0% routable for every placement *(hermit)*
-- **#12203**: Remove two clearance filters that let kct pcb move-via --check short a buried via to a through via *(hermit)*
-- **#12204**: Remove the superseded midpoint-only pad waiver helpers from lattice routing *(hermit)*
-- **#12209**: Remove unused export helpers _plan_lines and _token_text *(hermit)*
-- **#12213**: Remove the uncalled kicad_tools.patterns package: PatternValidator.validate() reports PASSED after checking zero rules *(hermit)*
-- **#12214**: Remove the retired circular contour builder from the sparse router *(hermit)*
-- **#12215**: Retire the one-time footprint path remapper left over from the #6076 UUID migration *(hermit)*
-- **#12216**: Remove the uncalled placement priors module: schematic_proximity_prior stacks every connected part on one point *(hermit)*
+- **#12200**: Remove the unused multi-fidelity placement evaluator: its global-route level reports 0% routable for every placement *(hermit)* *(held)*
+- **#12213**: Remove the uncalled kicad_tools.patterns package: PatternValidator.validate() reports PASSED after checking zero rules *(hermit)* *(held)*
+- **#12215**: Retire the one-time footprint path remapper left over from the #6076 UUID migration *(hermit)* *(held)*
+- **#12216**: Remove the uncalled placement priors module: schematic_proximity_prior stacks every connected part on one point *(hermit)* *(held)*
+- **#12217**: Remove the block-aware routing path: no command reaches it, and BlockRouter routes straight through board obstacles *(hermit)* *(held)*
+- **#12221**: Remove the uncalled recovery PatternMatcher: it calls connector CN1 a bypass capacitor with confidence 1.0 *(hermit)* *(held)*
+- **#12224**: Remove the never-wired placement visualization module, whose layout plot draws the board upside down *(hermit)* *(held)*
+- **#12225**: Remove the test-only RNG-based zone UUID factory *(hermit)* *(held)*
+- **#12227**: Remove PCBEditor.validate_placement(), a stub that passes every board, and the uncalled generate_routing_script() *(hermit)* *(held)*
+- **#12231**: Remove the uncalled physics guidance in DiagnosisEngine: it recommends routing 50 ohm on an inner layer a 2-layer board lacks *(hermit)* *(held)*
+- **#12232**: Remove the unread ProgressContext: the README example routes with it and the progress callback is never called *(hermit)* *(held)*
+- **#12234**: Remove seven uncalled Schematic wiring helpers: wire_ldo raises on the AMS1117 regulator *(hermit)* *(held)*
+- **#12237**: Remove the uncalled TimingAnalyzer: its length-matching check passes 162 ps of skew against a 100 ps budget *(hermit)* *(held)*
+- **#12239**: Remove the uncalled pin-map module: it reports a 100% match for STEP to GND and SDA to RESET *(hermit)* *(held)*
+- **#12240**: Remove the uncalled apply_manufacturer_rules() writer, which leaves Default netclass clearance at 0.15 mm under a 0.1016 mm profile *(hermit)* *(held)*
+- **#12241**: Remove the uncalled Autorouter.route_with_adaptive_grid(), an older copy of the adaptive path kct route runs *(hermit)* *(held)*
+- **#12244**: Remove three uncalled symbol helpers: create_replacement_symbol emits all units' pins for a unit-2 instance *(hermit)* *(held)*
+- **#12245**: Remove the uncalled PCB collision-placement API: place_footprint_safe() reports success 450 mm off a 50 mm board *(hermit)* *(held)*
+- **#12247**: Remove the unused ConstraintManager locking layer: a FULL-locked part moves 20 mm with no lock violation *(hermit)* *(held)*
+- **#12248**: Remove the optimizer’s unused total-only DRC wrapper *(hermit)* *(held)*
+- **#12257**: Remove the unused part composition model: its parametric search misses inherited values and to_composed() gives a 48-pin MCU two pins *(hermit)* *(held)*
+- **#12259**: Remove the uncalled footprint DSL parser: soic8_w7.5mm silently returns the 3.9 mm narrow-body footprint *(hermit)* *(held)*
+- **#12260**: Remove unused crystal pin matcher from placement clustering *(hermit)* *(held)*
+- **#12264**: Remove the two uncalled RoutingOptimizer searches: one single-pad net makes optimize_via_cost report every via cost as failed *(hermit)* *(held)*
+- **#12268**: Remove test-only boolean clearance wrappers from match-group tuning *(hermit)* *(held)*
+- **#12269**: Remove the uncalled alignment-constraint layer: a GRID constraint naming R1 also moves U1 *(hermit)* *(held)*
+- **#12270**: Remove the uncalled benchmark board generators: the default BGA breakout has 63 pairs of shorted pads *(hermit)* *(held)*
+- **#12274**: Remove the copper LVS fallback that masks a GND open and a GND–SIG short *(hermit)* *(held)*
+- **#12275**: Remove the never-run router zone-fill layer: Autorouter.get_zone_statistics() always reports zero zones *(hermit)* *(held)*
+- **#12276**: Drop the unused workflow argument from the placement optimization summary *(hermit)* *(held)*
+- **#12287**: Remove the uncalled legacy sort_chain_segments() left behind by the #2389 junction fix *(hermit)* *(held)*
+- **#12288**: Remove the never-called Shapely boundary-violation check: placement scoring never sees a non-rectangular outline through it *(hermit)* *(held)*
+- **#12289**: Share the allowlist loader, routed-PCB lookup and pour audit copied across the DRC gate scripts *(hermit)* *(held)*
+- **#12290**: Remove the Octopart datasheet source: its search URL returns 404, and the failure is reported as no results *(hermit)* *(held)*
+- **#12293**: Remove the placement GPU force kernel: from the 50th component its repulsion is 100x the Python result *(hermit)* *(held)*
+- **#12295**: Remove the uncalled SymbolRegistry.search_by_keyword(): searching "passive" returns logic gates and analog switches *(hermit)* *(held)*
+- **#12298**: Remove the unread ZoneRules settings: DesignRules accepts thermal, island and zone-cost values that change nothing *(hermit)* *(held)*
+- **#12308**: Remove the uncalled find_differential_partner(): it names STEN as the differential partner of STEP *(hermit)* *(held)*
+- **#12316**: Remove the uncalled compute_per_footprint_ratsnest(): it misses a 99 mm airwire between two pin pairs *(hermit)* *(held)*
+- **#12319**: Remove the uncalled ImpedanceRule.get_layer_impedances(): on a 2-layer board it reports impedances for In1.Cu and In2.Cu *(hermit)* *(held)*
+- **#12320**: Remove the uncalled broadside_coupled_stripline(): it returns a differential impedance for F.Cu and B.Cu with two copper layers between them *(hermit)* *(held)*
+- **#12321**: Remove the uncalled DatasheetParser.parse_all() and extract_pins_dataframe() convenience wrappers *(hermit)* *(held)*
+- **#12322**: Call find_schematic directly in the pipeline and retire the unused project argument *(hermit)* *(held)*
+- **#12323**: Remove the uncalled generate_netclass_setup(): KiCad 10 cannot load a board containing its output *(hermit)* *(held)*
+- **#12326**: Remove kct ipc: it sends JSON to KiCad's Protobuf-only API, so no request can be decoded *(hermit)* *(held)*
+- **#12329**: Remove the uncalled LCSCAvailabilityChecker.check_items(), a second copy of the check_bom() availability loop *(hermit)* *(held)*
+- **#12331**: Remove the uncalled route_all_tuned() and router/tuning.py: trials keep earlier trials' copper, so tuning adds vias *(hermit)* *(held)*
+- **#12332**: Remove the route-auto via_resolution strategy: the orchestrator never has a routing grid, so it only falls back to global *(hermit)* *(held)*
+- **#12333**: Remove carry_record(), left uncalled when reinforce sidecar publication became staged *(hermit)*
+- **#12335**: Remove three uncalled C++ placement cost wrappers (compute_*_cpp) left beside BatchCostEvaluatorWrapper *(hermit)* *(held)*
+- **#12336**: Remove the uncalled Schematic.snap_all_to_grid(): it leaves labels behind, disconnecting nets *(hermit)* *(held)*
+- **#12337**: Remove the never-fed KiCad-group diff-pair source: KiCad rejects the diff_pair_template block its parser reads *(hermit)* *(held)*
+- **#12338**: Share the five identical geometry primitives in lattice routing and pair planning *(hermit)* *(held)*
+- **#12341**: Remove the uncalled ManufacturingCostEstimator.estimate_pcb(): the audit command it was written for now calls estimate() *(hermit)* *(held)*
+- **#12342**: Remove the uncalled PCBReasoningAgent.run_drc_check(): it drops the project rules and reports 867 violations on a board with none *(hermit)* *(held)*
+- **#12343**: Remove the coupled-router import from match-group tuning by sharing the segment prefilter *(hermit)* *(held)*
+- **#12344**: Remove the unwired block-aware placement vector: at 90 degrees it turns block members opposite to their pads *(hermit)* *(held)*
+- **#12346**: Remove the uncalled cpwg_geometry_for_impedance(): asked for 90 ohm at 0.2 mm width, it returns 72.7 ohm geometry *(hermit)* *(held)*
+- **#12350**: refactor: remove test-only _board_base_clearance wrapper from route_cmd *(hermit)*
+- **#12355**: Pass one strict board analysis through the CI net-status gate *(hermit)*
 
 ## Epics
 
@@ -181,14 +167,14 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 1 |
-| Important | 29 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 31 |
+| Important | 2 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 15 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 18 |
-| Approved PRs awaiting merge | 5 |
-| Curated | 8 |
-| Architect / Hermit proposals | 18 |
+| PRs awaiting review | 4 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 5 |
+| Architect / Hermit proposals | 68 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
 
