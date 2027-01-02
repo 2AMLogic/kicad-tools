@@ -313,10 +313,6 @@ class CopperContactGraph:
                 bonded.update(self.items[i].key for i in members if self.items[i].kind == PAD)
         return bonded
 
-    def terminal_components(self) -> list[list[int]]:
-        """Components holding a pad or a fill solid."""
-        return [m for m in self.components() if self._kinds(m) & {PAD, FILL}]
-
     def orphan_components(self) -> list[list[int]]:
         """Track/via-only fragments that reach no pad and no fill."""
         return [m for m in self.components() if not self._kinds(m) & {PAD, FILL}]
