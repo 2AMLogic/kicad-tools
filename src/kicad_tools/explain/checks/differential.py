@@ -26,9 +26,12 @@ MAX_USB_SKEW_MM = 2.0
 MAX_GENERAL_SKEW_MM = 5.0
 
 # Match the last polarity token in the sheet-local name (DP_TXP, USB_DP1,
-# USB_D+_CONN). A bare substring like the DP in ADP_EN is insufficient.
+# USB_D+_CONN). D+, TX, RX and LVDS tokens may follow any prefix (USB_SSTXP).
+# DP may too at the end of a name (HSDP); before a suffix it needs a separator
+# or a USB prefix, so that ADP_EN and ADM_EN aren't a pair.
 _LEGACY_POSITIVE = re.compile(
-    r"(?:.*[/_-])?(?:USB\d*)?(D[+P]|[TR]X[+P]|LVDS\+)\d*(?:[)_-][^/]*)?",
+    r"(?:.*(?=D\+|[TR]X|LVDS|DP\d*\)?$)|(?:.*[/_.-])?(?:USB\d*|U|HS|FS|OTG)?)"
+    r"(D[+P]|[TR]X[+P]|LVDS\+)\d*(?:[.)_-][^/]*)?",
     re.IGNORECASE,
 )
 
@@ -47,12 +50,16 @@ def _find_differential_pairs(pcb: PCB) -> list[tuple[str, str, bool]]:
         is_usb = pair.pair_type in (DifferentialPairType.USB2, DifferentialPairType.USB3)
         pairs.append((pos, neg, is_usb or pos.rsplit("/", 1)[-1].upper() == "D+"))
 
-    # Keep legacy spellings only for nets the router didn't pair. KiCad's
-    # Net-(J1-D+-PadA6) includes a pad ID that differs between polarities.
+    # Keep legacy spellings only for nets the router didn't pair. In KiCad's
+    # automatic names, pad IDs and alternate pin functions differ between
+    # polarities: Net-(J1-D+-PadA6), Net-(U1-GPIO20{slash}USB_D+).
     remaining: dict[str, list[str]] = defaultdict(list)
     for name in names.values():
         if name not in paired:
-            key = re.sub(r"-Pad\w+\)$", ")", name) if name.startswith("Net-(") else name
+            key = name
+            if name.startswith("Net-("):
+                key = re.sub(r"-Pad\w+\)$", ")", key)
+                key = re.sub(r"-[^-]*\{slash\}", "-", key)
             remaining[key].append(name)
 
     for key, positives in remaining.items():

@@ -51,6 +51,21 @@ def test_each_port_is_checked_separately(first, second, severity):
         ("/conn/D+", "/conn/D-", "error"),
         ("Net-(J1-D+)", "Net-(J1-D-)", "error"),
         ("Net-(J1-D+-PadA6)", "Net-(J1-D--PadA7)", "error"),
+        ("USB_SSTXP", "USB_SSTXN", "error"),
+        ("USB3_SSRXP", "USB3_SSRXN", "error"),
+        ("SSTXP1", "SSTXN1", "warning"),
+        ("PCIETXP", "PCIETXN", "warning"),
+        ("UDP", "UDM", "error"),
+        ("HSDP", "HSDM", "error"),
+        ("HSDP_CONN", "HSDM_CONN", "error"),
+        ("HSD+_CONN", "HSD-_CONN", "error"),
+        ("USB_OTGDP", "USB_OTGDM", "error"),
+        ("PHYDP1", "PHYDM1", "error"),
+        ("USB.DP", "USB.DM", "error"),
+        ("USB_DP.1", "USB_DM.1", "error"),
+        ("Net-(U1-HSDP)", "Net-(U1-HSDM)", "error"),
+        ("Net-(U1-PA12{slash}USB_DP)", "Net-(U1-PA11{slash}USB_DM)", "error"),
+        ("Net-(U1-GPIO20{slash}USB_D+)", "Net-(U1-GPIO19{slash}USB_D-)", "error"),
         ("HDMI_D0+", "HDMI_D0-", "warning"),
         ("MIPI_CLK+", "MIPI_CLK-", "warning"),
         ("ISENSE_A+", "ISENSE_A-", "warning"),
@@ -73,7 +88,10 @@ def test_pair_spellings_preserve_polarity_and_severity(positive, negative, sever
     [
         ("DMA_REQ", "ADMIN_EN"),
         ("ADP_EN", "ADM_EN"),
+        ("Net-(U1-ADP_EN)", "Net-(U1-ADM_EN)"),
         ("/DP_IO/CLK", "/DM_IO/CLK"),
+        ("/HSDP/CLK", "/HSDM/CLK"),
+        ("TXPWR", "TXNWR"),
         ("USB1_D+", "USB2_D-"),
         ("USB_DP1", "USB_DM2"),
         ("/A/USB_DP", "/a/USB_DM"),
@@ -88,6 +106,15 @@ def test_unrelated_nets_are_not_pairs(first, second):
 def test_ambiguous_automatic_pad_names_are_not_paired_arbitrarily():
     pcb = _board(("Net-(J1-D+-PadA6)", 30), ("Net-(J1-D+-PadB6)", 40), ("Net-(J1-D--PadA7)", 20))
     assert DifferentialPairSkewCheck().check(pcb) == []
+
+
+def test_superspeed_lanes_of_one_port_are_checked_separately():
+    pcb = _board(("USB_SSTXP", 30), ("USB_SSTXN", 20), ("USB_SSRXP", 30), ("USB_SSRXN", 20))
+    findings = DifferentialPairSkewCheck().check(pcb)
+    assert sorted((m.components, m.severity) for m in findings) == [
+        (["USB_SSRXP", "USB_SSRXN"], "error"),
+        (["USB_SSTXP", "USB_SSTXN"], "error"),
+    ]
 
 
 @pytest.mark.parametrize(("skew", "severity"), [(2.0, "info"), (2.1, "error")])
