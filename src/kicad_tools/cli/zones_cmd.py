@@ -15,12 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
-from kicad_tools.cli.format_options import add_format_flag, emit_json
-
-
-def _wants_json(args) -> bool:
-    """True when the canonical ``--format json`` spelling was requested."""
-    return getattr(args, "format", "text") == "json"
+from kicad_tools.cli.format_options import add_format_flag, emit_json, format_is_json
 
 
 def _thermal_asymmetry_count(pcb_path: Path) -> int | None:
@@ -51,7 +46,7 @@ def _report_thermal_asymmetry(
 
 def _fail(args, message: str) -> int:
     """Report an error and return 1 (single JSON document in JSON mode)."""
-    if _wants_json(args):
+    if format_is_json(args):
         emit_json({"error": message})
     else:
         print(message, file=sys.stderr)
@@ -426,7 +421,7 @@ def _run_add(args) -> int:
     # call reads its own prior output instead of the pristine input.
     output_path = Path(args.output) if args.output else pcb_path
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
     # JSON mode suppresses the prose progress report; the payload at the end
     # is the single stdout document (overlap warnings still go to stderr).
     quiet = args.quiet or json_mode
@@ -627,7 +622,7 @@ def _run_batch(args) -> int:
     # consistent with `zones fill` and `optimize-placement`.
     output_path = Path(args.output) if args.output else pcb_path
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
     # JSON mode suppresses the prose progress report; the payload at the end
     # is the single stdout document (errors/warnings still go to stderr).
     quiet = args.quiet or json_mode
@@ -837,7 +832,7 @@ def _run_hv_keepout(args) -> int:
     from kicad_tools.sexp import parse_file
     from kicad_tools.zones.hv_keepout import build_hv_keepout_plan
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
     # JSON mode suppresses the prose progress report; the payload at the end
     # is the single stdout document (errors still go to stderr).
     quiet = getattr(args, "quiet", False) or json_mode
@@ -1023,7 +1018,7 @@ def _run_fill(args) -> int:
 
     from .runner import KiCadCLIResult, _fill_separate_output, find_kicad_cli, run_fill_zones
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
 
     pcb_path = Path(args.pcb)
     if not pcb_path.exists():
@@ -1149,7 +1144,7 @@ def _run_relieve(args) -> int:
     """Retry thermal relief on solid pad overrides, keeping solid where relief starves."""
     from .runner import find_kicad_cli, relieve_solid_overrides
 
-    json_mode = _wants_json(args)
+    json_mode = format_is_json(args)
     quiet = getattr(args, "quiet", False) or json_mode
 
     pcb_path = Path(args.pcb)
