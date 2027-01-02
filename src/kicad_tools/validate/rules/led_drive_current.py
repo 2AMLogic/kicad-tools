@@ -32,7 +32,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from ...router.net_class import is_ground_rail_name, rail_voltage_from_name
+from ...router.net_class import is_ground_rail_name, is_zero_volt_name, rail_voltage_from_name
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
 
@@ -101,7 +101,7 @@ _TRANSISTOR_REF_RE = re.compile(r"^Q\d", re.IGNORECASE)
 _PROBE_REF_RE = re.compile(r"^(?:TP|FID|MH|H)\d", re.IGNORECASE)
 
 _GROUND_NET_RE = re.compile(
-    r"^(?:(?:[ADP]?(?:GND|VSS)|(?:GND|VSS)_?[ADP])(?:_?[0-9]+)?|0V|GROUND)$",
+    r"^(?:(?:[ADP]?(?:GND|VSS)|(?:GND|VSS)_?[ADP])(?:_?[0-9]+)?|GROUND)$",
     re.IGNORECASE,
 )
 
@@ -368,7 +368,7 @@ def _is_ground_net(net_name: str | None) -> bool:
     if not net_name:
         return False
     leaf = net_name.strip().rsplit("/", 1)[-1]
-    return bool(_GROUND_NET_RE.match(leaf))
+    return bool(_GROUND_NET_RE.match(leaf)) or is_zero_volt_name(net_name)
 
 
 def _is_return_pin(pin_name: str | None) -> bool:

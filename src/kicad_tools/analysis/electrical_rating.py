@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 
 from kicad_tools.operations.netlist import build_netlist_from_schematic
 from kicad_tools.router.net_class import rail_voltage_from_name
+from kicad_tools.schema.label import label_net_name
 from kicad_tools.spec.units import parse_unit_value
 
 if TYPE_CHECKING:
@@ -101,6 +102,17 @@ def infer_rail_voltage(net_name: str | None) -> float | None:
     """
     volts = rail_voltage_from_name(net_name)
     return None if volts is None else abs(volts)
+
+
+def _net_rail_voltage(netlist: Netlist, name: str) -> float | None:
+    """:func:`infer_rail_voltage` for a net of a schematic-built *netlist*.
+
+    Its names hold literal label text, where a ``/`` is part of the label
+    (``12V/OUT``, ``EN/12V``) unless ``qualified_labels`` says that a sheet
+    path was put in front. The parser expects PCB names, which spell that
+    ``/`` as ``{slash}``.
+    """
+    return infer_rail_voltage(label_net_name(netlist.qualified_labels.get(name, name)))
 
 
 @dataclass
@@ -372,13 +384,13 @@ class ElectricalRatingAnalyzer:
         rail_net: str | None = None
         rail_v: float | None = None
         for name in [n for n in r_nets if n != mid_net]:
-            v = infer_rail_voltage(name)
+            v = _net_rail_voltage(netlist, name)
             if v is not None:
                 rail_net, rail_v = name, v
                 break
         if rail_v is None:
             for name in [n for n in led_nets if n != mid_net]:
-                v = infer_rail_voltage(name)
+                v = _net_rail_voltage(netlist, name)
                 if v is not None:
                     rail_net, rail_v = name, v
                     break
@@ -442,7 +454,7 @@ class ElectricalRatingAnalyzer:
         rail_net: str | None = None
         rail_v: float | None = None
         for name in self._pin_nets(netlist, ref):
-            v = infer_rail_voltage(name)
+            v = _net_rail_voltage(netlist, name)
             if v is not None and (rail_v is None or v > rail_v):
                 rail_net, rail_v = name, v
         if rail_v is None:

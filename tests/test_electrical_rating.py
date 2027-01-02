@@ -155,9 +155,9 @@ def test_cap_on_a_signal_named_after_a_rail_is_skipped(tmp_path, capsys):
     assert payload["summary"]["checked"] == 0
 
 
-@pytest.mark.parametrize("ground", ["0V", "12V_GND"])
+@pytest.mark.parametrize("ground", ["0V", "0V0", "12V_GND", "12V_RTN"])
 def test_cap_on_unknown_rail_is_skipped_when_ground_name_has_a_voltage(tmp_path, ground):
-    # Issue #12137: "0V" and "12V_GND" name grounds. Read as a supply, either
+    # Issue #12137: these name grounds and returns. Read as a supply, each
     # gave C3, which sits on VCC, a rail to PASS against.
     sch = tmp_path / "ground.kicad_sch"
     sch.write_text(CAPS.read_text().replace('(label "GND"', f'(label "{ground}"'))

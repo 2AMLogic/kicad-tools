@@ -1998,6 +1998,17 @@ def test_rail_named_drain_uses_transistor_sink(tmp_path, high_side, supply, drai
     assert ev.current_ma == pytest.approx((volts - 2.0) / 1.3)
 
 
+@pytest.mark.parametrize("source", ["0V", "0V0", "+0V", "0.0V", "/PWR/0V0"])
+def test_switch_source_on_a_zero_volt_net_is_grounded(tmp_path, source):
+    nets = ["+12V", "MID", "12V_RTN", "+3V3", source]
+    parts = [*_branch(nets, "+12V", "12V_RTN", "A"), _mosfet(nets, "12V_RTN", source=source)]
+    _, pcb = _load_pcb(tmp_path, nets, parts)
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert ev.status == "warning"
+    assert "sunk by Q1" in ev.supply_source
+    assert ev.current_ma == pytest.approx(10 / 1.3)
+
+
 def test_rail_named_drain_with_mapped_junction_and_return(tmp_path):
     # The apparent 12 V at the far end of R1 must not rule out the measured
     # junction on the cathode before the sink is traced.

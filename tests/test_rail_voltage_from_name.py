@@ -15,7 +15,12 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.analysis import ElectricalRatingAnalyzer, infer_rail_voltage
-from kicad_tools.router.net_class import is_power_rail_name, rail_voltage_from_name
+from kicad_tools.operations.netlist import build_netlist_from_schematic
+from kicad_tools.router.net_class import (
+    is_power_rail_name,
+    is_zero_volt_name,
+    rail_voltage_from_name,
+)
 from kicad_tools.validate.rules.led_drive_current import evaluate_led_drive_currents
 from tests.test_led_drive_current import _branch, _fp_two_pad, _load_pcb
 
@@ -110,6 +115,10 @@ def test_issue_table_through_both_callers(tmp_path, name, expected):
         ("5V-OUT", 5.0),
         ("+5V/USB", 5.0),
         ("+5V{slash}USB", 5.0),
+        ("/12V{slash}OUT", 12.0),
+        ("/{slash}+5V", 5.0),  # label "/+5V" on the root sheet
+        # An explicit sign settles the polarity that "NEG" leaves open.
+        ("-12V_NEG", -12.0),
         # Not rail names to is_power_rail_name, but they do state a voltage.
         ("RAIL_5V", 5.0),
         ("VREG_1V2", 1.2),
@@ -138,6 +147,16 @@ def test_names_that_state_a_voltage(name, expected):
         "0V",
         "+0V",
         "0V0",
+        "0.0V",
+        "/PWR/0V0",
+        # The return of a supply, which may sit at ground.
+        "12V_RTN",
+        "/5V-RTN",
+        "5V RET",
+        "+12V_RETURN1",
+        "-12V_RTN",
+        "12V_NEG",
+        "5V_N",
         # A ground named after the supply it returns.
         "12V_GND",
         "+12V_GND",
@@ -171,6 +190,7 @@ def test_names_that_state_a_voltage(name, expected):
         "USB_5V",
         "REF_1V65",
         "USB-5V",
+        "/EN{slash}12V",
         "GND_5V",
         "VSS_5V",
         # A voltage that is not at the head of the name, and free text.
@@ -180,6 +200,58 @@ def test_names_that_state_a_voltage(name, expected):
 )
 def test_names_that_state_no_voltage(name):
     assert rail_voltage_from_name(name) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "zero"),
+    [
+        *((n, True) for n in ("0V", "+0V", "0.0V", "0V0", "/PWR/0V0", "V0P0", "PWR_0V")),
+        *((n, False) for n in ("0V9", "+0.9V", "0V_ISO", "0V_EN", "EN_0V", "GND", "VCC", "", None)),
+    ],
+)
+def test_zero_volt_names(name, zero):
+    assert is_zero_volt_name(name) is zero
+
+
+@pytest.mark.parametrize(
+    ("label", "pcb_net", "expected"),
+    [
+        ("12V/OUT", "/12V{slash}OUT", 12.0),
+        ("12V{slash}OUT", "/12V{slash}OUT", 12.0),
+        ("/12V", "/{slash}12V", 12.0),
+        ("EN/12V", "/EN{slash}12V", None),
+    ],
+)
+def test_slash_in_a_label_through_both_callers(tmp_path, label, pcb_net, expected):
+    # The schematic holds the literal label; the PCB holds KiCad's spelling of it.
+    sch = tmp_path / "caps.kicad_sch"
+    sch.write_text(CAPS.read_text().replace('(label "+12V"', f'(label "{label}"'))
+    cap = next(r for r in ElectricalRatingAnalyzer().analyze(sch) if r.reference == "C2")
+    led = _led_branch(tmp_path, pcb_net, "MID", "GND", "A")
+    assert led.supply_voltage_v == expected
+    assert cap.rail_voltage_v == expected
+    assert cap.status == ("SKIP" if expected is None else "FAIL")
+    assert cap.rail_net == (None if expected is None else label)
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"), [("+12V", 12.0), ("12V/OUT", 12.0), ("EN/12V", None)]
+)
+def test_sheet_path_in_front_of_a_label_is_not_part_of_it(tmp_path, label, expected):
+    # With a child sheet, the netlist writes local labels with their sheet path.
+    child = '(kicad_sch (version 20231120) (generator "test") (paper "A4") (lib_symbols))'
+    (tmp_path / "child.kicad_sch").write_text(child)
+    sheet = """(sheet (at 200 40) (size 20 20) (uuid "00000000-0000-0000-0000-0000000000aa")
+      (property "Sheetname" "Child" (at 200 39 0))
+      (property "Sheetfile" "child.kicad_sch" (at 200 61 0)))"""
+    text = CAPS.read_text().replace('(label "+12V"', f'(label "{label}"').rstrip()
+    sch = tmp_path / "caps.kicad_sch"
+    sch.write_text(f"{text[:-1]}{sheet})")
+    assert build_netlist_from_schematic(sch).qualified_labels[f"/{label}"] == label
+
+    cap = next(r for r in ElectricalRatingAnalyzer().analyze(sch) if r.reference == "C2")
+    assert cap.rail_voltage_v == expected
+    assert cap.rail_net == (None if expected is None else f"/{label}")
 
 
 @pytest.mark.parametrize(
@@ -234,6 +306,23 @@ def test_led_returning_to_a_ground_named_after_a_supply(tmp_path, supply):
     assert led.status == "not_checked"
     assert led.reason.startswith("return path on net '12V_GND' could not be resolved")
     assert led.supply_net is None
+
+
+@pytest.mark.parametrize("return_net", ["/5V-RTN", "5V_RTN", "5V_RET", "5V RETURN"])
+def test_led_return_named_after_a_supply_is_not_read_as_that_supply(tmp_path, return_net):
+    # Read as +5 V, this return gave an "ok" at 7 V across the branch.
+    led = _led_branch(tmp_path, "+12V", "MID", return_net, "A")
+    assert led.status == "not_checked"
+    assert led.reason.startswith("return path on net")
+
+
+@pytest.mark.parametrize("ground", ["0V", "0V0", "+0V", "0.0V", "/PWR/0V0"])
+@pytest.mark.parametrize("high_side", [True, False])
+def test_led_returning_to_a_zero_volt_net_is_checked(tmp_path, ground, high_side):
+    ends = ("+5V", "MID", ground, "A") if high_side else (ground, "MID", "+5V", "K")
+    led = _led_branch(tmp_path, *ends)
+    assert (led.status, led.supply_net) == ("warning", "+5V")
+    assert led.current_ma == pytest.approx(3.0 / 1.3)
 
 
 @pytest.mark.parametrize(

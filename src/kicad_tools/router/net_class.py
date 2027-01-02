@@ -542,6 +542,10 @@ _VBUS_NAME_RE = re.compile(r"^\+?VBUS$", re.IGNORECASE)
 #: the voltage it names.
 _VOLTAGE_PREFIX_WORDS: frozenset[str] = frozenset({"P", "V", "RAIL", "VREG"})
 
+#: Qualifier words that name the *return* of a supply (``12V_RTN``, ``5V_N``).
+#: Such a net may sit at ground, so its name states no voltage.
+_RETURN_QUALIFIERS: frozenset[str] = frozenset({"RTN", "RET", "RETURN", "NEG", "N"})
+
 _RAIL_VOLTAGE_RE = re.compile(
     r"^(?:(?P<word>\+?[A-Z]+?)_?)?(?P<sign>[+-]?)(?:"
     r"(?P<decimal>\d+(?:\.\d+)?)V"  # 5V, 3.3V
@@ -570,6 +574,8 @@ def rail_voltage_from_name(net_name: str | None, *, allow_qualifiers: bool = Tru
     * no voltage in the name: ``VCC``, ``VBAT``, ``+VIN``, ``GND``;
     * a ground (``0V``, ``12V_GND``) or a name with ambiguous polarity
       (``+5V_GND_A``);
+    * the return of a supply (``12V_RTN``, ``5V-RETURN``, ``5V_N``), which may
+      sit at ground.  ``-12V_NEG`` has an explicit sign and still gives -12.0;
     * a signal derived from a rail (``3V3_EN``, ``+12V_SENSE``).  Unlike
       :func:`is_power_rail_name` a leading ``+`` is no exemption: an enable
       or sense net named after a rail need not sit at the rail's voltage;
@@ -577,8 +583,25 @@ def rail_voltage_from_name(net_name: str | None, *, allow_qualifiers: bool = Tru
       ``USB_5V``, ``REF_1V65``);
     * KiCad's auto-generated names.
     """
+    return _stated_voltage(net_name, allow_qualifiers=allow_qualifiers) or None
+
+
+def is_zero_volt_name(net_name: str | None) -> bool:
+    """Whether the whole name is a zero voltage: ``0V``, ``+0V``, ``0.0V``, ``0V0``.
+
+    ``0V9`` is 0.9 V.  A qualified name such as ``0V_ISO`` may be a separate
+    reference, so it does not count.
+    """
+    return _stated_voltage(net_name, allow_qualifiers=False) == 0.0
+
+
+def _stated_voltage(net_name: str | None, *, allow_qualifiers: bool) -> float | None:
+    """:func:`rail_voltage_from_name`, but 0.0 for a name that states zero volts."""
     base = _rail_match_name(net_name or "")
-    if base is None or _GROUND_WORD_RE.search(base) or _has_signal_qualifier(base):
+    if base is None:
+        return None
+    base = base.strip("/")  # a "/" at either end of a label separates nothing
+    if _GROUND_WORD_RE.search(base) or _has_signal_qualifier(base):
         return None
     if _VBUS_NAME_RE.match(base):
         return 5.0
@@ -588,9 +611,12 @@ def rail_voltage_from_name(net_name: str | None, *, allow_qualifiers: bool = Tru
     word = match["word"]
     if word and word.upper() not in _VOLTAGE_PREFIX_WORDS and not is_power_rail_name(word):
         return None
+    qualifiers = {tok.rstrip("0123456789") for tok in match["qualifiers"].upper().split("_")}
+    returns = qualifiers & _RETURN_QUALIFIERS
+    if returns and not (match["sign"] == "-" and returns <= {"NEG", "N"}):
+        return None
     digits = next(match[g] for g in ("decimal", "euro", "vp", "pv") if match[g])
-    volts = float(match["sign"] + digits.upper().replace("V", ".").replace("P", "."))
-    return volts or None
+    return float(match["sign"] + digits.upper().replace("V", ".").replace("P", "."))
 
 
 # =============================================================================
