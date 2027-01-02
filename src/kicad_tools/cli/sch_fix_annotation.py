@@ -123,11 +123,6 @@ def _canonical_number(sym: dict) -> int | None:
     return number
 
 
-def _needs_reassignment(sym: dict) -> bool:
-    """Return True if a power/flag *sym*'s reference is not canonical."""
-    return _canonical_number(sym) is None
-
-
 def _existing_canonical_numbers(power_symbols: list[dict]) -> dict[str, set[int]]:
     """Collect the canonical numbers *kept* under first-occurrence-wins dedup.
 
