@@ -8,7 +8,6 @@ while maintaining standard clearance elsewhere.
 from kicad_tools.router.core import Autorouter
 from kicad_tools.router.grid import RoutingGrid
 from kicad_tools.router.layers import Layer
-from kicad_tools.router.pathfinder import Router
 from kicad_tools.router.primitives import Pad, Segment
 from kicad_tools.router.rules import DesignRules
 
@@ -452,46 +451,6 @@ class TestValidateSegmentClearanceWithComponents:
         # The get_clearance_for_component should return fine_pitch_clearance
         fine_clearance = rules.get_clearance_for_component("U1", pitches["U1"])
         assert fine_clearance == 0.08
-
-
-class TestRouterComponentClearance:
-    """Tests for Router with per-component clearance."""
-
-    def test_router_precomputes_clearance_radii(self):
-        """Test that Router precomputes clearance radii for all values."""
-        rules = DesignRules(
-            trace_clearance=0.15,
-            grid_resolution=0.05,
-            component_clearances={"U1": 0.08, "U2": 0.10},
-            fine_pitch_clearance=0.12,
-        )
-        grid = RoutingGrid(30.0, 30.0, rules)
-        router = Router(grid, rules)
-
-        # All clearance values should be precomputed (keyed by (trace_width, clearance))
-        tw = rules.trace_width
-        assert (tw, 0.15) in router._clearance_radii
-        assert (tw, 0.08) in router._clearance_radii
-        assert (tw, 0.10) in router._clearance_radii
-        assert (tw, 0.12) in router._clearance_radii
-
-    def test_router_get_clearance_radius_cells(self):
-        """Test Router.get_clearance_radius_cells method."""
-        rules = DesignRules(
-            trace_clearance=0.15,
-            trace_width=0.2,
-            grid_resolution=0.05,
-        )
-        grid = RoutingGrid(30.0, 30.0, rules)
-        router = Router(grid, rules)
-
-        # For 0.15mm clearance: (0.2/2 + 0.15) / 0.05 = 5 cells
-        radius = router.get_clearance_radius_cells(0.15)
-        assert radius == 5
-
-        # For 0.08mm clearance: (0.2/2 + 0.08) / 0.05 = 3.6 -> 4 cells
-        radius = router.get_clearance_radius_cells(0.08)
-        assert radius == 4
 
 
 class TestAutorouterComponentClearance:

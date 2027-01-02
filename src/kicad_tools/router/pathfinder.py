@@ -734,11 +734,6 @@ class Router:
         # Computed lazily on first use
         self._component_pitches: dict[str, float] | None = None
 
-        # Issue #1016: Pre-compute trace clearance radii for component-specific clearances
-        # Maps clearance value (mm) to grid cell radius
-        self._clearance_radii: dict[tuple[float, float], int] = {}
-        self._precompute_clearance_radii()
-
         # Issue #1019: Via impact scoring for fine-pitch IC routing
         # Stores unrouted net pad positions for via impact calculation
         self._unrouted_pad_positions: list[tuple[float, float, int]] = []  # (x, y, net)
@@ -1623,65 +1618,6 @@ class Router:
                 return True
 
         return False
-
-    def _precompute_clearance_radii(self) -> None:
-        """Pre-compute grid cell radii for all component-specific clearances.
-
-        Issue #1016: Pre-computes clearance radii for:
-        - Default trace clearance
-        - Each per-component clearance
-        - Fine-pitch clearance (if configured)
-
-        This allows efficient lookup during routing.
-        """
-        # Always include default clearance
-        clearances = {self.rules.trace_clearance}
-
-        # Add per-component clearances
-        for clearance in self.rules.component_clearances.values():
-            clearances.add(clearance)
-
-        # Add fine-pitch clearance if configured
-        if self.rules.fine_pitch_clearance is not None:
-            clearances.add(self.rules.fine_pitch_clearance)
-
-        # Collect all trace widths that may be used (global + per-net-class)
-        trace_widths = {self.rules.trace_width}
-        for nc in self.net_class_map.values():
-            trace_widths.add(nc.trace_width)
-
-        # Compute grid cell radius for each (trace_width, clearance) pair
-        for tw in trace_widths:
-            for clearance in clearances:
-                radius = search_radius_cells(tw / 2, clearance, self.grid.resolution)
-                self._clearance_radii[(tw, clearance)] = radius
-
-    def get_clearance_radius_cells(
-        self, clearance_mm: float, trace_width: float | None = None
-    ) -> int:
-        """Get the trace clearance radius in grid cells for a given clearance.
-
-        Args:
-            clearance_mm: Clearance value in mm
-            trace_width: Trace width in mm.  When ``None``, uses
-                ``rules.trace_width`` (the global default).  Issue #1674:
-                per-net-class trace widths require computing radii with
-                the actual net trace width, not just the global default.
-
-        Returns:
-            Radius in grid cells (at least 1)
-        """
-        tw = trace_width if trace_width is not None else self.rules.trace_width
-        cache_key = (tw, clearance_mm)
-
-        # Check cache first
-        if cache_key in self._clearance_radii:
-            return self._clearance_radii[cache_key]
-
-        # Compute and cache
-        radius = search_radius_cells(tw / 2, clearance_mm, self.grid.resolution)
-        self._clearance_radii[cache_key] = radius
-        return radius
 
     @property
     def component_pitches(self) -> dict[str, float]:
