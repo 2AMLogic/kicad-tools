@@ -231,6 +231,25 @@ def test_cli_exit_codes_and_invalid_schema(budget, capsys):
     assert "incomplete" in capsys.readouterr().out
 
 
+def test_duplicate_key_cannot_turn_fail_into_pass(budget, capsys):
+    data, run, path, _ = budget
+    data["resistors"][0]["states"]["active"]["samples"][0]["voltage_v"] = 100
+    run()
+    assert main([str(path)]) == 1
+    capsys.readouterr()
+
+    # The later value would pass (3 V across 10 ohm); the earlier one fails.
+    text = path.read_text()
+    key = '"voltage_v": 100'
+    assert text.count(key) == 1
+    path.write_text(text.replace(key, f'{key}, "voltage_v": 3'))
+    assert main([str(path)]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "incomplete",
+        "error": "duplicate object key 'voltage_v'",
+    }
+
+
 def test_wrong_temperature_basis_does_not_invent_derating_failure(budget):
     data, run, _, _ = budget
     state = data["resistors"][0]["states"]["active"]

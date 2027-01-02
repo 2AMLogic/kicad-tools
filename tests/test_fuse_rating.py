@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from kicad_tools.analysis.fuse_rating import FuseDeclaration, evaluate_declaration, main
 from kicad_tools.cli import check_cmd
@@ -446,6 +447,35 @@ def test_cli_exit_codes_and_invalid_json(declaration, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "incomplete"
     assert "error" in out
+
+
+def test_duplicate_key_cannot_turn_fail_into_pass(declaration, capsys):
+    data, run, path, _ = declaration
+    data["fuses"][0]["cases"][0]["available_fault_current_a"] = 55
+    run()
+    assert main([str(path)]) == 1
+    capsys.readouterr()
+
+    # The later value would pass (28 A vs 35 A); the earlier one fails.
+    text = path.read_text(encoding="utf-8")
+    key = '"available_fault_current_a": 55'
+    assert text.count(key) == 2
+    path.write_text(text.replace(key, f'{key}, "available_fault_current_a": 28'), encoding="utf-8")
+    assert main([str(path)]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "incomplete",
+        "error": "duplicate object key 'available_fault_current_a'",
+    }
+
+
+def test_malformed_json_keeps_the_validation_error_text(declaration):
+    _, _, path, _ = declaration
+    path.write_text("{bad json", encoding="utf-8")
+    with pytest.raises(ValidationError) as expected:
+        FuseDeclaration.model_validate_json(path.read_bytes())
+    with pytest.raises(ValidationError) as actual:
+        evaluate_declaration(path)
+    assert str(actual.value) == str(expected.value)
 
 
 def test_dc_rating_power_factor_time_constant_and_partial_scope(declaration):

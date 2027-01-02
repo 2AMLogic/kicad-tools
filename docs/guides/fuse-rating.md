@@ -20,9 +20,9 @@ series coordination, scrape component catalogs, or perform hardware
 qualification.
 
 Use `FuseDeclaration.model_json_schema()` from `kicad_tools.analysis.fuse_rating`
-to obtain the complete input schema. Unknown fields, nonfinite numbers,
-duplicate fuse references or case IDs, and contradictory AC/DC condition
-combinations are rejected. Nonzero numeric inputs must have magnitude between
+to obtain the complete input schema. Unknown fields, repeated JSON object keys,
+nonfinite numbers, duplicate fuse references or case IDs, and contradictory
+AC/DC condition combinations are rejected. Nonzero numeric inputs must have magnitude between
 `1e-20` and `1e20` (inclusive).
 
 ## Runnable declaration example

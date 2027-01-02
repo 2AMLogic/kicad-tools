@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeGuard
 
+from kicad_tools.analysis._sidecar import DuplicateKeyError, no_duplicates
+
 STATES = ("powered", "unpowered")
 LABELS = {"omitted": "unclamped_demand", "modeled": "simulated_with_input_protection"}
 MAX_SAMPLE_BYTES = 128 << 20
@@ -102,19 +104,6 @@ def _fields(record: Any, allowed: frozenset[str], name: str, problems: list[str]
     return True
 
 
-class _DuplicateKeyError(ValueError):
-    """A JSON object repeated a key, so its meaning is ambiguous."""
-
-
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _DuplicateKeyError(f"duplicate object key {key!r}")
-        result[key] = value
-    return result
-
-
 def _finite(value: Any) -> float | None:
     """Return ``value`` as a finite float, or None if absent, non-numeric or unrepresentable."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -176,8 +165,8 @@ def _load_samples(
     if expected != digest:
         problems.append(f"{name}: digest mismatch for {path_text}")
     try:
-        parsed = json.loads(data, object_pairs_hook=_no_duplicates)
-    except _DuplicateKeyError as exc:
+        parsed = json.loads(data, object_pairs_hook=no_duplicates)
+    except DuplicateKeyError as exc:
         return fail(f"{name}: {path_text} is ambiguous: {exc}")
     except ValueError:
         return fail(f"{name}: {path_text} is not valid JSON")
@@ -540,8 +529,8 @@ def analyze_pin_ranges(schematic: str | Path, sidecar: str | Path) -> dict[str, 
     }
     issues: list[str] = report["issues"]
     try:
-        policy = json.loads(raw, object_pairs_hook=_no_duplicates)
-    except _DuplicateKeyError as exc:
+        policy = json.loads(raw, object_pairs_hook=no_duplicates)
+    except DuplicateKeyError as exc:
         issues.append(f"Sidecar is ambiguous: {exc}")
         return report
     if not _fields(policy, _SIDECAR_FIELDS, "sidecar", issues):

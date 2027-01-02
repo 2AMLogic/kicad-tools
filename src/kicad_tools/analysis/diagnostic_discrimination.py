@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeGuard
 
+from kicad_tools.analysis._sidecar import DuplicateKeyError, no_duplicates
+
 SCOPE = (
     "A verdict applies only to the declared operating point, polarity, command states and "
     "supplied corner observations; it is not a simulator run, a device rating, a "
@@ -110,19 +112,6 @@ def _fields(
     for key in sorted(set(record) - allowed, key=repr):
         problems.append(f"{name}: unknown field {key!r}")
     return True
-
-
-class _DuplicateKeyError(ValueError):
-    """A JSON object repeated a key, so its meaning is ambiguous."""
-
-
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _DuplicateKeyError(f"duplicate object key {key!r}")
-        result[key] = value
-    return result
 
 
 def _reject_constant(token: str) -> Any:
@@ -712,8 +701,8 @@ def analyze_diagnostics(policy_path: str | Path) -> dict[str, Any]:
     """Read a policy sidecar, bind the report to its digest and evaluate it."""
     raw = Path(policy_path).read_bytes()
     try:
-        policy = json.loads(raw, object_pairs_hook=_no_duplicates, parse_constant=_reject_constant)
-    except _DuplicateKeyError as exc:
+        policy = json.loads(raw, object_pairs_hook=no_duplicates, parse_constant=_reject_constant)
+    except DuplicateKeyError as exc:
         report = evaluate_diagnostics({})
         report["issues"] = [f"Policy is ambiguous: {exc}"]
     except ValueError as exc:

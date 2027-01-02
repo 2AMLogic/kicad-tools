@@ -15,8 +15,9 @@ import math
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
+from kicad_tools.analysis._sidecar import Evidence, Provenance, Record, reject_duplicate_keys
 from kicad_tools.schema.schematic import Schematic
 
 CurrentType = Literal["ac", "dc"]
@@ -25,41 +26,6 @@ SourceScope = Literal["complete", "source_only", "partial"]
 
 _AC_ONLY_BASES = frozenset({"symmetrical_rms", "asymmetrical_rms"})
 _DC_ONLY_BASES = frozenset({"dc_prospective"})
-
-
-class Record(BaseModel):
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
-
-    @model_validator(mode="before")
-    @classmethod
-    def supported_numeric_range(cls, value: Any) -> Any:
-        # Bound every nonzero numeric input before comparison/arithmetic to avoid
-        # float underflow/overflow false passes, matching resistor_rating.py.
-        def check(item: Any) -> None:
-            if isinstance(item, (int, float)) and not isinstance(item, bool):
-                magnitude = abs(item)
-                if magnitude > 1e20 or (0 < magnitude < 1e-20) or not math.isfinite(item):
-                    raise ValueError("nonzero numeric inputs must have magnitude in [1e-20, 1e20]")
-            elif isinstance(item, dict):
-                for child in item.values():
-                    check(child)
-            elif isinstance(item, (list, tuple)):
-                for child in item:
-                    check(child)
-
-        check(value)
-        return value
-
-
-class Evidence(Record):
-    path: str = Field(min_length=1)
-    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-
-
-class Provenance(Record):
-    source: str = Field(min_length=1)
-    reviewed_by: str = Field(min_length=1)
-    reviewed_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 class FrequencyApplicability(Record):
@@ -285,6 +251,7 @@ def evaluate_declaration(sidecar: str | Path) -> dict[str, Any]:
     """
     path = Path(sidecar)
     raw = path.read_bytes()
+    reject_duplicate_keys(raw)
     declaration = FuseDeclaration.model_validate_json(raw)
     base = path.parent
 
