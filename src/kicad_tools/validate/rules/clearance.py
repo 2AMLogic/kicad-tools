@@ -33,6 +33,7 @@ from kicad_tools.core.geometry import (
     segment_to_segment_distance as _segment_to_segment_distance,
 )
 from kicad_tools.core.layers import via_spans_layer as _via_spans_layer
+from kicad_tools.router.connectivity import _UnionFind
 
 from ..clearance_shapes import (
     KSegment,
@@ -79,6 +80,21 @@ if TYPE_CHECKING:
 # for the router's coordinate space, so it suppresses the modeling
 # artifact without masking real near-misses.  See Issue #2706.
 _COLOCATION_EPSILON_MM = 1e-4
+
+#: How far an element's broad-phase box may fall short of its copper and
+#: still count as enclosing it (:func:`_bounds_enclose_copper`): 1 nm, far
+#: above the float noise in an arc's tessellated extent and far below
+#: anything a verdict can see.
+_BOUNDS_SLACK_MM = 1e-6
+
+#: Broad-phase reach for net-0 contact candidates (Issue #12102).  Two
+#: elements touch at a gap up to and *including*
+#: :data:`_COLOCATION_EPSILON_MM`, so a search that stops at exactly that
+#: distance decides boundary contacts on float rounding.  Twice the epsilon
+#: leaves room for that and for :data:`_BOUNDS_SLACK_MM` on both boxes.
+#: The layer search only falls back on it where the clearance floor itself
+#: is smaller, e.g. a zero floor.
+_NET0_TOUCH_MARGIN_MM = 2 * _COLOCATION_EPSILON_MM
 
 
 #: Sentinel for "this element's shapely copper geometry has not been built
@@ -525,6 +541,39 @@ def _via_colocated_with_track(elem1: CopperElement, elem2: CopperElement) -> boo
     return (
         math.hypot(sx1 - vx, sy1 - vy) < _COLOCATION_EPSILON_MM
         or math.hypot(sx2 - vx, sy2 - vy) < _COLOCATION_EPSILON_MM
+    )
+
+
+def _bounds_enclose_copper(elem: CopperElement, bounds: tuple[float, float, float, float]) -> bool:
+    """Whether ``bounds`` is known to contain the copper the pair distance measures.
+
+    A broad phase may stand in for an exhaustive scan only for elements this
+    holds for (Issue #12102).  It fails for a box that is not finite and
+    well formed, and for an arc whose exact measurement reaches outside its
+    chords: the pair distance follows the AUTHORED circle
+    (:func:`_arc_pair_clearance`) while :meth:`CopperElement.bounds` boxes
+    the chord polyline, and the two part company when the tessellation
+    degrades to the three authored points (:func:`_arc_check_polyline`'s
+    fallback) or a hand-built element carries chords of some other curve.
+    The arc's own extent is its endpoints plus every axis extreme inside
+    the sweep, each widened by the authored half width.
+    """
+    xmin, ymin, xmax, ymax = bounds
+    if not (-math.inf < xmin <= xmax < math.inf and -math.inf < ymin <= ymax < math.inf):
+        return False
+    if elem.element_type != "arc" or not elem.authored_arc:
+        return True
+    cx, cy, radius, _, _ = elem.authored_arc
+    points = [*_arc_endpoints(elem.authored_arc)]
+    points += [
+        (cx + radius * math.cos(theta), cy + radius * math.sin(theta))
+        for theta in (0.0, math.pi / 2, math.pi, 3 * math.pi / 2)
+        if _angle_on_arc(theta, elem.authored_arc)
+    ]
+    reach = elem.geometry[4] / 2.0 - _BOUNDS_SLACK_MM
+    return all(
+        xmin <= x - reach and x + reach <= xmax and ymin <= y - reach and y + reach <= ymax
+        for x, y in points
     )
 
 
@@ -2016,24 +2065,26 @@ class ClearanceRule(DRCRule):
         for layer in pcb.copper_layers:
             layer_name = layer.name
             min_clearance = _layer_min_clearance(design_rules, layer_name)
-            violations = self._check_layer(
+            violations, bridges = self._scan_layer(
                 pcb,
                 layer_name,
                 min_clearance,
                 diff_pair_set,
                 design_rules.min_smd_pad_clearance_mm,
+                net0_bridges=True,
             )
             for v in violations:
                 results.add(v)
 
-            # Net-0 bridge detection (Issue #3816).  The pairwise loop in
-            # ``_check_layer`` deliberately skips net 0 to avoid flooding
-            # false positives on legitimate unconnected copper (e.g.
-            # board 04's 31 net-0 QFP pins).  That skip masks a genuine
-            # short class: a piece of stray net-0 copper that physically
-            # bridges two different ASSIGNED nets.  Detect that explicitly
-            # as a connectivity property of net-0 copper islands.
-            for v in self._check_net0_bridges(pcb, layer_name, min_clearance):
+            # Net-0 bridge detection (Issue #3816).  The spacing verdicts
+            # deliberately skip net 0 to avoid flooding false positives on
+            # legitimate unconnected copper (e.g. board 04's 31 net-0 QFP
+            # pins).  That skip masks a genuine short class: a piece of
+            # stray net-0 copper that physically bridges two different
+            # ASSIGNED nets.  Detect that explicitly as a connectivity
+            # property of net-0 copper islands, from the same layer search
+            # (Issue #12102), reported after the layer's spacing findings.
+            for v in bridges:
                 results.add(v)
 
         from .factory_clearance import check_pth_hole_clearance
@@ -2103,6 +2154,10 @@ class ClearanceRule(DRCRule):
     ) -> list[DRCViolation]:
         """Check clearance on a single copper layer.
 
+        Spacing findings only: net-0 copper is excluded and no
+        ``clearance_net0_bridge`` is ever reported here, which is what a
+        project spacing floor (:meth:`copper_gaps_below`) requires.
+
         Args:
             pcb: The PCB being checked.
             layer_name: Layer to scan.
@@ -2112,6 +2167,32 @@ class ClearanceRule(DRCRule):
                 provided, segment-to-segment edges between the two
                 halves of a pair are skipped (delegated to
                 ``DiffPairClearanceIntraRule``).  See Issue #2560.
+        """
+        return self._scan_layer(
+            pcb, layer_name, min_clearance, diff_pair_set, min_smd_pad_clearance
+        )[0]
+
+    def _scan_layer(
+        self,
+        pcb: PCB,
+        layer_name: str,
+        min_clearance: float,
+        diff_pair_set: set[tuple[int, int]] | None = None,
+        min_smd_pad_clearance: float | None = None,
+        *,
+        net0_bridges: bool = False,
+    ) -> tuple[list[DRCViolation], list[DRCViolation]]:
+        """Spacing findings and, on request, net-0 bridge errors for one layer.
+
+        One element collection and one broad-phase search serve both
+        (Issue #12102): the candidates that involve net-0 copper, which the
+        spacing verdicts skip, are exactly the ones the bridge detector
+        needs.  It therefore neither collects the layer a second time nor
+        tests every net-0 element against all other copper.
+
+        Returns ``(spacing findings, bridge errors)``; the second list is
+        empty unless ``net0_bridges`` is set.  The other arguments are
+        :meth:`_check_layer`'s.
         """
         violations: list[DRCViolation] = []
         if diff_pair_set is None:
@@ -2124,14 +2205,29 @@ class ClearanceRule(DRCRule):
         bounds = [element.bounds() for element in elements]
         # Include the strongest applicable floor before exact pair scoping.
         search_clearance = max(0.0, min_clearance, min_smd_pad_clearance or 0.0)
-        for i, j in candidate_pairs(bounds, search_clearance + DRC_TOLERANCE):
+        margin = search_clearance + DRC_TOLERANCE
+
+        # Candidates involving net 0, kept for the bridge detector.  Only a
+        # layer with both unassigned and assigned copper can carry a bridge.
+        net0_pairs: list[tuple[int, int]] | None = None
+        if net0_bridges:
+            nets = {element.net_number for element in elements}
+            if 0 in nets and len(nets) > 1:
+                net0_pairs = []
+                margin = max(margin, _NET0_TOUCH_MARGIN_MM)
+
+        for i, j in candidate_pairs(bounds, margin):
             elem1, elem2 = elements[i], elements[j]
-            # Skip if same net (same net elements can touch)
-            if elem1.net_number == elem2.net_number:
+            # Net 0 (unconnected) elements take no part in the spacing
+            # verdicts.  Decided before the same-net skip so that pairs of
+            # two net-0 elements reach the bridge detector too.
+            if elem1.net_number == 0 or elem2.net_number == 0:
+                if net0_pairs is not None:
+                    net0_pairs.append((i, j))
                 continue
 
-            # Skip net 0 (unconnected) elements
-            if elem1.net_number == 0 or elem2.net_number == 0:
+            # Skip if same net (same net elements can touch)
+            if elem1.net_number == elem2.net_number:
                 continue
 
             # Vias are collected on every copper layer their barrel
@@ -2223,7 +2319,11 @@ class ClearanceRule(DRCRule):
                 )
                 violations.append(violation)
 
-        return violations
+        if net0_pairs is None:
+            return violations, []
+        return violations, self._net0_bridges(
+            elements, bounds, net0_pairs, min_clearance, layer_name
+        )
 
     def _collect_elements(self, pcb: PCB, layer_name: str) -> list[CopperElement]:
         """Collect all copper elements on a layer."""
@@ -2286,11 +2386,13 @@ class ClearanceRule(DRCRule):
         clearance, _, _ = _calculate_clearance(a, b)
         return clearance <= _COLOCATION_EPSILON_MM
 
-    def _check_net0_bridges(
+    def _net0_bridges(
         self,
-        pcb: PCB,
-        layer_name: str,
+        elements: list[CopperElement],
+        bounds: list[tuple[float, float, float, float]],
+        pairs: list[tuple[int, int]],
         min_clearance: float,
+        layer_name: str,
     ) -> list[DRCViolation]:
         """Flag net-0 copper that electrically bridges two assigned nets.
 
@@ -2300,79 +2402,88 @@ class ClearanceRule(DRCRule):
         nets carried by a piece of copper that itself has no net.  A net-0
         element touching zero or one assigned net is legitimate
         unconnected copper (unused pads, NPTH, test points) and must NOT
-        fire; that is exactly why the base pairwise loop skips net 0.
+        fire; that is exactly why the spacing verdicts skip net 0.
+
+        ``pairs`` are the layer search's candidates with at least one net-0
+        element, in ``(i, j)`` element order (Issue #12102).  Contact needs
+        a gap within :data:`_COLOCATION_EPSILON_MM`, so every touching pair
+        is among them -- provided each element's box really contains its
+        copper.  An element whose box does not
+        (:func:`_bounds_enclose_copper`) is paired with all other copper
+        instead, so the answer never depends on the broad phase.
 
         Algorithm (connectivity, not full DRC):
 
-        1. Split this layer's copper into net-0 elements and assigned-net
-           elements.
-        2. Union-find net-0 elements that touch each other into islands
-           (so a cluster of adjacent net-0 QFP pins is a single island,
-           which is harmless if it contacts < 2 assigned nets).
-        3. For each island, collect the set of distinct assigned net
-           numbers whose copper any island member touches.
-        4. Emit one ``clearance_net0_bridge`` error per island whose set
-           has >= 2 distinct nets, naming the two bridged nets.
+        1. Union net-0 elements that touch each other into islands (so a
+           cluster of adjacent net-0 QFP pins is a single island, which is
+           harmless if it contacts < 2 assigned nets).
+        2. With the islands final, walk the net-0 elements in element order
+           and test each against its assigned candidates, also in element
+           order.  The first member found touching locates the finding and
+           the first element found on each net is that net's witness.
+        3. Emit one ``clearance_net0_bridge`` error per island that touches
+           >= 2 distinct nets, naming the two lowest, in order of each
+           island's first member.
+
+        An island that already touches a net is not tested against it
+        again, nor against a net above two it already touches: the report
+        names the two lowest, and such a net can never be one of them.
 
         See Issue #3816.
         """
-        elements = self._collect_elements(pcb, layer_name)
-        net0 = [e for e in elements if e.net_number == 0]
-        assigned = [e for e in elements if e.net_number != 0]
+        loose = [
+            index
+            for index, element in enumerate(elements)
+            if not _bounds_enclose_copper(element, bounds[index])
+        ]
+        if loose:
+            exhaustive = {
+                (min(index, other), max(index, other))
+                for index in loose
+                for other in range(len(elements))
+                if other != index and 0 in (elements[index].net_number, elements[other].net_number)
+            }
+            pairs = sorted(exhaustive.union(pairs))
 
-        if not net0 or not assigned:
-            # No net-0 copper, or no assigned copper for it to bridge.
-            return []
+        islands = _UnionFind()
+        # Net-0 element index -> its assigned candidates.  ``pairs`` is in
+        # ``(i, j)`` order, so each list is in element order.
+        partners: dict[int, list[CopperElement]] = {}
+        for i, j in pairs:
+            first, second = elements[i], elements[j]
+            if first.net_number == second.net_number:
+                # Two net-0 elements: one island when their copper is joined.
+                if islands.find(i) != islands.find(j) and self._elements_touch(first, second):
+                    islands.union(i, j)
+            elif first.net_number == 0:
+                partners.setdefault(i, []).append(second)
+            else:
+                partners.setdefault(j, []).append(first)
 
-        # --- 2. Group net-0 elements into touching islands (union-find). ---
-        parent = list(range(len(net0)))
+        # Island -> {assigned net: first touching element}, and the island's
+        # first contacting member.  Keyed in order of first member.
+        touched_by_island: dict[int, dict[int, CopperElement]] = {}
+        contact_elem: dict[int, CopperElement] = {}
+        for index, element in enumerate(elements):
+            if element.net_number != 0:
+                continue
+            island = islands.find(index)
+            touched = touched_by_island.setdefault(island, {})
+            for other in partners.get(index, ()):
+                net = other.net_number
+                if net in touched or sum(known < net for known in touched) >= 2:
+                    continue
+                if self._elements_touch(element, other):
+                    touched[net] = other
+                    contact_elem.setdefault(island, element)
 
-        def _find(i: int) -> int:
-            while parent[i] != i:
-                parent[i] = parent[parent[i]]
-                i = parent[i]
-            return i
-
-        def _union(i: int, j: int) -> None:
-            ri, rj = _find(i), _find(j)
-            if ri != rj:
-                parent[ri] = rj
-
-        for i in range(len(net0)):
-            for j in range(i + 1, len(net0)):
-                if self._elements_touch(net0[i], net0[j]):
-                    _union(i, j)
-
-        islands: dict[int, list[int]] = {}
-        for i in range(len(net0)):
-            islands.setdefault(_find(i), []).append(i)
-
-        # --- 3/4. For each island, find distinct assigned nets it touches. ---
-        violations: list[DRCViolation] = []
-        for members in islands.values():
-            touched: dict[int, CopperElement] = {}
-            contact_elem: CopperElement | None = None
-            for idx in members:
-                n0 = net0[idx]
-                for a in assigned:
-                    if a.net_number in touched:
-                        continue
-                    if self._elements_touch(n0, a):
-                        touched[a.net_number] = a
-                        if contact_elem is None:
-                            contact_elem = n0
-
-            if len(touched) >= 2:
-                violations.append(
-                    self._create_net0_bridge_violation(
-                        net0[members[0]] if contact_elem is None else contact_elem,
-                        list(touched.values()),
-                        min_clearance,
-                        layer_name,
-                    )
-                )
-
-        return violations
+        return [
+            self._create_net0_bridge_violation(
+                contact_elem[island], list(touched.values()), min_clearance, layer_name
+            )
+            for island, touched in touched_by_island.items()
+            if len(touched) >= 2
+        ]
 
     def _create_net0_bridge_violation(
         self,

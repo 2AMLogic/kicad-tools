@@ -17,6 +17,11 @@ These tests cover the bounded bridge detector added to ``ClearanceRule``:
   no assigned net stays silent;
 * regression -- the routed boards 01..06 produce zero net-0 bridge
   violations (the false-positive guard the issue mandates).
+
+Since Issue #12102 the detector reads the layer spacing search's candidates
+instead of scanning the layer itself; the full-check tests below cover that
+wiring, and ``tests/test_copper_candidates_net0_bridges.py`` holds the
+shared search to the exhaustive detector.
 """
 
 from __future__ import annotations
@@ -214,17 +219,123 @@ class TestNet0BridgeBoardRegression:
         # 4-layer profile covers the 4-layer boards; 2-layer boards ignore
         # the extra copper layers harmlessly.
         checker = DRCChecker(pcb, manufacturer="jlcpcb", layers=4, copper_oz=1.0)
-        # Exercise the actual bridge detector on every copper element and
-        # layer. Other clearance families have their own board gates;
-        # running all pairwise checks here dominated this focused witness.
+        # Exercise the bridge detector on every copper element and layer,
+        # on the layer search it shares with the spacing verdicts (Issue
+        # #12102).  Other clearance families have their own board gates.
         rule = ClearanceRule()
         bridges = [
             violation
             for layer in pcb.copper_layers
-            for violation in rule._check_net0_bridges(
-                pcb, layer.name, checker.design_rules.min_clearance_mm
-            )
+            for violation in rule._scan_layer(
+                pcb, layer.name, checker.design_rules.min_clearance_mm, net0_bridges=True
+            )[1]
         ]
         assert bridges == [], (
             f"{board_dir}: unexpected net-0 bridge violations: {[v.message for v in bridges]}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Full check: one search per layer serves spacing and bridges (Issue #12102)
+# ---------------------------------------------------------------------------
+
+
+class _CountingRule(ClearanceRule):
+    """Counts layer collections and exact touch tests."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.collected: list[str] = []
+        self.touches = 0
+
+    def _collect_elements(self, pcb, layer_name):
+        self.collected.append(layer_name)
+        return super()._collect_elements(pcb, layer_name)
+
+    def _elements_touch(self, a, b):
+        self.touches += 1
+        return super()._elements_touch(a, b)
+
+
+def _spacing_and_bridge(layer: str, y: float) -> str:
+    """Two pads 0.05 mm apart, and a net-0 track joining two other pads."""
+    pads = []
+    for ref, x, net in (("A", 100, 1), ("B", 101.05, 2), ("C", 110, 1), ("D", 114, 2)):
+        pads.append(
+            f'  (footprint "test:pad" (layer "{layer}") (at {x} {y})\n'
+            f'    (property "Reference" "{ref}{layer[0]}")\n'
+            f'    (pad "1" smd rect (at 0 0) (size 1 1) (layers "{layer}")'
+            f' (net {net} "NET_{"AB"[net - 1]}")))'
+        )
+    track = f'  (segment (start 110.2 {y}) (end 113.8 {y}) (width 0.25) (layer "{layer}") (net 0))'
+    return "\n".join([*pads, track])
+
+
+class TestNet0BridgeOnSharedLayerSearch:
+    """``ClearanceRule.check`` reports bridges from the spacing search."""
+
+    def _board(self, tmp_path: Path) -> PCB:
+        return _load(
+            tmp_path,
+            _spacing_and_bridge("F.Cu", 100) + "\n" + _spacing_and_bridge("B.Cu", 120),
+        )
+
+    def test_bridges_follow_each_layers_spacing_findings(self, tmp_path: Path):
+        pcb = self._board(tmp_path)
+        checker = DRCChecker(pcb, manufacturer="jlcpcb", layers=2, copper_oz=1.0)
+        rule = _CountingRule()
+        results = rule.check(pcb, checker.design_rules)
+
+        found = [(v.layer, v.rule_id) for v in results.violations]
+        assert found == [
+            ("F.Cu", "clearance_pad_pad"),
+            ("F.Cu", "clearance_net0_bridge"),
+            ("B.Cu", "clearance_pad_pad"),
+            ("B.Cu", "clearance_net0_bridge"),
+        ]
+        bridge = results.violations[1]
+        assert bridge.items == ("Trace@F.Cu:w0.25:110.2/100~113.8/100", "CF-1", "DF-1")
+        assert bridge.nets == ("NET_A", "NET_B")
+        assert bridge.location == (112.0, 100.0)
+        assert bridge.actual_value == 0.0
+        assert bridge.required_value == checker.design_rules.min_clearance_mm
+        # One rule per copper layer, as before.
+        assert results.rules_checked >= len(pcb.copper_layers)
+
+        # Each layer is collected once and only the two contacts are tested.
+        assert rule.collected == ["F.Cu", "B.Cu"]
+        assert rule.touches == 4
+
+    def test_layer_check_and_project_gaps_stay_free_of_bridges(self, tmp_path: Path):
+        pcb = self._board(tmp_path)
+        rule = _CountingRule()
+        layer_findings = [
+            v for layer in pcb.copper_layers for v in rule._check_layer(pcb, layer.name, 0.2)
+        ]
+        gaps = list(rule.copper_gaps_below(pcb, 0.2))
+        assert [v.rule_id for v in layer_findings] == ["clearance_pad_pad"] * 2
+        assert [v.rule_id for v in gaps] == ["clearance_pad_pad"] * 2
+        # Spacing-only callers never pay for contact tests either.
+        assert rule.touches == 0
+
+    def test_board_07_touch_tests_follow_candidates(self):
+        # The routed six-layer board the issue measured: the exhaustive
+        # detector needed 77,583 touch tests here, the shared search one.
+        # Counted, not timed, so machine speed cannot affect the result.
+        pcb_path = (
+            _REPO_ROOT
+            / "boards"
+            / "07-matchgroup-test"
+            / "output"
+            / "matchgroup_test_routed.kicad_pcb"
+        )
+        if not pcb_path.exists():
+            pytest.skip(f"routed board artifact missing: {pcb_path}")
+        pcb = PCB.load(pcb_path)
+        checker = DRCChecker(pcb, manufacturer="jlcpcb", layers=6, copper_oz=1.0)
+        rule = _CountingRule()
+        results = rule.check(pcb, checker.design_rules)
+
+        assert [v for v in results.violations if v.rule_id == "clearance_net0_bridge"] == []
+        assert rule.collected == [layer.name for layer in pcb.copper_layers]
+        assert rule.touches < 1000
