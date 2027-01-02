@@ -641,11 +641,6 @@ def _apply(text: str, edits: list[tuple[int, int, str]]) -> str:
     return text
 
 
-def _token_text(raw: str, a: int, b: int) -> str:
-    """The ref *token* as its file spelled it: quoted when its span covered the quotes."""
-    return raw if b - a == len(raw) else f'"{raw}"'
-
-
 def _model_nodes(text: str) -> list[_Node]:
     """Every ``(model ...)`` node in *text*, in file order, with its footprint's reference."""
     from kicad_tools.pcb.models3d import _REFERENCE_RE, _model_node_spans, iter_footprint_blocks
