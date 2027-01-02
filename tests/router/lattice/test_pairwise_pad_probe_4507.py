@@ -28,20 +28,22 @@ Measured live on the softstart rev-C fixture (2026-09-14, see
 every one of them allowed by the centre probe and blocked by the edge probe,
 with every genuinely-rated instance still waived by both.
 
-These tests pin the geometry helper and the search/gate agreement on a
-synthetic fixture with the same shape.
+Issue #8277 then replaced the midpoint probe with the gate's own attach-zone
+rule: both closest copper points must lie in one zone, and the copper outside
+it must still clear.  These tests pin the shared copper geometry that rule
+measures and the search/gate agreement on a synthetic fixture with the same
+shape.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from kicad_tools.router.lattice.obstacles import (
-    LatticeObstacleModel,
-    pad_waiver_probe_point,
-)
+from kicad_tools.geometry.copper import pad_gate_polygon, segment_copper_polygon
+from kicad_tools.router.lattice.obstacles import LatticeObstacleModel
 from kicad_tools.router.lattice.pairwise import LatticePairwise
 from kicad_tools.router.lattice.quadtree import OctilinearLattice
+from kicad_tools.router.pairwise_clearance import _shapely_gap_and_midpoint
 from kicad_tools.router.primitives import Pad
 
 AGENT_RADIUS = 0.25
@@ -86,30 +88,36 @@ def _pairwise(zone_min_y: float | None) -> LatticePairwise:
     )
 
 
-class TestPadWaiverProbePoint:
+def _closest_copper_midpoint(a, b, pad: Pad) -> tuple[float, float]:
+    """Closest-gap midpoint of the copper the live waiver (``_pad_zone_waives``) measures."""
+    polygon = pad_gate_polygon(
+        pad.x, pad.y, pad.width, pad.height, pad.shape, pad.rotation, pad.roundrect_rratio
+    )
+    _, x, y = _shapely_gap_and_midpoint(segment_copper_polygon(a, b, OWN_HALF * 2), polygon)
+    return x, y
+
+
+class TestSharedCopperGeometry:
     def test_is_the_copper_to_copper_midpoint_not_a_centreline_one(self):
         model = _model()
-        probe = pad_waiver_probe_point(SEG_A, SEG_B, model.pads[0], OWN_HALF)
+        probe = _closest_copper_midpoint(SEG_A, SEG_B, model.pads[0])
 
         assert probe == pytest.approx((10.0, COPPER_PROBE_Y))
-        # Neither of the two wrong conventions this helper exists to replace.
+        # Neither of the two wrong conventions #4507 replaced.
         assert probe[1] != pytest.approx(CENTRELINE_PROBE_Y)
         assert probe[1] != pytest.approx(PAD_CENTRE_PROBE_Y)
 
     def test_matches_the_gates_own_shapely_midpoint(self):
-        """Search and gate must agree by construction, not by coincidence.
+        """The copper the search measures is the copper the gate measures.
 
-        This is the check the previous revision lacked: it compares against the
-        production gate helper on real polygons rather than against another
-        analytic formula derived the same (wrong) way.
+        The gate side goes through its ``Segment`` wrapper and a literal pad
+        box, so a drift in the shared pad polygon or in how the wrapper passes
+        the trace width shows up as a different midpoint.
         """
         from shapely.geometry import box
 
         from kicad_tools.router.layers import Layer
-        from kicad_tools.router.pairwise_clearance import (
-            _segment_copper_polygon,
-            _shapely_gap_and_midpoint,
-        )
+        from kicad_tools.router.pairwise_clearance import _segment_copper_polygon
         from kicad_tools.router.primitives import Segment
 
         seg = Segment(
@@ -118,21 +126,21 @@ class TestPadWaiverProbePoint:
         _, gate_x, gate_y = _shapely_gap_and_midpoint(
             _segment_copper_polygon(seg), box(9.0, 9.0, 11.0, 11.0)
         )
-        probe = pad_waiver_probe_point(SEG_A, SEG_B, _model().pads[0], OWN_HALF)
+        probe = _closest_copper_midpoint(SEG_A, SEG_B, _model().pads[0])
 
         assert probe == pytest.approx((gate_x, gate_y), abs=1e-9)
 
     def test_degenerate_point_probe_stays_sane(self):
         """``a == b`` is the lattice-node probe form, as elsewhere in this file."""
         model = _model()
-        probe = pad_waiver_probe_point((0.0, 10.0), (0.0, 10.0), model.pads[0], OWN_HALF)
+        probe = _closest_copper_midpoint((0.0, 10.0), (0.0, 10.0), model.pads[0])
 
         # Midway between the node's own copper edge (0.1, 10) and the pad (9, 10).
         assert probe == pytest.approx((4.55, 10.0))
 
     def test_copper_overlapping_the_pad_probes_the_pad_boundary(self):
         model = _model()
-        probe = pad_waiver_probe_point((10.0, 4.0), (10.0, 16.0), model.pads[0], OWN_HALF)
+        probe = _closest_copper_midpoint((10.0, 4.0), (10.0, 16.0), model.pads[0])
 
         # The gate measures a zero gap for overlapping copper and reports a
         # point on the shared boundary; so does this.
@@ -277,7 +285,6 @@ def test_shaped_pad_waiver_matches_actual_gate_at_boundary(shape, rotation, size
         AttachZone,
         PadGeometry,
         _segment_copper_polygon,
-        _shapely_gap_and_midpoint,
         build_pairwise_clearance_table,
         find_pairwise_violations,
     )
@@ -328,8 +335,19 @@ def test_shaped_pad_waiver_matches_actual_gate_at_boundary(shape, rotation, size
         assert blocked == expected_block == bool(findings)
 
 
-@pytest.mark.parametrize("zone,expected_block", [((0, 0, 20, 20), False), ((8, 7, 12, 7.6), True)])
-def test_missing_roundrect_radius_requires_full_midpoint_envelope(zone, expected_block):
+@pytest.mark.parametrize(
+    "zone,expected_block",
+    [
+        ((0, 0, 20, 20), False),
+        ((8, 7, 12, 7.6), True),
+        # Holds every possible closest-gap midpoint, but neither closest copper
+        # point: the trace ends at y=6.1 and the pad starts at y=9.
+        ((8.0, 6.4, 12.0, 8.6), True),
+    ],
+)
+def test_roundrect_without_radius_waives_only_when_zone_holds_both_closest_points(
+    zone, expected_block
+):
     pad = Pad(10, 10, 2, 2, 2, "/LV", shape="roundrect")
     model = LatticeObstacleModel(
         OctilinearLattice((0, 0, 20, 20), []), [pad], [(0,)], 1, AGENT_RADIUS
@@ -342,7 +360,7 @@ def test_missing_roundrect_radius_requires_full_midpoint_envelope(zone, expected
     assert model.pairwise_pad_blocked(SEG_A, SEG_B, 0, 1, 0.1, 0, pw) == expected_block
 
 
-def test_separate_zones_cannot_collectively_waive_uncertain_midpoint_envelope():
+def test_separate_zones_cannot_collectively_waive_roundrect_without_radius():
     pad = Pad(10, 10, 2, 2, 2, "/LV", shape="roundrect")
     model = LatticeObstacleModel(
         OctilinearLattice((0, 0, 20, 20), []), [pad], [(0,)], 1, AGENT_RADIUS
