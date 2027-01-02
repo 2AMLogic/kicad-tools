@@ -280,34 +280,19 @@ class SchematicValidationMixin:
             return min(x1, x2) < px < max(x1, x2)
         return False
 
-    def _label_connection_points(self) -> set[tuple[float, float]]:
-        """Return the label positions that connect a pin placed on them.
+    def _points_connected_elsewhere(self) -> set[tuple[float, float]]:
+        """Return points sharing a net with at least one other position.
 
-        A label on a pin puts the pin on the label's net without any wire.
-        That reaches something only if the name is also used at another
-        point, by a label, a power symbol or a hidden power-input pin. A name
-        used once on the sheet leaves the pin alone on its net. Hierarchical
-        labels always count, because their other end is on the parent sheet.
+        A label or hidden power input can name a net all by itself. Only
+        links between distinct points establish a connection. Include both
+        ends of each link so the choice of union-find root cannot matter.
         """
-        points_by_name: dict[str, set[tuple[float, float]]] = {}
-
-        def add(name: str, x: float, y: float) -> None:
-            points_by_name.setdefault(name, set()).add((round(x, 2), round(y, 2)))
-
-        labels = [*self.labels, *self.global_labels]  # type: ignore[attr-defined]
-        hier_labels = self.hier_labels  # type: ignore[attr-defined]
-        for label in [*labels, *hier_labels]:
-            add(label.text, label.x, label.y)
-        for pwr in self.power_symbols:  # type: ignore[attr-defined]
-            if pwr.net_name is not None:
-                add(pwr.net_name, pwr.x, pwr.y)
-        for sym in self.symbols:  # type: ignore[attr-defined]
-            for pin in sym.symbol_def.pins:
-                if pin.hidden and pin.pin_type == "power_in" and _instance_owns_pin(sym, pin):
-                    add(pin.name, *sym.pin_position(pin.number))
-
-        connecting = [label for label in labels if len(points_by_name[label.text]) > 1]
-        return {(round(label.x, 2), round(label.y, 2)) for label in [*connecting, *hier_labels]}
+        parent, _, _ = self._build_connectivity_graph()  # type: ignore[attr-defined]
+        connected: set[tuple[float, float]] = set()
+        for point, other in parent.items():
+            if point != other:
+                connected.update((point, other))
+        return connected
 
     def _touching_pin_points(self) -> set[tuple[float, float]]:
         """Return the points where pins of two or more placed symbols meet.
@@ -336,7 +321,8 @@ class SchematicValidationMixin:
         - A wire endpoint
         - A junction
         - A power symbol
-        - A label whose name is used elsewhere, or a hierarchical label
+        - A label or hidden power input that reaches another point on its net
+        - A hierarchical label
         - A pin of another placed symbol
         - A no_connect marker
 
@@ -364,11 +350,13 @@ class SchematicValidationMixin:
         for pwr in self.power_symbols:
             connected_points.add((round(pwr.x, 2), round(pwr.y, 2)))
 
-        # Labels anchored on a pin connect it by name, with no wire end there
-        connected_points |= self._label_connection_points()
+        # Hierarchical labels also reach the parent sheet.
+        for label in self.hier_labels:  # type: ignore[attr-defined]
+            connected_points.add((round(label.x, 2), round(label.y, 2)))
 
         # Pins of two symbols placed point to point connect directly
         connected_points |= self._touching_pin_points()
+        graph_points: set[tuple[float, float]] | None = None
 
         # No-connect markers (pins with these are intentionally unconnected)
         no_connect_points = set()
@@ -428,6 +416,13 @@ class SchematicValidationMixin:
 
                 # Check if connected at this point
                 if pos_rounded in connected_points:
+                    continue
+
+                # Only build the graph if a pin needs a connection beyond
+                # its own position, and at most once per validation.
+                if graph_points is None:
+                    graph_points = self._points_connected_elsewhere()
+                if pos_rounded in graph_points:
                     continue
 
                 # Pin is unconnected

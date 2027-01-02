@@ -4,8 +4,8 @@
 connections. The copy ignored labels and joined a pin to any wire crossing it,
 so it disagreed with ``extract_netlist()`` and with KiCad in both directions.
 ``Schematic.validate()`` shared the crossing rule. The layouts below were
-checked against ``kicad-cli sch erc`` (10.0.8): only the crossing one reports
-an unconnected pin and an undriven power net.
+checked against ``kicad-cli sch erc`` (10.0.8) and the labelled crossings
+against KiCad 10.0.9 netlist export and ERC.
 """
 
 from __future__ import annotations
@@ -131,6 +131,61 @@ def test_matching_label_on_a_crossed_pin_connects_it(kind):
     assert _unconnected(sch) == []
 
 
+def _input_with_remote_driver(layout: str, kind: type, name: str = "VREG") -> Schematic:
+    """U1 sits under the rail, U2 drives a separate net and U3 loads the rail."""
+    sch = _output_at_rail(layout, pin_type="power_in")
+    _place(sch, "U2", 150, 100, "VO", "power_out")
+    _place(sch, "U3", 100, 110, "VI", "power_in")
+    sch.wires.append(Wire(150, 100, 140, 100))
+    _add_label(sch, kind, name, 140, 100)
+    return sch
+
+
+@pytest.mark.parametrize("kind", [Label, GlobalLabel, HierarchicalLabel])
+@pytest.mark.parametrize("layout", ["crossing", "junction"])
+def test_label_on_input_does_not_supply_a_passing_rail_without_a_junction(kind, layout):
+    sch = _input_with_remote_driver(layout, kind)
+    _add_label(sch, kind, "VREG", 100, 100)
+
+    assert _unconnected(sch) == []
+    if layout == "crossing":
+        assert sch.get_net_for_pin("U1", "1") == sch.get_net_for_pin("U2", "1") == "VREG"
+        assert sch.get_net_for_pin("U3", "1") == RAIL
+        assert _power_findings(sch) == [(RAIL, "not_driven")]
+    else:
+        assert sch.are_connected("U1", "1", "U2", "1")
+        assert sch.are_connected("U1", "1", "U3", "1")
+        assert _power_findings(sch) == []
+
+
+@pytest.mark.parametrize("kind", [Label, GlobalLabel])
+@pytest.mark.parametrize("wire_end", [100, 110], ids=["one_ends", "both_pass"])
+def test_label_on_a_pin_still_joins_two_wires_at_the_crossing(kind, wire_end):
+    """KiCad joins both wires through the label even with a pin there (#12196)."""
+    sch = _output_at_rail("crossing", pin_type="power_in")
+    sch.wires.append(Wire(90, 100, wire_end, 100))
+    _place(sch, "U2", 90, 100, "VO", "power_out")
+    _place(sch, "U3", 100, 110, "VI", "power_in")
+    _add_label(sch, kind, "VREG", 100, 100)
+
+    assert sch.are_connected("U1", "1", "U2", "1")
+    assert sch.are_connected("U1", "1", "U3", "1")
+    assert _power_findings(sch) == []
+    assert _unconnected(sch) == []
+
+
+@pytest.mark.parametrize("power", ["VCC", "PWR_FLAG"])
+def test_label_on_a_power_symbol_does_not_join_a_passing_wire(power):
+    sch = Schematic("Label on a power pin")
+    _rail(sch, 100, 90, 110)
+    _place(sch, "U1", 100, 110, "VI", "power_in")
+    sch.power_symbols.append(PowerSymbol(f"power:{power}", 100, 100))
+    _add_label(sch, GlobalLabel, "OTHER", 100, 100)
+
+    assert sch.get_net_for_pin("U1", "1") == RAIL
+    assert (RAIL, "not_driven") in _power_findings(sch)
+
+
 @pytest.mark.parametrize("kind", [Label, GlobalLabel])
 def test_label_used_nowhere_else_does_not_connect_a_crossed_pin(kind):
     """Two labels at one point are still one place, so the pin reaches nothing."""
@@ -138,6 +193,8 @@ def test_label_used_nowhere_else_does_not_connect_a_crossed_pin(kind):
     _add_label(sch, kind, "OTHER", 100, 100)
     _add_label(sch, kind, "OTHER", 100, 100)
 
+    assert sch.get_net_for_pin("U1", "1") == "OTHER"
+    assert _power_findings(sch) == [(RAIL, "not_driven")]
     (finding,) = _unconnected(sch)
     assert finding["type"] == "unconnected_power_pin"
     assert finding["location"] == (100, 100)
@@ -166,7 +223,7 @@ def test_labels_placed_on_two_pins_connect_them_without_wires(kind):
     assert _unconnected(sch) == []
 
 
-def test_label_naming_a_hidden_power_pin_connects_the_pin_under_it():
+def test_label_naming_a_hidden_power_pin_connects_both_pins():
     """A hidden power input is a global net named after the pin."""
     sch = _output_at_rail("crossing")
     _add_label(sch, GlobalLabel, "VCC", 100, 100)
@@ -174,7 +231,38 @@ def test_label_naming_a_hidden_power_pin_connects_the_pin_under_it():
 
     _place(sch, "U2", 150, 100, "VCC", "power_in")
     sch.symbols[-1].symbol_def.pins[0].hidden = True
-    assert [f["location"] for f in _unconnected(sch)] == [(150, 100)]
+    assert sch.are_connected("U1", "1", "U2", "1")
+    assert _unconnected(sch) == []
+
+
+@pytest.mark.parametrize("name", ["VREG", "OTHER"])
+def test_hidden_input_under_a_rail_needs_a_matching_name(name):
+    sch = _input_with_remote_driver("crossing", GlobalLabel, name)
+    pin = sch.symbols[0].symbol_def.pins[0]
+    pin.name, pin.hidden = "VREG", True
+    sch.power_symbols.append(PowerSymbol("power:PWR_FLAG", 100, 90))
+
+    assert sch.get_net_for_pin("U1", "1") == "VREG"
+    assert sch.get_net_for_pin("U3", "1") == RAIL
+    if name == "VREG":
+        assert _unconnected(sch) == []
+        assert _power_findings(sch) == []
+    else:
+        (finding,) = _unconnected(sch)
+        assert finding["type"] == "unconnected_power_pin"
+        assert finding["location"] == (100, 100)
+        assert _power_findings(sch) == [("(unconnected)", "undriven_input")]
+
+
+@pytest.mark.parametrize("name", ["", "~"])
+def test_unnamed_hidden_power_pin_does_not_match_a_label(name):
+    sch = _output_at_rail("crossing")
+    _add_label(sch, GlobalLabel, name, 100, 100)
+    _place(sch, "U2", 150, 100, name, "power_in")
+    sch.symbols[-1].symbol_def.pins[0].hidden = True
+
+    assert not sch.are_connected("U1", "1", "U2", "1")
+    assert [f["location"] for f in _unconnected(sch)] == [(100, 100), (150, 100)]
 
 
 @pytest.mark.parametrize("crossed", [True, False])
