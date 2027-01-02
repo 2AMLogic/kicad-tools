@@ -8,6 +8,7 @@ board file or the chorus fixture (local-only, not in CI).
 from __future__ import annotations
 
 import json
+from itertools import combinations
 
 import pytest
 
@@ -19,6 +20,7 @@ from kicad_tools.schema.pcb import (
 )
 from kicad_tools.sexp import SExp
 from kicad_tools.validate.checker import DRCChecker
+from kicad_tools.validate.rules import courtyard
 from kicad_tools.validate.rules.courtyard import (
     COURTYARD_RULE_ID,
     COURTYARD_UNRESOLVED_RULE_ID,
@@ -26,6 +28,7 @@ from kicad_tools.validate.rules.courtyard import (
     CourtyardOverlapRule,
 )
 from kicad_tools.validate.rules.courtyard_waivers import (
+    CourtyardWaiver,
     CourtyardWaivers,
     courtyard_waivers_from_dict,
     discover_courtyard_waivers_sidecar,
@@ -146,6 +149,60 @@ def _run(pcb: PCB, waivers: CourtyardWaivers | None = None):
 
 
 class TestCourtyardOverlap:
+    def test_ordered_overlaps_match_exhaustive_pairs(self, monkeypatch):
+        front = _crtyd_rect(start=(-1, -1), end=(1, 1))
+        back = _crtyd_rect(start=(-1, -1), end=(1, 1), layer="B.CrtYd")
+        pcb = _pcb_with(
+            _make_footprint(reference="U1", graphics=[front, back]),
+            _make_footprint(reference="R1", position=(-1, 0), graphics=[front]),
+            _make_footprint(reference="C2", position=(0, 10), graphics=[front]),
+            _make_footprint(reference="C1", position=(1, 0), layer="B.Cu", graphics=[back]),
+            _make_footprint(reference="R2", position=(2, 0), graphics=[front]),  # touches U1
+            # R1's last outline replaces its first without changing pair order.
+            _make_footprint(reference="R1", position=(1, 0), graphics=[front]),
+        )
+        waivers = CourtyardWaivers(
+            [CourtyardWaiver(COURTYARD_RULE_ID, ("C1", "U1"), "intentional", "x#1")]
+        )
+        actual = _run(pcb, waivers)
+        assert [(v.items, v.layer, v.is_waived) for v in actual.violations] == [
+            (("U1", "R1"), "F.CrtYd", False),
+            (("U1", "C1"), "B.CrtYd", True),
+            (("R1", "R2"), "F.CrtYd", False),
+        ]
+
+        def exhaustive(bounds, margin):
+            return combinations(range(len(bounds)), 2)
+
+        monkeypatch.setattr(courtyard, "candidate_pairs", exhaustive)
+        assert actual == _run(pcb, waivers)
+
+    def test_separated_grid_skips_polygon_intersections(self, monkeypatch):
+        from shapely.geometry import Polygon
+
+        calls = 0
+        intersects = Polygon.intersects
+
+        def counted(a, b):
+            nonlocal calls
+            calls += 1
+            return intersects(a, b)
+
+        monkeypatch.setattr(Polygon, "intersects", counted)
+        rect = _crtyd_rect(start=(-1, -1), end=(1, 1))
+        grid = [
+            _make_footprint(reference=f"R{x}_{y}", position=(4 * x, 4 * y), graphics=[rect])
+            for x in range(20)
+            for y in range(20)
+        ]
+        assert _run(_pcb_with(*grid)).violations == []
+        assert calls == 0
+
+        # A single touching edge must reach the exact test and produce no error.
+        grid.append(_make_footprint(reference="C1", position=(-2, 0), graphics=[rect]))
+        assert _run(_pcb_with(*grid)).violations == []
+        assert calls == 1
+
     def test_overlapping_rects_error(self):
         """Two overlapping F.CrtYd rects (no waiver) -> one error violation."""
         a = _make_footprint(
