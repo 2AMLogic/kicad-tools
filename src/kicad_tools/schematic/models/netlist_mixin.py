@@ -215,7 +215,7 @@ class SchematicNetlistMixin:
             return False
 
         def connect_to_wire(pos: tuple, *, endpoint_only: bool = False) -> None:
-            """Connect a position to any wire it touches.
+            """Connect a position to every wire it touches.
 
             ``endpoint_only=True`` implements KiCad's pin-connection
             semantics: a symbol/power pin connects to a wire only when a
@@ -228,14 +228,16 @@ class SchematicNetlistMixin:
             U10's SWDIO pin produced phantom LVS shorts — the KiCad
             netlister keeps them separate).  Labels keep the mid-span
             attach (``endpoint_only=False``): a label placed anywhere
-            along a wire names that wire in KiCad.
+            along a wire names that wire in KiCad.  Where two wires cross
+            under a label without a junction dot, KiCad joins both through
+            the label, so the scan must not stop at the first match (issue
+            #12196).
             """
             for seg_start, seg_end in wire_segments:
                 if pos in (seg_start, seg_end) or (
                     not endpoint_only and point_on_segment(pos, seg_start, seg_end)
                 ):
                     union(pos, seg_start)
-                    break
 
         # Connect junctions to wires
         for junc in self.junctions:
