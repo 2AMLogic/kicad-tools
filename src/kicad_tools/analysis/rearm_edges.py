@@ -67,6 +67,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from kicad_tools.analysis._sidecar import DuplicateKeyError, no_duplicates
+
 COMMAND = "transient-rearm-check"
 PASS = "pass"
 FAIL = "fail"
@@ -102,19 +104,6 @@ _CHANNEL_FIELDS = frozenset({"name", "command", "output", "max_propagation_s"})
 
 class RuleError(ValueError):
     """The rule file or the capture cannot be used; the check refuses to run."""
-
-
-class _DuplicateKeyError(ValueError):
-    """A JSON object repeated a key, so its meaning is ambiguous."""
-
-
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _DuplicateKeyError(f"duplicate object key {key!r}")
-        result[key] = value
-    return result
 
 
 @dataclass(frozen=True)
@@ -270,8 +259,8 @@ def load_rule(path: Path) -> tuple[Rule, str]:
     except OSError as exc:
         raise RuleError(f"cannot read rule {path}: {exc.strerror}") from exc
     try:
-        raw = json.loads(data, object_pairs_hook=_no_duplicates)
-    except _DuplicateKeyError as exc:
+        raw = json.loads(data, object_pairs_hook=no_duplicates)
+    except DuplicateKeyError as exc:
         raise RuleError(f"rule {path} is ambiguous: {exc}") from exc
     except (ValueError, UnicodeDecodeError) as exc:
         raise RuleError(f"rule {path} is not valid JSON: {exc}") from exc

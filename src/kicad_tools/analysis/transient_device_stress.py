@@ -78,6 +78,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kicad_tools.analysis._sidecar import DuplicateKeyError, no_duplicates
+
 COMMAND = "transient-device-stress"
 SCHEMA_VERSION = 1
 
@@ -167,19 +169,6 @@ _REQUIRED_TEXT = (
 
 class DeviceStressError(ValueError):
     """The spec or a capture cannot be used; the report refuses to run."""
-
-
-class _DuplicateKeyError(ValueError):
-    """A JSON object repeated a key, so its meaning is ambiguous."""
-
-
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _DuplicateKeyError(f"duplicate object key {key!r}")
-        result[key] = value
-    return result
 
 
 @dataclass(frozen=True)
@@ -413,8 +402,8 @@ def load_spec(path: Path, capture_override: Path | None = None) -> tuple[list[De
     except OSError as exc:
         raise DeviceStressError(f"cannot read spec {path}: {exc.strerror}") from exc
     try:
-        raw = json.loads(data, object_pairs_hook=_no_duplicates)
-    except _DuplicateKeyError as exc:
+        raw = json.loads(data, object_pairs_hook=no_duplicates)
+    except DuplicateKeyError as exc:
         raise DeviceStressError(f"spec {path} is ambiguous: {exc}") from exc
     except (ValueError, UnicodeDecodeError) as exc:
         raise DeviceStressError(f"spec {path} is not valid JSON: {exc}") from exc
