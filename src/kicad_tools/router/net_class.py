@@ -347,11 +347,8 @@ _SUPPLY_FAMILY_SIGNAL_QUALIFIERS: frozenset[str] = _SIGNAL_QUALIFIERS - {
     "ADC", "REF", "MON", "DIV", "SET", "ADJ", "SEL", "INT",
 }  # fmt: skip
 
-# VCC/VDD family word and ground word as they appear *after* another word:
-# MCU_AVDD, SENSOR_DVDD, ADC_GNDA, MCU_VSS.
+# VCC/VDD family word after another word: MCU_AVDD, SENSOR_DVDD.
 _TRAILING_SUPPLY = r"_(?:A|D|P|IO)?V(?:CC|DD)[AD]?(?:_?\d+)?$"
-_LATER_GROUND = r"_(?:A|D|P|S|C)?(?:GND|VSS)[AD]?"
-_LATER_GROUND_RE = re.compile(rf"{_LATER_GROUND}\d*(?:_|$)", re.IGNORECASE)
 
 # Leading or trailing, so that MCU_ADC_VDD reads like VDD_ADC.
 _SUPPLY_FAMILY_RE = re.compile(rf"^(?:A|D|P|IO)?V(?:CC|DD|EE|SS)|{_TRAILING_SUPPLY}", re.IGNORECASE)
@@ -392,18 +389,16 @@ def _has_signal_qualifier(base: str) -> bool:
     return any(tok.rstrip("0123456789") in qualifiers for tok in base.upper().split("_")[1:])
 
 
-_GROUND_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(p, re.IGNORECASE)
-    for p in (
-        # GND family as a leading word: GND, GNDA, GNDD, GNDPWR, AGND, PGND,
-        # GND_ISO, GND_3.3V
-        rf"^(?:A|D|P|S|C)?GND[A-Z0-9]*{_QUALIFIERS}$",
-        # VSS family as a leading word: VSS, VSSA, VSS_1, VSS_USB
-        rf"^VSS[A-Z0-9]*{_QUALIFIERS}$",
-        r"^(?:GROUND|EARTH|CHASSIS)$",
-        # Trailing word: SHIELD_GND, MCU_VSS, ADC_GNDA, ISO_GND_1
-        rf"{_LATER_GROUND}(?:_?\d+)?$",
-    )
+# Use the same ground words in every position. A ground word anywhere
+# rules out power, even in the middle (VIN_GNDPWR_USB). Only a leading
+# family name or a final ground word identifies a ground rail.
+_GROUND_FAMILY = r"[ADPSC]?(?:GND|VSS)[A-Z0-9]*"
+_GROUND_WORD = rf"(?:{_GROUND_FAMILY}|GROUND|EARTH|CHASSIS)"
+_GROUND_WORD_RE = re.compile(rf"(?:^|_){_GROUND_WORD}(?:_|$)", re.IGNORECASE)
+_GROUND_RAIL_RE = re.compile(
+    # GND_3.3V, VSS_USB, 1V8_GNDPWR, 12V_GROUND, ISO_GND_1
+    rf"^{_GROUND_FAMILY}{_QUALIFIERS}$|(?:^|_){_GROUND_WORD}(?:_\d+)?$",
+    re.IGNORECASE,
 )
 
 
@@ -458,9 +453,9 @@ def is_ground_rail_name(net_name: str) -> bool:
     base = _rail_match_name(net_name)
     if base is None:
         return False
-    if base.upper().startswith("VSS") and _has_signal_qualifier(base):
+    if re.match(r"[ADPSC]?VSS", base, re.IGNORECASE) and _has_signal_qualifier(base):
         return False
-    return any(rx.search(base) for rx in _GROUND_RAIL_NAME_RES)
+    return bool(_GROUND_RAIL_RE.search(base))
 
 
 def is_power_rail_name(net_name: str) -> bool:
@@ -472,7 +467,7 @@ def is_power_rail_name(net_name: str) -> bool:
     ``unconnected-(U11-D+-Pad2)``, ``GND`` -> False.
     """
     base = _rail_match_name(net_name)
-    if base is None or is_ground_rail_name(net_name) or _LATER_GROUND_RE.search(base):
+    if base is None or _GROUND_WORD_RE.search(base):
         return False
     if not base.startswith("+") and _has_signal_qualifier(base):
         return False

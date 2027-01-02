@@ -272,8 +272,9 @@ class TestCheckBoot0Pulldown:
         warnings = [i for i in issues if i.category == "boot0_pulldown" and i.severity == "warning"]
         assert warnings == []
 
-    def test_resistor_to_vcc_not_pulldown(self, tmp_path: Path):
-        """A resistor between BOOT0 and VCC is NOT a pull-down -- warning expected."""
+    @pytest.mark.parametrize("boot_net", ["BOOT0", "BOOT0_VSSA", "BOOT0_VSS1"])
+    def test_resistor_to_vcc_not_pulldown(self, tmp_path: Path, boot_net: str):
+        """A BOOT0 signal with a ground-like name cannot be its own pull-down."""
         components = [
             {
                 "ref": "U1",
@@ -283,7 +284,7 @@ class TestCheckBoot0Pulldown:
                     ("2", "VDD", "power_in"),
                 ],
                 "pin_nets": {
-                    "1": "BOOT0",
+                    "1": boot_net,
                     "2": "+3.3V",
                 },
             },
@@ -296,7 +297,7 @@ class TestCheckBoot0Pulldown:
                     ("2", "~", "passive"),
                 ],
                 "pin_nets": {
-                    "1": "BOOT0",
+                    "1": boot_net,
                     "2": "VCC",
                 },
             },
@@ -308,7 +309,8 @@ class TestCheckBoot0Pulldown:
         issues = check_boot0_pulldown(str(sch_path))
         warnings = [i for i in issues if i.category == "boot0_pulldown" and i.severity == "warning"]
         assert len(warnings) == 1
-        assert "BOOT0" in warnings[0].message
+        assert f"'{boot_net}'" in warnings[0].message
+        assert "no pull-down" in warnings[0].message
 
     def test_boot0_tied_to_swclk_error(self, tmp_path: Path):
         """BOOT0 tied to SWCLK pin should produce an error (signal contamination)."""
@@ -526,21 +528,25 @@ class TestCheckBoot0Pulldown:
         assert len(errors) >= 1
         assert any("MOSI" in e.message for e in errors)
 
-    @pytest.mark.parametrize("gnd_net", ["VSSA", "GNDPWR"])
-    def test_pulldown_to_ground_spelling_accepted(self, tmp_path: Path, gnd_net: str):
+    @pytest.mark.parametrize(
+        ("boot_net", "gnd_net"), [("BOOT0", "VSSA"), ("BOOT0", "GNDPWR"), ("BOOT0_VSSA", "VSSA")]
+    )
+    def test_pulldown_to_ground_spelling_accepted(
+        self, tmp_path: Path, boot_net: str, gnd_net: str
+    ):
         """Ground rails are recognised by the shared classifier (issue #12104)."""
         components = [
             {
                 "ref": "U1",
                 "lib_id": "MCU_ST_STM32:STM32F401",
                 "pins": [("1", "BOOT0", "input"), ("2", "VDD", "power_in")],
-                "pin_nets": {"1": "BOOT0", "2": "+3.3V"},
+                "pin_nets": {"1": boot_net, "2": "+3.3V"},
             },
             {
                 "ref": "R1",
                 "lib_id": "Device:R",
                 "pins": [("1", "~", "passive"), ("2", "~", "passive")],
-                "pin_nets": {"1": "BOOT0", "2": gnd_net},
+                "pin_nets": {"1": boot_net, "2": gnd_net},
             },
         ]
         sch_path = tmp_path / "pulldown_spelling.kicad_sch"

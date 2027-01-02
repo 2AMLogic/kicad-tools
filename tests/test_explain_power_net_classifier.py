@@ -110,6 +110,9 @@ POWER_RAILS = [
     "VDD USB",
     "MCU_AVDD",
     "MCU_ADC_VDD",
+    # GROUND must be a whole word.
+    "VIN_BACKGROUND",
+    "VIN_GROUNDED",
 ]
 
 # More signals next to rail-ish words: a derived-signal qualifier
@@ -144,6 +147,8 @@ NOT_RAILS = [
     "VSS_SENSE",
     # A later ground word rules out a supply
     "VIN_GND_USB",
+    "VIN_GNDPWR_USB",
+    "1V8_GROUND_USB",
 ]
 
 
@@ -183,6 +188,15 @@ def test_rail_adjacent_signal_names_are_not_power(name: str) -> None:
         "GND_3.3V",
         "MCU_GNDA",
         "3.3V_GNDA",
+        "1V8_GNDPWR",
+        "VIN_GNDPWR_1",
+        "12V_GROUND",
+        "/psu/5v-earth",
+        "VIN CHASSIS",
+        "3V3_VSSIO",
+        "VCC_GNDREF",
+        "AVSS",
+        "ADC_AVSS",
     ],
 )
 def test_ground_rails_are_supply_but_not_power(name: str) -> None:
@@ -201,6 +215,7 @@ def test_ground_rails_are_supply_but_not_power(name: str) -> None:
     [
         "VBUS_DET",
         "VIN_SENSE",
+        "AVSS_SENSE",
         "PWR_EN",
         "Net-(U1-VDD)",
         "unconnected-(J1-GND-Pad3)",

@@ -527,13 +527,38 @@ class TestPullupRailSpellings:
 
     @pytest.mark.parametrize(
         "rail",
-        ["+1V8", "+3V3A", "VBAT", "VSYS", "VDD-IO", "PWR_+12V", "MCU_AVDD", "SENSOR_DVDD"],
+        [
+            "+1V8",
+            "+3V3A",
+            "VBAT",
+            "VSYS",
+            "VDD-IO",
+            "PWR_+12V",
+            "MCU_AVDD",
+            "SENSOR_DVDD",
+            "0V9",
+            "0.9V",
+        ],
     )
     def test_pullup_to_supply_accepted(self, tmp_path: Path, rail: str):
         assert _sda_warnings(tmp_path, rail) == []
 
-    @pytest.mark.parametrize("net", ["PG_3V3", "3V3_SENSE", "-5V", "VEE", "PWR_-12V"])
-    def test_resistor_to_signal_or_negative_supply_is_not_a_pullup(self, tmp_path: Path, net: str):
+    @pytest.mark.parametrize(
+        "net",
+        [
+            "PG_3V3",
+            "3V3_SENSE",
+            "-5V",
+            "VEE",
+            "PWR_-12V",
+            "1V8_GNDPWR",
+            "VIN_GNDPWR",
+            "12V_GROUND",
+            "0V_ISO",
+            "0V0",
+        ],
+    )
+    def test_resistor_needs_a_positive_supply_for_a_pullup(self, tmp_path: Path, net: str):
         warnings = _sda_warnings(tmp_path, net)
         assert len(warnings) == 1
         assert "'SDA'" in warnings[0].message

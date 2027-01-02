@@ -716,14 +716,14 @@ def _polarity_issues(tmp_path: Path, pin_name: str, net_name: str) -> list:
 class TestRailNameSpellings:
     """check_power_pin_polarity across rail spellings the old keyword list missed."""
 
-    @pytest.mark.parametrize("net", ["+1.8V", "+1V8", "+3V3A", "VBAT", "VIN"])
+    @pytest.mark.parametrize("net", ["+1.8V", "+1V8", "+3V3A", "VBAT", "VIN", "0V9", "0.9V"])
     def test_gnd_pin_on_positive_supply_flagged(self, tmp_path: Path, net: str):
         issues = _polarity_issues(tmp_path, "GND", net)
         assert [i.severity for i in issues] == ["error"]
         assert "ground pin" in issues[0].message
         assert f"positive net '{net}'" in issues[0].message
 
-    @pytest.mark.parametrize("net", ["GNDPWR", "VSSA"])
+    @pytest.mark.parametrize("net", ["GNDPWR", "VSSA", "1V8_GNDPWR", "VIN_GNDPWR", "12V_GROUND"])
     def test_vdd_pin_on_ground_flagged(self, tmp_path: Path, net: str):
         issues = _polarity_issues(tmp_path, "VDD", net)
         assert [i.severity for i in issues] == ["error"]
@@ -731,7 +731,7 @@ class TestRailNameSpellings:
         assert f"negative net '{net}'" in issues[0].message
 
     @pytest.mark.parametrize("pin", ["VSS", "GND"])
-    @pytest.mark.parametrize("net", ["-5V", "-3V3", "-12V", "VEE", "VIN_RTN"])
+    @pytest.mark.parametrize("net", ["-5V", "-3V3", "-12V", "VEE", "VIN_RTN", "0V_ISO", "0V0"])
     def test_ground_pin_on_negative_supply_or_return_not_flagged(
         self, tmp_path: Path, pin: str, net: str
     ):
@@ -785,7 +785,18 @@ class TestRailNameSpellings:
         assert [i.severity for i in issues] == ["error"]
         assert f"negative net '{net}'" in issues[0].message
 
-    @pytest.mark.parametrize("net", ["3.3V_GNDA", "VIN_GNDD", "3.3V_GND_A", "VIN_GND_USB"])
+    @pytest.mark.parametrize(
+        "net",
+        [
+            "3.3V_GNDA",
+            "VIN_GNDD",
+            "3.3V_GND_A",
+            "VIN_GND_USB",
+            "1V8_GNDPWR",
+            "VIN_GNDPWR",
+            "12V_GROUND",
+        ],
+    )
     def test_gnd_pin_on_ground_named_after_a_supply_not_flagged(self, tmp_path: Path, net: str):
         """The ground word decides, not the voltage or ``VIN`` before it."""
         assert _polarity_issues(tmp_path, "GND", net) == []
@@ -826,6 +837,13 @@ class TestRailNameMatchers:
             # ADC names what the rail feeds, as in VDD_ADC.
             "MCU_ADC_VDD",
             "PWR_+12V",
+            "0V01",
+            "10V",
+            "+0.90V",
+            "V0P9",
+            "P0V9",
+            "VDD_0V9",
+            "PWR_0.9V",
             # VCC/VDD/VBUS are positive, so this hyphen is a separator.
             "VCC-3V3",
             "VDDA-3.3V",
@@ -882,6 +900,15 @@ class TestRailNameMatchers:
             "VOUT-N",
             "VIN RTN",
             "VOUT N",
+            "0V",
+            "+0V0",
+            "/psu/0.00V_ISO",
+            "0V0A",
+            "V0P0",
+            "P0V",
+            "VDD_0V0",
+            "PWR_0V",
+            "POWER2_+0.0V",
             "PWR_-12V",
             "PWR -12V",
             "/psu/POWER2_-1.8V",

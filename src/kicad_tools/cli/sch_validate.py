@@ -1317,6 +1317,24 @@ def _is_i2c_net(net_name: str) -> bool:
     return bool(stripped_tokens & i2c_keywords)
 
 
+def _nets_with_pull_resistor(
+    signal_nets: set[str],
+    resistor_pin_nets: dict[str, set[str]],
+    is_rail: Callable[[str], bool],
+) -> set[str]:
+    """Find signals connected through a resistor to a distinct rail.
+
+    A signal name can look like a rail (1V8_SDA, BOOT0_VSSA). Neither
+    that signal nor another signal in the same set can serve as the rail.
+    """
+    pulled: set[str] = set()
+    for nets in resistor_pin_nets.values():
+        signals = nets & signal_nets
+        if signals and any(is_rail(net) for net in nets - signals):
+            pulled.update(signals)
+    return pulled
+
+
 def check_i2c_pullups(
     schematic_path: str, load_sheet: _SheetLoader = _load_sheet_pin_map
 ) -> list[ValidationIssue]:
@@ -1341,11 +1359,10 @@ def check_i2c_pullups(
         # Global maps accumulated across all sheets:
         #   i2c_nets: set of net names identified as I2C
         #   net_to_sheets: net_name -> set of sheet paths where the net appears
-        #   resistor_nets: ref -> list of net names the resistor's pins connect to
+        #   resistor_pin_nets: ref -> distinct nets connected to the resistor
         i2c_nets: set[str] = set()
         net_to_sheets: dict[str, set[str]] = {}
-        # ref -> [net_name, ...]  (one entry per pin)
-        resistor_pin_nets: dict[str, list[str]] = {}
+        resistor_pin_nets: dict[str, set[str]] = {}
 
         for node in hierarchy.all_nodes():
             try:
@@ -1353,49 +1370,29 @@ def check_i2c_pullups(
                 sheet_path = node.get_path_string()
 
                 for ref, entry in pin_map.items():
-                    lib_id: str = entry.get("lib_id", "")
+                    is_resistor = _is_resistor(entry.get("lib_id", ""))
                     pins_data: dict[str, dict] = entry.get("pins", {})
 
-                    for pin_num, pin_info in pins_data.items():
+                    for pin_info in pins_data.values():
                         net_name = pin_info.get("net")
                         if net_name is None:
                             continue
 
                         # Track which sheets each net appears on
                         net_to_sheets.setdefault(net_name, set()).add(sheet_path)
+                        if is_resistor:
+                            resistor_pin_nets.setdefault(ref, set()).add(net_name)
 
                         # Identify I2C nets
                         if _is_i2c_net(net_name):
                             i2c_nets.add(net_name)
 
-                    # Track resistor pin-to-net connections
-                    if _is_resistor(lib_id):
-                        nets_for_ref: list[str] = []
-                        for pin_num, pin_info in pins_data.items():
-                            n = pin_info.get("net")
-                            if n is not None:
-                                nets_for_ref.append(n)
-                        # Accumulate across sheets (same ref may appear on
-                        # different sheets in hierarchical designs, but
-                        # typically a resistor only appears once).
-                        if ref not in resistor_pin_nets:
-                            resistor_pin_nets[ref] = nets_for_ref
-                        else:
-                            resistor_pin_nets[ref].extend(nets_for_ref)
-
             except Exception as e:
                 issues.append(_skipped_sheet("i2c_pullups", node, e))
 
-        # Determine which I2C nets have a valid pull-up resistor.
-        # A valid pull-up: resistor has one pin on the I2C net AND another
-        # pin on a power-positive net that is not itself an I2C net.
-        i2c_nets_with_pullup: set[str] = set()
-        for _ref, pin_net_list in resistor_pin_nets.items():
-            net_set = set(pin_net_list)
-            i2c_on_resistor = net_set & i2c_nets
-            power_on_resistor = {n for n in net_set - i2c_nets if _is_power_positive_net(n)}
-            if i2c_on_resistor and power_on_resistor:
-                i2c_nets_with_pullup.update(i2c_on_resistor)
+        i2c_nets_with_pullup = _nets_with_pull_resistor(
+            i2c_nets, resistor_pin_nets, _is_power_positive_net
+        )
 
         # Emit warnings for I2C nets missing pull-ups
         for net_name in sorted(i2c_nets - i2c_nets_with_pullup):
@@ -1504,7 +1501,7 @@ def check_boot0_pulldown(
         boot0_nets: set[str] = set()
         boot0_net_to_refs: dict[str, list[str]] = {}  # net -> [MCU refs]
         net_to_sheets: dict[str, set[str]] = {}
-        resistor_pin_nets: dict[str, list[str]] = {}
+        resistor_pin_nets: dict[str, set[str]] = {}
         # net -> set of (ref, lib_id, pin_name) for all connected pins
         net_connections: dict[str, list[tuple[str, str, str]]] = {}
 
@@ -1515,9 +1512,10 @@ def check_boot0_pulldown(
 
                 for ref, entry in pin_map.items():
                     lib_id: str = entry.get("lib_id", "")
+                    is_resistor = _is_resistor(lib_id)
                     pins_data: dict[str, dict] = entry.get("pins", {})
 
-                    for pin_num, pin_info in pins_data.items():
+                    for pin_info in pins_data.values():
                         net_name = pin_info.get("net")
                         if net_name is None:
                             continue
@@ -1525,6 +1523,8 @@ def check_boot0_pulldown(
 
                         # Track which sheets each net appears on
                         net_to_sheets.setdefault(net_name, set()).add(sheet_path)
+                        if is_resistor:
+                            resistor_pin_nets.setdefault(ref, set()).add(net_name)
 
                         # Track all connections per net
                         net_connections.setdefault(net_name, []).append((ref, lib_id, pin_name))
@@ -1534,29 +1534,13 @@ def check_boot0_pulldown(
                             boot0_nets.add(net_name)
                             boot0_net_to_refs.setdefault(net_name, []).append(ref)
 
-                    # Track resistor pin-to-net connections
-                    if _is_resistor(lib_id):
-                        nets_for_ref: list[str] = []
-                        for pin_num2, pin_info2 in pins_data.items():
-                            n = pin_info2.get("net")
-                            if n is not None:
-                                nets_for_ref.append(n)
-                        if ref not in resistor_pin_nets:
-                            resistor_pin_nets[ref] = nets_for_ref
-                        else:
-                            resistor_pin_nets[ref].extend(nets_for_ref)
-
             except Exception as e:
                 issues.append(_skipped_sheet("boot0_pulldown", node, e))
 
         # Check 1: Verify pull-down resistor to GND exists for each BOOT0 net
-        boot0_nets_with_pulldown: set[str] = set()
-        for _ref, pin_net_list in resistor_pin_nets.items():
-            net_set = set(pin_net_list)
-            boot0_on_resistor = net_set & boot0_nets
-            gnd_on_resistor = {n for n in net_set if _is_power_negative_net(n)}
-            if boot0_on_resistor and gnd_on_resistor:
-                boot0_nets_with_pulldown.update(boot0_on_resistor)
+        boot0_nets_with_pulldown = _nets_with_pull_resistor(
+            boot0_nets, resistor_pin_nets, _is_power_negative_net
+        )
 
         for net_name in sorted(boot0_nets - boot0_nets_with_pulldown):
             sheets = sorted(net_to_sheets.get(net_name, set()))
@@ -2128,6 +2112,9 @@ _NON_POSITIVE_SUPPLY_RE = re.compile(
     # a sign or a separator, so the polarity is unknown.  A VCC, VDD or VBUS
     # rail is positive whatever follows, so VCC-3V3 is not excluded.
     | ^(?!(?:A|D|P|IO)?V(?:CC|DD|BUS)).*-\d+(?:\.\d+)?V
+    # Match a whole zero-volt token (0V_ISO, 0.0V, PWR_0V0, V0P0).
+    # Digits after V matter: 0V9 is a positive supply, like 0.9V.
+    | (?:^|[_\s-])(?:[+PV]?0+(?:\.0+)?V0*|[PV]0+P0+)[ADPS]?(?:[_\s-]|$)
     # Supply return: VIN_RTN, VIN-RTN, VIN RTN, VOUT_N, 12V_RET1
     | [_\s-](?:RTN|RET|RETURN|NEG|N)\d*(?:[_\s-]|$)
     """,
@@ -2139,8 +2126,8 @@ def _is_power_positive_net(net_name: str) -> bool:
     """Return True if *net_name* names a positive supply rail.
 
     The name matching is the shared :func:`is_power_rail_name` (issue #5939).
-    That function answers "is this a supply?", so negative supplies and supply
-    returns are excluded here: a ``GND``/``VSS`` pin legitimately sits on them.
+    That function also accepts negative supplies and zero-volt returns.
+    A ``GND``/``VSS`` pin can legitimately sit on those rails.
     """
     if not is_power_rail_name(net_name):
         return False
