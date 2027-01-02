@@ -103,13 +103,12 @@ class WireEnds:
 
 @dataclass(eq=False)
 class Anchor:
-    """A label or junction dot, which KiCad joins to a wire anywhere along it.
+    """A point that can connect to the interior of a wire.
 
-    Checked against the KiCad 10.0.8 netlist: a label still joins a wire
-    0.0001 mm away, a junction dot must be on it.
+    A junction dot must be on the wire. A wire label can be one schematic
+    unit away. Labels attached only to a symbol pin are not wire anchors.
     """
 
-    node: SExp
     point: Point
     reach: int
 
@@ -133,6 +132,8 @@ class StubTrace:
     pin_pos: Point
     wires: list[WireEnds] = field(default_factory=list)
     other_wires: list[WireEnds] = field(default_factory=list)  # not joined to the pin
+    other_points: set[Point] = field(default_factory=set)  # unrelated pins and wire ends
+    required_ends: set[Point] = field(default_factory=set)  # keep at least one wire end here
     anchors: list[Anchor] = field(default_factory=list)
     power_symbols: dict[SExp, PowerSymbol] = field(default_factory=dict)
     labels: list[SExp] = field(default_factory=list)
@@ -162,26 +163,17 @@ class StubTrace:
 
     def edit(self, is_power: bool) -> Edit:
         """Plan the wire changes, or raise ValueError if no safe edit exists."""
-        edit = Edit(self.pin_pos) if self.is_stub else self._isolate()
-        candidates = [self._far_end(), self.pin_pos] if self.is_stub else [self.pin_pos]
-        if is_power:
-            # A power symbol joins only what ends exactly at its pin, and
-            # everything at these points is already part of the trace.
-            edit.place = candidates[0]
-            return edit
-
-        # A label also joins any wire that passes through or next to it.
-        nearby = list(self.other_wires)
+        # Without a wire ending on the pin (including after isolation), a
+        # replacement label belongs to the pin alone. A crossing wire is safe.
         if not self.is_stub:
-            nearby += [wire for wire in self.wires if wire not in edit.remove_wires]
-            if edit.trim is not None:
-                wire, _, new_end = edit.trim
-                nearby.remove(wire)
-                nearby.append(WireEnds(wire.node, new_end, wire.other(edit.trim[1])))
-        for candidate in candidates:
-            if all(wire.distance(candidate) > 1 for wire in nearby):
-                edit.place = candidate
-                return edit
+            return self._isolate()
+        if not self.wires_at(self.pin_pos):
+            return Edit(self.pin_pos)
+
+        # A label at a retained wire end can also join a passing wire.
+        for candidate in (self._far_end(), self.pin_pos):
+            if is_power or all(wire.distance(candidate) > 1 for wire in self.other_wires):
+                return Edit(candidate)
         raise ValueError("No safe endpoint for the label. It would connect another wire.")
 
     def _far_end(self) -> Point:
@@ -221,10 +213,21 @@ class StubTrace:
                 blocker = "a label or another wire"
                 break
             if stop != end:
+                # Projecting a nearby label onto the wire can put the new
+                # endpoint exactly on a previously unrelated pin or wire.
+                if stop in self.other_points:
+                    raise ValueError(
+                        f"Cannot trim the wire to {stop}. It would join another pin or wire."
+                    )
                 edit.trim = (wire, point, stop)
                 return edit
-            edit.remove_wires.append(wire)
             onward = [w for w in self.wires_at(end) if w is not wire]
+            if not onward and end in self.required_ends:
+                raise ValueError(
+                    f"Removing the last wire end at {end} would disconnect a labelled pin "
+                    "from a crossing wire. Connect the pin to that wire explicitly first."
+                )
+            edit.remove_wires.append(wire)
             if stops or end in self.occupied or len(onward) != 1:
                 return edit
             point = end
@@ -263,32 +266,24 @@ def _at(node: SExp) -> Point | None:
     return None if x is None or y is None else _connection_point((x, y))
 
 
-def trace_stub(
-    schematic: Schematic,
-    lib_manager: LibraryManager,
-    target: SymbolInstance,
-    pin_pos: Point,
-) -> StubTrace:
-    """Collect everything KiCad joins to the pin at *pin_pos* of *target*.
-
-    Wires join where their ends coincide or where a label or junction dot sits
-    on both. Pins and power symbols join a wire only at its ends, or at a label
-    or dot on it. Even a single grid step can separate two nets, so nothing is
-    matched by proximity.
-    """
-    pin_pos = _connection_point(pin_pos)
-    trace = StubTrace(pin_pos)
-
+def _trace_wires(
+    schematic: Schematic, trace: StubTrace, pin_points: set[Point], label_points: set[Point]
+) -> set[Point]:
+    """Follow wires and anchors from the pin, returning the points reached."""
+    pin_pos = trace.pin_pos
     untraced: list[WireEnds] = []
     for node in schematic.sexp.find_children("wire"):
         start, end = map(_connection_point, _wire_start_end(node))
         if start != end:
             untraced.append(WireEnds(node, start, end))
-    loose: list[Anchor] = []
-    for tag in ("label", "global_label", "hierarchical_label", "netclass_flag", "junction"):
-        for node in schematic.sexp.find_children(tag):
-            if (point := _at(node)) is not None:
-                loose.append(Anchor(node, point, 0 if tag == "junction" else 1))
+    endpoints = {p for wire in untraced for p in (wire.start, wire.end)}
+    dots = {p for node in schematic.sexp.find_children("junction") if (p := _at(node)) is not None}
+
+    # A label on a pin with no wire end cannot lead us onto a passing
+    # wire, or vice versa. A dot still joins wires at that exact point.
+    wire_labels = label_points - (pin_points - endpoints)
+    loose = [Anchor(point, 1) for point in wire_labels]
+    loose.extend(Anchor(point, 0) for point in dots)
 
     points = {pin_pos}
     pending: list[WireEnds] = []
@@ -315,24 +310,39 @@ def trace_stub(
         ends = {wire.start, wire.end}
         reach([other for other in untraced if ends & {other.start, other.end}])
     trace.other_wires = untraced
+    trace.other_points = endpoints - points
 
-    def occupy(point: Point, item: str, *, keep: bool) -> None:
-        trace.occupied.setdefault(point, item)
-        if keep:
-            trace.others.append(item)
+    # Removing the last wire end from a labelled pin reverses the rule
+    # above. Only a dot can then keep the pin on a passing wire.
+    for point in wire_labels & pin_points & points:
+        for wire in trace.wires:
+            if point in (wire.start, wire.end):
+                continue
+            gap = wire.distance(point)
+            if gap == 1 or (gap == 0 and point not in dots):
+                trace.required_ends.add(point)
+                break
+    return points
 
-    for anchor in trace.anchors:
-        kind = (anchor.node.name or "").replace("_", " ")
-        text = anchor.node.get_string(0)
-        if kind == "label":
-            trace.labels.append(anchor.node)
-            occupy(anchor.point, f"label {text}", keep=False)
-        elif kind == "global label":
-            trace.global_labels.append(anchor.node)
-            occupy(anchor.point, f"global label {text}", keep=False)
-        elif kind != "junction":
-            occupy(anchor.point, f"{kind} {text}", keep=True)
 
+def trace_stub(
+    schematic: Schematic,
+    lib_manager: LibraryManager,
+    target: SymbolInstance,
+    pin_pos: Point,
+) -> StubTrace:
+    """Collect everything KiCad joins to the pin at *pin_pos* of *target*.
+
+    Wires join at common ends, junctions and wire labels. A label directly
+    on a symbol pin with no wire ending there names only that pin. A junction
+    at the same point can still connect the pin to a passing wire.
+    """
+    pin_pos = _connection_point(pin_pos)
+    trace = StubTrace(pin_pos)
+
+    pin_points = {pin_pos}
+    other_pins: list[tuple[Point, str]] = []
+    power_pins: list[tuple[Point, SExp, PowerSymbol]] = []
     for symbol in schematic.symbols:
         placed = symbol._sexp
         if placed is None:
@@ -343,19 +353,51 @@ def trace_stub(
             pins = pins or [("1", symbol.position)]
         for number, position in pins:
             point = _connection_point(position)
-            if point not in points:
-                continue
+            pin_points.add(point)
             if power is not None:
-                trace.power_symbols[placed] = power
-                occupy(point, f"power symbol {power.net_name or power.lib_id}", keep=False)
+                power_pins.append((point, placed, power))
             elif placed is not target._sexp or point != pin_pos:
                 # Stacked pins of the same symbol always move together.
-                occupy(point, f"{symbol.reference} pin {number}", keep=True)
+                other_pins.append((point, f"{symbol.reference} pin {number}"))
+
+    labels = [
+        (label_pos, node)
+        for tag in ("label", "global_label", "hierarchical_label", "netclass_flag")
+        for node in schematic.sexp.find_children(tag)
+        if (label_pos := _at(node)) is not None
+    ]
+    points = _trace_wires(schematic, trace, pin_points, {p for p, _ in labels})
+
+    def occupy(point: Point, item: str, *, keep: bool) -> None:
+        if point not in points:
+            trace.other_points.add(point)
+            return
+        trace.occupied.setdefault(point, item)
+        if keep:
+            trace.others.append(item)
+
+    for point, node in labels:
+        if point not in points:
+            continue
+        kind = (node.name or "").replace("_", " ")
+        text = node.get_string(0)
+        if kind == "label":
+            trace.labels.append(node)
+        elif kind == "global label":
+            trace.global_labels.append(node)
+        occupy(point, f"{kind} {text}", keep=kind not in ("label", "global label"))
+
+    for point, placed, power in power_pins:
+        if point in points:
+            trace.power_symbols[placed] = power
+        occupy(point, f"power symbol {power.net_name or power.lib_id}", keep=False)
+    for point, item in other_pins:
+        occupy(point, item, keep=True)
 
     for sheet in schematic.sexp.find_children("sheet"):
         for pin in sheet.find_children("pin"):
             at = _at(pin)
-            if at is not None and at in points:
+            if at is not None:
                 occupy(at, f"sheet pin {pin.get_string(0)}", keep=True)
     for entry in schematic.sexp.find_children("bus_entry"):
         at, size = _at(entry), entry.find_child("size")
@@ -363,8 +405,7 @@ def trace_stub(
             continue
         far = (at[0] + (size.get_float(0) or 0), at[1] + (size.get_float(1) or 0))
         for point in (at, _connection_point(far)):
-            if point in points:
-                occupy(point, "bus entry", keep=True)
+            occupy(point, "bus entry", keep=True)
     return trace
 
 

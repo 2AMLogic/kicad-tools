@@ -419,6 +419,14 @@ def _shared_rail(*, dot_on_wire=False, label=False, named=True):
     return sch
 
 
+def _shared_rail_crossing_power_pin():
+    """An unrelated GND pin and label lie on the branch to be removed."""
+    sch = _shared_rail()
+    _move_symbol(sch, "#PWR04", 101.6, 43.18)
+    sch.add_label("GND", (101.6, 43.18))
+    return sch
+
+
 def _unflagged_gnd():
     """An embedded ``power:GND`` KiCad ignores, as older releases wrote it."""
     sch = _power_sheet("mylib")
@@ -434,6 +442,117 @@ def _four_nets(path):
     return [netlist.get_net_by_pin(ref, pin).name for ref in ("R1", "R2") for pin in ("1", "2")]
 
 
+def _reconnect_nets(tmp_path, sch, target):
+    """Read all four pins through KiCad before and after moving R1.1."""
+    path = tmp_path / POWER_SHEET.name
+    sch.save(path)
+    before = _four_nets(path)
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", target]
+    assert sch_reconnect_pin.main(argv) == 0
+    return before, _four_nets(path)
+
+
+def _crossing_pin():
+    """R2.2 lies on the interior of R1.1's VCC wire, without a junction."""
+    sch = _power_sheet()
+    _move_symbol(sch, "R2", 97.79, 43.18)
+    sch.get_symbol("R2")._sexp.find_child("at").set_atom(2, 90)
+    return sch
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("target", ["NEWNET", "GND", "SENSE"])
+def test_reconnect_pin_keeps_label_on_crossing_pin_in_kicad_netlist(tmp_path, target):
+    sch = _crossing_pin()
+    sch.add_label("SENSE", (101.6, 43.18))
+    before, after = _reconnect_nets(tmp_path, sch, target)
+    assert before == ["VCC", "GND", "unconnected-(R2-Pad1)", "/SENSE"]
+    # A new global SENSE label also makes the local /SENSE net global.
+    assert after == [target, *before[1:3], "SENSE" if target == "SENSE" else "/SENSE"]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+def test_reconnect_pin_keeps_crossing_rails_separate_in_kicad_netlist(tmp_path):
+    sch = _crossing_pin()
+    _move_symbol(sch, "#PWR01", 101.6, 43.18)  # VCC on R2.2
+    _move_symbol(sch, "#PWR04", 101.6, 40.64)  # GND on R1.1's wire
+    sch.add_label("SENSE", (101.6, 43.18))
+    before, after = _reconnect_nets(tmp_path, sch, "NEWNET")
+    assert before == ["GND", "GND", "unconnected-(R2-Pad1)", "VCC"]
+    assert after == ["NEWNET", *before[1:]]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("target", ["NEWNET", "GND"])
+def test_reconnect_pin_replaces_label_under_crossing_wire_in_kicad_netlist(tmp_path, target):
+    sch = _power_sheet()
+    sch.sexp.remove(sch.sexp.find_child("wire"))
+    sch.sexp.remove(sch.get_symbol("#PWR01")._sexp)
+    sch.add_label("SENSE", (101.6, 46.99))  # directly on R1.1
+    sch.add_wire((95, 46.99), (127, 46.99))  # R2.1's VCC wire crosses R1.1
+    before, after = _reconnect_nets(tmp_path, sch, target)
+    assert before == ["/SENSE", "GND", "VCC", "GND"]
+    assert after == [target, *before[1:]]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("connection", ["junction", "wire-end"])
+def test_reconnect_pin_keeps_joined_crossing_in_kicad_netlist(tmp_path, connection):
+    sch = _crossing_pin()
+    point = (101.6, 43.18)
+    sch.add_label("SENSE", point)
+    if connection == "junction":
+        sch.add_junction(point)
+    else:
+        sch.add_wire(point, (110, 43.18))
+    before, after = _reconnect_nets(tmp_path, sch, "NEWNET")
+    assert before == ["VCC", "GND", "unconnected-(R2-Pad1)", "VCC"]
+    assert after == ["NEWNET", *before[1:]]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("extra", ["none", "junction", "second-end"])
+def test_reconnect_pin_preserves_last_connection_of_labelled_pin(tmp_path, extra):
+    """R1's branch ends on R2.2, whose label joins a passing VCC wire."""
+    sch = _crossing_pin()
+    point = (101.6, 43.18)
+    sch.add_label("SENSE", point)
+    _move_symbol(sch, "#PWR01", 127, 43.18)
+    sch.sexp.remove(sch.sexp.find_child("wire"))
+    sch.add_wire((101.6, 46.99), point)
+    sch.add_wire((99.06, 43.18), (127, 43.18))
+    if extra == "junction":
+        sch.add_junction(point)
+    elif extra == "second-end":
+        sch.add_wire(point, (101.6, 41.91))
+    path = tmp_path / POWER_SHEET.name
+    sch.save(path)
+    before = _four_nets(path)
+    assert before == ["VCC", "GND", "unconnected-(R2-Pad1)", "VCC"]
+    original = path.read_bytes()
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "NEWNET"]
+    if extra == "none":
+        assert sch_reconnect_pin.main(argv) == 1
+        assert path.read_bytes() == original
+    else:
+        assert sch_reconnect_pin.main(argv) == 0
+        assert _four_nets(path) == ["NEWNET", *before[1:]]
+
+
+def test_reconnect_pin_refuses_to_trim_onto_an_unconnected_pin(tmp_path, capsys):
+    sch = _crossing_pin()
+    # One schematic unit off the wire, the label names the wire, but its
+    # projection onto the wire would make a new endpoint exactly on R2.2.
+    sch.add_label("SENSE", (101.6001, 43.18))
+    path = tmp_path / POWER_SHEET.name
+    sch.save(path)
+    before = path.read_bytes()
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "NEWNET"]
+    assert sch_reconnect_pin.main(argv) == 1
+    assert "trim" in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
 @pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
 @pytest.mark.parametrize("target", ["GND", "NEWNET", "+5V"])
 @pytest.mark.parametrize(
@@ -442,6 +561,7 @@ def _four_nets(path):
         pytest.param(lambda: _label_inside_wire("global"), id="global-label-inside-wire"),
         pytest.param(lambda: _label_inside_wire("local"), id="local-label-inside-wire"),
         pytest.param(_shared_rail, id="shared-rail"),
+        pytest.param(_shared_rail_crossing_power_pin, id="shared-rail-crossing-power-pin"),
         pytest.param(lambda: _shared_rail(dot_on_wire=True), id="shared-by-dot-inside-wire"),
         pytest.param(lambda: _shared_rail(label=True), id="shared-rail-and-label"),
         pytest.param(lambda: _power_sheet("kicad_tools_pwr"), id="kicad-tools-library"),
@@ -450,13 +570,9 @@ def _four_nets(path):
     ],
 )
 def test_reconnect_pin_moves_only_the_requested_pin_in_kicad_netlist(tmp_path, build, target):
-    path = tmp_path / POWER_SHEET.name
-    build().save(path)
-    before = _four_nets(path)
+    before, after = _reconnect_nets(tmp_path, build(), target)
     assert [name.rsplit("/", 1)[-1] in ("VCC", "SENSE") for name in before] == [True, False] * 2
-    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", target]
-    assert sch_reconnect_pin.main(argv) == 0
-    assert _four_nets(path) == [target, *before[1:]]
+    assert after == [target, *before[1:]]
 
 
 @pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
