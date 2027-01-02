@@ -45,6 +45,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kicad_tools.geometry.point_index import PointIndex
+
 if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB
 
@@ -142,11 +144,6 @@ def _segments_touch(a: _Segment, b: _Segment) -> bool:
     return _at_wire_end(a[0], a[1], b) or _at_wire_end(a[2], a[3], b)
 
 
-#: Cell size (mm) of the point hash grid.  Four times the tolerance, so two
-#: points within the tolerance box always land in the same or an adjacent
-#: cell, with a wide margin for float rounding in ``x / cell``.
-_POINT_CELL = 4 * _POINT_TOLERANCE
-
 #: Cell size (mm) of the wire hash grid used to find the wires a junction
 #: lies on.  One schematic grid step: a typical wire spans a handful of cells.
 _WIRE_CELL = 2.54
@@ -158,37 +155,6 @@ _MAX_WIRE_CELLS = 4096
 
 def _finite(*values: float) -> bool:
     return all(math.isfinite(v) for v in values)
-
-
-class _PointIndex:
-    """Hash grid of points, answering "which stored points are within the
-    tolerance box of ``(x, y)``" with the exact same test as
-    :func:`_at_wire_end` (``abs(dx) <= tol and abs(dy) <= tol``).
-
-    The 3x3 neighbourhood of cells covers every point the box test can
-    accept, and each candidate is re-checked exactly, so the index changes
-    the cost of a lookup but never its answer.  A non-finite coordinate
-    never passes the box test, so such points are simply not stored.
-    """
-
-    def __init__(self) -> None:
-        self._grid: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
-
-    def add(self, x: float, y: float, item: int) -> None:
-        if _finite(x, y):
-            key = (math.floor(x / _POINT_CELL), math.floor(y / _POINT_CELL))
-            self._grid.setdefault(key, []).append((x, y, item))
-
-    def near(self, x: float, y: float, tol: float = _POINT_TOLERANCE) -> Iterator[int]:
-        if not _finite(x, y):
-            return
-        cx, cy = math.floor(x / _POINT_CELL), math.floor(y / _POINT_CELL)
-        grid = self._grid
-        for i in (cx - 1, cx, cx + 1):
-            for j in (cy - 1, cy, cy + 1):
-                for px, py, item in grid.get((i, j), ()):
-                    if abs(px - x) <= tol and abs(py - y) <= tol:
-                        yield item
 
 
 def _wires_through_junctions(wires: list[_Segment], junctions: list[_Point]) -> Iterator[list[int]]:
@@ -252,12 +218,12 @@ class _NoConnectZone:
 
     points: list[_Point]
     wires: list[_Segment]
-    _index: _PointIndex = field(init=False, repr=False, compare=False)
+    _index: PointIndex = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Everything a pin end may touch to be flagged: the flags themselves
         # and the end points of every reached wire.
-        index = _PointIndex()
+        index = PointIndex(_POINT_TOLERANCE)
         for x, y in self.points:
             index.add(x, y, 0)
         for x1, y1, x2, y2 in self.wires:
@@ -282,7 +248,7 @@ class _NoConnectZone:
             if ra != rb:
                 parent[ra] = rb
 
-        ends = _PointIndex()
+        ends = PointIndex(_POINT_TOLERANCE)
         for idx, (x1, y1, x2, y2) in enumerate(wires):
             ends.add(x1, y1, idx)
             ends.add(x2, y2, idx)

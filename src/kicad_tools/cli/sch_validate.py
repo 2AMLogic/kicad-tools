@@ -41,6 +41,7 @@ from kicad_tools.erc.cross_sheet import (
     reattribute_symbol_violations,
     reattribute_wire_dangling_violations,
 )
+from kicad_tools.explain.checks.decoupling import _capacitance_farads
 from kicad_tools.router.net_class import is_ground_rail_name, is_power_rail_name
 from kicad_tools.schema import Schematic
 from kicad_tools.schema.hierarchy import HierarchyNode, build_hierarchy
@@ -1296,48 +1297,6 @@ def _is_nrst_pin(pin_name: str) -> bool:
     return cleaned.upper() == "NRST"
 
 
-def _parse_capacitance(value: str) -> float | None:
-    """Parse a capacitor value string to farads.
-
-    Handles common notations like ``100n``, ``100nF``, ``1u``, ``0.1uF``.
-    Returns ``None`` if the value cannot be parsed.
-    """
-    multipliers = {
-        "p": 1e-12,
-        "n": 1e-9,
-        "u": 1e-6,
-        "\u00b5": 1e-6,  # µ
-        "m": 1e-3,
-    }
-
-    value = value.strip()
-    if not value:
-        return None
-
-    # Remove farad unit suffix
-    for unit in ["F", "f"]:
-        value = value.rstrip(unit)
-
-    value = value.strip()
-    if not value:
-        return None
-
-    # Check for multiplier suffix
-    multiplier = 1.0
-    if value and value[-1] in multipliers:
-        multiplier = multipliers[value[-1]]
-        value = value[:-1]
-
-    value = value.strip()
-    if not value:
-        return None
-
-    try:
-        return float(value) * multiplier
-    except ValueError:
-        return None
-
-
 def _is_i2c_net(net_name: str) -> bool:
     """Return True if *net_name* represents an I2C signal (SDA or SCL).
 
@@ -1371,6 +1330,8 @@ def check_i2c_pullups(
     A pull-up is considered present when a component whose ``lib_id``
     indicates a resistor (via ``_is_resistor``) has one pin on the I2C net
     and another pin on a positive supply rail (``_is_power_positive_net``).
+    An I2C net is never that rail, even when its name starts with a voltage
+    (``1V8_SDA``).
     """
     issues: list[ValidationIssue] = []
 
@@ -1427,12 +1388,12 @@ def check_i2c_pullups(
 
         # Determine which I2C nets have a valid pull-up resistor.
         # A valid pull-up: resistor has one pin on the I2C net AND another
-        # pin on a power-positive net.
+        # pin on a power-positive net that is not itself an I2C net.
         i2c_nets_with_pullup: set[str] = set()
         for _ref, pin_net_list in resistor_pin_nets.items():
             net_set = set(pin_net_list)
             i2c_on_resistor = net_set & i2c_nets
-            power_on_resistor = {n for n in net_set if _is_power_positive_net(n)}
+            power_on_resistor = {n for n in net_set - i2c_nets if _is_power_positive_net(n)}
             if i2c_on_resistor and power_on_resistor:
                 i2c_nets_with_pullup.update(i2c_on_resistor)
 
@@ -2158,10 +2119,19 @@ def check_power_net_shorts(
 
 
 # Supplies that ``is_power_rail_name`` accepts but that are not *positive*
-# rails: a negative supply (``-12V``, ``VEE``, ``AVEE``) or a supply return
-# (``VIN_RTN``, ``VOUT_N``, ``12V_RET1``).  Matched on the sheet-local name.
+# rails.  Matched on the sheet-local name.
 _NON_POSITIVE_SUPPLY_RE = re.compile(
-    r"^(?:-|(?:A|D|P|IO)?VEE)|_(?:RTN|RET|RETURN|NEG|N)\d*(?:_|$)", re.IGNORECASE
+    r"""
+    # Negative supply by name: -12V, VEE, AVEE
+    ^(?:-|(?:A|D|P|IO)?VEE)
+    # Minus sign on a later voltage: PWR_-12V.  In PWR-12V the hyphen may be
+    # a sign or a separator, so the polarity is unknown.  A VCC, VDD or VBUS
+    # rail is positive whatever follows, so VCC-3V3 is not excluded.
+    | ^(?!(?:A|D|P|IO)?V(?:CC|DD|BUS)).*-\d+(?:\.\d+)?V
+    # Supply return: VIN_RTN, VIN-RTN, VOUT_N, 12V_RET1
+    | [_-](?:RTN|RET|RETURN|NEG|N)\d*(?:[_-]|$)
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 
 
@@ -2580,7 +2550,7 @@ def check_nrst_filter_cap(
                 # Capacitor connects NRST to GND -- check value range
                 val_str = cap_values.get(cap_ref, "")
                 if val_str:
-                    farads = _parse_capacitance(val_str)
+                    farads = _capacitance_farads(val_str)
                     if farads is not None and (farads < 10e-9 or farads > 1e-6):
                         out_of_range_cap = (
                             f"NRST filter capacitor {cap_ref} ({val_str}) on "
@@ -2876,38 +2846,9 @@ def _classify_passive(lib_id: str) -> str | None:
 _BYPASS_CAP_THRESHOLD_FARADS = 1e-6  # 1uF -- caps >= this are bypass/decoupling
 
 
-def _parse_capacitance_farads(value: str) -> float | None:
-    """Parse a capacitance value string to Farads.
-
-    Returns None if the value cannot be parsed.
-    """
-    if not value:
-        return None
-    value = value.strip().upper()
-    # Normalize unicode micro
-    value = value.replace("\u039c", "U").replace("\u00b5", "U").replace("\u03bc", "U")
-    multipliers = {
-        "F": 1.0,
-        "MF": 1e-3,
-        "UF": 1e-6,
-        "NF": 1e-9,
-        "PF": 1e-12,
-    }
-    m = re.match(r"^([\d.]+)\s*([A-Z]+)?$", value)
-    if m:
-        try:
-            number = float(m.group(1))
-        except ValueError:
-            return None
-        unit = m.group(2) or "F"
-        if unit in multipliers:
-            return number * multipliers[unit]
-    return None
-
-
 def _is_bypass_cap(value: str) -> bool:
     """Return True if *value* represents a bypass/decoupling cap (>= 1uF)."""
-    farads = _parse_capacitance_farads(value)
+    farads = _capacitance_farads(value)
     if farads is None:
         return False
     return farads >= _BYPASS_CAP_THRESHOLD_FARADS

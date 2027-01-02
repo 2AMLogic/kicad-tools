@@ -742,6 +742,45 @@ class TestRailNameSpellings:
         """
         assert _polarity_issues(tmp_path, pin, net) == []
 
+    @pytest.mark.parametrize(
+        ("supply", "ground"),
+        [("VDD-USB", "GND-USB"), ("VDD_USB", "GND_USB"), ("MCU_VDD_1", "MCU_VSS_1")],
+    )
+    def test_swapped_pin_pair_on_qualified_rails_flagged(
+        self, tmp_path: Path, supply: str, ground: str
+    ):
+        """A full VDD/GND swap is two errors, however the rails are qualified."""
+        pins = [("1", "VDD", "power_in"), ("2", "GND", "power_in")]
+        sch_path = tmp_path / "swap.kicad_sch"
+
+        sch_path.write_text(_make_single_ic_schematic("IC:Chip", pins, {"1": ground, "2": supply}))
+        messages = [i.message for i in check_power_pin_polarity(str(sch_path))]
+        assert len(messages) == 2
+        assert any(
+            f"U1.VDD (pin 1) is a positive supply pin but connected to negative net '{ground}'" in m
+            for m in messages
+        )
+        assert any(
+            f"U1.GND (pin 2) is a ground pin but connected to positive net '{supply}'" in m
+            for m in messages
+        )
+
+        sch_path.write_text(_make_single_ic_schematic("IC:Chip", pins, {"1": supply, "2": ground}))
+        assert check_power_pin_polarity(str(sch_path)) == []
+
+    @pytest.mark.parametrize("net", ["VSS_1", "VSS_A", "VSS-1", "ISO_GND_1"])
+    def test_vdd_pin_on_numbered_ground_flagged(self, tmp_path: Path, net: str):
+        issues = _polarity_issues(tmp_path, "VDD", net)
+        assert [i.severity for i in issues] == ["error"]
+        assert f"negative net '{net}'" in issues[0].message
+
+    @pytest.mark.parametrize("net", ["PWR_-12V", "/psu/POWER2_-1.8V"])
+    def test_gnd_pin_on_signed_voltage_after_prefix(self, tmp_path: Path, net: str):
+        """The voltage's own sign decides, also behind a ``PWR_`` prefix."""
+        assert _polarity_issues(tmp_path, "GND", net) == []
+        positive = net.replace("-", "+")
+        assert [i.severity for i in _polarity_issues(tmp_path, "GND", positive)] == ["error"]
+
 
 class TestRailNameMatchers:
     """The two net-name matchers behind the polarity, I2C, BOOT0, NRST and
@@ -749,13 +788,35 @@ class TestRailNameMatchers:
 
     @pytest.mark.parametrize(
         "net",
-        ["+3V3", "+1.8V", "+1V8", "+3V3A", "3V3", "VBAT", "VIN", "VSYS", "VDD_CORE", "/psu/+5V"],
+        [
+            "+3V3",
+            "+1.8V",
+            "+1V8",
+            "+3V3A",
+            "3V3",
+            "VBAT",
+            "VIN",
+            "VSYS",
+            "VDD_CORE",
+            "/psu/+5V",
+            "VDD-USB",
+            "VCC-IO",
+            "5V-USB",
+            "MCU_VDD_1",
+            "PWR_+12V",
+            # VCC/VDD/VBUS are positive, so this hyphen is a separator.
+            "VCC-3V3",
+            "VDDA-3.3V",
+            "VBUS-5V",
+        ],
     )
     def test_positive_supply(self, net: str):
         assert _is_power_positive_net(net)
         assert not _is_power_negative_net(net)
 
-    @pytest.mark.parametrize("net", ["GND", "GNDPWR", "VSS", "VSSA", "AGND", "/mcu/GND"])
+    @pytest.mark.parametrize(
+        "net", ["GND", "GNDPWR", "VSS", "VSSA", "AGND", "/mcu/GND", "VSS_1", "VSS_ADC", "GND-USB"]
+    )
     def test_ground(self, net: str):
         assert _is_power_negative_net(net)
         assert not _is_power_positive_net(net)
@@ -780,6 +841,13 @@ class TestRailNameMatchers:
             "VIN_RETURN",
             "VOUT_NEG",
             "VOUT_N",
+            "VIN-RTN",
+            "VOUT-N",
+            "PWR_-12V",
+            "/psu/POWER2_-1.8V",
+            # The hyphen may be a sign here, so the polarity is unknown.
+            "PWR-12V",
+            "VOUT-5V",
         ],
     )
     def test_negative_supply_or_return_is_neither(self, net: str):
@@ -792,7 +860,19 @@ class TestRailNameMatchers:
         assert _is_power_positive_net(net)
 
     @pytest.mark.parametrize(
-        "net", ["PG_3V3", "3V3_SENSE", "3V3_EN", "VBUS_DET", "SDA", "Net-(R1-Pad2)"]
+        "net",
+        [
+            "PG_3V3",
+            "PG-3V3",
+            "3V3_SENSE",
+            "3V3_EN",
+            "3V3-EN",
+            "VBUS_DET",
+            "VDD-SENSE",
+            "VSS_SENSE",
+            "SDA",
+            "Net-(R1-Pad2)",
+        ],
     )
     def test_signal_is_neither(self, net: str):
         """A signal derived from a rail is not the rail."""

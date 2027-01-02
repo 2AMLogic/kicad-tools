@@ -20,12 +20,13 @@ from kicad_tools.export.footprint_hole_land_overlap import (
     CHECK_NAME,
     measure_footprint_hole_land_overlap,
 )
-from kicad_tools.export.via_land_overlap import measure_via_land_overlap
+from kicad_tools.export.via_land_overlap import _Preparation, measure_via_land_overlap
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.schema.physical_identity import physical_pad_position
 from tests.test_via_land_overlap import (
     ABSOLUTE,
     AUX,
+    BACK,
     BOARD,
     COMPLETE,
     FRONT,
@@ -33,6 +34,7 @@ from tests.test_via_land_overlap import (
     POFV,
     PROCESS,
     U1,
+    U2,
     _archive,
     _board,
     _board_text,
@@ -41,6 +43,7 @@ from tests.test_via_land_overlap import (
     _footprint,
     _hit,
     _land,
+    _layer,
     _pad,
     _via,
     _window,
@@ -859,20 +862,48 @@ def test_an_unreadable_archive_is_a_coverage_reason(tmp_path, monkeypatch):
     assert "footprint hole land overlap not measured" in result.message
 
 
-def _export_fixture(tmp_path, holes=QUINCUNX, prop=HEATSINK_PROPERTY):
-    """A project whose mocked assembly stage ships the synthetic thermal archive."""
+def test_geometry_prepared_for_other_inputs_is_not_measured_against(tmp_path):
+    """Issue #12055: only a preparation of this very board, archive and origin is reused."""
+    board = _board(tmp_path, _thermal(CENTRE))
+    members = _members(board, mask_f=MASK, paste_f=ONE_WINDOW)
+    alone = measure_footprint_hole_land_overlap(board, members, use_aux_origin=True)
+    assert alone.data["coverage"] == COMPLETE
+
+    for prepared in (
+        _Preparation(board, _members(board), True),  # an archive that opens no mask
+        _Preparation(board, members, False),  # the same archive, read at another origin
+    ):
+        prepared.face("F")
+        result = measure_footprint_hole_land_overlap(
+            board, members, use_aux_origin=True, prepared=prepared
+        )
+        assert result.to_dict() == alone.to_dict()
+
+
+def _export_fixture(
+    tmp_path, holes=QUINCUNX, prop=HEATSINK_PROPERTY, items=(), spoil=None, **layers
+):
+    """A project whose mocked assembly stage ships the synthetic thermal archive.
+
+    ``items`` are board items beside the thermal footprint, ``layers`` replace
+    the front mask and stencil window the archive plots over it, and ``spoil``
+    edits the archive's members before they are shipped.
+    """
     from kicad_tools.export import assembly
 
+    items = (_thermal(holes, prop=prop), *items)
     project = tmp_path / "project"
     project.mkdir()
     pcb = project / f"{BOARD}.kicad_pcb"
-    pcb.write_text(_board_text(_thermal(holes, prop=prop)))
+    pcb.write_text(_board_text(*items))
     (project / f"{BOARD}.kicad_sch").write_text("(kicad_sch)")
     (project / f"{BOARD}.kicad_pro").write_text("{}")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
-    board = _board(scratch, _thermal(holes, prop=prop))
-    members = _members(board, mask_f=MASK, paste_f=ONE_WINDOW)
+    board = _board(scratch, *items)
+    members = _members(board, **(layers or {"mask_f": MASK, "paste_f": ONE_WINDOW}))
+    if spoil is not None:
+        spoil(members)
 
     def fake_export(self, output_dir=None):
         od = Path(output_dir) if output_dir else self.config.output_dir
@@ -897,6 +928,134 @@ def _run(pcb, monkeypatch, capsys, out, assembly_export, *flags):
     rc = _export_rc(pcb, out, *flags)
     assert rc == 0, capsys.readouterr().out
     return out, json.loads(capsys.readouterr().out)
+
+
+# Issue #12055: routed vias and a footprint hole that each reach both faces,
+# with SMD lands on each. Via 1 sits in U1's front land and via 2 in U2's back
+# land; the thermal hole sits in U3's front land and in U4's back land.
+U4 = ("U4", "B.Cu", MODULE)
+MIXED = (
+    _land(U1),
+    _via(U1[2], 1),
+    _land(U2, layers=BACK),
+    _via(U2[2], 2),
+    _land(U4, size=(2.0, 2.0), layers=BACK),
+)
+MIXED_LAYERS = {
+    "mask_f": (*_window(U1)["mask"], *MASK),
+    "paste_f": (*_window(U1)["paste"], *ONE_WINDOW),
+    "mask_b": (*_window(U2)["mask"], (*MODULE, 2.1, 2.1)),
+    "paste_b": (*_window(U2)["paste"], *ONE_WINDOW),
+}
+UNREGISTERED_FRONT = ["F.Mask:unregistered", "F.Paste:unregistered"]
+
+
+def _no_back_paste(members):
+    del members[f"{BOARD}-B_Paste.gbp"]
+
+
+def _two_front_masks(members):
+    members["variant-b/F_Mask.gts"] = members[f"{BOARD}-F_Mask.gts"]
+
+
+def _unsupported_front_paste(members):
+    members[f"{BOARD}-F_Paste.gtp"] = "%TF.FileFunction,Paste,Top*%\n%MOMM*%\nG42*\nM02*%\n"
+
+
+def _front_plots_for_another_origin(members):
+    elsewhere = (99.0, 49.0)
+    members[f"{BOARD}-F_Mask.gts"] = _layer(
+        "Soldermask,Top", "Negative", MIXED_LAYERS["mask_f"], origin=elsewhere
+    )
+    members[f"{BOARD}-F_Paste.gtp"] = _layer(
+        "Paste,Top", "Positive", MIXED_LAYERS["paste_f"], origin=elsewhere
+    )
+
+
+def _count_preparation(monkeypatch, fail_parse=None):
+    """Record every Gerber parse and every land index the measurements build.
+
+    Returns the parsed texts and the land count of each index. The parse
+    numbered ``fail_parse`` raises, that one time.
+    """
+    import shapely
+
+    from kicad_tools.validate import gerber_geometry
+
+    parsed: list[str] = []
+    indexed: list[int] = []
+    parse, tree = gerber_geometry.parse_gerber_geometry, shapely.STRtree
+
+    def counting_parse(text, *args, **kwargs):
+        parsed.append(text)
+        if len(parsed) == fail_parse:
+            raise RuntimeError("boom")
+        return parse(text, *args, **kwargs)
+
+    def counting_tree(geometries, *args, **kwargs):
+        indexed.append(len(geometries))
+        return tree(geometries, *args, **kwargs)
+
+    monkeypatch.setattr(gerber_geometry, "parse_gerber_geometry", counting_parse)
+    monkeypatch.setattr(shapely, "STRtree", counting_tree)
+    return parsed, indexed
+
+
+def _independent(pcb, out, manifest):
+    """Both results as two separate measurements of the shipped archive report them."""
+    shipped = out / "gerbers" / "gerbers.zip"
+    board = PCB.load(pcb)
+    entries = []
+    for measure in (measure_via_land_overlap, measure_footprint_hole_land_overlap):
+        with zipfile.ZipFile(shipped) as archive:
+            entries.append(
+                measure(
+                    board,
+                    archive,
+                    use_aux_origin=True,
+                    fabrication_process=manifest.get("fabrication_process"),
+                    archive_name="gerbers/gerbers.zip",
+                    archive_sha256=hashlib.sha256(shipped.read_bytes()).hexdigest(),
+                ).to_dict()
+            )
+    return entries
+
+
+def _fail_first_read(monkeypatch, member):
+    """Make the first read of the archive member raise ``OSError``, that one time.
+
+    Returns one entry per read of the member, the failed one included.
+    """
+    reads: list[str] = []
+    read = zipfile.ZipFile.read
+
+    def flaky_read(self, name, *args, **kwargs):
+        if getattr(name, "filename", name) == member:
+            reads.append(member)
+            if len(reads) == 1:
+                raise OSError("transient")
+        return read(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", flaky_read)
+    return reads
+
+
+def _run_mixed(tmp_path, monkeypatch, capsys, spoil=None, fail_parse=None, items=MIXED):
+    """Export the mixed board with ``--via-land-overlap``, counting the preparation.
+
+    Returns the exported entries, the manifest's, what independent measurements
+    of the shipped archive report, and the Gerber parses and land indexes the
+    export itself made.
+    """
+    pcb, fake_export = _export_fixture(tmp_path, CENTRE, items=items, spoil=spoil, **MIXED_LAYERS)
+    parsed, indexed = _count_preparation(monkeypatch, fail_parse)
+    out, exported = _run(
+        pcb, monkeypatch, capsys, tmp_path / "manufacturing", fake_export, "--via-land-overlap"
+    )
+    assert exported["success"] is True
+    counts = len(parsed), [*indexed]
+    manifest = json.loads((out / "manifest.json").read_text())
+    return exported["preflight"], manifest["preflight"], _independent(pcb, out, manifest), counts
 
 
 class TestExportEntryPoint:
@@ -928,6 +1087,117 @@ class TestExportEntryPoint:
         assert (record["distinct_holes"], record["overlapping_holes"]) == (5, 5)
         assert [_identified(row) for row in record["observations"]] == [IDENTIFIED] * 5
         assert record["coverage"] == COMPLETE
+
+    def test_both_results_prepare_each_face_once_and_report_as_independent_calls_do(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """Issue #12055: one parse per mask and paste plot, one land index per face."""
+        exported, manifest, independent, counts = _run_mixed(tmp_path, monkeypatch, capsys)
+
+        # Four plots, and on each face the two lands: U1 and U3 in front, U2 and U4 behind.
+        assert counts == (4, [2, 2])
+        via, holes = (entry["data"] for entry in exported)
+        assert [
+            (row["face"], row["reference"], row["drill_center_mm"]) for row in via["observations"]
+        ] == [("F", "U1", [10.0, -10.0]), ("B", "U2", [20.0, -20.0])]
+        assert [_identified(row) for row in holes["observations"]] == [
+            IDENTIFIED,
+            {**IDENTIFIED, "face": "B", "reference": "U4", "pad": "1"},
+        ]
+        for record in (via, holes):
+            assert record["coverage"] == COMPLETE
+            assert [(face, info["measured"]) for face, info in record["faces"].items()] == [
+                ("F", True),
+                ("B", True),
+            ]
+        assert json.dumps(exported) == json.dumps(independent)
+        assert json.dumps(manifest) == json.dumps(independent)
+
+    @pytest.mark.parametrize(
+        ("spoil", "counts", "reasons"),
+        [
+            pytest.param(_no_back_paste, (3, [2]), ["B.Paste:missing"], id="missing"),
+            pytest.param(_two_front_masks, (3, [2]), ["F.Mask:duplicate"], id="duplicate"),
+            pytest.param(
+                _unsupported_front_paste, (4, [2]), ["F.Paste:unsupported"], id="unsupported"
+            ),
+            pytest.param(
+                _front_plots_for_another_origin, (4, [2]), UNREGISTERED_FRONT, id="unregistered"
+            ),
+        ],
+    )
+    def test_a_face_left_unmeasured_is_left_unmeasured_for_both_results(
+        self, tmp_path, monkeypatch, capsys, spoil, counts, reasons
+    ):
+        """Issue #12055: the shared verdict on a face is the one each result reached alone."""
+        exported, manifest, independent, counted = _run_mixed(tmp_path, monkeypatch, capsys, spoil)
+
+        assert counted == counts  # every readable plot once, and the measured face's lands
+        face = reasons[0][0]
+        for entry in exported:
+            assert entry["data"]["coverage"] == {"status": "partial", "reasons": reasons}
+            assert entry["data"]["faces"][face]["measured"] is False
+            assert entry["data"]["faces"]["FB".replace(face, "")]["observations"] == 1
+        assert json.dumps(exported) == json.dumps(independent)
+        assert json.dumps(manifest) == json.dumps(independent)
+
+    def test_a_preparation_that_raised_once_is_repeated_for_the_footprint_result(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """Issue #12055: a failure while preparing is the via result's alone.
+
+        The back mask fails to parse for the via result. The footprint result
+        keeps the front face that was already prepared and prepares the back
+        face again.
+        """
+        exported, manifest, independent, counts = _run_mixed(
+            tmp_path, monkeypatch, capsys, fail_parse=3
+        )
+
+        assert counts == (5, [2, 2])  # front plots, the failed back mask, then both back plots
+        via, holes = exported
+        assert via["data"]["coverage"] == {
+            "status": "partial",
+            "reasons": ["measurement_failed:RuntimeError"],
+        }
+        assert holes["data"]["coverage"] == COMPLETE
+        assert (holes["data"]["distinct_holes"], holes["data"]["overlapping_holes"]) == (1, 1)
+        assert json.dumps(holes) == json.dumps(independent[1])
+        assert manifest == exported
+
+    @pytest.mark.parametrize(
+        ("items", "counts"),
+        [
+            # The via result parses all four plots, blind to the second front mask;
+            # the footprint result then parses the three it can use.
+            pytest.param(MIXED, (7, [2, 2, 2]), id="with-vias"),
+            pytest.param(MIXED[::2], (3, [2]), id="without-vias"),
+        ],
+    )
+    def test_a_preparation_with_an_unread_member_is_not_handed_on(
+        self, tmp_path, monkeypatch, capsys, items, counts
+    ):
+        """Issue #12055: a read that failed once never decides the footprint result.
+
+        The second front mask is named by its X2 attribute alone, so while it
+        cannot be read nothing says the front mask is duplicated. The footprint
+        result reads the archive again and finds both.
+        """
+        reads = _fail_first_read(monkeypatch, "variant-b/F_Mask.gts")
+        exported, manifest, independent, counted = _run_mixed(
+            tmp_path, monkeypatch, capsys, _two_front_masks, items=items
+        )
+
+        assert len(reads) == 4  # the failed read, the footprint result's, two independent ones
+        assert counted == counts
+        holes = exported[1]
+        assert holes["status"] == "WARN"
+        assert holes["data"]["coverage"] == {"status": "partial", "reasons": ["F.Mask:duplicate"]}
+        assert [(row["face"], row["reference"]) for row in holes["data"]["observations"]] == [
+            ("B", "U4")
+        ]
+        assert json.dumps(holes) == json.dumps(independent[1])
+        assert manifest == exported
 
     def test_the_default_export_is_unchanged(self, tmp_path, monkeypatch, capsys):
         pcb, fake_export = _export_fixture(tmp_path)

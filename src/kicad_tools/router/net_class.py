@@ -218,11 +218,17 @@ NET_CLASS_PATTERNS: dict[NetClass, list[str]] = {
 #   not a rail;
 # * rail keywords match as a leading word -- ``VDD_CORE``, ``VCCIO``,
 #   ``VBUS_FUSED``, ``VOUT_PRE`` -- or as a trailing word (``SENSOR_VDD``,
-#   ``USB_VBUS``);  ``PWR``/``POWER`` only as the whole name, because
+#   ``USB_VBUS``), which may carry an index (``MCU_VDD_1``, ``ISO_GND_1``);
+#   ``PWR``/``POWER`` only as the whole name, because
 #   ``PWR_LED``/``POWER_GOOD`` are signals;
+# * a hyphen between two words separates them just like ``_`` does
+#   (``VDD-USB``, ``GND-USB``, ``VBUS-DET``; issue #12104).  Any other hyphen
+#   is a sign or a polarity mark and is kept: ``-12V``, ``PWR_-12V``,
+#   ``USB_D-``;
 # * a qualifier word that names a *signal derived from* a rail -- ``_SENSE``,
 #   ``_DET``, ``_EN``, ``_FB``, ``_PG`` ... (:data:`_SIGNAL_QUALIFIERS`) --
-#   makes the name a signal: ``VBUS_DET``, ``VIN_SENSE``, ``3V3_EN``.
+#   makes the name a signal: ``VBUS_DET``, ``VIN_SENSE``, ``3V3_EN``,
+#   ``VSS_SENSE``.
 #   ``+``-led names are exempt (``+`` is KiCad's power-symbol convention).
 #
 # Regulator compensation pins (``VCAP1``, ``VREG_1V2``, ``UCAP``) are
@@ -330,7 +336,7 @@ _SIGNAL_QUALIFIERS: frozenset[str] = frozenset(
     }
 )  # fmt: skip
 
-#: For the VCC/VDD/VEE supply families a trailing word usually names what the
+#: For the VCC/VDD/VEE/VSS supply families a trailing word usually names what the
 #: supply *feeds* (``VDD_ADC``, ``AVDD_ADC``, ``VCC_REF``, ``VDD_MON``), not a
 #: signal derived from it, so only these control/telemetry words make such a
 #: name a signal (``VDD_EN``, ``VCC_PG``, ``VDD_SENSE``).
@@ -338,7 +344,7 @@ _SUPPLY_FAMILY_SIGNAL_QUALIFIERS: frozenset[str] = _SIGNAL_QUALIFIERS - {
     "ADC", "REF", "MON", "DIV", "SET", "ADJ", "SEL", "INT",
 }  # fmt: skip
 
-_SUPPLY_FAMILY_RE = re.compile(r"^(?:A|D|P|IO)?V(?:CC|DD|EE)", re.IGNORECASE)
+_SUPPLY_FAMILY_RE = re.compile(r"^(?:A|D|P|IO)?V(?:CC|DD|EE|SS)", re.IGNORECASE)
 
 _POWER_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p, re.IGNORECASE)
@@ -359,8 +365,8 @@ _POWER_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
         rf"VMOTOR|VPWR|VDRIVE|VM|VAA|VUSB)\d*{_QUALIFIERS}$",
         # PWR / POWER only as the whole name: PWR_LED / POWER_GOOD are signals
         rf"^(?:PWR|POWER)\d*(?:_{_VOLTAGE})?$",
-        # Rail keyword as the trailing word: SENSOR_VDD, USB_VBUS, MCU_VCC
-        r"_(?:VCC|VDD|VBUS|VBAT|PWR)$",
+        # Rail keyword as the trailing word: SENSOR_VDD, USB_VBUS, MCU_VDD_1
+        r"_(?:(?:VCC|VDD|VBUS|VBAT)(?:_?\d+)?|PWR)$",
     )
 )
 
@@ -380,11 +386,16 @@ _GROUND_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
         # GND family as a leading word: GND, GNDA, GNDD, GNDPWR, AGND, PGND,
         # GND_ISO
         r"^(?:A|D|P|S|C)?GND[A-Z0-9]*(?:_[A-Z0-9]+)*$",
-        r"^(?:VSS[A-Z0-9]*|GROUND|EARTH|CHASSIS)$",
-        # Trailing word: SHIELD_GND, MCU_VSS
-        r"_(?:A|D|P|S|C)?(?:GND|VSS)$",
+        # VSS family as a leading word: VSS, VSSA, VSS_1, VSS_USB
+        r"^VSS[A-Z0-9]*(?:_[A-Z0-9]+)*$",
+        r"^(?:GROUND|EARTH|CHASSIS)$",
+        # Trailing word: SHIELD_GND, MCU_VSS, ISO_GND_1
+        r"_(?:A|D|P|S|C)?(?:GND|VSS)(?:_?\d+)?$",
     )
 )
+
+
+_WORD_HYPHEN_RE = re.compile(r"(?<=[A-Z0-9])-(?=[A-Z0-9])", re.IGNORECASE)
 
 
 def _rail_base_name(net_name: str) -> str | None:
@@ -399,6 +410,17 @@ def _rail_base_name(net_name: str) -> str | None:
     if not base or _AUTO_NET_NAME_RE.match(base):
         return None
     return base
+
+
+def _rail_match_name(net_name: str) -> str | None:
+    """:func:`_rail_base_name` with word-separating hyphens written as ``_``.
+
+    ``VDD-USB`` -> ``VDD_USB``.  A hyphen that does not sit between two words
+    is a sign or a polarity mark (``-12V``, ``PWR_-12V``, ``USB_D-``) and
+    stays.
+    """
+    base = _rail_base_name(net_name)
+    return None if base is None else _WORD_HYPHEN_RE.sub("_", base)
 
 
 def is_unconnected_net_name(net_name: str) -> bool:
@@ -421,8 +443,10 @@ def is_ground_rail_name(net_name: str) -> bool:
 
     See the module comment above :data:`POWER_PIN_TYPES` for the rules.
     """
-    base = _rail_base_name(net_name)
+    base = _rail_match_name(net_name)
     if base is None:
+        return False
+    if base.upper().startswith("VSS") and _has_signal_qualifier(base):
         return False
     return any(rx.search(base) for rx in _GROUND_RAIL_NAME_RES)
 
@@ -430,15 +454,13 @@ def is_ground_rail_name(net_name: str) -> bool:
 def is_power_rail_name(net_name: str) -> bool:
     """Name-only heuristic: does *net_name* look like a (non-ground) power rail?
 
-    ``+3V3``, ``/+5V``, ``VBUS``, ``VDD_CORE``, ``3V3_MCU``, ``P3V3``,
+    ``+3V3``, ``/+5V``, ``VBUS``, ``VDD_CORE``, ``VDD-USB``, ``3V3_MCU``, ``P3V3``,
     ``VOUT_PRE`` -> True;
     ``USB_D+``, ``ISENSE_A+``, ``/PG_3V3``, ``TRIGGER_5V``, ``VBUS_DET``,
     ``unconnected-(U11-D+-Pad2)``, ``GND`` -> False.
     """
-    base = _rail_base_name(net_name)
-    if base is None:
-        return False
-    if any(rx.search(base) for rx in _GROUND_RAIL_NAME_RES):
+    base = _rail_match_name(net_name)
+    if base is None or is_ground_rail_name(net_name):
         return False
     if not base.startswith("+") and _has_signal_qualifier(base):
         return False

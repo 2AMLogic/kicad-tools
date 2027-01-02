@@ -500,20 +500,20 @@ class TestCheckI2CPullups:
         assert warnings[0].location != ""
 
 
-def _sda_warnings(tmp_path: Path, resistor_far_net: str) -> list:
-    """i2c_pullups warnings for an SDA net with one resistor to *resistor_far_net*."""
+def _sda_warnings(tmp_path: Path, resistor_far_net: str, sda_net: str = "SDA") -> list:
+    """i2c_pullups warnings for *sda_net* with one resistor to *resistor_far_net*."""
     components = [
         {
             "ref": "U1",
             "lib_id": "IC:DAC",
             "pins": [("1", "SDA", "bidirectional")],
-            "pin_nets": {"1": "SDA"},
+            "pin_nets": {"1": sda_net},
         },
         {
             "ref": "R1",
             "lib_id": "Device:R",
             "pins": [("1", "~", "passive"), ("2", "~", "passive")],
-            "pin_nets": {"1": "SDA", "2": resistor_far_net},
+            "pin_nets": {"1": sda_net, "2": resistor_far_net},
         },
     ]
     sch_path = tmp_path / "pullup_rail.kicad_sch"
@@ -525,12 +525,24 @@ def _sda_warnings(tmp_path: Path, resistor_far_net: str) -> list:
 class TestPullupRailSpellings:
     """Pull-up rails are recognised by the shared rail classifier (issue #12104)."""
 
-    @pytest.mark.parametrize("rail", ["+1V8", "+3V3A", "VBAT", "VSYS"])
+    @pytest.mark.parametrize("rail", ["+1V8", "+3V3A", "VBAT", "VSYS", "VDD-IO", "PWR_+12V"])
     def test_pullup_to_supply_accepted(self, tmp_path: Path, rail: str):
         assert _sda_warnings(tmp_path, rail) == []
 
-    @pytest.mark.parametrize("net", ["PG_3V3", "3V3_SENSE", "-5V", "VEE"])
+    @pytest.mark.parametrize("net", ["PG_3V3", "3V3_SENSE", "-5V", "VEE", "PWR_-12V"])
     def test_resistor_to_signal_or_negative_supply_is_not_a_pullup(self, tmp_path: Path, net: str):
         warnings = _sda_warnings(tmp_path, net)
         assert len(warnings) == 1
         assert "'SDA'" in warnings[0].message
+
+    def test_i2c_net_named_after_its_rail_still_needs_a_pullup(self, tmp_path: Path):
+        """``1V8_SDA`` reads as a rail name but is not its own supply."""
+        warnings = _sda_warnings(tmp_path, "GND", sda_net="1V8_SDA")
+        assert ["'1V8_SDA'" in w.message for w in warnings] == [True]
+        assert _sda_warnings(tmp_path, "+1V8", sda_net="1V8_SDA") == []
+
+    def test_resistor_between_two_i2c_nets_is_not_a_pullup(self, tmp_path: Path):
+        warnings = _sda_warnings(tmp_path, "1V8_SCL", sda_net="1V8_SDA")
+        assert len(warnings) == 2
+        assert "'1V8_SCL'" in warnings[0].message
+        assert "'1V8_SDA'" in warnings[1].message

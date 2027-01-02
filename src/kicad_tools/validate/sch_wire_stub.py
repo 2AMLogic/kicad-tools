@@ -16,9 +16,8 @@ Algorithm
 For every wire in every sheet of the design:
 
 1. Determine each endpoint's "free" status by checking whether it
-   touches any pin, junction, label, or no_connect.  An endpoint that
-   already coincides with one of those is connected and is silently
-   skipped.
+   touches any pin, junction, label, no_connect, or endpoint of
+   another wire.  Skip connected endpoints.
 2. For each free endpoint, search for the nearest pin within
    ``max_stub_grids * grid_mm`` mm along an axis-aligned direction
    (horizontal or vertical).  When the offset is an integer multiple
@@ -41,6 +40,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import chain
+
+from kicad_tools.geometry.point_index import PointIndex
 
 # Default KiCad schematic grid step in mm.
 DEFAULT_GRID_MM = 2.54
@@ -50,6 +52,9 @@ DEFAULT_GRID_MM = 2.54
 # with at most 4-5 decimal places, so 0.01 mm is well below any
 # meaningful drift.
 _COORD_EPS = 0.01
+
+# Wire owners are zero-based indices into the sheet's wires.
+_NON_WIRE = -1
 
 # Maximum number of grid steps to scan for a "missed-by-N-grids"
 # match.  Beyond 4 grid steps (10.16 mm) it's unlikely the user
@@ -90,46 +95,6 @@ class WireStubFinding:
 def _approx_eq(a: float, b: float, eps: float = _COORD_EPS) -> bool:
     """True when two floats are within ``eps``."""
     return abs(a - b) <= eps
-
-
-def _approx_point(p: tuple[float, float], q: tuple[float, float], eps: float = _COORD_EPS) -> bool:
-    return _approx_eq(p[0], q[0], eps) and _approx_eq(p[1], q[1], eps)
-
-
-def _endpoint_is_connected(
-    endpoint: tuple[float, float],
-    pin_positions: Iterable[tuple[str, str, float, float]],
-    junctions: Iterable,
-    labels_pos: Iterable[tuple[float, float]],
-    no_connects: Iterable[tuple[float, float]],
-    other_wires_endpoints: Iterable[tuple[float, float]],
-) -> bool:
-    """Return True if ``endpoint`` is connected to a real anchor.
-
-    Checks for:
-    - Coincident pin position
-    - Coincident junction
-    - Coincident label of any kind
-    - Coincident no-connect flag
-    - Coincident endpoint of any other wire (T-junctions through
-      proper connections still count -- KiCad does not require a
-      junction marker when only two wires meet at a non-T point).
-    """
-    ex, ey = endpoint
-    for _ref, _pin, px, py in pin_positions:
-        if _approx_eq(px, ex) and _approx_eq(py, ey):
-            return True
-    for j in junctions:
-        jx, jy = j.position
-        if _approx_eq(jx, ex) and _approx_eq(jy, ey):
-            return True
-    for lx, ly in labels_pos:
-        if _approx_eq(lx, ex) and _approx_eq(ly, ey):
-            return True
-    for nx, ny in no_connects:
-        if _approx_eq(nx, ex) and _approx_eq(ny, ey):
-            return True
-    return any(_approx_eq(ox, ex) and _approx_eq(oy, ey) for ox, oy in other_wires_endpoints)
 
 
 def _find_grid_aligned_pin(
@@ -255,40 +220,28 @@ def find_wire_stubs(
     findings: list[WireStubFinding] = []
 
     for sheet_path, sch in sheets:
+        # Sheet contents are parsed on first access and may raise.  Do not let
+        # anchors that no wire can use abort the check for the whole design.
+        wires = sch.wires
+        if not wires:
+            continue
         pin_positions = _resolve_pin_positions(sch, lib_symbols)
-        # Pre-compute label and no_connect positions for connection
-        # checks.
-        labels_pos: list[tuple[float, float]] = []
-        for lbl in sch.labels:
-            labels_pos.append(lbl.position)
-        for lbl in sch.hierarchical_labels:
-            labels_pos.append(lbl.position)
-        for lbl in sch.global_labels:
-            labels_pos.append(lbl.position)
-        no_connects = [(nc.position[0], nc.position[1]) for nc in sch.no_connects]
-        # Precompute every wire endpoint with its owning wire's index
-        # so we can check whether a given wire endpoint coincides with
-        # *another* wire (and is therefore part of a chain, not
-        # dangling).  Tracking the owning wire by index — not by
-        # position — keeps legitimate shared corners detectable.  A
-        # position-based filter would drop other wires that happen to
-        # share an endpoint with the wire under inspection.
-        indexed_endpoints: list[tuple[int, tuple[float, float]]] = []
-        for w_idx, w in enumerate(sch.wires):
-            indexed_endpoints.append((w_idx, w.start))
-            indexed_endpoints.append((w_idx, w.end))
+        anchors = PointIndex(_COORD_EPS)
+        for _ref, _pin, x, y in pin_positions:
+            anchors.add(x, y, _NON_WIRE)
+        for anchor in chain(
+            sch.junctions, sch.labels, sch.hierarchical_labels, sch.global_labels, sch.no_connects
+        ):
+            x, y = anchor.position
+            anchors.add(x, y, _NON_WIRE)
+        for w_idx, wire in enumerate(wires):
+            for x, y in (wire.start, wire.end):
+                anchors.add(x, y, w_idx)
 
-        for w_idx, wire in enumerate(sch.wires):
-            other_endpoints = [pos for idx, pos in indexed_endpoints if idx != w_idx]
+        for w_idx, wire in enumerate(wires):
             for endpoint_index, endpoint in enumerate((wire.start, wire.end)):
-                if _endpoint_is_connected(
-                    endpoint,
-                    pin_positions,
-                    sch.junctions,
-                    labels_pos,
-                    no_connects,
-                    other_endpoints,
-                ):
+                # Ignore both ends of this wire, but count other wires at a shared corner.
+                if any(owner != w_idx for owner in anchors.near(*endpoint)):
                     continue
                 match = _find_grid_aligned_pin(
                     endpoint,

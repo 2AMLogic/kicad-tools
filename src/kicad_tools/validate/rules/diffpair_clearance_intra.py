@@ -64,9 +64,9 @@ if TYPE_CHECKING:
 class DiffPairClearanceIntraRule(DRCRule):
     """Validate within-pair separation of differential-pair segments.
 
-    Iterates segment pairs on each copper layer; emits a violation when
-    two segments are detected as belonging to the same differential pair
-    AND their edge-to-edge separation is less than the pair's
+    On each copper layer, measures every segment of one half of a detected
+    differential pair against every segment of the other half; emits a
+    violation when their edge-to-edge separation is less than the pair's
     ``intra_pair_clearance`` threshold (after :data:`DRC_TOLERANCE`).
 
     The rule does NOT fire when:
@@ -240,13 +240,22 @@ class DiffPairClearanceIntraRule(DRCRule):
     ) -> list[DRCViolation]:
         """Check intra-pair clearance on a single copper layer.
 
-        Iterates segment-to-segment pairs (pads/vias intentionally out of
+        Measures segment-to-segment pairs (pads/vias intentionally out of
         scope -- inter-pair clearance for circular elements is enforced by
         the generic clearance rule).  A violation fires when both segments
         are on nets that form a detected diff pair AND the edge-to-edge
         separation is below the pair's intra threshold.
+
+        Only the segments of a detected pair's two nets are ever compared
+        (Issue #12064): the layer's segments are grouped by net once, and
+        each pair measures the product of its two groups.  A board's pair
+        segments are a small share of its copper, so scanning every segment
+        against every other one spent nearly all of its time on pairs it
+        then discarded.  The findings are exactly those of that scan, in
+        its order: of two segments, the one that comes first in the layer's
+        segment order is reported first, and the layer's findings are sorted
+        by the two segments' positions in that order.
         """
-        violations: list[DRCViolation] = []
         origin = board_origin(pcb)  # sheet-frame item names (Issue #6088)
 
         # Segments only (segment-to-segment scope per Issue #2560).
@@ -254,39 +263,51 @@ class DiffPairClearanceIntraRule(DRCRule):
             CopperElement.from_segment(seg, origin) for seg in pcb.segments_on_layer(layer_name)
         ]
 
-        for i, elem1 in enumerate(segments):
-            for elem2 in segments[i + 1 :]:
-                # Skip same-net (continuity) and unconnected.
-                if elem1.net_number == elem2.net_number:
-                    continue
-                if elem1.net_number == 0 or elem2.net_number == 0:
-                    continue
+        # Each net's segments, with their position in the layer's order.
+        by_net: dict[int, list[tuple[int, CopperElement]]] = {}
+        for index, elem in enumerate(segments):
+            by_net.setdefault(elem.net_number, []).append((index, elem))
 
-                # Only fire on segments belonging to the same detected pair.
-                key = (
-                    (elem1.net_number, elem2.net_number)
-                    if elem1.net_number <= elem2.net_number
-                    else (elem2.net_number, elem1.net_number)
-                )
-                if key not in diff_pair_set:
-                    continue
+        found: list[tuple[tuple[int, int], DRCViolation]] = []
+        for net_a, net_b in diff_pair_set:
+            # A pair is keyed (lower net, higher net); unconnected copper
+            # (net 0) and a net paired with itself (continuity) never fire.
+            if net_a >= net_b or net_a == 0 or net_b == 0:
+                continue
+            group_a = by_net.get(net_a)
+            group_b = by_net.get(net_b)
+            if not group_a or not group_b:
+                continue
 
-                threshold = self._threshold_for(
-                    elem1.net_number, elem2.net_number, fallback_clearance
-                )
+            threshold = self._threshold_for(net_a, net_b, fallback_clearance)
 
-                # Compute edge-to-edge clearance (reuses the same math the
-                # generic ClearanceRule uses; do NOT duplicate).
-                clearance, loc_x, loc_y = _segment_segment_clearance(elem1, elem2)
+            for index_a, elem_a in group_a:
+                for index_b, elem_b in group_b:
+                    # Earlier segment first: the finding's ``items`` and
+                    # ``nets`` follow the argument order.
+                    if index_a < index_b:
+                        position, elem1, elem2 = (index_a, index_b), elem_a, elem_b
+                    else:
+                        position, elem1, elem2 = (index_b, index_a), elem_b, elem_a
 
-                if not drc_clear(clearance, threshold):
-                    violations.append(
-                        self._create_violation(
-                            elem1, elem2, clearance, threshold, layer_name, loc_x, loc_y
+                    # Compute edge-to-edge clearance (reuses the same math the
+                    # generic ClearanceRule uses; do NOT duplicate).
+                    clearance, loc_x, loc_y = _segment_segment_clearance(elem1, elem2)
+
+                    if not drc_clear(clearance, threshold):
+                        found.append(
+                            (
+                                position,
+                                self._create_violation(
+                                    elem1, elem2, clearance, threshold, layer_name, loc_x, loc_y
+                                ),
+                            )
                         )
-                    )
 
-        return violations
+        # ``diff_pair_set`` has no order of its own; a segment pair belongs
+        # to exactly one net pair, so its position is a unique sort key.
+        found.sort(key=lambda entry: entry[0])
+        return [violation for _, violation in found]
 
     def _create_violation(
         self,

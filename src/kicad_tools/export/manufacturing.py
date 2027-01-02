@@ -3379,7 +3379,11 @@ class ManufacturingPackage:
             measure_footprint_hole_land_overlap,
             unmeasured_footprint_hole_land_overlap,
         )
-        from .via_land_overlap import measure_via_land_overlap, unmeasured_via_land_overlap
+        from .via_land_overlap import (
+            _Preparation,
+            measure_via_land_overlap,
+            unmeasured_via_land_overlap,
+        )
 
         assembly = result.assembly_result
         archive = Path(assembly.gerber_path) if assembly and assembly.gerber_path else None
@@ -3416,6 +3420,8 @@ class ManufacturingPackage:
             sha256 = _sha256_file(archive)
             with zipfile.ZipFile(archive) as opened:
                 board = PCB.load(str(self.pcb_path))
+                # Both measurements read the same plots and lands (Issue #12055).
+                prepared = _Preparation(board, opened, use_aux_origin)
                 for label, measure, unmeasured_one, extra in measurements:
                     try:
                         result.preflight_results.append(
@@ -3426,6 +3432,7 @@ class ManufacturingPackage:
                                 fabrication_process=result.fabrication_process,
                                 archive_name=name,
                                 archive_sha256=sha256,
+                                prepared=prepared,
                                 **extra,
                             )
                         )
