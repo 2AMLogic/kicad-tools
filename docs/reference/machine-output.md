@@ -41,6 +41,8 @@ use:
 - `normalize_format_alias(args)` — call once after `parse_args`; reconciles
   the two spellings so downstream code can keep checking a single attribute
   (`args.json` or `args.format`, whichever it historically used).
+- `format_is_json(args)` — predicate for commands that only carry `--format`;
+  it ignores any legacy `--json` boolean.
 - `wants_json(args)` — one-shot predicate that checks both spellings without
   mutating the namespace.
 - `stdout_to_stderr_when(active)` — context manager that captures stdout
