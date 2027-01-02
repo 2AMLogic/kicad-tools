@@ -5,6 +5,9 @@ from pathlib import Path
 
 import pytest
 
+# Two pads on net SIG joined by one 5 mm radius semicircle on F.Cu (15.71 mm).
+COPPER_ARC_PCB = Path(__file__).parent / "fixtures" / "copper_arc_routed.kicad_pcb"
+
 
 class TestPcbQuery:
     """Tests for pcb_query.py CLI."""
@@ -275,6 +278,80 @@ class TestPcbQuery:
         captured = capsys.readouterr()
         data = json.loads(captured.out)
         assert isinstance(data, dict)
+
+    @pytest.mark.parametrize("selector", ["SIG", "1"])
+    def test_net_detail_json_measures_copper_arc(self, selector, capsys, monkeypatch):
+        """A curved track counts toward a net's length and layers (Issue #12169)."""
+        from kicad_tools.cli.pcb_query import main
+
+        monkeypatch.setattr(
+            "sys.argv", ["pcb-query", str(COPPER_ARC_PCB), "net", selector, "--format", "json"]
+        )
+        main()
+
+        data = json.loads(capsys.readouterr().out)
+        assert data["number"] == 1
+        assert data["trace_length_mm"] == 15.71
+        assert data["layers"] == ["F.Cu"]
+        # ``segments`` stays a count of straight segments.
+        assert data["segments"] == 0
+        assert data["vias"] == 0
+        assert data["pads"] == [{"ref": "J1", "pad": "1"}, {"ref": "J2", "pad": "1"}]
+
+    def test_net_detail_text_measures_copper_arc(self, capsys, monkeypatch):
+        """Net detail text reports the swept arc length (Issue #12169)."""
+        from kicad_tools.cli.pcb_query import main
+
+        monkeypatch.setattr("sys.argv", ["pcb-query", str(COPPER_ARC_PCB), "net", "SIG"])
+        main()
+
+        out = capsys.readouterr().out
+        assert "Trace segments: 0" in out
+        assert "Total length: 15.71 mm" in out
+        assert "Layers: F.Cu" in out
+
+    @pytest.mark.parametrize("layer_args", [[], ["--layer", "F.Cu"]])
+    def test_traces_json_measures_copper_arc(self, layer_args, capsys, monkeypatch):
+        """An arc-only layer is reported with its length and width (Issue #12169)."""
+        from kicad_tools.cli.pcb_query import main
+
+        monkeypatch.setattr(
+            "sys.argv",
+            ["pcb-query", str(COPPER_ARC_PCB), "traces", *layer_args, "--format", "json"],
+        )
+        main()
+
+        assert json.loads(capsys.readouterr().out) == {
+            "F.Cu": {"segments": 0, "total_length_mm": 15.71, "widths_mm": [0.25]}
+        }
+
+    def test_traces_text_measures_copper_arc(self, capsys, monkeypatch):
+        """Traces text reports the swept arc length per layer and overall (Issue #12169)."""
+        from kicad_tools.cli.pcb_query import main
+
+        monkeypatch.setattr(
+            "sys.argv", ["pcb-query", str(COPPER_ARC_PCB), "traces", "--layer", "F.Cu"]
+        )
+        main()
+
+        out = capsys.readouterr().out
+        assert "F.Cu:\n  Segments: 0\n  Total length: 15.71 mm\n  Widths: 0.250 mm" in out
+        assert "Total: 0 segments, 15.71 mm" in out
+
+    def test_traces_layer_filter_excludes_copper_arc_on_other_layer(self, capsys, monkeypatch):
+        """``--layer`` filters arcs as well as straight segments (Issue #12169)."""
+        from kicad_tools.cli.pcb_query import main
+
+        argv = ["pcb-query", str(COPPER_ARC_PCB), "traces", "--layer", "B.Cu"]
+        monkeypatch.setattr("sys.argv", [*argv, "--format", "json"])
+        main()
+        assert json.loads(capsys.readouterr().out) == {}
+
+        monkeypatch.setattr("sys.argv", argv)
+        main()
+        out = capsys.readouterr().out
+        assert "F.Cu" not in out
+        assert "Total: 0 segments, 0.00 mm" in out
 
     def test_vias_command(self, minimal_pcb: Path, capsys, monkeypatch):
         """Test vias command."""

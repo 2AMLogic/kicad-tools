@@ -2797,6 +2797,20 @@ class Arc(Segment):
         return node
 
 
+def _trace_length(segments: Iterable[Segment], arcs: Iterable[Arc]) -> float:
+    """Centerline length in mm of straight segments plus copper arcs.
+
+    Arcs contribute their swept length, never the chord. Via travel is not
+    copper trace length and is not part of this total.
+    """
+    total = 0.0
+    for seg in segments:
+        dx = seg.end[0] - seg.start[0]
+        dy = seg.end[1] - seg.start[1]
+        total += math.sqrt(dx * dx + dy * dy)
+    return total + sum(arc.length for arc in arcs)
+
+
 @dataclass
 class Via:
     """PCB via."""
@@ -6827,16 +6841,9 @@ class PCB:
 
     def total_trace_length(self, layer: str | None = None) -> float:
         """Calculate total trace length in mm."""
-        import math
-
-        total = 0.0
-        for seg in self._segments:
-            if layer is None or seg.layer == layer:
-                dx = seg.end[0] - seg.start[0]
-                dy = seg.end[1] - seg.start[1]
-                total += math.sqrt(dx * dx + dy * dy)
-        total += sum(arc.length for arc in self._arcs if layer is None or arc.layer == layer)
-        return total
+        if layer is None:
+            return _trace_length(self._segments, self._arcs)
+        return _trace_length(self.segments_on_layer(layer), self.arcs_on_layer(layer))
 
     def summary(self) -> dict:
         """Get board summary statistics.
