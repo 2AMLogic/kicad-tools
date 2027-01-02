@@ -422,6 +422,17 @@ def segment_clearance(
     return center_dist - width_a / 2 - width_b / 2
 
 
+def require_finite_track(*points: tuple[float, float], kind: str = "segment") -> None:
+    """Raise ``ValueError`` unless every point of a copper track is finite.
+
+    A NaN distance compares false with any reach, so a malformed track could
+    hide a short depending on track order (#12297).  Callers check each track
+    once, not every pair.
+    """
+    if not all(math.isfinite(v) for point in points for v in point):
+        raise ValueError(f"Copper {kind} coordinates must be finite (got {points})")
+
+
 # ---------------------------------------------------------------------------
 # Footprint pad rotation (KiCad convention)
 # ---------------------------------------------------------------------------

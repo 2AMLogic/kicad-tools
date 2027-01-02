@@ -87,6 +87,13 @@ def test_point_segment_distance_clamps_to_the_segment():
         ((((0.0, 0.0), (10.0, 0.0))), (((0.0, 3.0), (10.0, 3.0))), 3.0),
         # T-junction stopping short of the trunk.
         ((((0.0, 0.0), (10.0, 0.0))), (((5.0, 1.5), (5.0, 5.0))), 1.5),
+        # Shared endpoint.
+        ((((0.0, 0.0), (4.0, 0.0))), (((4.0, 0.0), (7.0, 4.0))), 0.0),
+        # Zero-length segment (a round drill) against a segment, on and off it.
+        ((((5.0, 0.0), (5.0, 0.0))), (((0.0, 0.0), (10.0, 0.0))), 0.0),
+        ((((0.0, 0.0), (10.0, 0.0))), (((13.0, 4.0), (13.0, 4.0))), 5.0),
+        # Two zero-length segments.
+        ((((0.0, 0.0), (0.0, 0.0))), (((3.0, 4.0), (3.0, 4.0))), 5.0),
     ],
 )
 def test_segment_centerline_distance_matches_shapely(a, b, expected):

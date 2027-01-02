@@ -63,6 +63,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.core.geometry import require_finite_track
 from kicad_tools.geometry.copper import (
     CONTACT_AREA_EPSILON,
     collinear_overlap_length,
@@ -382,6 +383,8 @@ def _edge_contact(a: Any, b: Any) -> bool:
 def _straight_track_item(index: int, seg: Segment) -> CopperItem | None:
     from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
 
+    # In-memory edits can bypass the checks in the parser and add_trace().
+    require_finite_track(seg.start, seg.end)
     poly = segment_copper_polygon(seg.start, seg.end, seg.width)
     if poly is None:
         return None
