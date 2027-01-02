@@ -300,14 +300,6 @@ def _two_pad_routed_pcb() -> str:
     )
 
 
-def _run_check_only_connectivity(pcb_path: Path) -> tuple[int, str]:
-    """Drive ``kct check --only connectivity`` end-to-end and return (rc, stdout)."""
-    from kicad_tools.cli.check_cmd import main
-
-    rc = main([str(pcb_path), "--only", "connectivity"])
-    return rc, ""  # capsys handled by individual tests
-
-
 class TestConnectivityRuleUnit:
     """Direct invocation of :class:`ConnectivityRule.check`."""
 
