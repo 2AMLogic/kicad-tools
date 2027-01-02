@@ -15,6 +15,7 @@ pytest.importorskip("cmaes", reason="cmaes not installed (optional 'placement'/'
 from kicad_tools.cli.optimize_placement_cmd import (  # noqa: E402
     _build_footprint_sizes,
     _build_hv_context,
+    _component_placements,
     _create_strategy,
     _evaluate,
     _generate_seed,
@@ -22,7 +23,6 @@ from kicad_tools.cli.optimize_placement_cmd import (  # noqa: E402
     _print_score,
     _read_board_data,
     _read_current_vector,
-    _vector_to_placements,
     _write_placements_to_pcb_atomic,
     run_optimize_placement,
 )
@@ -41,6 +41,7 @@ from kicad_tools.placement.vector import (
     PadDef,
     PlacementVector,
     bounds,
+    decode,
 )
 
 # ---------------------------------------------------------------------------
@@ -160,14 +161,14 @@ def tmp_pcb(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-class TestVectorToPlacements:
-    def test_converts_vector_to_component_placements(self, simple_components):
+class TestComponentPlacements:
+    def test_converts_decoded_components_to_component_placements(self, simple_components):
         data = np.array(
             [10.0, 5.0, 0.0, 0.0, 20.0, 5.0, 1.0, 0.0, 15.0, 10.0, 0.0, 0.0],
             dtype=np.float64,
         )
         vector = PlacementVector(data=data)
-        placements = _vector_to_placements(vector, simple_components)
+        placements = _component_placements(decode(vector, simple_components))
         assert len(placements) == 3
         assert placements[0].reference == "R1"
         assert placements[0].x == 10.0
