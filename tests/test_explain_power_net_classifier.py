@@ -107,6 +107,9 @@ POWER_RAILS = [
     "VCC-3V3",
     "MCU_VDD_1",
     "PWR_-12V",
+    "VDD USB",
+    "MCU_AVDD",
+    "MCU_ADC_VDD",
 ]
 
 # More signals next to rail-ish words: a derived-signal qualifier
@@ -137,7 +140,10 @@ NOT_RAILS = [
     "VBUS-DET",
     "VDD-EN",
     "PG-3V3",
+    "VDD EN",
     "VSS_SENSE",
+    # A later ground word rules out a supply
+    "VIN_GND_USB",
 ]
 
 
@@ -173,6 +179,10 @@ def test_rail_adjacent_signal_names_are_not_power(name: str) -> None:
         "VSS_ADC",
         "GND-USB",
         "ISO_GND_1",
+        "GND USB",
+        "GND_3.3V",
+        "MCU_GNDA",
+        "3.3V_GNDA",
     ],
 )
 def test_ground_rails_are_supply_but_not_power(name: str) -> None:

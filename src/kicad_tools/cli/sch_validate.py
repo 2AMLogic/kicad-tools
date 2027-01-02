@@ -2128,8 +2128,8 @@ _NON_POSITIVE_SUPPLY_RE = re.compile(
     # a sign or a separator, so the polarity is unknown.  A VCC, VDD or VBUS
     # rail is positive whatever follows, so VCC-3V3 is not excluded.
     | ^(?!(?:A|D|P|IO)?V(?:CC|DD|BUS)).*-\d+(?:\.\d+)?V
-    # Supply return: VIN_RTN, VIN-RTN, VOUT_N, 12V_RET1
-    | [_-](?:RTN|RET|RETURN|NEG|N)\d*(?:[_-]|$)
+    # Supply return: VIN_RTN, VIN-RTN, VIN RTN, VOUT_N, 12V_RET1
+    | [_\s-](?:RTN|RET|RETURN|NEG|N)\d*(?:[_\s-]|$)
     """,
     re.IGNORECASE | re.VERBOSE,
 )

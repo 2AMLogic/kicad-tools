@@ -218,13 +218,16 @@ NET_CLASS_PATTERNS: dict[NetClass, list[str]] = {
 #   not a rail;
 # * rail keywords match as a leading word -- ``VDD_CORE``, ``VCCIO``,
 #   ``VBUS_FUSED``, ``VOUT_PRE`` -- or as a trailing word (``SENSOR_VDD``,
-#   ``USB_VBUS``), which may carry an index (``MCU_VDD_1``, ``ISO_GND_1``);
+#   ``USB_VBUS``, ``MCU_AVDD``, ``ADC_GNDA``), which may carry an index
+#   (``MCU_VDD_1``, ``ISO_GND_1``);
 #   ``PWR``/``POWER`` only as the whole name, because
 #   ``PWR_LED``/``POWER_GOOD`` are signals;
-# * a hyphen between two words separates them just like ``_`` does
-#   (``VDD-USB``, ``GND-USB``, ``VBUS-DET``; issue #12104).  Any other hyphen
-#   is a sign or a polarity mark and is kept: ``-12V``, ``PWR_-12V``,
+# * a space, or a hyphen between two words, separates them just like ``_``
+#   does (``VDD USB``, ``GND-USB``, ``VBUS-DET``; issue #12104).  Any other
+#   hyphen is a sign or a polarity mark and is kept: ``-12V``, ``PWR_-12V``,
 #   ``USB_D-``;
+# * a ground word after the first word rules out a *power* rail, whatever
+#   leads the name: ``3.3V_GNDA`` is a ground, and ``VIN_GND_USB`` is neither;
 # * a qualifier word that names a *signal derived from* a rail -- ``_SENSE``,
 #   ``_DET``, ``_EN``, ``_FB``, ``_PG`` ... (:data:`_SIGNAL_QUALIFIERS`) --
 #   makes the name a signal: ``VBUS_DET``, ``VIN_SENSE``, ``3V3_EN``,
@@ -344,7 +347,14 @@ _SUPPLY_FAMILY_SIGNAL_QUALIFIERS: frozenset[str] = _SIGNAL_QUALIFIERS - {
     "ADC", "REF", "MON", "DIV", "SET", "ADJ", "SEL", "INT",
 }  # fmt: skip
 
-_SUPPLY_FAMILY_RE = re.compile(r"^(?:A|D|P|IO)?V(?:CC|DD|EE|SS)", re.IGNORECASE)
+# VCC/VDD family word and ground word as they appear *after* another word:
+# MCU_AVDD, SENSOR_DVDD, ADC_GNDA, MCU_VSS.
+_TRAILING_SUPPLY = r"_(?:A|D|P|IO)?V(?:CC|DD)[AD]?(?:_?\d+)?$"
+_LATER_GROUND = r"_(?:A|D|P|S|C)?(?:GND|VSS)[AD]?"
+_LATER_GROUND_RE = re.compile(rf"{_LATER_GROUND}\d*(?:_|$)", re.IGNORECASE)
+
+# Leading or trailing, so that MCU_ADC_VDD reads like VDD_ADC.
+_SUPPLY_FAMILY_RE = re.compile(rf"^(?:A|D|P|IO)?V(?:CC|DD|EE|SS)|{_TRAILING_SUPPLY}", re.IGNORECASE)
 
 _POWER_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p, re.IGNORECASE)
@@ -365,8 +375,10 @@ _POWER_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
         rf"VMOTOR|VPWR|VDRIVE|VM|VAA|VUSB)\d*{_QUALIFIERS}$",
         # PWR / POWER only as the whole name: PWR_LED / POWER_GOOD are signals
         rf"^(?:PWR|POWER)\d*(?:_{_VOLTAGE})?$",
-        # Rail keyword as the trailing word: SENSOR_VDD, USB_VBUS, MCU_VDD_1
-        r"_(?:(?:VCC|VDD|VBUS|VBAT)(?:_?\d+)?|PWR)$",
+        # Rail keyword as the trailing word: SENSOR_VDD, MCU_AVDD, MCU_VDD_1,
+        # USB_VBUS
+        _TRAILING_SUPPLY,
+        r"_(?:(?:VBUS|VBAT)(?:_?\d+)?|PWR)$",
     )
 )
 
@@ -374,7 +386,7 @@ _POWER_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
 def _has_signal_qualifier(base: str) -> bool:
     """True when a qualifier word after the first marks a derived signal."""
     qualifiers = (
-        _SUPPLY_FAMILY_SIGNAL_QUALIFIERS if _SUPPLY_FAMILY_RE.match(base) else _SIGNAL_QUALIFIERS
+        _SUPPLY_FAMILY_SIGNAL_QUALIFIERS if _SUPPLY_FAMILY_RE.search(base) else _SIGNAL_QUALIFIERS
     )
     # Trailing digits are an index, not part of the word: VIN_EN2, 3V3_PG1.
     return any(tok.rstrip("0123456789") in qualifiers for tok in base.upper().split("_")[1:])
@@ -384,18 +396,18 @@ _GROUND_RAIL_NAME_RES: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p, re.IGNORECASE)
     for p in (
         # GND family as a leading word: GND, GNDA, GNDD, GNDPWR, AGND, PGND,
-        # GND_ISO
-        r"^(?:A|D|P|S|C)?GND[A-Z0-9]*(?:_[A-Z0-9]+)*$",
+        # GND_ISO, GND_3.3V
+        rf"^(?:A|D|P|S|C)?GND[A-Z0-9]*{_QUALIFIERS}$",
         # VSS family as a leading word: VSS, VSSA, VSS_1, VSS_USB
-        r"^VSS[A-Z0-9]*(?:_[A-Z0-9]+)*$",
+        rf"^VSS[A-Z0-9]*{_QUALIFIERS}$",
         r"^(?:GROUND|EARTH|CHASSIS)$",
-        # Trailing word: SHIELD_GND, MCU_VSS, ISO_GND_1
-        r"_(?:A|D|P|S|C)?(?:GND|VSS)(?:_?\d+)?$",
+        # Trailing word: SHIELD_GND, MCU_VSS, ADC_GNDA, ISO_GND_1
+        rf"{_LATER_GROUND}(?:_?\d+)?$",
     )
 )
 
 
-_WORD_HYPHEN_RE = re.compile(r"(?<=[A-Z0-9])-(?=[A-Z0-9])", re.IGNORECASE)
+_WORD_SEPARATOR_RE = re.compile(r"\s+|(?<=[A-Z0-9])-(?=[A-Z0-9])", re.IGNORECASE)
 
 
 def _rail_base_name(net_name: str) -> str | None:
@@ -413,14 +425,14 @@ def _rail_base_name(net_name: str) -> str | None:
 
 
 def _rail_match_name(net_name: str) -> str | None:
-    """:func:`_rail_base_name` with word-separating hyphens written as ``_``.
+    """:func:`_rail_base_name` with every word separator written as ``_``.
 
-    ``VDD-USB`` -> ``VDD_USB``.  A hyphen that does not sit between two words
-    is a sign or a polarity mark (``-12V``, ``PWR_-12V``, ``USB_D-``) and
-    stays.
+    ``VDD-USB`` and ``VDD USB`` -> ``VDD_USB``.  A hyphen that does not sit
+    between two words is a sign or a polarity mark (``-12V``, ``PWR_-12V``,
+    ``USB_D-``) and stays.
     """
     base = _rail_base_name(net_name)
-    return None if base is None else _WORD_HYPHEN_RE.sub("_", base)
+    return None if base is None else _WORD_SEPARATOR_RE.sub("_", base)
 
 
 def is_unconnected_net_name(net_name: str) -> bool:
@@ -460,7 +472,7 @@ def is_power_rail_name(net_name: str) -> bool:
     ``unconnected-(U11-D+-Pad2)``, ``GND`` -> False.
     """
     base = _rail_match_name(net_name)
-    if base is None or is_ground_rail_name(net_name):
+    if base is None or is_ground_rail_name(net_name) or _LATER_GROUND_RE.search(base):
         return False
     if not base.startswith("+") and _has_signal_qualifier(base):
         return False

@@ -525,7 +525,10 @@ def _sda_warnings(tmp_path: Path, resistor_far_net: str, sda_net: str = "SDA") -
 class TestPullupRailSpellings:
     """Pull-up rails are recognised by the shared rail classifier (issue #12104)."""
 
-    @pytest.mark.parametrize("rail", ["+1V8", "+3V3A", "VBAT", "VSYS", "VDD-IO", "PWR_+12V"])
+    @pytest.mark.parametrize(
+        "rail",
+        ["+1V8", "+3V3A", "VBAT", "VSYS", "VDD-IO", "PWR_+12V", "MCU_AVDD", "SENSOR_DVDD"],
+    )
     def test_pullup_to_supply_accepted(self, tmp_path: Path, rail: str):
         assert _sda_warnings(tmp_path, rail) == []
 

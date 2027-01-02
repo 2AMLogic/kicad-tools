@@ -744,7 +744,16 @@ class TestRailNameSpellings:
 
     @pytest.mark.parametrize(
         ("supply", "ground"),
-        [("VDD-USB", "GND-USB"), ("VDD_USB", "GND_USB"), ("MCU_VDD_1", "MCU_VSS_1")],
+        [
+            ("VDD-USB", "GND-USB"),
+            ("VDD_USB", "GND_USB"),
+            ("VDD USB", "GND USB"),
+            ("MCU_VDD_1", "MCU_VSS_1"),
+            ("MCU_AVDD", "MCU_GNDA"),
+            ("ADC_AVCC", "ADC_GNDA"),
+            ("RF_DVDD", "RF_GNDD"),
+            ("MCU_ADC_VDD", "MCU_ADC_GND"),
+        ],
     )
     def test_swapped_pin_pair_on_qualified_rails_flagged(
         self, tmp_path: Path, supply: str, ground: str
@@ -768,11 +777,18 @@ class TestRailNameSpellings:
         sch_path.write_text(_make_single_ic_schematic("IC:Chip", pins, {"1": supply, "2": ground}))
         assert check_power_pin_polarity(str(sch_path)) == []
 
-    @pytest.mark.parametrize("net", ["VSS_1", "VSS_A", "VSS-1", "ISO_GND_1"])
-    def test_vdd_pin_on_numbered_ground_flagged(self, tmp_path: Path, net: str):
+    @pytest.mark.parametrize(
+        "net", ["VSS_1", "VSS_A", "VSS-1", "ISO_GND_1", "GND_3.3V", "AGND_3.3V", "VSS_3.3V"]
+    )
+    def test_vdd_pin_on_qualified_ground_flagged(self, tmp_path: Path, net: str):
         issues = _polarity_issues(tmp_path, "VDD", net)
         assert [i.severity for i in issues] == ["error"]
         assert f"negative net '{net}'" in issues[0].message
+
+    @pytest.mark.parametrize("net", ["3.3V_GNDA", "VIN_GNDD", "3.3V_GND_A", "VIN_GND_USB"])
+    def test_gnd_pin_on_ground_named_after_a_supply_not_flagged(self, tmp_path: Path, net: str):
+        """The ground word decides, not the voltage or ``VIN`` before it."""
+        assert _polarity_issues(tmp_path, "GND", net) == []
 
     @pytest.mark.parametrize("net", ["PWR_-12V", "/psu/POWER2_-1.8V"])
     def test_gnd_pin_on_signed_voltage_after_prefix(self, tmp_path: Path, net: str):
@@ -803,6 +819,12 @@ class TestRailNameMatchers:
             "VCC-IO",
             "5V-USB",
             "MCU_VDD_1",
+            "VDD USB",
+            "MCU_AVDD",
+            "SENSOR_DVDD",
+            "MCU_IOVDD_1",
+            # ADC names what the rail feeds, as in VDD_ADC.
+            "MCU_ADC_VDD",
             "PWR_+12V",
             # VCC/VDD/VBUS are positive, so this hyphen is a separator.
             "VCC-3V3",
@@ -815,7 +837,22 @@ class TestRailNameMatchers:
         assert not _is_power_negative_net(net)
 
     @pytest.mark.parametrize(
-        "net", ["GND", "GNDPWR", "VSS", "VSSA", "AGND", "/mcu/GND", "VSS_1", "VSS_ADC", "GND-USB"]
+        "net",
+        [
+            "GND",
+            "GNDPWR",
+            "VSS",
+            "VSSA",
+            "AGND",
+            "/mcu/GND",
+            "VSS_1",
+            "VSS_ADC",
+            "GND-USB",
+            "GND USB",
+            "GND_3.3V",
+            "MCU_GNDA",
+            "3.3V_GNDA",
+        ],
     )
     def test_ground(self, net: str):
         assert _is_power_negative_net(net)
@@ -843,7 +880,10 @@ class TestRailNameMatchers:
             "VOUT_N",
             "VIN-RTN",
             "VOUT-N",
+            "VIN RTN",
+            "VOUT N",
             "PWR_-12V",
+            "PWR -12V",
             "/psu/POWER2_-1.8V",
             # The hyphen may be a sign here, so the polarity is unknown.
             "PWR-12V",
@@ -869,6 +909,8 @@ class TestRailNameMatchers:
             "3V3-EN",
             "VBUS_DET",
             "VDD-SENSE",
+            "VDD EN",
+            "MCU_AVDD_EN",
             "VSS_SENSE",
             "SDA",
             "Net-(R1-Pad2)",
