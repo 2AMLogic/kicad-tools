@@ -134,16 +134,10 @@ def build_wire_graph(
         ps = PowerSymbol.from_symbol_sexp(sym_sexp, schematic.lib_symbol_lookup)
         if ps:
             coord = to_coord(*ps.position)
-            net_name = ps.value or ps.lib_id.split(":", 1)[-1]
-            # PWR_FLAG is an ERC annotation, not a real net name.
-            # It must not contribute a net name; like every pin or power
-            # symbol it connects at wire endpoints only and never splits
-            # a wire's interior.
-            if net_name == "PWR_FLAG":
-                special_points.add(coord)
-                continue
-            net_names[coord] = net_name
+            # Driver flags still connect at endpoints, but never name a net.
             special_points.add(coord)
+            if net_name := ps.net_name:
+                net_names[coord] = net_name
 
     if extra_points:
         special_points.update(extra_points)

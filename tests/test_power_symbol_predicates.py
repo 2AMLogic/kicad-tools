@@ -183,6 +183,12 @@ def test_is_power_flag_matches_symbol_name_only():
     assert not flag("myproj:PWR_FLAG_ALT")
 
 
+def test_label_power_symbol_uses_identity_to_distinguish_flags_from_rails():
+    assert LabelPowerSymbol("myproj:PWR_FLAG", (0, 0), value="NEWNET").net_name is None
+    assert LabelPowerSymbol("myproj:VCC", (0, 0), value="PWR_FLAG").net_name == "PWR_FLAG"
+    assert LabelPowerSymbol("myproj:VCC", (0, 0)).net_name == "VCC"
+
+
 # --- ``#`` reference only decides when no library entry exists -------------
 
 
@@ -336,6 +342,91 @@ def test_reconnect_pin_keeps_other_pins_on_their_net_in_kicad_netlist(tmp_path, 
         ("R2", "1"): "VCC",
         ("R2", "2"): "GND",
     }
+
+
+def _move_symbol(sch, ref, x, y):
+    at = sch.get_symbol(ref)._sexp.find_child("at")
+    at.set_atom(0, x)
+    at.set_atom(1, y)
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize(
+    ("x", "direct"),
+    [(100.33, True), (100.33, False), (101.5999, False)],
+    ids=["adjacent-symbol", "adjacent-wire", "label-would-bridge-wire"],
+)
+def test_reconnect_pin_preserves_adjacent_ground_in_kicad_netlist(tmp_path, x, direct):
+    """R2.2 is left of R1's VCC endpoint, on a separate net."""
+    path = tmp_path / POWER_SHEET.name
+    text = POWER_SHEET.read_text().replace('"power:GND"', '"kicad_tools_pwr:GND"')
+    sch = SchemaSchematic(parse_string(text))
+    for wire in sch.sexp.find_children("wire"):
+        if wire.find("xy").get_float(0) == 127.0:  # R2's original wires
+            sch.sexp.remove(wire)
+    _move_symbol(sch, "R2", x, 36.83)
+    _move_symbol(sch, "#PWR03", x, 26.67)
+    _move_symbol(sch, "#PWR04", x, 40.64 if direct else 45.72)
+    sch.add_wire((x, 33.02), (x, 26.67))
+    if not direct:
+        sch.add_wire((x, 40.64), (x, 45.72))
+    sch.save(path)
+
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "NEWNET"]
+    assert sch_reconnect_pin.main(argv) == 0
+    netlist = export_netlist(path, tmp_path / "out.net", fallback=False)
+    assert netlist.get_net_by_pin("R1", "1").name == "NEWNET"
+    assert netlist.get_net_by_pin("R1", "2").name == "GND"
+    assert netlist.get_net_by_pin("R2", "1").name == "VCC"
+    assert netlist.get_net_by_pin("R2", "2").name == "GND"
+
+
+def _flag_on_pin(tmp_path, value, *, label=False, lib="mylib"):
+    """Place a driver flag directly on R2.1, ahead of VCC in both trace and file order."""
+    source = REPO / "tests/fixtures/erc_two_sheet/power_driver_on_subsheet/sub.kicad_sch"
+    sch = SchemaSchematic(
+        parse_string(source.read_text().replace("power:PWR_FLAG", f"{lib}:PWR_FLAG"))
+    )
+    sch.sexp.remove(sch.sexp.find_children("wire")[1])  # old flag branch
+    sch.sexp.remove(sch.sexp.find_child("junction"))
+    _move_symbol(sch, "#FLG01", 101.6, 46.99)
+    for prop in sch.get_symbol("#FLG01")._sexp.find_children("property"):
+        if prop.get_string(0) == "Value":
+            prop.set_atom(1, value)
+    rail = sch.get_symbol("#PWR02")._sexp
+    sch.sexp.remove(rail)
+    if label:
+        sch.add_label("VCC", (101.6, 40.64))
+    else:
+        sch.sexp.append(rail)
+    path = tmp_path / source.name
+    sch.save(path)
+    return path
+
+
+@pytest.mark.parametrize("value", ["PWR_FLAG", "NEWNET"])
+@pytest.mark.parametrize("label", [False, True], ids=["rail", "label"])
+def test_reconnect_pin_ignores_flag_on_existing_net(tmp_path, capsys, value, label):
+    path = _flag_on_pin(tmp_path, value, label=label)
+    before = path.read_bytes()
+    argv = [str(path), "--ref", "R2", "--pin", "1", "--to-net", "VCC"]
+    assert sch_reconnect_pin.main(argv) == 0
+    assert "Pin already connected to VCC" in capsys.readouterr().out
+    assert path.read_bytes() == before
+    pin_map = sch_pin_map.resolve_pin_map(SchemaSchematic.load(path))
+    assert pin_map["R2"]["pins"]["1"]["net"] == "VCC"
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize(("lib", "target"), [("mylib", "NEWNET"), ("power", "PWR_FLAG")])
+def test_reconnect_pin_to_flag_value_still_changes_the_net(tmp_path, lib, target):
+    path = _flag_on_pin(tmp_path, target, lib=lib)
+    before = export_netlist(path, tmp_path / "before.net", fallback=False)
+    assert before.get_net_by_pin("R2", "1").name == "VCC"
+    argv = [str(path), "--ref", "R2", "--pin", "1", "--to-net", target]
+    assert sch_reconnect_pin.main(argv) == 0
+    after = export_netlist(path, tmp_path / "after.net", fallback=False)
+    assert after.get_net_by_pin("R2", "1").name == target
 
 
 def test_reconnect_pin_reads_the_net_from_the_symbol_value(tmp_path, capsys):

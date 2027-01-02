@@ -25,6 +25,11 @@ POWER_LIB_PREFIXES = ("power:", "kicad_tools_pwr:")
 LibSymbolLookup = Callable[[str], "SExp | None"]
 
 
+def is_power_flag(lib_id: str) -> bool:
+    """Identify a PWR_FLAG driver by symbol name, independent of library and Value."""
+    return lib_id.rsplit(":", 1)[-1] == "PWR_FLAG"
+
+
 def direct_child(node: SExp, name: str) -> SExp | None:
     """Return *node*'s first direct (non-descendant) child called *name*."""
     return next((c for c in node.children if not c.is_atom and c.name == name), None)

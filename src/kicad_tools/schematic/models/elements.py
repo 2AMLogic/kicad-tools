@@ -24,7 +24,7 @@ from kicad_tools.sexp.builders import (
     uuid_node,
     wire_node,
 )
-from kicad_tools.sexp.power import is_power_symbol
+from kicad_tools.sexp.power import is_power_flag, is_power_symbol
 
 if TYPE_CHECKING:
     from .symbol import SymbolDef
@@ -377,7 +377,7 @@ class PowerSymbol:
         its Value ``"PWR_FLAG"`` as a global net name and merge every flagged
         rail into one ``PWR_FLAG`` net.
         """
-        return self.lib_id.rsplit(":", 1)[-1] == "PWR_FLAG"
+        return is_power_flag(self.lib_id)
 
     @property
     def net_name(self) -> str | None:

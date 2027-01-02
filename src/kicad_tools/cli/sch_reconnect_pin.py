@@ -26,11 +26,15 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
+from math import copysign
 from pathlib import Path
 
 from kicad_tools.cli.sch_json import add_format_flag, record, run_with_json_summary
+from kicad_tools.core.geometry import point_to_segment_distance
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
 from kicad_tools.schema import LibraryManager, Schematic
 from kicad_tools.schema.instances import build_instance_path, find_project_name
@@ -38,11 +42,31 @@ from kicad_tools.schema.label import PowerSymbol
 from kicad_tools.schema.library import LibrarySymbol
 from kicad_tools.schematic.grid import snap_to_grid
 from kicad_tools.sexp import SExp
+from kicad_tools.sexp.power import is_power_flag
 
-from .sch_wire_common import POINT_TOLERANCE, _find_wires_at_point, resolve_pin_position
+from .sch_wire_common import _wire_start_end, resolve_pin_position
 
 # Standard KiCad grid spacing
 GRID = 2.54
+Point = tuple[float, float]
+UNITS_PER_MM = 10_000
+
+
+def _schematic_units(mm: float) -> int:
+    """Round to the nearest 0.0001 mm, with ties away from zero."""
+    return int(mm * UNITS_PER_MM + copysign(0.5, mm))
+
+
+def _connection_point(point: Point) -> Point:
+    """Round to KiCad schematic precision, including off-grid endpoints.
+
+    In KiCad 10.0.9's netlist, 40.64001 mm connects to 40.64 mm but
+    40.6401 mm does not. The micron buckets for proximity searches would
+    merge all three.
+    """
+
+    x, y = point
+    return _schematic_units(x) / UNITS_PER_MM, _schematic_units(y) / UNITS_PER_MM
 
 
 @dataclass
@@ -58,178 +82,105 @@ class StubTrace:
     """Result of tracing a connection stub from a pin position."""
 
     wires: list[SExp] = field(default_factory=list)
-    power_symbols: list[SExp] = field(default_factory=list)
+    power_symbols: dict[SExp, PowerSymbol] = field(default_factory=dict)
     labels: list[SExp] = field(default_factory=list)
     global_labels: list[SExp] = field(default_factory=list)
-    is_stub: bool = True  # True if no other pins connect to these wires
-    far_end: tuple[float, float] | None = None  # endpoint opposite the pin
+    is_stub: bool = True  # No branch along the chain of wires
+    far_end: Point | None = None  # endpoint opposite the pin
+    label_pos: Point | None = None  # safe endpoint for a replacement label
 
-
-def _points_match(
-    a: tuple[float, float], b: tuple[float, float], tolerance: float = POINT_TOLERANCE
-) -> bool:
-    """Check whether two points are within tolerance."""
-    return abs(a[0] - b[0]) <= tolerance and abs(a[1] - b[1]) <= tolerance
-
-
-def _wire_endpoints(wire_sexp: SExp) -> list[tuple[float, float]]:
-    """Extract the two endpoints of a wire S-expression."""
-    pts_node = wire_sexp.find("pts")
-    if not pts_node:
-        return []
-    endpoints = []
-    for xy in pts_node.find_all("xy"):
-        x = xy.get_float(0) or 0.0
-        y = xy.get_float(1) or 0.0
-        endpoints.append((x, y))
-    return endpoints
-
-
-def _other_endpoint(wire_sexp: SExp, point: tuple[float, float]) -> tuple[float, float] | None:
-    """Return the wire endpoint that is NOT at *point*."""
-    eps = _wire_endpoints(wire_sexp)
-    if len(eps) < 2:
+    @property
+    def current_net(self) -> str | None:
+        """Prefer a named rail, then a global or local label. Skip driver flags."""
+        for power in self.power_symbols.values():
+            if name := power.net_name:
+                return name
+        for label in self.global_labels + self.labels:
+            if name := label.get_string(0):
+                return name
         return None
-    if _points_match(eps[0], point):
-        return eps[1]
-    if _points_match(eps[1], point):
-        return eps[0]
-    return None
 
-
-def _find_power_symbols_at_point(
-    schematic: Schematic,
-    point: tuple[float, float],
-    tolerance: float = POINT_TOLERANCE,
-) -> list[SExp]:
-    """Find power symbols, from any library, placed at *point*."""
-    matches = []
-    for sym_sexp in schematic.sexp.find_children("symbol"):
-        if PowerSymbol.from_symbol_sexp(sym_sexp, schematic.lib_symbol_lookup) is None:
-            continue
-        at = sym_sexp.find("at")
-        if not at:
-            continue
-        sx = at.get_float(0) or 0.0
-        sy = at.get_float(1) or 0.0
-        if abs(sx - point[0]) <= tolerance and abs(sy - point[1]) <= tolerance:
-            matches.append(sym_sexp)
-    return matches
-
-
-def _find_labels_at_point(
-    schematic: Schematic,
-    point: tuple[float, float],
-    tolerance: float = POINT_TOLERANCE,
-) -> list[SExp]:
-    """Find local labels at *point*."""
-    matches = []
-    for lbl_sexp in schematic.sexp.find_all("label"):
-        at = lbl_sexp.find("at")
-        if not at:
-            continue
-        lx = at.get_float(0) or 0.0
-        ly = at.get_float(1) or 0.0
-        if abs(lx - point[0]) <= tolerance and abs(ly - point[1]) <= tolerance:
-            matches.append(lbl_sexp)
-    return matches
-
-
-def _find_global_labels_at_point(
-    schematic: Schematic,
-    point: tuple[float, float],
-    tolerance: float = POINT_TOLERANCE,
-) -> list[SExp]:
-    """Find global labels at *point*."""
-    matches = []
-    for lbl_sexp in schematic.sexp.find_all("global_label"):
-        at = lbl_sexp.find("at")
-        if not at:
-            continue
-        lx = at.get_float(0) or 0.0
-        ly = at.get_float(1) or 0.0
-        if abs(lx - point[0]) <= tolerance and abs(ly - point[1]) <= tolerance:
-            matches.append(lbl_sexp)
-    return matches
+    def placement(self, pin_pos: Point, is_power: bool) -> tuple[Point, bool]:
+        """Choose the new attachment point and whether to wire it to the pin."""
+        if not is_power:
+            if self.label_pos is None:
+                raise ValueError("No safe endpoint for the label. It would connect another wire.")
+            point = self.label_pos
+        elif self.is_stub and self.far_end:
+            point = self.far_end
+        else:
+            point = (pin_pos[0], snap_to_grid(pin_pos[1] + GRID))
+        return point, self.is_stub and _connection_point(pin_pos) != _connection_point(point)
 
 
 def trace_stub(
     schematic: Schematic,
-    pin_pos: tuple[float, float],
+    pin_pos: Point,
     exclude_ref: str = "",
 ) -> StubTrace:
-    """Trace the connection stub from *pin_pos* outward.
+    """Follow wires from the pin and collect attachments at the reached endpoints.
 
-    Follows wires from the pin position, collecting:
-    - wire segments in the chain
-    - power symbols / labels at the far end
-    Returns a StubTrace describing the connection.
-
-    A connection is considered a "stub" (removable) when the wires only
-    connect to the pin and a naming element (power symbol or label) with
-    no branches to other component pins.
+    Even a single grid step can separate two unrelated nets, so a proximity
+    search is unsafe for edits.
     """
     result = StubTrace()
-
-    visited_wires: set[int] = set()
-    frontier: list[tuple[float, float]] = [pin_pos]
-    visited_points: set[tuple[int, int]] = set()
-    far_points: list[tuple[float, float]] = []
-
-    while frontier:
-        pt = frontier.pop()
-        pt_key = (int(pt[0] * 100), int(pt[1] * 100))
-        if pt_key in visited_points:
+    wires_at: dict[Point, list[tuple[SExp, Point]]] = defaultdict(list)
+    untraced: dict[SExp, tuple[Point, Point]] = {}
+    for wire in schematic.sexp.find_children("wire"):
+        start, end = map(_connection_point, _wire_start_end(wire))
+        if start == end:
             continue
-        visited_points.add(pt_key)
+        untraced[wire] = (start, end)
+        wires_at[start].append((wire, end))
+        wires_at[end].append((wire, start))
 
-        wires_here = _find_wires_at_point(schematic, pt)
-        for w in wires_here:
-            wid = id(w)
-            if wid in visited_wires:
-                continue
-            visited_wires.add(wid)
-            result.wires.append(w)
-            other = _other_endpoint(w, pt)
-            if other is not None:
+    pin_pos = _connection_point(pin_pos)
+    frontier = [pin_pos]
+    visited: set[Point] = set()
+    while frontier:
+        point = frontier.pop()
+        if point in visited:
+            continue
+        visited.add(point)
+        wires_here = wires_at[point]
+        if point != pin_pos:
+            result.far_end = point
+            if len(wires_here) > 2:  # Branch on a shared bus
+                result.is_stub = False
+
+        for wire, other in wires_here:
+            # Collect each segment only from the first end we visit.
+            if other not in visited:
+                result.wires.append(wire)
+                del untraced[wire]
                 frontier.append(other)
 
-        # Check for power symbols / labels at this point
-        pwr = _find_power_symbols_at_point(schematic, pt)
-        result.power_symbols.extend(pwr)
-
-        labels = _find_labels_at_point(schematic, pt)
-        result.labels.extend(labels)
-
-        glabels = _find_global_labels_at_point(schematic, pt)
-        result.global_labels.extend(glabels)
-
-        if not _points_match(pt, pin_pos):
-            far_points.append(pt)
-
-    if far_points:
-        result.far_end = far_points[-1]
-
-    # Determine whether this is a simple stub (no branching to other pins).
-    # Heuristic: a stub has at most a linear chain of wires. If any
-    # intermediate point has more than 2 wires it is a branch / shared bus.
-    wire_count_per_point: dict[tuple[int, int], int] = {}
-    for w in result.wires:
-        for ep in _wire_endpoints(w):
-            key = (int(ep[0] * 100), int(ep[1] * 100))
-            wire_count_per_point[key] = wire_count_per_point.get(key, 0) + 1
-
-    pin_key = (int(pin_pos[0] * 100), int(pin_pos[1] * 100))
-    for key, cnt in wire_count_per_point.items():
-        if key == pin_key:
-            continue
-        # A far-end point touched by only 1 wire is fine (terminus).
-        # A mid-point touched by exactly 2 wires is a pass-through.
-        # More than 2 means a junction / branch -> shared bus.
-        if cnt > 2:
-            result.is_stub = False
+    # Unlike a power symbol, a label can join another wire along its
+    # interior or even one schematic unit away (KiCad 10.0.9 netlist).
+    # Try the old stub end first, then the pin.
+    for candidate in (result.far_end if result.is_stub else None, pin_pos):
+        if candidate is not None and not any(
+            _schematic_units(point_to_segment_distance(*candidate, *start, *end)) <= 1
+            for start, end in untraced.values()
+        ):
+            result.label_pos = candidate
             break
 
+    def attached(tag: str) -> Iterator[SExp]:
+        for node in schematic.sexp.find_children(tag):
+            at = node.find_child("at")
+            if at is None:
+                continue
+            x, y = at.get_float(0), at.get_float(1)
+            if x is not None and y is not None and _connection_point((x, y)) in visited:
+                yield node
+
+    for node in attached("symbol"):
+        power = PowerSymbol.from_symbol_sexp(node, schematic.lib_symbol_lookup)
+        if power is not None:
+            result.power_symbols[node] = power
+    result.global_labels.extend(attached("global_label"))
+    result.labels.extend(attached("label"))
     return result
 
 
@@ -241,6 +192,9 @@ def _is_power_net(name: str, schematic: Schematic) -> bool:
     or the name matches common power-symbol naming conventions.
     """
     lib_id = f"power:{name}"
+    if is_power_flag(lib_id):
+        # A literal --to-net PWR_FLAG needs a label to name the net.
+        return False
     if schematic.get_lib_symbol(lib_id) is not None:
         return True
     # Heuristic: names like GND, GNDA, GNDD, VCC, +3V3, +5V, etc.
@@ -278,29 +232,13 @@ def _make_power_lib_sym(name: str) -> LibrarySymbol:
     )
 
 
-def _get_power_symbol_name(sym_sexp: SExp) -> str:
-    """Net a power symbol drives: its Value, else its library symbol name."""
-    for prop in sym_sexp.find_all("property"):
-        if prop.get_string(0) == "Value":
-            if value := prop.get_string(1):
-                return value
-            break
-    lid = sym_sexp.find("lib_id")
-    return (lid.get_string(0) or "").split(":", 1)[-1] if lid else ""
-
-
-def _get_label_text(lbl_sexp: SExp) -> str:
-    """Extract the text from a label or global_label S-expression."""
-    return lbl_sexp.get_string(0) or ""
-
-
 def plan_reconnect(
     schematic: Schematic,
     lib_manager: LibraryManager,
     reference: str,
     pin_number: str,
     to_net: str,
-) -> tuple[list[PlannedAction], tuple[float, float] | None, StubTrace | None]:
+) -> tuple[list[PlannedAction], Point | None, StubTrace | None]:
     """Plan the reconnection without modifying the schematic.
 
     Returns (planned_actions, pin_position, stub_trace).
@@ -308,127 +246,58 @@ def plan_reconnect(
     planned: list[PlannedAction] = []
 
     # 1. Resolve pin position
-    pos = resolve_pin_position(schematic, lib_manager, reference, pin_number)
+    # Snapping an off-grid library pin can move it onto a different net.
+    pos = resolve_pin_position(schematic, lib_manager, reference, pin_number, snap_to_grid=False)
     if pos is None:
         return planned, None, None
 
     # 2. Trace existing connection
     stub = trace_stub(schematic, pos, exclude_ref=reference)
 
-    # Determine current net name from the stub
-    current_net = None
-    for ps in stub.power_symbols:
-        current_net = _get_power_symbol_name(ps)
-        if current_net:
-            break
-    if current_net is None:
-        for gl in stub.global_labels:
-            current_net = _get_label_text(gl)
-            if current_net:
-                break
-    if current_net is None:
-        for ll in stub.labels:
-            current_net = _get_label_text(ll)
-            if current_net:
-                break
-
-    # Check if already connected to target
-    if current_net == to_net:
+    if stub.current_net == to_net:
         planned.append(PlannedAction("no_op", f"Pin already connected to {to_net}"))
         return planned, pos, stub
 
     # 3. Plan removal of old connection
-    if stub.is_stub and stub.wires:
-        for _w in stub.wires:
+    if stub.is_stub:
+        for _ in stub.wires:
             planned.append(PlannedAction("remove_wire", "Remove stub wire segment"))
-        for ps in stub.power_symbols:
-            name = _get_power_symbol_name(ps)
-            planned.append(PlannedAction("remove_symbol", f"Remove orphaned power symbol {name}"))
-        for gl in stub.global_labels:
-            text = _get_label_text(gl)
-            planned.append(PlannedAction("remove_label", f"Remove orphaned global label {text}"))
-        for ll in stub.labels:
-            text = _get_label_text(ll)
-            planned.append(PlannedAction("remove_label", f"Remove orphaned label {text}"))
-    elif not stub.is_stub:
-        # Shared bus: only remove the naming element, keep wires
-        for ps in stub.power_symbols:
-            name = _get_power_symbol_name(ps)
-            planned.append(
-                PlannedAction(
-                    "remove_symbol", f"Remove power symbol {name} (shared bus wires preserved)"
-                )
-            )
-        for gl in stub.global_labels:
-            text = _get_label_text(gl)
-            planned.append(
-                PlannedAction(
-                    "remove_label", f"Remove global label {text} (shared bus wires preserved)"
-                )
-            )
-        for ll in stub.labels:
-            text = _get_label_text(ll)
-            planned.append(
-                PlannedAction("remove_label", f"Remove label {text} (shared bus wires preserved)")
-            )
+
+    def plan_removal(kind: str, item: str) -> None:
+        if stub.is_stub:
+            description = f"Remove orphaned {item}"
+        else:
+            description = f"Remove {item} (shared bus wires preserved)"
+        planned.append(PlannedAction(kind, description))
+
+    for ps in stub.power_symbols.values():
+        plan_removal("remove_symbol", f"power symbol {ps.net_name or ps.lib_id}")
+    for label in stub.global_labels:
+        plan_removal("remove_label", f"global label {label.get_string(0)}")
+    for label in stub.labels:
+        plan_removal("remove_label", f"label {label.get_string(0)}")
 
     # 4. Plan placement of new connection
     is_power = _is_power_net(to_net, schematic)
-
-    # Need to embed library symbol?
+    place_pos, need_wire = stub.placement(pos, is_power)
+    coords = f"({place_pos[0]:.2f}, {place_pos[1]:.2f})"
     if is_power:
         lib_id = f"power:{to_net}"
         if schematic.get_lib_symbol(lib_id) is None:
             planned.append(PlannedAction("embed", f"Embed library definition for {lib_id}"))
-        # Place position: reuse far_end if we removed a stub, else offset from pin
-        if stub.is_stub and stub.far_end:
-            place_pos = stub.far_end
-        else:
-            place_pos = (pos[0], snap_to_grid(pos[1] + GRID))
-        planned.append(
-            PlannedAction(
-                "add_power",
-                f"Place power symbol {to_net} at ({place_pos[0]:.2f}, {place_pos[1]:.2f})",
-            )
-        )
-        # Wire from pin to power symbol if not at same position
-        if not _points_match(pos, place_pos):
-            if stub.is_stub and stub.wires or not stub.wires:
-                planned.append(
-                    PlannedAction(
-                        "add_wire",
-                        f"Wire from pin to {to_net} at ({place_pos[0]:.2f}, {place_pos[1]:.2f})",
-                    )
-                )
+        planned.append(PlannedAction("add_power", f"Place power symbol {to_net} at {coords}"))
     else:
-        # Signal net -> place global label
-        if stub.is_stub and stub.far_end:
-            place_pos = stub.far_end
-        elif stub.wires:
-            # Non-stub with wires: place label at pin position
-            place_pos = pos
-        else:
-            place_pos = pos
-        planned.append(
-            PlannedAction(
-                "add_label",
-                f"Place global label {to_net} at ({place_pos[0]:.2f}, {place_pos[1]:.2f})",
-            )
-        )
-        if not _points_match(pos, place_pos) and stub.is_stub:
-            planned.append(
-                PlannedAction(
-                    "add_wire",
-                    f"Wire from pin to label at ({place_pos[0]:.2f}, {place_pos[1]:.2f})",
-                )
-            )
+        planned.append(PlannedAction("add_label", f"Place global label {to_net} at {coords}"))
+    if need_wire:
+        target = to_net if is_power else "label"
+        planned.append(PlannedAction("add_wire", f"Wire from pin to {target} at {coords}"))
 
     return planned, pos, stub
 
 
 def execute_reconnect(
     schematic: Schematic,
-    pin_pos: tuple[float, float],
+    pin_pos: Point,
     stub: StubTrace,
     to_net: str,
     project_name: str = "",
@@ -436,48 +305,20 @@ def execute_reconnect(
 ) -> None:
     """Execute the reconnection, modifying the schematic in place."""
 
-    current_net = None
-    for ps in stub.power_symbols:
-        current_net = _get_power_symbol_name(ps)
-        if current_net:
-            break
-    if current_net == to_net:
+    if stub.current_net == to_net:
         return  # no-op
 
     is_power = _is_power_net(to_net, schematic)
-
-    # Determine placement position before removal
-    if stub.is_stub and stub.far_end:
-        place_pos = stub.far_end
-    elif not stub.wires:
-        if is_power:
-            place_pos = (pin_pos[0], snap_to_grid(pin_pos[1] + GRID))
-        else:
-            place_pos = pin_pos
-    else:
-        if is_power:
-            place_pos = (pin_pos[0], snap_to_grid(pin_pos[1] + GRID))
-        else:
-            place_pos = pin_pos
+    place_pos, need_wire = stub.placement(pin_pos, is_power)
 
     # Remove old connection elements
     if stub.is_stub:
         for w in stub.wires:
             schematic.sexp.remove(w)
-        for ps in stub.power_symbols:
-            schematic.sexp.remove(ps)
-        for gl in stub.global_labels:
-            schematic.sexp.remove(gl)
-        for ll in stub.labels:
-            schematic.sexp.remove(ll)
-    else:
-        # Shared bus: only remove naming elements
-        for ps in stub.power_symbols:
-            schematic.sexp.remove(ps)
-        for gl in stub.global_labels:
-            schematic.sexp.remove(gl)
-        for ll in stub.labels:
-            schematic.sexp.remove(ll)
+    for node in stub.power_symbols:
+        schematic.sexp.remove(node)
+    for label in stub.global_labels + stub.labels:
+        schematic.sexp.remove(label)
 
     # Place new connection
     if is_power:
@@ -495,12 +336,7 @@ def execute_reconnect(
     else:
         schematic.add_global_label(to_net, place_pos)
 
-    # Add wire from pin to new element if needed
-    need_wire = not _points_match(pin_pos, place_pos)
-    if stub.is_stub and need_wire:
-        schematic.add_wire(pin_pos, place_pos)
-    elif not stub.wires and need_wire:
-        # Pin had no existing connection -- add wire to new element
+    if need_wire:
         schematic.add_wire(pin_pos, place_pos)
 
     schematic.invalidate_cache()
@@ -531,7 +367,11 @@ def run_reconnect_pin(args) -> int:
     lib_manager.load_embedded(sch)
 
     # Plan
-    planned, pos, stub = plan_reconnect(sch, lib_manager, args.ref, args.pin, args.to_net)
+    try:
+        planned, pos, stub = plan_reconnect(sch, lib_manager, args.ref, args.pin, args.to_net)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     if pos is None:
         print(

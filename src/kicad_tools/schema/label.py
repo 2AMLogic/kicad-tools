@@ -10,7 +10,7 @@ import uuid as uuid_mod
 from dataclasses import dataclass
 
 from kicad_tools.sexp import SExp
-from kicad_tools.sexp.power import LibSymbolLookup, is_power_symbol
+from kicad_tools.sexp.power import LibSymbolLookup, is_power_flag, is_power_symbol
 
 
 def label_net_name(text: str, sheet_path: str | None = None) -> str:
@@ -225,6 +225,13 @@ class PowerSymbol:
     rotation: float = 0
     uuid: str = ""
     value: str = ""  # The net name (GND, +5V, etc.)
+
+    @property
+    def net_name(self) -> str | None:
+        """The placed rail name. A PWR_FLAG declares a driver even if its Value was edited."""
+        if is_power_flag(self.lib_id):
+            return None
+        return self.value or self.lib_id.split(":", 1)[-1]
 
     @classmethod
     def from_symbol_sexp(

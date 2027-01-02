@@ -24,7 +24,7 @@ from kicad_tools.schema import LibraryManager, Schematic
 # Minimal schematic: C1 (Device:C) at (100, 80), pin 2 connected via a
 # stub wire to a GNDA power symbol.  Pin 2 of Device:C is at (0, -3.81)
 # rotation 90 in library coords, which at instance rotation 0 puts pin 2
-# at approximately (100, 83.81) snapped to (100, 83.82).
+# at (100, 83.81). KiCad leaves a wire starting at 83.82 disconnected.
 #
 # The stub wire goes from pin position to (100, 88.9) where the GNDA
 # power symbol sits.
@@ -90,7 +90,7 @@ SCHEMATIC_POWER_STUB = """\
       )
     )
   )
-  (wire (pts (xy 100 83.82) (xy 100 88.9))
+  (wire (pts (xy 100 83.81) (xy 100 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-stub-1")
   )
@@ -116,6 +116,60 @@ def _make_lib_manager(sch: Schematic) -> LibraryManager:
 
 
 # ---- Tests ----
+
+
+def test_reconnect_does_not_cross_a_gap_to_a_nearby_wire(tmp_path):
+    content = SCHEMATIC_POWER_STUB.replace("(xy 100 83.81)", "(xy 100 83.82)")
+    sch = _load_from_string(content, tmp_path)
+    _, pos, stub = plan_reconnect(sch, _make_lib_manager(sch), "C1", "2", "SIG")
+    assert pos == (100, 83.81)
+    assert stub is not None and not stub.wires
+    execute_reconnect(sch, pos, stub, "SIG")
+    assert [wire.start for wire in sch.wires] == [(100, 83.82)]
+    assert sch.get_symbol("#PWR01").value == "GNDA"
+    assert sch.global_labels[0].position == pos
+
+
+def test_reconnect_uses_the_actual_off_grid_pin_offset(tmp_path):
+    content = SCHEMATIC_POWER_STUB.replace("(at 0 -3.81 90)", "(at 0 -3.82 90)")
+    sch = _load_from_string(content.replace("(xy 100 83.81)", "(xy 100 83.82)"), tmp_path)
+    _, pos, stub = plan_reconnect(sch, _make_lib_manager(sch), "C1", "2", "SIG")
+    assert pos == (100, 83.82)
+    assert stub is not None and stub.current_net == "GNDA"
+
+
+def test_reconnect_rewires_a_one_grid_step_stub(tmp_path):
+    sch = _load_from_string(SCHEMATIC_POWER_STUB.replace("88.9", "85.08"), tmp_path)
+    planned, pos, stub = plan_reconnect(sch, _make_lib_manager(sch), "C1", "2", "SIG")
+    assert pos is not None and stub is not None
+    assert any(action.kind == "add_wire" for action in planned)
+    execute_reconnect(sch, pos, stub, "SIG")
+    assert [(wire.start, wire.end) for wire in sch.wires] == [(pos, (100, 85.08))]
+    assert sch.global_labels[0].position == (100, 85.08)
+
+
+def test_reconnect_keeps_labels_off_the_traced_endpoints(tmp_path):
+    sch = _load_from_string(SCHEMATIC_POWER_STUB, tmp_path)
+    sch.add_label("LOCAL", (100.0001, 88.9))
+    sch.add_global_label("OTHER", (101.27, 83.81))
+    _, pos, stub = plan_reconnect(sch, _make_lib_manager(sch), "C1", "2", "SIG")
+    assert pos is not None and stub is not None
+    execute_reconnect(sch, pos, stub, "SIG")
+    assert [label.text for label in sch.labels] == ["LOCAL"]
+    assert {label.text for label in sch.global_labels} == {"OTHER", "SIG"}
+
+
+def test_reconnect_refuses_to_bridge_another_wire_at_either_end(tmp_path, capsys):
+    sch = _load_from_string(SCHEMATIC_POWER_STUB, tmp_path)
+    # A label on either end of the stub would join a crossing wire.
+    for y in (83.81, 88.9):
+        sch.add_wire((95, y), (105, y))
+    sch.save()
+    before = sch.path.read_bytes()
+    argv = [str(sch.path), "--ref", "C1", "--pin", "2", "--to-net", "SIG"]
+    assert reconnect_main(argv) == 1
+    assert "another wire" in capsys.readouterr().err
+    assert sch.path.read_bytes() == before
 
 
 class TestPowerToPowerReconnect:
@@ -429,7 +483,7 @@ class TestSharedBusPreservation:
       )
     )
   )
-  (wire (pts (xy 100 83.82) (xy 100 88.9))
+  (wire (pts (xy 100 83.81) (xy 100 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-1")
   )
@@ -441,7 +495,7 @@ class TestSharedBusPreservation:
     (stroke (width 0) (type default))
     (uuid "wire-2b")
   )
-  (wire (pts (xy 110 83.82) (xy 110 88.9))
+  (wire (pts (xy 110 83.81) (xy 110 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-3")
   )
@@ -536,7 +590,7 @@ class TestLibraryEmbedding:
       )
     )
   )
-  (wire (pts (xy 100 83.82) (xy 100 88.9))
+  (wire (pts (xy 100 83.81) (xy 100 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-stub-1")
   )
@@ -626,7 +680,7 @@ class TestMultiWireStub:
       )
     )
   )
-  (wire (pts (xy 100 83.82) (xy 100 88.9))
+  (wire (pts (xy 100 83.81) (xy 100 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-1")
   )
