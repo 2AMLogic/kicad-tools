@@ -317,7 +317,6 @@ src/kicad_tools/export/assembly.py	assignment	Incompatible types in assignment (
 src/kicad_tools/export/assembly.py	assignment	Incompatible types in assignment (expression has type "Path | None", variable has type "Path")
 src/kicad_tools/export/bom_enrich.py	assignment	Incompatible types in assignment (expression has type "PackageMismatch | None", variable has type "ValueMismatch | None")
 src/kicad_tools/export/bom_enrich.py	assignment	Incompatible types in assignment (expression has type "ValueMismatch | PackageMismatch | None", variable has type "ValueMismatch | None")
-src/kicad_tools/export/bom_formats.py	misc	Key expression in dictionary comprehension has incompatible type "str"; expected type "tuple[Any, ...]"
 src/kicad_tools/export/dsn.py	arg-type	Argument "drill" to "ViaInfo" has incompatible type "float | None"; expected "float"
 src/kicad_tools/export/dsn.py	union-attr	Item "None" of "SExp | None" has no attribute "children"
 src/kicad_tools/export/dsn.py	union-attr	Item "None" of "SExp | None" has no attribute "children"
