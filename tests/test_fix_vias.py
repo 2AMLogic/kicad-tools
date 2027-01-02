@@ -312,6 +312,49 @@ class TestFixVias:
 class TestCLI:
     """Tests for the CLI interface."""
 
+    def test_public_in_pad_abbreviations(self):
+        from kicad_tools.cli.parser import create_parser
+
+        parser = create_parser()
+        flag = "--relocate-in-pad"
+        for length in range(3, len(flag) + 1):
+            args = parser.parse_args(["fix-vias", "board.kicad_pcb", flag[:length]])
+            assert args.relocate_in_pad and not args.relocate_pad_edge
+
+    def test_public_resize_defaults_and_global_quiet(self, pcb_with_undersized_vias, capsys):
+        import json
+
+        from kicad_tools.cli import main as kct_main
+
+        options = [
+            str(pcb_with_undersized_vias),
+            "--drill",
+            "0",
+            "--diameter",
+            "0",
+            "--dry-run",
+            "--format",
+            "json",
+        ]
+        assert kct_main(["fix-vias", *options]) == 0
+        public = json.loads(capsys.readouterr().out)
+        assert (public["target_drill_mm"], public["target_diameter_mm"]) == (0.3, 0.6)
+        assert kct_main(["-q", "fix-vias", *options]) == 0
+        assert capsys.readouterr().out == ""
+
+        # The standalone parser has always honored explicit zero values.
+        assert main(options) == 0
+        standalone = json.loads(capsys.readouterr().out)
+        assert (standalone["target_drill_mm"], standalone["target_diameter_mm"]) == (0, 0)
+
+    def test_public_even_if_supported_requires_in_pad(self, pcb_with_undersized_vias, capsys):
+        from kicad_tools.cli import main as kct_main
+
+        with pytest.raises(SystemExit) as exc:
+            kct_main(["fix-vias", str(pcb_with_undersized_vias), "--even-if-supported"])
+        assert exc.value.code == 2
+        assert "--even-if-supported requires --relocate-in-pad" in capsys.readouterr().err
+
     def test_dry_run(self, pcb_with_undersized_vias: Path, capsys):
         """Dry run should show changes but not modify file."""
         original_content = pcb_with_undersized_vias.read_text()
@@ -1798,6 +1841,71 @@ class TestGetBoardOuterLayers:
         start, end = get_board_outer_layers(doc)
         assert start == "F.Cu"
         assert end == "B.Cu"
+
+    @pytest.mark.parametrize(
+        "table,expected",
+        [
+            # Issue #12155: the display name after the type is not the type.  Reading
+            # it as one made "In1.Cu"/"In2.Cu" the only copper layers found here.
+            (
+                '(0 "F.Cu" signal "Top") (1 "In1.Cu" power "mixed")'
+                ' (2 "In2.Cu" signal "jumper") (31 "B.Cu" signal "Bottom")',
+                ("F.Cu", "B.Cu"),
+            ),
+            # ...and a display name spelling "power" ended the stack at In1.Cu.
+            (
+                '(0 "F.Cu" signal "power") (1 "In1.Cu" power "signal") (31 "B.Cu" signal)',
+                ("F.Cu", "B.Cu"),
+            ),
+            # Outer layers of every copper type, declared back to front.
+            (
+                '(31 "B.Cu" jumper) (2 "In2.Cu" power) (1 "In1.Cu" signal) (0 "F.Cu" mixed)',
+                ("F.Cu", "B.Cu"),
+            ),
+            # A board from before KiCad 6 keeps its own outer names.
+            ("(0 Top signal) (1 VDD power) (31 Bottom signal)", ("Top", "Bottom")),
+            ("(0 F.Cu signal) (1 GND power) (2 PWR power) (31 B.Cu signal)", ("F.Cu", "B.Cu")),
+            # Fewer than two copper layers declared: the documented fallback.
+            ('(0 "F.Cu" signal) (44 "Edge.Cuts" user)', ("F.Cu", "B.Cu")),
+        ],
+    )
+    def test_outer_layers_come_from_the_type_field(self, tmp_path: Path, table, expected):
+        pcb_file = tmp_path / "typed.kicad_pcb"
+        pcb_file.write_text(f"(kicad_pcb (version 20240108) (layers {table}))")
+
+        assert get_board_outer_layers(parse_file(pcb_file)) == expected
+
+    def test_same_layer_via_is_saved_on_the_outer_layers(self, tmp_path: Path, capsys):
+        """Issue #12155: the repaired via's saved tokens are the board's outer pair.
+
+        Asserted on the written file: reloading reads any keyword-less via as
+        ``F.Cu``/``B.Cu`` whatever its ``(layers ...)`` pair says.
+        """
+        import json
+
+        pcb_file = tmp_path / "named.kicad_pcb"
+        pcb_file.write_text(
+            """(kicad_pcb
+          (version 20240108)
+          (generator "test")
+          (general (thickness 1.6))
+          (layers (0 "F.Cu" signal "Top") (1 "In1.Cu" power "mixed")
+                  (2 "In2.Cu" signal "jumper") (31 "B.Cu" signal "Bottom"))
+          (setup (pad_to_mask_clearance 0))
+          (net 0 "")
+          (net 1 "GND")
+          (via (at 10 10) (size 0.8) (drill 0.4) (layers "F.Cu" "F.Cu") (net 1))
+        )
+        """
+        )
+        fixed = tmp_path / "fixed.kicad_pcb"
+
+        assert main([str(pcb_file), "--layers", "4", "--format", "json", "-o", str(fixed)]) == 0
+
+        (fix,) = json.loads(capsys.readouterr().out)["same_layer_fixes"]
+        assert (fix["new_start_layer"], fix["new_end_layer"]) == ("F.Cu", "B.Cu")
+        (via,) = parse_file(fixed).find_all("via")
+        assert via.find("layers").get_atoms() == ["F.Cu", "B.Cu"]
 
 
 # ======================================================

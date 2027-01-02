@@ -274,6 +274,11 @@ class CacheKey:
         min_trace_floor = getattr(rules, "min_trace_width_floor", None)
         if min_trace_floor:
             rules_data["min_trace_width_floor"] = float(min_trace_floor)
+        # Issue #12172: the via floor raises the built-in net-class via sizes
+        # the same way, so it keys the entry on the same terms.
+        min_via_floor = getattr(rules, "min_via_diameter_floor", None)
+        if min_via_floor:
+            rules_data["min_via_diameter_floor"] = float(min_via_floor)
         # Issue #6243: authored per-net minima change which routes are legal.
         # Only keyed when present, so every floor-free key is unchanged.
         if getattr(rules, "net_clearance_floors", None):
@@ -490,6 +495,11 @@ class SubProblemSignature:
         min_trace_floor = getattr(rules, "min_trace_width_floor", None)
         if min_trace_floor:
             rules_data["min_trace_width_floor"] = float(min_trace_floor)
+        # Issue #12172: the via floor raises the built-in net-class via sizes
+        # the same way, so it keys the entry on the same terms.
+        min_via_floor = getattr(rules, "min_via_diameter_floor", None)
+        if min_via_floor:
+            rules_data["min_via_diameter_floor"] = float(min_via_floor)
         # Issue #6243: authored per-net minima change which routes are legal.
         # Only keyed when present, so every floor-free key is unchanged.
         if getattr(rules, "net_clearance_floors", None):

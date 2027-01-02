@@ -202,7 +202,9 @@ def test_cost_estimator_keeps_partial_prices_and_marks_unavailable(
         for code, ref in [("C1", "R1"), ("C2", "R2")]
     ]
     estimator = ManufacturingCostEstimator()
-    costs = estimator._estimate_component_costs(SimpleNamespace(grouped=lambda: groups), 1)
+    costs = estimator._estimate_component_costs(
+        SimpleNamespace(grouped=lambda *, include_dnp=True: groups), 1
+    )
     assert costs[0].unit_cost == 0.12
     assert costs[0].pricing_source == "lcsc"
     assert not costs[0].lookup_unavailable

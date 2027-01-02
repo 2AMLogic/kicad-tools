@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
+from kicad_tools.core.layers import get_copper_layers
 from kicad_tools.core.sexp_file import save_pcb
 from kicad_tools.manufacturers import get_all_manufacturer_names
 from kicad_tools.manufacturers.base import load_design_rules_from_yaml
@@ -341,24 +342,11 @@ def find_nearby_items(
 def get_board_outer_layers(doc: SExp) -> tuple[str, str]:
     """Determine the outermost copper layers from the PCB document.
 
-    Reads the top-level ``(layers ...)`` section and returns the first and
-    last copper (signal/power) layer names.  Falls back to ``("F.Cu", "B.Cu")``
-    if detection fails.
+    Returns the front-most and back-most copper layer of the board's
+    ``(layers ...)`` table (see :func:`kicad_tools.core.layers.get_copper_layers`).
+    Falls back to ``("F.Cu", "B.Cu")`` if fewer than two are declared.
     """
-    layers_section = doc.find("layers")
-    if not layers_section:
-        return ("F.Cu", "B.Cu")
-
-    copper_layers: list[str] = []
-    for child in layers_section.children:
-        if not child.children:
-            continue
-        atoms = child.get_atoms()
-        # Each layer entry looks like: (0 "F.Cu" signal)
-        if len(atoms) >= 2:
-            layer_type = str(atoms[-1]) if len(atoms) >= 3 else ""
-            if layer_type in ("signal", "power"):
-                copper_layers.append(str(atoms[0]))
+    copper_layers = get_copper_layers(doc)
 
     if len(copper_layers) >= 2:
         return (copper_layers[0], copper_layers[-1])
@@ -831,30 +819,18 @@ def _run_relocate_in_pad(
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Main entry point for fix-vias command."""
-    parser = argparse.ArgumentParser(
-        description="Fix vias to meet manufacturer specifications",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-    # Resize vias to meet JLCPCB minimums
-    kct fix-vias board.kicad_pcb --mfr jlcpcb
-
-    # Specify sizes directly
-    kct fix-vias board.kicad_pcb --drill 0.3 --diameter 0.6
-
-    # Preview changes without applying
-    kct fix-vias board.kicad_pcb --mfr jlcpcb --dry-run
-        """,
+def add_arguments(parser: argparse.ArgumentParser, *, standalone: bool = False) -> None:
+    """Register fix-vias options. The unified CLI resolves the manufacturer and quiet flag."""
+    mfr_default_help = (
+        "jlcpcb" if standalone else "fab_profile.json, then project.kct target_fab, then jlcpcb"
     )
     parser.add_argument("pcb", help="Path to .kicad_pcb file")
     parser.add_argument(
         "--mfr",
         type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
-        default="jlcpcb",
-        help="Manufacturer to use for design rules (default: jlcpcb)",
+        default="jlcpcb" if standalone else None,
+        help=f"Manufacturer to use for design rules (default: {mfr_default_help})",
     )
     parser.add_argument(
         "--layers",
@@ -894,12 +870,13 @@ Examples:
         default="text",
         help="Output format (default: text)",
     )
-    parser.add_argument(
-        "-q",
-        "--quiet",
-        action="store_true",
-        help="Suppress progress output (for scripting)",
-    )
+    if standalone:
+        parser.add_argument(
+            "-q",
+            "--quiet",
+            action="store_true",
+            help="Suppress progress output (for scripting)",
+        )
     parser.add_argument(
         "--skip-if-clearance-violation",
         action="store_true",
@@ -922,6 +899,16 @@ Examples:
             "This is a distinct pass from via resizing."
         ),
     )
+    if not standalone:
+        # Before --relocate-pad-edge, kct accepted every prefix from --r
+        # through --relocate- for --relocate-in-pad. Keep those exact aliases.
+        prefix = "--relocate-"
+        parser.add_argument(
+            *(prefix[:n] for n in range(3, len(prefix) + 1)),
+            dest="relocate_in_pad",
+            action="store_true",
+            help=argparse.SUPPRESS,
+        )
     parser.add_argument(
         "--relocate-pad-edge",
         action="store_true",
@@ -948,13 +935,43 @@ Examples:
         dest="nets",
         metavar="NET",
         help=(
-            "Restrict --relocate-in-pad / --relocate-pad-edge to the given net name (repeatable). Default: all nets."
+            "Restrict --relocate-in-pad or --relocate-pad-edge to the named net "
+            "(repeatable, defaults to all nets). Use --net=-12V for names starting with a dash."
         ),
     )
 
-    args = parser.parse_args(argv)
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the standalone fix-vias parser."""
+    parser = argparse.ArgumentParser(
+        description="Fix vias to meet manufacturer specifications",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+    # Resize vias to meet JLCPCB minimums
+    kct fix-vias board.kicad_pcb --mfr jlcpcb
+
+    # Specify sizes directly
+    kct fix-vias board.kicad_pcb --drill 0.3 --diameter 0.6
+
+    # Preview changes without applying
+    kct fix-vias board.kicad_pcb --mfr jlcpcb --dry-run
+        """,
+    )
+    add_arguments(parser, standalone=True)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Main entry point for the standalone command."""
+    return run(build_parser().parse_args(argv))
+
+
+def run(args: argparse.Namespace) -> int:
+    """Repair vias using the options parsed by either entry point."""
     if args.even_if_supported and not args.relocate_in_pad:
-        parser.error("--even-if-supported requires --relocate-in-pad")
+        # Both entry points historically show the standalone usage for this error.
+        build_parser().error("--even-if-supported requires --relocate-in-pad")
 
     # Validate input file
     pcb_path = Path(args.pcb)

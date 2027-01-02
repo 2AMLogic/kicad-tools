@@ -1,7 +1,7 @@
 """Solder mask and pad dimension DRC rules.
 
 This module implements validation rules for:
-- Solder mask expansion/clearance (per-pad and board-level)
+- Solder mask expansion/clearance (pad, footprint and board)
 - Minimum pad size for manufacturability
 - PTH pad annular ring (pad copper ring around drill hole)
 """
@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from kicad_tools.core.geometry import rotate_pad_offset
 
+from ..mask_geometry import pad_mask_margin
 from ..violations import DRCResults, DRCViolation
 from .annular_ring import pad_ring, pad_ring_details
 from .base import DRC_TOLERANCE, DRCRule
@@ -82,13 +83,14 @@ class SolderMaskPadRules(DRCRule):
         small, the mask may not register properly and could cover part
         of the pad.
 
-        Uses per-pad solder_mask_margin when available, otherwise falls
-        back to the board-level pad_to_mask_clearance from PCB setup.
+        Use the pad margin first, then the footprint margin, then the
+        current pad_to_mask_clearance in PCB setup.
         """
         min_clearance = design_rules.min_solder_mask_clearance_mm
 
-        # Board-level default mask clearance from PCB setup
-        board_mask_clearance = getattr(getattr(pcb, "setup", None), "pad_to_mask_clearance", 0.0)
+        setup = getattr(pcb, "setup", None)
+        board_margin = getattr(setup, "pad_to_mask_clearance", 0.0)
+        board_version = pcb._file_version() if hasattr(pcb, "_file_version") else 0
 
         for fp in pcb.footprints:
             for pad in fp.pads:
@@ -97,18 +99,17 @@ class SolderMaskPadRules(DRCRule):
                 if not has_mask:
                     continue
 
-                # Determine effective mask clearance for this pad
-                if pad.solder_mask_margin is not None:
-                    effective_clearance = pad.solder_mask_margin
-                else:
-                    effective_clearance = board_mask_clearance
+                effective_clearance, _source = pad_mask_margin(
+                    pad,
+                    fp,
+                    board_margin,
+                    board_declared=setup is not None,
+                    board_version=board_version,
+                )
+                if effective_clearance is None:
+                    effective_clearance = board_margin
 
-                # A clearance of 0 means the mask opening exactly matches
-                # the pad -- this is common and acceptable if the manufacturer
-                # allows it.  Only flag when the effective clearance is
-                # explicitly set to a value below the manufacturer minimum
-                # AND is non-zero (a zero value is KiCad's default meaning
-                # "use global/manufacturer default" and should not be flagged).
+                # Exempt zero only after resolving inheritance for this board format.
                 if effective_clearance != 0.0 and effective_clearance < min_clearance:
                     # Pad position is stored footprint-local and must be
                     # rotated by the footprint orientation before translating

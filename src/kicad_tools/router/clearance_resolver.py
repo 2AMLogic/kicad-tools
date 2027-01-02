@@ -181,7 +181,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Mapping
+from typing import TYPE_CHECKING, Mapping, NamedTuple
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .pairwise_clearance import PairwiseClearanceTable
@@ -194,10 +194,12 @@ __all__ = [
     "CopperKind",
     "DEFAULT_VIA_CLEARANCE_MM",
     "DeclaredClearanceRules",
+    "ProjectSizeMinimums",
     "ResolvedClearance",
     "RoutingClearances",
     "RuleSource",
     "read_declared_clearance_rules",
+    "read_project_size_minimums",
     "resolve_base_clearance",
     "resolve_routing_clearances",
     "resolve_via_clearance",
@@ -808,6 +810,46 @@ def _read_project_clearances(
         project_min_clearance_mm(data),
         _project_net_class(data),
         _project_minimum(data, ("rules", "min_hole_to_hole")),
+    )
+
+
+class ProjectSizeMinimums(NamedTuple):
+    """The copper sizes a board's ``.kicad_pro`` forbids going below, in mm.
+
+    ``None`` where the project declares none (absent, zero or unreadable).
+    """
+
+    track_width: float | None = None
+    via_diameter: float | None = None
+    via_drill: float | None = None
+
+
+def read_project_size_minimums(pcb_path: str | Path) -> ProjectSizeMinimums:
+    """Read the track and via size minimums of a board's project (Issue #12172).
+
+    ``board.design_settings.rules`` ``min_track_width``, ``min_via_diameter``
+    and ``min_through_hole_diameter`` of the sibling ``.kicad_pro`` -- the
+    values KiCad's ``track_width``, ``via_diameter`` and ``drill_out_of_range``
+    checks measure new copper against.  KiCad keeps them in the project, not
+    in the ``.kicad_pcb``, so a tool that reads the board file alone never
+    sees them.
+
+    Only these hard minimums are read.  A netclass ``track_width`` /
+    ``via_diameter`` is a default, not a limit, and stays with
+    :func:`kicad_tools.core.project_clearance.authored_netclass_widths`;
+    via and hole rules in a ``.kicad_dru`` are not read.  Never raises.
+    """
+    project = Path(pcb_path).with_suffix(".kicad_pro")
+    try:
+        data = json.loads(project.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return ProjectSizeMinimums()
+    if not isinstance(data, dict):
+        return ProjectSizeMinimums()
+    return ProjectSizeMinimums(
+        track_width=_project_minimum(data, ("rules", "min_track_width")),
+        via_diameter=_project_minimum(data, ("rules", "min_via_diameter")),
+        via_drill=_project_minimum(data, ("rules", "min_through_hole_diameter")),
     )
 
 

@@ -23,11 +23,13 @@ if TYPE_CHECKING:
     from kicad_tools.progress import ProgressCallback
 
 from kicad_tools.cli.runner import find_kicad_cli
+from kicad_tools.core.board_outline import board_outline_bounds
 from kicad_tools.exceptions import (
     ConfigurationError,
     ExportError,
 )
 from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
+from kicad_tools.sexp import SExp, parse_string
 from kicad_tools.sexp.vscore import VSCORE_UUID_MARKER
 
 logger = logging.getLogger(__name__)
@@ -296,11 +298,11 @@ def _xy(node: Any) -> tuple[float, float] | None:
     return x, y
 
 
-def _edge_cuts_nodes(root: Any) -> list[Any]:
-    """Top-level ``gr_*`` graphics on Edge.Cuts."""
+def _edge_cuts_nodes(root: SExp) -> list[SExp]:
+    """Top-level Edge.Cuts shapes used for both bounds and crossings."""
     nodes = []
-    for child in root.children:
-        if child.is_atom or not child.name.startswith("gr_"):
+    for child in root.iter_children():
+        if child.name not in {"gr_line", "gr_rect", "gr_arc", "gr_circle", "gr_poly", "gr_curve"}:
             continue
         layer = child.find_child("layer")
         if layer is not None and layer.get_string(0) == "Edge.Cuts":
@@ -318,29 +320,6 @@ def _poly_pts(node: Any) -> list[_Pt]:
                 if pt is not None:
                     pts.append(pt)
     return pts
-
-
-def _edge_cuts_bbox(root: Any) -> tuple[float, float, float, float] | None:
-    """Bounding box of the top-level Edge.Cuts graphics of a parsed board."""
-    pts: list[tuple[float, float]] = []
-    for child in _edge_cuts_nodes(root):
-        for tag in ("start", "end", "mid", "center"):
-            pt = _xy(child.find_child(tag))
-            if pt is not None:
-                pts.append(pt)
-        if child.name == "gr_circle":
-            center = _xy(child.find_child("center"))
-            rim = _xy(child.find_child("end"))
-            if center is not None and rim is not None:
-                cx, cy = center
-                r = math.hypot(rim[0] - cx, rim[1] - cy)
-                pts.extend(((cx - r, cy - r), (cx + r, cy + r)))
-        pts.extend(_poly_pts(child))
-    if not pts:
-        return None
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
-    return min(xs), min(ys), max(xs), max(ys)
 
 
 def _arc_points(a: _Pt, m: _Pt, b: _Pt) -> list[_Pt]:
@@ -384,7 +363,7 @@ def _bezier_points(ctrl: list[_Pt]) -> list[_Pt]:
 
 
 def _edge_cuts_geometry(
-    root: Any,
+    nodes: list[SExp],
 ) -> tuple[list[tuple[_Pt, _Pt]], list[tuple[float, float, float]]]:
     """Top-level Edge.Cuts as straight segments plus ``(cx, cy, r)`` circles."""
     segs: list[tuple[_Pt, _Pt]] = []
@@ -395,7 +374,7 @@ def _edge_cuts_geometry(
             pts = [*pts, pts[0]]
         segs.extend(zip(pts, pts[1:], strict=False))
 
-    for node in _edge_cuts_nodes(root):
+    for node in nodes:
         start, end = _xy(node.find_child("start")), _xy(node.find_child("end"))
         if node.name == "gr_line" and start and end:
             segs.append((start, end))
@@ -538,7 +517,8 @@ def pcb_vscore_layers(pcb_path: Path) -> list[str]:
     (``--vscore-layer``).
     Quoted and unquoted layer names (old file formats) are both accepted.
 
-    Returns an empty list if the file cannot be read or has no outline.
+    Returns an empty list if the file cannot be read. Missing or malformed
+    outline bounds disable only untagged detection.
     """
     try:
         text = pcb_path.read_text()
@@ -550,14 +530,11 @@ def pcb_vscore_layers(pcb_path: Path) -> list[str]:
     ):
         return []
 
-    from kicad_tools.sexp.parser import parse_sexp
-
     try:
-        root = parse_sexp(text)
+        root = parse_string(text)
     except Exception:  # pragma: no cover - a malformed board fails elsewhere
         logger.debug("Could not parse %s to look for V-score lines", pcb_path)
         return []
-    bbox = _edge_cuts_bbox(root)
     tol = _VSCORE_SPAN_TOL_MM
 
     # Layer -> file index of its first line that is a score.
@@ -575,8 +552,6 @@ def pcb_vscore_layers(pcb_path: Path) -> list[str]:
         if _is_tagged_vscore(child):
             found.setdefault(layer, index)
             continue
-        if bbox is None:
-            continue
         a, b = _xy(child.find_child("start")), _xy(child.find_child("end"))
         if a is None or b is None:
             continue
@@ -588,9 +563,25 @@ def pcb_vscore_layers(pcb_path: Path) -> list[str]:
             cand = ((x0 + x1) / 2, min(y0, y1), max(y0, y1), index)
             cands.setdefault((layer, "v"), []).append(cand)
 
-    if bbox is not None and cands:
+    if cands:
+        # Measure swept arcs, but exclude footprint geometry just as we do
+        # for crossings. Passing the whole board would include it in bounds.
+        edges = _edge_cuts_nodes(root)
+        try:
+            bbox = board_outline_bounds(SExp.list("kicad_pcb", *edges))
+            if bbox is None:
+                raise ValueError("no measurable top-level Edge.Cuts geometry")
+        except ValueError as exc:
+            logger.warning(
+                "Gerber export skipped untagged V-score detection for %s (%s). "
+                "Use --vscore-layer to include a score layer explicitly.",
+                pcb_path.name,
+                exc,
+            )
+            return list(found)  # Tagged layers are already in file order.
+
         min_x, min_y, max_x, max_y = bbox
-        edge_segs, edge_circles = _edge_cuts_geometry(root)
+        edge_segs, edge_circles = _edge_cuts_geometry(edges)
         for (layer, axis), items in cands.items():
             if axis == "h":
                 perp_lo, perp_hi, lo_edge, hi_edge = min_y, max_y, min_x, max_x

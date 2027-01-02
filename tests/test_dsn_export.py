@@ -284,6 +284,28 @@ class TestDSNLayerIndex:
         assert re.findall(r"\(index (\d+)\)", structure) == ["0", "1", "2", "3"]
 
 
+class TestDSNCopperLayerTypes:
+    """Issue #12155: a ``mixed`` or ``jumper`` layer is routable copper too."""
+
+    def test_every_copper_layer_type_is_exported(self, tmp_path):
+        pcb = tmp_path / "typed.kicad_pcb"
+        pcb.write_text(
+            "(kicad_pcb\n  (version 20240108)\n  (layers\n"
+            '    (0 "F.Cu" signal)\n    (1 "In1.Cu" mixed)\n    (2 "In2.Cu" jumper)\n'
+            '    (31 "B.Cu" power)\n    (44 "Edge.Cuts" user)\n  )\n'
+            '  (net 0 "")\n  (net 1 "GND")\n)\n'
+        )
+        exporter = KiCadToDSNExporter(pcb)
+        exporter._load()
+        exporter._extract_layers()
+
+        assert exporter.layers == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+        # The through-via padstack is named for the full four-layer span.
+        assert exporter._via_padstack_name_for(0.6) == "Via[0-3]_Pad600_um"
+        structure = exporter._generate_structure()
+        assert re.findall(r"\(layer (\S+)", structure) == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+
+
 class TestDSNViaLayerSpan:
     """Issue #6614: pre-existing vias export the span KiCad reads."""
 

@@ -309,6 +309,25 @@ class SchematicValidationMixin:
         connecting = [label for label in labels if len(points_by_name[label.text]) > 1]
         return {(round(label.x, 2), round(label.y, 2)) for label in [*connecting, *hier_labels]}
 
+    def _touching_pin_points(self) -> set[tuple[float, float]]:
+        """Return the points where pins of two or more placed symbols meet.
+
+        Pins that share a point are connected without a wire, as in the
+        netlist. Pins stacked on one symbol do not count: they join each
+        other, but reach nothing outside the part.
+        """
+        seen: set[tuple[float, float]] = set()
+        touching: set[tuple[float, float]] = set()
+        for sym in self.symbols:  # type: ignore[attr-defined]
+            points = set()
+            for pin in sym.symbol_def.pins:
+                if _instance_owns_pin(sym, pin):
+                    x, y = sym.pin_position(pin.number)
+                    points.add((round(x, 2), round(y, 2)))
+            touching |= seen & points
+            seen |= points
+        return touching
+
     def _check_unconnected_pins(self) -> list[dict]:
         """Check for unconnected pins on all symbols.
 
@@ -318,6 +337,7 @@ class SchematicValidationMixin:
         - A junction
         - A power symbol
         - A label whose name is used elsewhere, or a hierarchical label
+        - A pin of another placed symbol
         - A no_connect marker
 
         A wire that passes over a pin without ending on it does not connect
@@ -346,6 +366,9 @@ class SchematicValidationMixin:
 
         # Labels anchored on a pin connect it by name, with no wire end there
         connected_points |= self._label_connection_points()
+
+        # Pins of two symbols placed point to point connect directly
+        connected_points |= self._touching_pin_points()
 
         # No-connect markers (pins with these are intentionally unconnected)
         no_connect_points = set()
@@ -536,12 +559,6 @@ class SchematicValidationMixin:
             - Multiple power outputs driving same net (potential conflict)
             - Power symbols not connected to their named net (isolated)
 
-        Note:
-            The netlist's gaps apply here too. A label lying on several
-            wires names only the first one it touches, where KiCad joins
-            them all, so a rail that reaches its driver only through such
-            a label is reported as ``not_driven``.
-
         Example:
             >>> issues = sch.validate_power_nets()
             >>> for issue in issues:
@@ -578,6 +595,9 @@ class SchematicValidationMixin:
 
         for sym in self.symbols:
             for pin in sym.symbol_def.pins:
+                # Another unit's pin is not at this instance (issue #12195).
+                if not _instance_owns_pin(sym, pin):
+                    continue
                 if pin.pin_type == "power_out":
                     pos = sym.pin_position(pin.number)
                     pos_rounded = (round(pos[0], 2), round(pos[1], 2))

@@ -7,8 +7,19 @@ Tests the netlist extraction and connectivity query methods:
 - are_connected()
 """
 
+from pathlib import Path
+
+import pytest
+
 from kicad_tools.schematic.models import PinRef, Schematic
-from kicad_tools.schematic.models.elements import Junction, Label, Wire
+from kicad_tools.schematic.models.elements import (
+    GlobalLabel,
+    HierarchicalLabel,
+    Junction,
+    Label,
+    PowerSymbol,
+    Wire,
+)
 from kicad_tools.schematic.models.pin import Pin
 from kicad_tools.schematic.models.symbol import SymbolDef, SymbolInstance
 
@@ -644,8 +655,6 @@ class TestPinEndpointOnlyWireAttach:
 
     def test_power_symbol_mid_span_does_not_connect(self):
         """Power symbols follow the same endpoint-or-junction pin rule."""
-        from kicad_tools.schematic.models.elements import PowerSymbol
-
         sch = Schematic("Test")
         r_def = make_simple_symbol("Device:R", [("~", "1", -2.54, 0), ("~", "2", 2.54, 0)])
         r1 = SymbolInstance(symbol_def=r_def, x=100, y=50, rotation=0, reference="R1", value="10k")
@@ -657,6 +666,84 @@ class TestPinEndpointOnlyWireAttach:
         netlist = sch.extract_netlist()
         gnd_pins = {str(p) for p in netlist.get("GND", [])}
         assert "R1.2" not in gnd_pins
+
+
+class TestLabelOnCrossingWires:
+    """A label where two wires cross joins both of them (issue #12196).
+
+    Expectations match ``kicad-cli sch export netlist`` (10.0.9), which joins
+    the wires through the label and reports ``label_multiple_wires``.
+    """
+
+    CROSSING = (110, 50)
+
+    def _schematic(self, *, vertical_end: float = 60, vertical_first: bool = False) -> Schematic:
+        """R1.2 on a horizontal wire, R2.1 on a vertical one, meeting at CROSSING."""
+        sch = Schematic("Test")
+        r_def = make_simple_symbol("Device:R", [("~", "1", -2.54, 0), ("~", "2", 2.54, 0)])
+        for ref, x, y in (("R1", 100, 50), ("R2", 112.54, 40)):
+            sch.symbols.append(
+                SymbolInstance(symbol_def=r_def, x=x, y=y, rotation=0, reference=ref, value="1k")
+            )
+        wires = [
+            Wire(x1=102.54, y1=50, x2=120, y2=50),
+            Wire(x1=110, y1=40, x2=110, y2=vertical_end),
+        ]
+        sch.wires.extend(reversed(wires) if vertical_first else wires)
+        return sch
+
+    @pytest.mark.parametrize("vertical_first", [False, True])
+    @pytest.mark.parametrize("vertical_end", [60, 50], ids=["both_pass", "one_ends_at_label"])
+    @pytest.mark.parametrize(
+        ("attr", "label_cls"),
+        [
+            ("labels", Label),
+            ("global_labels", GlobalLabel),
+            ("hier_labels", HierarchicalLabel),
+        ],
+    )
+    def test_label_joins_both_wires(self, attr, label_cls, vertical_end, vertical_first):
+        sch = self._schematic(vertical_end=vertical_end, vertical_first=vertical_first)
+        x, y = self.CROSSING
+        getattr(sch, attr).append(label_cls(text="SIG", x=x, y=y))
+
+        assert {str(p) for p in sch.extract_netlist()["SIG"]} == {"R1.2", "R2.1"}
+        assert sch.get_net_for_pin("R1", "2") == "SIG"
+        assert sch.get_net_for_pin("R2", "1") == "SIG"
+
+    @pytest.mark.parametrize("vertical_first", [False, True])
+    def test_crossing_without_label_stays_separate(self, vertical_first):
+        sch = self._schematic(vertical_first=vertical_first)
+        assert sch.are_connected("R1", "2", "R2", "1") is False
+
+    def test_label_elsewhere_on_wire_does_not_join_the_crossing(self):
+        sch = self._schematic()
+        sch.labels.append(Label(text="SIG", x=115, y=50))
+        assert {str(p) for p in sch.extract_netlist()["SIG"]} == {"R1.2"}
+
+    @pytest.mark.parametrize("vertical_first", [False, True])
+    def test_power_symbol_on_crossing_joins_neither_wire(self, vertical_first):
+        sch = self._schematic(vertical_first=vertical_first)
+        x, y = self.CROSSING
+        sch.power_symbols.append(PowerSymbol(lib_id="power:GND", x=x, y=y, rotation=0))
+        assert sch.get_net_for_pin("R1", "2") != "GND"
+        assert sch.get_net_for_pin("R2", "1") != "GND"
+        assert sch.are_connected("R1", "2", "R2", "1") is False
+
+    def test_board05_fixture_matches_kicad(self):
+        """Pins on the second wire under a label in a real schematic.
+
+        KiCad puts each pair on one net; before #12196 they were split.
+        """
+        fixture = Path(__file__).parent / "fixtures/board05_sync_drift/bldc_controller.kicad_sch"
+        nets = {
+            str(pin): name
+            for name, pins in Schematic.load(fixture).extract_netlist().items()
+            for pin in pins
+        }
+        assert nets["J4.2"] == nets["U10.23"] == "PHASE_A"
+        assert nets["J4.4"] == nets["U10.24"] == "PHASE_B"
+        assert nets["J4.2"] != nets["J4.4"]
 
 
 def _build_dual_unit_symdef() -> SymbolDef:

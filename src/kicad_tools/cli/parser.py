@@ -4900,7 +4900,8 @@ def _add_route_auto_parser(subparsers) -> None:
         help=(
             "Via drill size in mm. Overrides the board-derived via drill "
             "(Issue #4247). When omitted, route-auto derives the drill from "
-            "the board's net-class via constraints."
+            "the board's net-class via constraints, raised to the project's "
+            "min_through_hole_diameter (Issue #12172)."
         ),
     )
     route_auto_parser.add_argument(
@@ -4911,7 +4912,8 @@ def _add_route_auto_parser(subparsers) -> None:
         help=(
             "Via pad diameter in mm. Overrides the board-derived via diameter "
             "(Issue #4247). When omitted, route-auto derives the diameter from "
-            "the board's net-class via constraints."
+            "the board's net-class via constraints, raised to the project's "
+            "min_via_diameter (Issue #12172)."
         ),
     )
     route_auto_parser.add_argument(
@@ -5309,92 +5311,12 @@ def _add_fix_footprints_parser(subparsers) -> None:
 
 def _add_fix_vias_parser(subparsers) -> None:
     """Add fix-vias subcommand parser."""
+    from .fix_vias_cmd import add_arguments as add_fix_vias_arguments
+
     fix_vias_parser = subparsers.add_parser(
         "fix-vias", help="Fix vias to meet manufacturer specifications"
     )
-    fix_vias_parser.add_argument("pcb", help="Path to .kicad_pcb file")
-    fix_vias_parser.add_argument(
-        "--even-if-supported",
-        action="store_true",
-        help="With --relocate-in-pad, move vias off pads even when the selected profile offers via-in-pad.",
-    )
-    fix_vias_parser.add_argument(
-        "--search-alternatives",
-        action="store_true",
-        help="With --relocate-in-pad, search safe alternate escapes if the preferred slide is blocked",
-    )
-    fix_vias_parser.add_argument(
-        "--mfr",
-        type=normalize_manufacturer_name,
-        choices=get_all_manufacturer_names(),
-        default=None,
-        help="Manufacturer to use for design rules (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
-    )
-    fix_vias_parser.add_argument(
-        "--layers",
-        type=int,
-        default=None,
-        help="Number of PCB layers (auto-detected from board if not specified)",
-    )
-    fix_vias_parser.add_argument(
-        "--copper",
-        type=float,
-        default=1.0,
-        help="Outer copper weight in oz (default: 1.0)",
-    )
-    fix_vias_parser.add_argument(
-        "--drill",
-        type=float,
-        help="Target drill diameter in mm (overrides manufacturer rules)",
-    )
-    fix_vias_parser.add_argument(
-        "--diameter",
-        type=float,
-        help="Target via diameter in mm (overrides manufacturer rules)",
-    )
-    fix_vias_parser.add_argument(
-        "-o",
-        "--output",
-        help="Output file path (default: overwrite input)",
-    )
-    fix_vias_parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview changes without modifying files",
-    )
-    fix_vias_parser.add_argument(
-        "--format",
-        choices=["text", "json", "summary"],
-        default="text",
-        help="Output format (default: text)",
-    )
-    fix_vias_parser.add_argument(
-        "--skip-if-clearance-violation",
-        action="store_true",
-        help=(
-            "Skip resizing vias that would cause clearance violations. "
-            "Keeps the original via size when enlargement would violate "
-            "minimum clearance to nearby tracks, pads, or other vias."
-        ),
-    )
-    fix_vias_parser.add_argument(
-        "--relocate-in-pad",
-        action="store_true",
-        help=(
-            "Relocate via-in-pad vias off-pad (connectivity-preserving) so the "
-            "board can move to a manufacturer profile that disallows via-in-pad "
-            "(e.g. standard jlcpcb). Distinct pass from via resizing; slides "
-            "each in-pad signal via just outside the pad along its escape track "
-            "and adds stub segments to preserve the net."
-        ),
-    )
-    fix_vias_parser.add_argument(
-        "--net",
-        action="append",
-        dest="nets",
-        metavar="NET",
-        help=("Restrict --relocate-in-pad to the given net name (repeatable). Default: all nets."),
-    )
+    add_fix_vias_arguments(fix_vias_parser)
 
 
 def _add_fix_silkscreen_parser(subparsers) -> None:

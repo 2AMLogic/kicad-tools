@@ -1959,16 +1959,13 @@ _PAD_EDGE_MAX_SLIDE_MM = 0.8
 
 
 def _pad_edge_gap(
-    via: Via,
-    x: float,
-    y: float,
+    probe: Via,
     candidates: list[tuple[Footprint, Pad, tuple[float, float, float, float]]],
     measure: Callable[[Via, Pad, Footprint], float | None],
 ) -> float | None:
     """Smallest measurable drill or ring gap among the same-net pads at a candidate position."""
-    probe = replace(via, position=(x, y))
-    gaps = [gap for fp, pad, _bbox in candidates if (gap := measure(probe, pad, fp)) is not None]
-    return min(gaps) if gaps else None
+    gaps = (gap for fp, pad, _bbox in candidates if (gap := measure(probe, pad, fp)) is not None)
+    return min(gaps, default=None)
 
 
 def _same_net_slit_ok(
@@ -2048,11 +2045,14 @@ def relocate_pad_edge_vias(
     aperture.  The via moves along its escape track (then an 8-direction
     ladder) to the nearest spot where, for every same-net SMD pad, the drill
     edge is at least the dam from the aperture, using the checker's own
-    :func:`~kicad_tools.validate.rules.via_pad_geometry.drill_to_mask_aperture_gap`.
-    Connectivity is kept with stubs from the old position on every connected
-    layer, and the move is gated by the same clearance / hole-to-hole /
-    stub-clearance checks as :func:`relocate_in_pad_vias`.  A via with no legal
-    spot is reported ``unresolvable`` and left in place.
+    :func:`~kicad_tools.validate.rules.via_pad_geometry.drill_to_mask_aperture_gap`
+    and so the checker's mask expansion (pad, then footprint, then board;
+    issue #12170).
+    The drill must also miss the pad copper, even where the opening is
+    smaller than the pad. The same clearance / hole-to-hole / stub-clearance
+    checks as :func:`relocate_in_pad_vias` apply. If no legal spot is found
+    or the new stubs fail to preserve existing copper connections, the via
+    is reported ``unresolvable`` and left in place.
 
     ``ring_dam_mm`` (issue #9891) tightens both the flagging and the acceptance
     test to the mask-to-copper view: a via is flagged when its copper *ring*
@@ -2121,13 +2121,20 @@ def relocate_pad_edge_vias(
         _PAD_EDGE_STEP_MM * i for i in range(1, int(_PAD_EDGE_MAX_SLIDE_MM / _PAD_EDGE_STEP_MM) + 1)
     ]
 
-    drill_to_mask = partial(drill_to_mask_aperture_gap, pad_to_mask_clearance=pad_to_mask)
+    # One expansion lookup for detection and for every candidate spot, drill
+    # and ring alike: pad, then footprint, then board, read at the file version.
+    board_version = pcb._file_version()
+    drill_to_mask = partial(
+        drill_to_mask_aperture_gap,
+        pad_to_mask_clearance=pad_to_mask,
+        board_version=board_version,
+    )
     measure = drill_to_mask
     if ring_dam_mm is not None:
         measure = partial(
             via_ring_to_mask_aperture_gap,
             pad_to_mask_clearance=pad_to_mask,
-            board_version=pcb._file_version(),
+            board_version=board_version,
         )
 
     for via in list(pcb.vias):
@@ -2257,22 +2264,24 @@ def relocate_pad_edge_vias(
             for step in steps:
                 # Whole micrometres: what KiCad's own serializer keeps.
                 nx, ny = round(vx + dx * step, 3), round(vy + dy * step, 3)
-                if flag_dam > WRITER_CLEARANCE_MARGIN_MM:
-                    gap = _pad_edge_gap(via, nx, ny, candidates, measure)
-                    if gap is None:
-                        # A slit-only move may have no exposed pad to clear.
-                        if ring_dam_mm is None:
-                            continue
-                    elif gap < flag_dam + 1e-6:
+                probe = replace(via, position=(nx, ny))
+                # A negative margin can hide copper beyond the aperture. A
+                # same-net annulus may touch it, but the drill must miss it.
+                if any(via_inside_pad(probe, bbox, pad, fp) for fp, pad, bbox in candidates):
+                    continue
+                if ring_dam_mm is not None and ring_dam_mm > WRITER_CLEARANCE_MARGIN_MM:
+                    # A slit-only move may have no exposed pad to clear.
+                    ring_gap = _pad_edge_gap(probe, candidates, measure)
+                    if ring_gap is not None and ring_gap < ring_dam_mm + 1e-6:
+                        continue
+                if dam > WRITER_CLEARANCE_MARGIN_MM:
+                    # Both modes must clear the plain via_at_pad_edge check.
+                    drill_gap = _pad_edge_gap(probe, candidates, drill_to_mask)
+                    if drill_gap is None or drill_gap < dam + 1e-6:
                         continue
                 if in_slit_band(nx, ny):
                     # Annulus still leaves a same-net slit (#8979): keep sliding.
                     continue
-                if ring_dam_mm is not None and dam > WRITER_CLEARANCE_MARGIN_MM:
-                    # The move may not create a plain via_at_pad_edge finding.
-                    drill_gap = _pad_edge_gap(via, nx, ny, candidates, drill_to_mask)
-                    if drill_gap is None or drill_gap < dam + 1e-6:
-                        continue
                 failure = _check_clearance(
                     pcb,
                     via,
@@ -2301,6 +2310,13 @@ def relocate_pad_edge_vias(
             if target is not None:
                 break
 
+        # The old annulus may be the pad's only connection. A narrower stub
+        # back to the old via centre need not reach that pad after a slide.
+        if target is not None and not _persist_via_with_stubs(
+            pcb, via, target, stub_layers, stub_width, net_name, preserve_connections=True
+        ):
+            reason = "could not persist the via move with its existing copper connections"
+            target = None
         if target is None:
             result.unresolvable.append(
                 ViaRelocationSkip(
@@ -2310,32 +2326,6 @@ def relocate_pad_edge_vias(
                     net_name=net_name,
                     pad_ref=pad_ref,
                     reason=reason,
-                    uuid=via.uuid,
-                    category="unresolvable",
-                )
-            )
-            continue
-        if not _persist_via_with_stubs(
-            pcb,
-            via,
-            target,
-            stub_layers,
-            stub_width,
-            net_name,
-            preserve_connections=ring_dam_mm is not None,
-        ):
-            result.unresolvable.append(
-                ViaRelocationSkip(
-                    x=vx,
-                    y=vy,
-                    net=via.net_number,
-                    net_name=net_name,
-                    pad_ref=pad_ref,
-                    reason=(
-                        "could not persist the via move with its existing copper connections"
-                        if ring_dam_mm is not None
-                        else "could not locate backing (via ...) node to persist move"
-                    ),
                     uuid=via.uuid,
                     category="unresolvable",
                 )

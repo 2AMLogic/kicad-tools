@@ -12,11 +12,13 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from kicad_tools.core.geometry import rotate_pad_offset
 from kicad_tools.optim.geometry import Polygon, Vector2D
 
 if TYPE_CHECKING:
     from kicad_tools.optim.edge_placement import EdgeConstraint
     from kicad_tools.optim.thermal import ThermalProperties
+    from kicad_tools.schema.pcb import Footprint
 
 
 class ClusterType(Enum):
@@ -50,6 +52,11 @@ class Component:
     The component has a position (x, y) and rotation.
     Pin positions are stored in absolute coordinates and must be
     updated when the component moves.
+
+    ``rotation`` is the KiCad footprint angle, the value ``write_to_pcb``
+    saves.  Pins and the outline are placed with
+    :func:`kicad_tools.core.geometry.rotate_pad_offset`, so they sit where
+    KiCad puts the pads of a footprint at that angle.
     """
 
     ref: str  # Reference designator (e.g., "U1")
@@ -81,36 +88,51 @@ class Component:
         if not self._pin_offsets and self.pins:
             self._compute_pin_offsets()
 
+    @classmethod
+    def from_footprint(
+        cls, footprint: Footprint, *, width: float, height: float, fixed: bool = False
+    ) -> Component:
+        """Build a component from a PCB footprint, one pin per pad in file order.
+
+        A pad's position in the file is relative to the footprint and not yet
+        rotated, so it is the pin's offset at rotation 0 as it stands.
+        """
+        x, y = footprint.position
+        component = cls(
+            ref=footprint.reference,
+            x=x,
+            y=y,
+            rotation=footprint.rotation,
+            width=width,
+            height=height,
+            fixed=fixed,
+            pins=[
+                Pin(number=pad.number, x=x, y=y, net=pad.net_number, net_name=pad.net_name)
+                for pad in footprint.pads
+            ],
+            _pin_offsets=[(pad.position[0], pad.position[1]) for pad in footprint.pads],
+        )
+        # Place the pins the same way every later move does.
+        component.update_pin_positions()
+        return component
+
     def _compute_pin_offsets(self):
         """Compute pin offsets relative to component center at rotation=0."""
-        # Current pin positions are absolute, compute relative offsets
-        # accounting for current rotation
-        cos_r = math.cos(math.radians(-self.rotation))  # Reverse rotation
-        sin_r = math.sin(math.radians(-self.rotation))
-
-        self._pin_offsets = []
-        for pin in self.pins:
-            # Get offset from component center
-            dx = pin.x - self.x
-            dy = pin.y - self.y
-            # Rotate back to get offset at rotation=0
-            ox = dx * cos_r - dy * sin_r
-            oy = dx * sin_r + dy * cos_r
-            self._pin_offsets.append((ox, oy))
+        # Pin positions are absolute; the inverse of the pad transform is the
+        # same helper at the negated angle.
+        self._pin_offsets = [
+            rotate_pad_offset(pin.x - self.x, pin.y - self.y, -self.rotation) for pin in self.pins
+        ]
 
     def update_pin_positions(self):
         """Update pin absolute positions based on current component position and rotation."""
         if not self._pin_offsets:
             self._compute_pin_offsets()
 
-        cos_r = math.cos(math.radians(self.rotation))
-        sin_r = math.sin(math.radians(self.rotation))
-
         for i, pin in enumerate(self.pins):
-            ox, oy = self._pin_offsets[i]
-            # Rotate offset by current rotation and add to component position
-            pin.x = self.x + ox * cos_r - oy * sin_r
-            pin.y = self.y + ox * sin_r + oy * cos_r
+            dx, dy = rotate_pad_offset(*self._pin_offsets[i], self.rotation)
+            pin.x = self.x + dx
+            pin.y = self.y + dy
 
     def outline(self) -> Polygon:
         """Get current component outline polygon."""

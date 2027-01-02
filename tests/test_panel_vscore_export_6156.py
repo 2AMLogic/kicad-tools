@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import pytest
 
@@ -839,6 +840,92 @@ def test_layers_come_back_in_file_order(tmp_path: Path) -> None:
         '(gr_line (start 20 0) (end 20 30) (layer "Eco1.User"))'
     )
     assert pcb_vscore_layers(_board(tmp_path, extra)) == ["Dwgs.User", "Cmts.User", "Eco1.User"]
+
+
+# ---------------------------------------------------------------------------
+# V-score detection on curved and malformed outlines (Issue #12163)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(
+    params=[
+        '(gr_arc (start 20 10) (mid 90 20) (end 80 90) (layer "Edge.Cuts"))'
+        '(gr_arc (start 80 90) (mid 10 80) (end 20 10) (layer "Edge.Cuts"))',
+        '(gr_circle (center 50 50) (end 100 50) (layer "Edge.Cuts"))',
+    ],
+    ids=["two-semicircles", "circle"],
+)
+def round_board(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+    """Both outlines span 0..100 mm, though the authored arc points span only 10..90."""
+    pcb = tmp_path / "round.kicad_pcb"
+    pcb.write_text(f"""(kicad_pcb (version 20240108) (generator "test")
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal)
+        (40 "Dwgs.User" user "User.Drawings") (41 "Cmts.User" user "User.Comments")
+        (44 "Edge.Cuts" user))
+      {request.param}
+      {_line(10, 50, 90, 50, "Cmts.User")}
+      {_line(5, 0, 5, 100, "Dwgs.User")}
+    )""")
+    return pcb
+
+
+def test_round_board_detects_only_the_score(round_board: Path) -> None:
+    from kicad_tools.export.gerber import MANUFACTURER_PRESETS
+
+    assert pcb_vscore_layers(round_board) == ["Dwgs.User"]
+    exporter = _make_exporter(round_board)
+    for preset in MANUFACTURER_PRESETS.values():
+        layers = exporter._get_default_layers(preset.config)
+        assert [layer for layer in layers if "User" in layer] == ["Dwgs.User"]
+
+
+@pytest.mark.skipif(_kicad_cli() is None, reason="kicad-cli not installed")
+def test_round_board_plots_only_the_score(round_board: Path, tmp_path: Path) -> None:
+    config = GerberConfig(generate_drill=False, verify_zone_fill=False)
+    with ZipFile(GerberExporter(round_board).export(config, tmp_path / "out")) as gerbers:
+        score = "round-User_Drawings.gbr"
+        assert [name for name in gerbers.namelist() if "User_" in name] == [score]
+        assert gerbers.read(score).count(b"D01*") == 1
+        job_name = next(name for name in gerbers.namelist() if name.endswith(".gbrjob"))
+        job = json.loads(gerbers.read(job_name))
+        assert [f["Path"] for f in job["FilesAttributes"] if "User_" in f["Path"]] == [score]
+
+
+def test_vscore_bounds_ignore_text_and_footprint_edges(tmp_path: Path) -> None:
+    """Only the footprint extends beyond the board's edge at y=30."""
+    pcb = _board(
+        tmp_path,
+        '(gr_text "note" (at 20 15) (layer "Edge.Cuts"))'
+        '(footprint "part" (at 0 30) (fp_rect (start 0 0) (end 40 10) (layer "Edge.Cuts")))'
+        + _line(0, 35, 40, 35, "Cmts.User")
+        + _line(0, 15, 40, 15, "Dwgs.User"),
+    )
+    assert pcb_vscore_layers(pcb) == ["Dwgs.User"]
+
+
+@pytest.mark.parametrize(
+    "outline",
+    [
+        "",
+        '(gr_rect (start 0 0) (end 40 30) (layer "Edge.Cuts"))'
+        '(gr_arc (start 0 0) (mid 10 0) (end 20 0) (layer "Edge.Cuts"))',
+    ],
+    ids=["missing", "collinear-arc"],
+)
+def test_unavailable_vscore_bounds_keep_tagged_and_explicit_layers(
+    tmp_path: Path, outline: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from kicad_tools.sexp.vscore import make_vscore_uuid
+
+    pcb = tmp_path / "unmeasurable.kicad_pcb"
+    pcb.write_text(
+        f"(kicad_pcb {outline} {_line(0, 15, 40, 15, 'Cmts.User')}"
+        f'(gr_line (start 5 0) (end 5 10) (layer "Dwgs.User") (uuid "{make_vscore_uuid()}")))'
+    )
+    assert pcb_vscore_layers(pcb) == ["Dwgs.User"]
+    assert "Edge.Cuts" in caplog.text and "--vscore-layer" in caplog.text
+    config = GerberConfig(vscore_layers=["Cmts.User"])
+    assert _make_exporter(pcb)._get_default_layers(config)[-2:] == ["Cmts.User", "Dwgs.User"]
 
 
 # ---------------------------------------------------------------------------

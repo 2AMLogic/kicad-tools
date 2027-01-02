@@ -1794,6 +1794,8 @@ class ManufacturingAudit:
 
     def _check_compatibility(self, pcb: PCB) -> ManufacturerCompatibility:
         """Check manufacturer design rule compatibility."""
+        from kicad_tools.validate.rules.base import DRC_TOLERANCE
+
         compat = ManufacturerCompatibility(manufacturer=self.manufacturer.upper())
 
         try:
@@ -1822,7 +1824,10 @@ class ManufacturingAudit:
             drill_pass = min_drill >= rules.min_via_drill_mm
             compat.min_via_drill = (min_drill, rules.min_via_drill_mm, drill_pass)
 
-            annular_pass = min_annular >= rules.min_annular_ring_mm
+            # Inclusive with the float guard ``dimension_annular_ring`` and
+            # ``annular_ring`` use: a 0.6 / 0.4 via is a nominal 0.100 mm
+            # ring that float arithmetic makes 0.09999999999999998.
+            annular_pass = min_annular + DRC_TOLERANCE >= rules.min_annular_ring_mm
             compat.min_annular_ring = (
                 min_annular,
                 rules.min_annular_ring_mm,
@@ -2376,6 +2381,10 @@ class ManufacturingAudit:
         Returns the minimum annular ring from actual vias, or a JLCPCB-compliant
         default of 0.15mm (exactly at JLCPCB 2-layer minimum) when no vias exist.
 
+        A via's ring is the narrowest copper around its drill on any layer
+        its barrel crosses (Issue #12138): the measurement ``kct check``
+        grades, so the two cannot disagree about the same via.
+
         Micro vias are excluded for the same reason as in
         :meth:`_get_min_via_drill`: laser microvias carry their own annular
         floor (the tier-1 project generator emits ``min_via_annular_width``
@@ -2383,11 +2392,13 @@ class ManufacturingAudit:
         microvia annular against the 0.10 mm mechanical-via limit
         manufactured a false compatibility failure / NOT_READY verdict.
         """
+        from kicad_tools.validate.rules.annular_ring import via_ring_or_nominal_mm
+
         min_annular = float("inf")
         for via in pcb.vias:
             if getattr(via, "via_type", None) == "micro":
                 continue
-            annular = (via.size - via.drill) / 2
+            annular = via_ring_or_nominal_mm(via, pcb)
             if annular < min_annular:
                 min_annular = annular
         return min_annular if min_annular != float("inf") else 0.15  # Default - JLCPCB min

@@ -5,15 +5,9 @@ RAW ``NetStatusResult.total_unconnected_pads`` is within ``--max-unconnected``
 (default 0), tolerating an explicit ``--known-open-nets`` list (board 07's 5
 seed-invariant #3438 opens).
 
-The critical property under test is the ``is_advisory_incomplete``
-NAME-PATTERN pitfall documented in the script: a net literally named ``VCC``
-(or ``GND``/``+3V3``/...) with a floating pad is classified
-``is_advisory_incomplete=True`` and DROPPED from
-``blocking_incomplete_count`` -- the exact silent-pass the #4531 repro hit.
-``test_gate_fails_on_floating_power_named_pad`` builds a real
-``NetStatusResult`` for such a net and proves this gate (which uses the raw
-count) fails on it even while ``blocking_incomplete_count`` is 0, so this bug
-class cannot silently regress through the new gate itself.
+The router classifies ``VCC`` as a pour even without a zone, so a partially
+routed ``VCC`` drops out of ``blocking_incomplete_count``. The raw pad count
+must still catch a floating pad on that net (#4531).
 
 Threshold/exit-code logic is exercised against a synthetic ``per_net``
 (``analyze_unconnected`` monkeypatched) so the comparison / exit-code
@@ -169,7 +163,7 @@ def test_known_open_no_longer_open_passes_with_note(tmp_path, monkeypatch, capsy
 
 
 # ---------------------------------------------------------------------------
-# Regression: the is_advisory_incomplete name-pattern pitfall (#4531 core)
+# Regression: floating pads on advisory pour nets (#4531)
 # ---------------------------------------------------------------------------
 
 
@@ -196,16 +190,15 @@ def _install_fake_analyzer(monkeypatch, result) -> None:
 def _floating_power_net_result():
     """Build a ``NetStatusResult`` with a ``VCC`` net that has a floating pad.
 
-    Mirrors the #4531 repro: J2.1 (VCC) unconnected, one other VCC pad
-    connected -> status 'incomplete', net_type 'power', hence
-    ``is_advisory_incomplete=True`` and dropped from
-    ``blocking_incomplete_count``.
+    Model the analyzer's pour classification for the #4531 repro with
+    J2.1 unconnected and one other VCC pad connected.
     """
     from kicad_tools.analysis.net_status import NetStatus, NetStatusResult, PadInfo
 
     vcc = NetStatus(
         net_number=1,
         net_name="VCC",
+        is_pour_net=True,
         total_pads=2,
         connected_pads=[PadInfo("U1", "1", (10.0, 10.0), is_connected=True, layers=["F.Cu"])],
         unconnected_pads=[PadInfo("J2", "1", (2.5, 35.0), is_connected=False, layers=["F.Cu"])],
@@ -233,7 +226,7 @@ def test_gate_fails_on_floating_power_named_pad(tmp_path, monkeypatch) -> None:
     Uses the real ``analyze_unconnected`` + ``NetStatusResult`` (only the
     analyzer's PCB load is faked), so this proves the gate reads the raw
     ``total_unconnected_pads`` and does NOT fall into the
-    ``blocking_incomplete_count`` name-exclusion trap.
+    ``blocking_incomplete_count`` advisory filter.
     """
     helper = _load_helper()
     pcb = _write_pcb(tmp_path)

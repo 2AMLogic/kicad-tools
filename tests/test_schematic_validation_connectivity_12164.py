@@ -152,6 +152,11 @@ def test_hierarchical_label_on_a_crossed_pin_connects_it_to_the_parent_sheet():
 
 @pytest.mark.parametrize("kind", [Label, GlobalLabel])
 def test_labels_placed_on_two_pins_connect_them_without_wires(kind):
+    """Covers the pin findings only.
+
+    ``validate()`` still reports each label as ``disconnected_label``: that
+    separate check accepts a label only on a wire.
+    """
     sch = Schematic("Labels on pins")
     for ref, x, pin_type in (("U1", 100, "power_out"), ("U2", 150, "power_in")):
         _place(sch, ref, x, 100, "VDD", pin_type)
@@ -170,6 +175,50 @@ def test_label_naming_a_hidden_power_pin_connects_the_pin_under_it():
     _place(sch, "U2", 150, 100, "VCC", "power_in")
     sch.symbols[-1].symbol_def.pins[0].hidden = True
     assert [f["location"] for f in _unconnected(sch)] == [(150, 100)]
+
+
+@pytest.mark.parametrize("crossed", [True, False])
+def test_touching_pins_of_two_symbols_connect_without_joining_the_wire(crossed):
+    """Pins placed point to point connect; a wire over them stays separate."""
+    sch = _output_at_rail("crossing")
+    if not crossed:
+        sch.wires.clear()
+    _place(sch, "U2", 100, 100, "VI", "power_in")
+
+    nets = [{str(pin) for pin in pins} for pins in sch.extract_netlist().values()]
+    assert {"U1.1", "U2.1"} in nets
+    assert sch.get_net_for_pin("U1", "1") != RAIL
+    assert _power_findings(sch) == [(RAIL, "not_driven")]
+    assert _unconnected(sch) == []
+
+
+def test_separated_pins_under_a_crossing_wire_are_both_unconnected():
+    sch = _output_at_rail("crossing")
+    _place(sch, "U2", 102.54, 100, "VI", "power_in")
+
+    assert [f["location"] for f in _unconnected(sch)] == [(100, 100), (102.54, 100)]
+
+
+def test_pins_stacked_on_one_symbol_do_not_connect_each_other():
+    """Stacked pins share a net but reach nothing outside the part."""
+    sch = _output_at_rail("crossing")
+    pins = sch.symbols[0].symbol_def.pins
+    pins.append(Pin("VO", "2", x=0, y=0, angle=0, length=0, pin_type="power_out"))
+
+    assert [f["location"] for f in _unconnected(sch)] == [(100, 100), (100, 100)]
+
+
+def test_another_units_pin_does_not_touch_a_crossed_pin():
+    """Only the placed unit's pins are at its position."""
+    sch = _output_at_rail("crossing")
+    _place(sch, "U2", 100, 100, "VI", "power_in")
+    sch.symbols[-1].symbol_def.pins[0].unit = 2
+
+    (finding,) = _unconnected(sch)
+    assert "U1" in finding["message"]
+
+    sch.symbols[-1].unit = 2
+    assert _unconnected(sch) == []
 
 
 def _labelled_supply_pin(sch: Schematic) -> None:

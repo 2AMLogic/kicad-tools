@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..core.layers import kicad_read_via_layers, via_node_type
+from ..core.layers import COPPER_LAYER_TYPES, kicad_read_via_layers, via_node_type
 from ..schema.pcb import Zone, _is_footprint_tag
 from ..sexp.parser import SExp, parse_file, parse_string
 
@@ -279,7 +279,7 @@ class KiCadToDSNExporter:
             if len(child.children) >= 2:
                 layer_name = _get_str(child.children[0])
                 layer_type = _get_str(child.children[1])
-                if layer_name and layer_type in ("signal", "power"):
+                if layer_name and layer_type in COPPER_LAYER_TYPES:
                     if layer_name in KICAD_TO_DSN_LAYER:
                         self._layers.append(layer_name)
 
