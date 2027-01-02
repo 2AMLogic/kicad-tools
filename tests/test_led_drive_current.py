@@ -201,6 +201,8 @@ class TestHelpers:
             ("0.1R / 1W", 0.1),
             ("0.1R/2512", 0.1),
             ("0.1R/1%/1/4W", 0.1),
+            ("1k3;1/10 W", 1300.0),
+            ("330 3/4W", 330.0),
             ("R005 1% / 1/4 W", 0.005),
             ("R005, 50ppm/°C", 0.005),
             ("1k3;330 mW", 1300.0),
@@ -273,6 +275,7 @@ class TestHelpers:
             "1k3 (1%, 4k7)",
             "R005/1%,R010",
             "330 0603 / R010",
+            "330 330/1%",
             "1k3, .5",
             "1k3, 1206 Ω",
             "1k3, 1206.5",  # only the integer 1206 is a package
@@ -288,6 +291,15 @@ class TestHelpers:
         self, separator: str, second: str
     ) -> None:
         assert parse_resistance_ohms(f"R005 1% {separator} {second} 1%") is None
+
+    @pytest.mark.parametrize("separator", ["/", ",", ";"])
+    @pytest.mark.parametrize("second", ["330", "1", "R010", "4k7"])
+    @pytest.mark.parametrize("rating", ["1%", "±1%", "1W", "50V", "3A", "100ppm", "0603"])
+    def test_parse_resistance_rejects_second_value_before_slash_rating(
+        self, separator: str, second: str, rating: str
+    ) -> None:
+        """330/1% is a second resistance, not a fractional tolerance."""
+        assert parse_resistance_ohms(f"1k3{separator}{second}/{rating}") is None
 
     def test_parse_resistance_keeps_milli_and_mega_apart(self) -> None:
         assert parse_resistance_ohms("10m") == pytest.approx(0.01)
@@ -1949,7 +1961,9 @@ def _branch(nets, resistor_end, led_end, mid_terminal, *, resistance="1k3"):
     ]
 
 
-@pytest.mark.parametrize("value", ["1k3/4700 Ω", "1k3 / 4.7k", "1k3;330"])
+@pytest.mark.parametrize(
+    "value", ["1k3/4700 Ω", "1k3 / 4.7k", "1k3;330", "1k3;330/1%", "1k3/330/1%"]
+)
 def test_two_resistances_in_one_value_are_not_checked(tmp_path, value):
     """1k3 alone is ok at 1 mA; the other value would warn (Issue #12101)."""
     nets = ["+3.3V", "MID", "GND"]

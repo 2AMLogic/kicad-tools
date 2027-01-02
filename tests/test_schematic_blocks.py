@@ -435,6 +435,8 @@ class TestVoltageDividerMocked:
             ("1k3/4700 Ω", "1.3k"),
             ("1.3k", "1k3 / 4.7k"),
             ("1k3;330", "1.3k"),
+            ("1k3;330/1%", "1.3k"),
+            ("1.3k", "1k3/330/1%"),
         ],
     )
     def test_get_ratio_unreadable_value_raises(self, mock_schematic, r_top, r_bottom):

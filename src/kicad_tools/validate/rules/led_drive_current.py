@@ -135,9 +135,11 @@ _RES_SIZE = (
     rf"(?![\w.]|\s*{_RES_UNIT}(?!\w))"
 )
 # A rating that may follow a resistance: tolerance, power, voltage, current,
-# temperature coefficient or chip size.
+# temperature coefficient or chip size. Only wattages may be fractions
+# (1/N or 3/4): the 330 in 330/1% or 330/1W is a resistance with its own rating.
 _RES_RATING = (
-    rf"(?:(?:(?:±|\+/-)\s*)?{_RES_NUMBER}(?:/\d+)?\s*"
+    r"(?:(?:1/(?:[2-9]|[1-9]\d)|3/4)\s*(?i:W(?:atts?)?)\b"
+    rf"|(?:(?:±|\+/-)\s*)?{_RES_NUMBER}\s*"
     rf"(?:%|(?i:ppm|[mk]?(?:W(?:atts?)?|V|A))\b)|{_RES_SIZE})"
 )
 # A bare number must stand alone or precede a rating (10 1%, never 10 nF
