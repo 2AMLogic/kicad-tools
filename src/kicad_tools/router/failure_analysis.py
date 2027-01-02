@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .stack_headroom import with_stack_headroom
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
@@ -1211,6 +1213,7 @@ class RootCauseAnalyzer:
         # Otherwise prefer the one that got furthest
         return max(attempts, key=lambda a: len(a.path or []))
 
+    @with_stack_headroom
     def _compute_clearance_margin(
         self,
         grid: RoutingGrid,

@@ -52,6 +52,7 @@ from .quantize import emits_trace_segment, is_45_aligned, normalize_direction, s
 from .route_via_gap import route_own_via_slit
 from .rules import DEFAULT_NET_CLASS_MAP, DesignRules, NetClassRouting, layer_permitted
 from .search_radius import search_radius_cells
+from .stack_headroom import with_stack_headroom
 from .via_clearance import (
     OWN_NET_BAND_STEP_TOL_MM,
     _segment_box_gap_mm,
@@ -5052,6 +5053,7 @@ class Router:
                 }
             )
 
+    @with_stack_headroom
     def _route_impl(
         self,
         start: Pad,
@@ -7051,6 +7053,7 @@ class Router:
 
         return route
 
+    @with_stack_headroom
     def route_bidirectional(
         self,
         start: Pad,
