@@ -493,20 +493,6 @@ class RegionGraph:
             caps[index] = max(0, cap) if blocked > 0.0 else max(1, cap)
         return caps
 
-    def _make_layer_capacity(self, per_layer_cap: int) -> dict[int, int]:
-        """Build a per-layer capacity dict with a uniform capacity.
-
-        Args:
-            per_layer_cap: Capacity on each signal layer.
-
-        Returns:
-            Dict mapping layer index to capacity.
-        """
-        indices = self._per_layer_dict_indices()
-        if not indices:
-            return {}
-        return dict.fromkeys(indices, per_layer_cap)
-
     def _edge_boundary(self, edge: RegionEdge) -> tuple[bool, float, float, float]:
         """Geometry of the tile boundary an edge crosses.
 
@@ -574,78 +560,33 @@ class RegionGraph:
         region_width = self.board_width / self.num_cols
         region_height = self.board_height / self.num_rows
 
-        for row in range(self.num_rows):
-            for col in range(self.num_cols):
-                region_id = self._region_grid[row][col]
-                region = self.regions[region_id]
+        # Regions are inserted in row-major order. Visit right before down
+        # to preserve the neighbor order used by A* when costs tie.
+        for region in self.regions.values():
+            for row, col, edge_length in (
+                (region.row, region.col + 1, region_height),
+                (region.row + 1, region.col, region_width),
+            ):
+                if row >= self.num_rows or col >= self.num_cols:
+                    continue
 
-                # Right neighbor -- boundary is vertical, length = region_height
-                if col + 1 < self.num_cols:
-                    neighbor_id = self._region_grid[row][col + 1]
-                    neighbor = self.regions[neighbor_id]
-                    dist = math.sqrt(
-                        (region.center_x - neighbor.center_x) ** 2
-                        + (region.center_y - neighbor.center_y) ** 2
-                    )
-                    edge_length = region_height
-                    edge_capacity = self._compute_edge_capacity(edge_length)
-                    layer_cap = self._compute_layer_capacities(edge_length)
-                    layer_util: dict[int, float] = (
-                        dict.fromkeys(layer_cap, 0.0) if layer_cap else {}
-                    )
+                neighbor = self.regions[self._region_grid[row][col]]
+                distance = math.sqrt(
+                    (region.center_x - neighbor.center_x) ** 2
+                    + (region.center_y - neighbor.center_y) ** 2
+                )
+                capacity = self._compute_edge_capacity(edge_length)
+                layer_capacity = self._compute_layer_capacities(edge_length)
 
-                    self.edges[region_id].append(
+                for source, target in ((region.id, neighbor.id), (neighbor.id, region.id)):
+                    self.edges[source].append(
                         RegionEdge(
-                            source=region_id,
-                            target=neighbor_id,
-                            capacity=edge_capacity,
-                            distance=dist,
-                            layer_capacity=dict(layer_cap),
-                            layer_utilization=dict(layer_util),
-                        )
-                    )
-                    self.edges[neighbor_id].append(
-                        RegionEdge(
-                            source=neighbor_id,
-                            target=region_id,
-                            capacity=edge_capacity,
-                            distance=dist,
-                            layer_capacity=dict(layer_cap),
-                            layer_utilization=dict(layer_util),
-                        )
-                    )
-
-                # Bottom neighbor -- boundary is horizontal, length = region_width
-                if row + 1 < self.num_rows:
-                    neighbor_id = self._region_grid[row + 1][col]
-                    neighbor = self.regions[neighbor_id]
-                    dist = math.sqrt(
-                        (region.center_x - neighbor.center_x) ** 2
-                        + (region.center_y - neighbor.center_y) ** 2
-                    )
-                    edge_length = region_width
-                    edge_capacity = self._compute_edge_capacity(edge_length)
-                    layer_cap = self._compute_layer_capacities(edge_length)
-                    layer_util = dict.fromkeys(layer_cap, 0.0) if layer_cap else {}
-
-                    self.edges[region_id].append(
-                        RegionEdge(
-                            source=region_id,
-                            target=neighbor_id,
-                            capacity=edge_capacity,
-                            distance=dist,
-                            layer_capacity=dict(layer_cap),
-                            layer_utilization=dict(layer_util),
-                        )
-                    )
-                    self.edges[neighbor_id].append(
-                        RegionEdge(
-                            source=neighbor_id,
-                            target=region_id,
-                            capacity=edge_capacity,
-                            distance=dist,
-                            layer_capacity=dict(layer_cap),
-                            layer_utilization=dict(layer_util),
+                            source=source,
+                            target=target,
+                            capacity=capacity,
+                            distance=distance,
+                            layer_capacity=layer_capacity.copy(),
+                            layer_utilization=dict.fromkeys(layer_capacity, 0.0),
                         )
                     )
 
