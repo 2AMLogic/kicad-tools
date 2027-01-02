@@ -125,34 +125,35 @@ _POWER_PIN_RE = re.compile(
 )
 
 _RES_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
-_RES_UNIT = r"(?:[kKmMgG]\s*(?i:Ω|ohms?|R)?|(?i:Ω|ohms?|R))"
+_RES_OHM = r"(?i:Ω|ohms?|R)"
+_RES_UNIT = rf"(?:[kKmMgG](?:\s*{_RES_OHM})?|{_RES_OHM})"
 # Chip sizes are listed because any four digits could be a second resistance:
 # ``1k3/2512`` names a package, ``1k3/4700`` does not.
 _RES_SIZE = (
     r"(?:01005|0201|0402|0603|0612|0805|0815|0830|1020|1206|1210|1218|1225|1806|1808|1812"
     r"|2010|2512|2725|2726|2728|2816|2817|3920|3921|4020|4026|4527|5930|5931)"
-    rf"(?!\w|\s*{_RES_UNIT}(?!\w))"
+    rf"(?![\w.]|\s*{_RES_UNIT}(?!\w))"
 )
 # A rating that may follow a resistance: tolerance, power, voltage, current,
 # temperature coefficient or chip size.
 _RES_RATING = (
-    rf"(?:(?:±|\+/-)?\s*{_RES_NUMBER}(?:/\d+)?\s*"
+    rf"(?:(?:(?:±|\+/-)\s*)?{_RES_NUMBER}(?:/\d+)?\s*"
     rf"(?:%|(?i:ppm|[mk]?(?:W(?:atts?)?|V|A))\b)|{_RES_SIZE})"
 )
-# ``4k7``, ``R005`` or ``5 mΩ``, then the end or a separator.  A slash must
-# introduce a rating.  In the shunt marking the leading zero is required, so
-# ``R1`` and ``R10`` (which read as references) stay unparsed.
-_RES_UNIT_RE = re.compile(
+# A bare number must stand alone or precede a rating (10 1%, never 10 nF
+# or 1/4W). Only a value with a unit may take slash ratings (0.1R/1%/1/4W).
+_RES_BARE_TAIL_RE = re.compile(rf"$|[,;]?\s+{_RES_RATING}")
+_RES_UNIT_TAIL_RE = re.compile(rf"(?:\s*/\s*{_RES_RATING})*(?!\s*/)(?=$|[\s,;(±]|\+/-)")
+_RES_FIELD_RE = re.compile(rf"[/,;]\s*(?P<rating>{_RES_RATING})?")
+# Match one value at a time. The leading zero on a shunt distinguishes R005
+# from reference-like R1 and R10.
+_RES_VALUE_RE = re.compile(
     r"(?:(?P<whole>\d+)(?P<mark>[rRkKmMgG])(?P<frac>\d+)"
     r"|[rR](?P<shunt>0\d+)"
-    rf"|(?P<number>{_RES_NUMBER})\s*(?=(?P<prefix>[kKmMgG])?){_RES_UNIT})"
-    rf"(?:\s*/\s*{_RES_RATING})*(?!\s*/)(?=$|[\s,;(±]|\+/-)"
+    rf"|(?P<number>{_RES_NUMBER})\s*(?P<unit>{_RES_UNIT})"
+    rf"|(?P<bare>{_RES_NUMBER}))"
+    r"(?![\w.])"
 )
-# A number with no unit is ohms only when it stands alone or a rating follows:
-# ``10 1%`` is 10 ohm, but ``10 nF``, ``4,7k`` and ``1/4W`` are not resistances.
-_RES_BARE_RE = re.compile(rf"({_RES_NUMBER})(?=$|[,;]?\s+{_RES_RATING})")
-# A second resistance in the same value (``1k3 / 4.7k``, ``1k3, 4k7``).
-_RES_SECOND_RE = re.compile(rf"[/,;]\s*(?:\d+[rRkKmMgG]\d+|{_RES_NUMBER}\s*{_RES_UNIT})(?!\w)")
 _RES_SCALE = {"m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "g": 1e9, "G": 1e9}
 _VOLTAGE_VAL_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(m)?\s*(?:V|volt|volts)?$", re.IGNORECASE)
 _CURRENT_MA_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(u|μ|m)?\s*(?:A)?$", re.IGNORECASE)
@@ -372,23 +373,33 @@ def _is_ground_net(net_name: str | None) -> bool:
 def parse_resistance_ohms(raw: str | None) -> float | None:
     """Parse a resistor value string into ohms, or ``None`` if unparseable.
 
-    A rating or note may follow the value (``5 mΩ, 1% 1W``).  A unit that is not
-    a resistance gives ``None``; the number is never read without it.  So does a
-    second resistance after a slash, comma or semicolon (``1k3/4700 Ω``).
+    A rating or note may follow the value (``5 mΩ, 1% 1W``). Reject unknown
+    units and values with a second resistance after a slash, comma or
+    semicolon (``1k3/4700 Ω``, ``R005,R010`` or ``1k3;330``).
     """
     text = (raw or "").strip()
-    if _RES_SECOND_RE.search(text):
-        return None
-    bare = _RES_BARE_RE.match(text)
-    if bare:
-        return float(bare.group(1))
-    match = _RES_UNIT_RE.match(text)
+    match = _RES_VALUE_RE.match(text)
     if match is None:
         return None
+
+    tail_re = _RES_BARE_TAIL_RE if match["bare"] else _RES_UNIT_TAIL_RE
+    tail = tail_re.match(text, match.end())
+    if tail is None:
+        return None
+
+    # Check every remaining field, even after a tolerance. Consume ratings
+    # and chip sizes first so 1/4 W and 0603 cannot look like bare ohms.
+    for suffix in _RES_FIELD_RE.finditer(text, tail.end()):
+        if not suffix["rating"] and _RES_VALUE_RE.match(text, suffix.end()):
+            return None
+
+    if match["bare"]:
+        return float(match["bare"])
     if match["shunt"]:
         return float(f"0.{match['shunt']}")
     number = match["number"] or f"{match['whole']}.{match['frac']}"
-    return float(number) * _RES_SCALE.get(match["mark"] or match["prefix"] or "", 1.0)
+    unit = match["mark"] or match["unit"]
+    return float(number) * _RES_SCALE.get(unit[0], 1.0)
 
 
 def parse_voltage_volts(raw: str | None) -> float | None:
