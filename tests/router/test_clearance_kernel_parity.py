@@ -1076,6 +1076,10 @@ MIGRATED_KERNEL_CALLERS: frozenset[str] = frozenset(
         # consumer, not a numbered epic group, so no ``MIGRATED_GROUPS`` row
         # (same as ``drc/repair_clearance.py``).
         "creepage/repair.py",
+        # Issue #12171: stitch measures a turned pad's gap to a proposed
+        # via/stub and its contact with earlier stitches on the same net.
+        "cli/stitch_cmd.py",
+        "router/via_clearance.py",
     }
 )
 """Python modules allowed to reference the kernel, one entry per migration.

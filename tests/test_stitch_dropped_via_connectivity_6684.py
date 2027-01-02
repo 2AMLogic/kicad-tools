@@ -53,8 +53,9 @@ def _smd(ref: str, x: float, y: float, net: int, name: str, uuid: str) -> str:
     )
 
 
-# R9 (GND) sits 0.71 mm from C1.1's would-be via: inside the
-# ``0.5 + max(w, h) / 2`` = 0.82 mm proximity radius of ``is_pad_connected``.
+# Both R9 positions are inside the old 0.82 mm proximity radius. Only
+# the closer one actually overlaps the 0.3 mm ring (pad half-width 0.27).
+R9_ON_C1_RING = _smd("R9", 110.0, 110.82, 1, "GND", "000000000200")
 R9_NEAR_C1_SITE = _smd("R9", 110.2, 110.82, 1, "GND", "000000000200")
 
 # R7 (VCC) asks for a reserved site 0.76 mm from C1.1's would-be via -- inside
@@ -181,7 +182,7 @@ def test_dropped_micro_via_is_not_counted(tmp_path: Path) -> None:
 
 def test_hole_to_hole_drop_does_not_credit_neighbour(tmp_path: Path) -> None:
     """C1.1's via is dropped for hole-to-hole; R9 must not be credited by it."""
-    pcb = _write(tmp_path, TWO_LAYER_GND_ZONE_PCB, BIG_GND_VIA + R9_NEAR_C1_SITE)
+    pcb = _write(tmp_path, TWO_LAYER_GND_ZONE_PCB, BIG_GND_VIA + R9_ON_C1_RING)
     result = _h2h_stitch(pcb)
 
     assert result.hole_to_hole_rejected == 1
@@ -195,7 +196,7 @@ def test_hole_to_hole_drop_does_not_credit_neighbour(tmp_path: Path) -> None:
 
 def test_hole_to_hole_keep_still_credits_neighbour(tmp_path: Path) -> None:
     """No-drop control: with C1.1's via kept, R9 is still credited by it."""
-    pcb = _write(tmp_path, TWO_LAYER_GND_ZONE_PCB, R9_NEAR_C1_SITE)
+    pcb = _write(tmp_path, TWO_LAYER_GND_ZONE_PCB, R9_ON_C1_RING)
     result = _h2h_stitch(pcb)
 
     assert result.hole_to_hole_rejected == 0
@@ -203,6 +204,14 @@ def test_hole_to_hole_keep_still_credits_neighbour(tmp_path: Path) -> None:
     assert _refs(result) == ["C1.1"]
     assert (result.vias_added[0].via_x, result.vias_added[0].via_y) == C1_SITE
     assert result.pads_skipped == []
+    _assert_consistent(result)
+
+
+def test_kept_via_does_not_credit_neighbour_across_air(tmp_path: Path) -> None:
+    """R9 is 0.71 - 0.30 - 0.27 = 0.14 mm clear of C1.1's annulus (#12171)."""
+    result = _h2h_stitch(_write(tmp_path, TWO_LAYER_GND_ZONE_PCB, R9_NEAR_C1_SITE))
+    assert result.already_connected == 0
+    assert _refs(result) == ["C1.1", "R9.1"]
     _assert_consistent(result)
 
 
