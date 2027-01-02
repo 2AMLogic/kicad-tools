@@ -2,9 +2,9 @@
 
 ``kct pcb add-fiducials`` searches each requested board side for copper-free
 sites near the board corners, clear of same-side silkscreen, outside every courtyard and at least
-``--edge-margin`` from the board edge, then inserts stock ``Fiducial``
-footprints with unprinted silk references and flags ``board_only`` / ``exclude_from_bom`` /
-``exclude_from_pos_files`` so BOM, CPL and schematic parity stay clean.
+``--edge-margin`` from every board edge (a cutout's rim counts, so no site lands in an opening),
+then inserts stock ``Fiducial`` footprints with unprinted silk references and flags ``board_only`` /
+``exclude_from_bom`` / ``exclude_from_pos_files`` so BOM, CPL and schematic parity stay clean.
 
 Zone fills are not treated as obstacles (a fiducial inside a pour gets a
 clearance void from the pour); keepout rule areas that forbid footprints,
@@ -28,6 +28,8 @@ DEFAULT_LIBRARY = "Fiducial"
 DEFAULT_KEEPOUT_MM = 2.0
 DEFAULT_EDGE_MARGIN_MM = 3.0
 _GRID_STEP_MM = 0.5
+#: Gap between Edge.Cuts endpoints that still counts as joined (``PCB.get_board_outline``).
+_JOIN_TOLERANCE_MM = 0.01
 #: Minimum spacing between two fiducials on one side (mm).
 _MIN_SPACING_MM = 5.0
 #: Corner search order: three of four corners is an L (asymmetric, non-collinear).
@@ -164,47 +166,178 @@ def _corner_targets(bounds, margin: float) -> dict[str, tuple[float, float]]:
     }
 
 
+def _primary_outline(pcb):
+    """The largest closed Edge.Cuts contour as a polygon, in ``PCB.load``'s board-relative frame."""
+    from shapely.geometry import Polygon
+
+    outline = pcb.get_board_outline()
+    if len(outline) < 3:
+        raise ValueError("board has no closed Edge.Cuts outline to place fiducials inside")
+    return Polygon(outline).buffer(0)
+
+
+_OPEN_CONTOUR = (
+    "Edge.Cuts has an open contour besides the board outline; close or remove it "
+    "so fiducials can be kept off board cutouts"
+)
+
+
+def _edge_contours(edges):
+    """Split Edge.Cuts edges into contours: groups of edges sharing endpoints.
+
+    Ends left over within the schema's join tolerance are first moved onto each
+    other. Contours are told apart by connectivity alone, never by distance, so
+    an opening stays separate however close it runs to the board's outer edge.
+    """
+    from shapely.geometry import MultiLineString
+
+    # An unmatched end belongs to an odd number of edges. Only those move, since
+    # arc chords can be shorter than the tolerance.
+    ends = [end.coords[0] for end in MultiLineString(edges).boundary.geoms]
+    moved = {}
+    while ends:
+        start = ends.pop()
+        mates = [end for end in ends if math.dist(start, end) <= _JOIN_TOLERANCE_MM]
+        if len(mates) != 1:
+            raise ValueError(_OPEN_CONTOUR)
+        ends.remove(mates[0])
+        moved[mates[0]] = start
+
+    parent: dict[tuple[float, float], tuple[float, float]] = {}
+
+    def find(point):
+        parent.setdefault(point, point)
+        while parent[point] != point:
+            parent[point] = parent[parent[point]]
+            point = parent[point]
+        return point
+
+    joined = [(moved.get(a, a), moved.get(b, b)) for a, b in edges]
+    for a, b in joined:
+        parent[find(a)] = find(b)
+    contours: dict[tuple[float, float], list] = {}
+    for a, b in joined:
+        if a != b:
+            contours.setdefault(find(a), []).append((a, b))
+    return list(contours.values())
+
+
+def _contour_faces(contour):
+    """Every closed face of one contour, refusing open paths even when they touch a loop."""
+    from shapely.geometry import MultiLineString
+    from shapely.ops import polygonize_full, unary_union  # type: ignore[import-untyped]
+
+    # Union splits crossings and removes duplicate edges. A doubled open path
+    # has no unmatched end, so look for leftovers here too.
+    faces, *leftovers = polygonize_full(unary_union(MultiLineString(contour)))
+    if faces.is_empty or any(not part.is_empty for part in leftovers):
+        raise ValueError(_OPEN_CONTOUR)
+    return list(faces.geoms)
+
+
+def _laminate(pcb):
+    """Solid board material in board-relative mm.
+
+    When ``board_material_geometry`` cannot resolve the contours (e.g. small
+    closure gaps, duplicate or overlapping cutouts, ``fp_curve``), fill the
+    largest contour and subtract the area of every other one. Both paths read
+    the same curve-aware edges, so a rounded outer edge stays rounded.
+
+    Raises:
+        ValueError: if a contour is open beyond the schema's 0.01 mm join
+            tolerance, cannot be measured, or the largest one is not the
+            outline ``PCB.get_board_outline`` found.
+    """
+    from shapely.geometry import MultiLineString
+    from shapely.ops import unary_union
+
+    from kicad_tools.analysis.layout_quality import (
+        _cluster_endpoints,
+        _edge_cuts_segments,
+        board_material_geometry,
+    )
+
+    material = board_material_geometry(pcb)
+    if material is not None:
+        return material
+
+    edges = [
+        (a, b) for a, b in _cluster_endpoints(_edge_cuts_segments(pcb, strict=False)) if a != b
+    ]
+
+    def extent(contour):
+        x0, y0, x1, y1 = MultiLineString(contour).bounds
+        return (x1 - x0) * (y1 - y0)
+
+    outer, *others = sorted(_edge_contours(edges), key=extent, reverse=True)
+    # Moving gapped ends together can fold a chord into a sliver; only real
+    # faces count. A duplicated or self-crossing outer edge is not an outline.
+    faces = [face for face in _contour_faces(outer) if face.area > _JOIN_TOLERANCE_MM**2]
+    outline, error = pcb.get_board_outline_tessellated()
+    slack = 2 * _JOIN_TOLERANCE_MM + error
+    if len(faces) != 1 or any(
+        abs(a - b) > slack
+        for a, b in zip(faces[0].bounds, MultiLineString([outline]).bounds, strict=True)
+    ):
+        raise ValueError("board has no valid Edge.Cuts outline to place fiducials inside")
+    return faces[0].difference(
+        unary_union([face for contour in others for face in _contour_faces(contour)])
+    )
+
+
+def eligible_sites(pcb, obstacles, keepout: float, edge_margin: float) -> list[tuple[float, float]]:
+    """Every grid site a fiducial centre may occupy, in grid order (board-relative mm).
+
+    The 0.5 mm grid spans the primary outline's bounds. A site qualifies when it
+    lies at least ``edge_margin`` inside the laminate and its ``keepout`` disc
+    misses every geometry in ``obstacles`` (the caller's copper, courtyard, ink,
+    rule-area and other-fiducial model; see :func:`_build_obstacles`).
+
+    The laminate (:func:`_laminate`) excludes every cutout, so the rim around
+    one is inset like the outer edge and no site lands in an opening
+    (Issue #12150).
+
+    Raises:
+        ValueError: if the board has no closed outline, another contour is
+            open, or nothing is left after the inset.
+    """
+    from shapely.geometry import Point
+    from shapely.strtree import STRtree  # type: ignore[import-untyped]
+
+    board = _primary_outline(pcb)
+    material = _laminate(pcb)
+    boundary = material.boundary
+    inner = material.buffer(-edge_margin)
+    if inner.is_empty:
+        raise ValueError(f"board is too small for an edge margin of {edge_margin} mm")
+    tree = STRtree(obstacles) if obstacles else None
+
+    x0, y0, x1, y1 = board.bounds
+    sites: list[tuple[float, float]] = []
+    for i in range(int((x1 - x0) / _GRID_STEP_MM) + 2):
+        for j in range(int((y1 - y0) / _GRID_STEP_MM) + 2):
+            x, y = x0 + i * _GRID_STEP_MM, y0 + j * _GRID_STEP_MM
+            pt = Point(x, y)
+            # The inset approximates round joins with chords, so a point just
+            # inside it can still be too close to a cutout corner.
+            if not inner.contains(pt) or boundary.distance(pt) < edge_margin:
+                continue
+            if tree is not None:
+                disc = pt.buffer(keepout)
+                if any(disc.intersects(obstacles[k]) for k in tree.query(disc)):
+                    continue
+            sites.append((x, y))
+    return sites
+
+
 def find_sites(pcb, side: str, count: int, keepout: float, edge_margin: float):
     """Find ``count`` free fiducial sites on ``side`` (board-relative mm, the frame PCB.load uses).
 
     Raises:
         ValueError: if fewer than ``count`` sites exist or they are collinear.
     """
-    from shapely.geometry import Point, Polygon
-    from shapely.strtree import STRtree  # type: ignore[import-untyped]
-
-    # PCB.load exposes outline, footprints, tracks and vias in one board-relative frame.
-    outline = pcb.get_board_outline()
-    if len(outline) < 3:
-        raise ValueError("board has no closed Edge.Cuts outline to place fiducials inside")
-    board = Polygon(outline).buffer(0)
-    inner = board.buffer(-edge_margin)
-    if inner.is_empty:
-        raise ValueError(f"board is too small for an edge margin of {edge_margin} mm")
-    obstacles = _build_obstacles(pcb, side, keepout)
-    tree = STRtree(obstacles) if obstacles else None
-
-    x0, y0, x1, y1 = board.bounds
-    targets = _corner_targets((x0, y0, x1, y1), edge_margin)
-
-    def free(x: float, y: float) -> bool:
-        pt = Point(x, y)
-        if not inner.contains(pt):
-            return False
-        if tree is None:
-            return True
-        disc = pt.buffer(keepout)
-        return not any(disc.intersects(obstacles[i]) for i in tree.query(disc))
-
-    # Candidate grid, computed once.
-    cands = []
-    nx = int((x1 - x0) / _GRID_STEP_MM) + 1
-    ny = int((y1 - y0) / _GRID_STEP_MM) + 1
-    for i in range(nx + 1):
-        for j in range(ny + 1):
-            x, y = x0 + i * _GRID_STEP_MM, y0 + j * _GRID_STEP_MM
-            if free(x, y):
-                cands.append((x, y))
+    cands = eligible_sites(pcb, _build_obstacles(pcb, side, keepout), keepout, edge_margin)
+    targets = _corner_targets(_primary_outline(pcb).bounds, edge_margin)
 
     chosen: list[tuple[float, float]] = []
     for name in _CORNER_ORDER:

@@ -51,15 +51,15 @@
       "size": 5328
     },
     "README.txt": {
-      "sha256": "a80c20d7598503500adf434a7a7792556db1889ad69c8ded7b4cc3d09a07f531",
-      "size": 4017
+      "sha256": "757325e49f27fc3979bbbf48ff50e7362535f038672d5085ec578231e9a5aad0",
+      "size": 3913
     },
     "assembly-back.pdf": {
-      "sha256": "acd2cc6b7a5e6de20452af88d23acbdd0f1afafef881bb31796f7dbe0d59134e",
+      "sha256": "bb4e5d833b93e55788e889a935bda96b4120a09af67dd938cc89bd73c8e7d17d",
       "size": 21763
     },
     "assembly-front.pdf": {
-      "sha256": "1151e39f38b215addf30715f7262fd9069ec2b4f45da35571ec8da772b758b2c",
+      "sha256": "1b3bdff76dd2054476c759ba4ae7f74a67f3395f18b28225f0a88a60b5bcbc84",
       "size": 39816
     },
     "bom_jlcpcb.csv": {
@@ -67,16 +67,16 @@
       "size": 512
     },
     "check-report.json": {
-      "sha256": "6dab1daeaba565b498dfec428b1795d934bdd97e225c3e62049a6f4c78a92ab0",
-      "size": 566173
+      "sha256": "d71e7e1850988eeb41408839742f11fad7c381813de27acacf7dc26eb11905ba",
+      "size": 566237
     },
     "cpl_jlcpcb.csv": {
       "sha256": "cd53004603cfefc7146f71b00d3ff72082534c85d7595fc848b2a7e3c7d622f3",
       "size": 1423
     },
     "design-source.zip": {
-      "sha256": "d8d6f5ae833482272a1778cd12a3e4ee9ee0cd92039028dc1e47193e6657e4ee",
-      "size": 55842
+      "sha256": "a61bc4896505abcf4dbac05040bebcc48367359d7a10eb7c69633e5ae374aabe",
+      "size": 55661
     },
     "fill-consistency.json": {
       "sha256": "21ce743dab6e7b6aebad93e0704600c22f91dd87d39898ffa95093c0bc8eb764",
@@ -123,12 +123,12 @@
       "size": 307401
     },
     "images/schematic_charlieplex_3x3.png": {
-      "sha256": "f5847921cad05d82fe2f86088dc9376f905bbbc9c36f262b78f23a34d1dfb6ec",
-      "size": 277628
+      "sha256": "3fc41dbd279b466326dc7960c912eb589cb17d17dc511f78962842ef38772193",
+      "size": 277629
     },
     "kct-check.json": {
-      "sha256": "6dab1daeaba565b498dfec428b1795d934bdd97e225c3e62049a6f4c78a92ab0",
-      "size": 566173
+      "sha256": "d71e7e1850988eeb41408839742f11fad7c381813de27acacf7dc26eb11905ba",
+      "size": 566237
     },
     "kicad_project.zip": {
       "sha256": "21fc962de4aaf683e48a0ec37b886bee69667bbdc66eb951aced4a3b8388fb61",
@@ -143,7 +143,7 @@
       "size": 252
     },
     "native-erc.json": {
-      "sha256": "347988a7703dc08c69fecedc1242fdb889b4811abdd0394729a33801ad202857",
+      "sha256": "8707ea3e8655f7bb9103e564cfc1fd1d7c926cc97bc7542df39f2b96db82fbec",
       "size": 988
     },
     "project.kct": {
@@ -171,22 +171,90 @@
       "size": 532
     },
     "report.md": {
-      "sha256": "a80a3ab0aa7d7bef0f8ad512969c939481f94c49eedf66c0b4ef52c9abc0ae07",
-      "size": 3079
+      "sha256": "fc0de03d04baf4f39008e5f771d95b4e44824f25b7dd1cf9a4891cdb80115bd8",
+      "size": 3115
     },
     "report.pdf": {
-      "sha256": "093b6f1b0069cb32054471b84269715cbee4c340b3985518a89af06441acd236",
-      "size": 1817980
+      "sha256": "fd34ae840dbd2d34831c15dbd68a7298e1dbb80a7f72b3bed92691f8dbb48e83",
+      "size": 1853979
     },
     "schematic.pdf": {
-      "sha256": "27e01810d0beadf8e78c981de4f6721280af3ce37003f636087c0db924893908",
+      "sha256": "905388296c5deba427bb34d60a9ba868f3f01e27cdcc3c8e0521f3c7e6213ea1",
       "size": 86059
     }
   },
-  "generated_at": "2026-12-02T20:34:39+00:00",
-  "kicad_tools_version": "0.32.0",
+  "generated_at": "2027-01-02T04:43:16.881325+00:00",
+  "kicad_tools_version": "0.41.1",
   "manufacturer": "jlcpcb",
   "mode": "assembly",
+  "models": {
+    "counts": {
+      "bundled": 0,
+      "dangling": 6,
+      "embedded": 0,
+      "excluded": 0
+    },
+    "dangling": [
+      {
+        "path": "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step",
+        "reason": "unresolved path variable",
+        "refs": [
+          "J1"
+        ]
+      },
+      {
+        "path": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0805_2012Metric.step",
+        "reason": "unresolved path variable",
+        "refs": [
+          "R1",
+          "R5",
+          "R3",
+          "R4",
+          "R2"
+        ]
+      },
+      {
+        "path": "${KICAD10_3DMODEL_DIR}/LED_SMD.3dshapes/LED_0805_2012Metric.step",
+        "reason": "unresolved path variable",
+        "refs": [
+          "D1",
+          "D8",
+          "D2",
+          "D4",
+          "D3",
+          "D7",
+          "D9",
+          "D6",
+          "D5"
+        ]
+      },
+      {
+        "path": "${KICAD10_3DMODEL_DIR}/Package_DIP.3dshapes/DIP-8_W7.62mm.step",
+        "reason": "unresolved path variable",
+        "refs": [
+          "U1"
+        ]
+      },
+      {
+        "path": "${KICAD10_3DMODEL_DIR}/Capacitor_SMD.3dshapes/C_0805_2012Metric.step",
+        "reason": "unresolved path variable",
+        "refs": [
+          "C1",
+          "C2"
+        ]
+      },
+      {
+        "path": "${KICAD10_3DMODEL_DIR}/Connector_PinHeader_2.54mm.3dshapes/PinHeader_2x03_P2.54mm_Vertical.step",
+        "reason": "unresolved path variable",
+        "refs": [
+          "J2"
+        ]
+      }
+    ],
+    "dir": "3dmodels",
+    "growth_bytes": null,
+    "size_bytes": 0
+  },
   "native_rule_source": "existing_project_files",
   "ordered_copper": {
     "board_thickness_mm": 1.6,
@@ -196,7 +264,7 @@
       "entry": "2layer_1oz",
       "resolved_by": "weight",
       "unsourced": [],
-      "version": 5
+      "version": 6
     },
     "layers": 2,
     "ordered_inner_oz": 0.0,
@@ -1388,16 +1456,35 @@
       "status": "OK"
     },
     {
-      "details": "unverified: J2 -> C65114, R1 -> C17630, R2 -> C17630, R3 -> C17630, R4 -> C17630, D1 -> C131244, D2 -> C131244, D3 -> C131244 (and 6 more)",
-      "message": "5 of 19 assigned item(s) verified (offline catalog and parts cache); 14 unverifiable (not in parts cache or offline catalog)",
+      "message": "19 of 19 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches",
       "name": "bom_lcsc_values",
-      "status": "WARN"
+      "status": "OK"
     },
     {
       "data": {
         "inventory_covered": [],
         "order_boards": 5,
         "parts": [
+          {
+            "age_days": null,
+            "lcsc": "C131244",
+            "min_order": 1,
+            "per_board": 9,
+            "refs": [
+              "D1",
+              "D2",
+              "D3",
+              "D4",
+              "D5",
+              "D6",
+              "D7",
+              "D8",
+              "D9"
+            ],
+            "source": "offline_catalog",
+            "stock": 0,
+            "verified": false
+          },
           {
             "age_days": 0,
             "lcsc": "C17414",
@@ -1407,8 +1494,23 @@
               "R5"
             ],
             "source": "live",
-            "stock": 40416093,
+            "stock": 33680530,
             "verified": true
+          },
+          {
+            "age_days": null,
+            "lcsc": "C17630",
+            "min_order": 1,
+            "per_board": 4,
+            "refs": [
+              "R1",
+              "R2",
+              "R3",
+              "R4"
+            ],
+            "source": "offline_catalog",
+            "stock": 1874003,
+            "verified": false
           },
           {
             "age_days": 0,
@@ -1419,11 +1521,11 @@
               "C2"
             ],
             "source": "live",
-            "stock": 2226792,
+            "stock": 2149036,
             "verified": true
           },
           {
-            "age_days": 47,
+            "age_days": 0,
             "lcsc": "C49678",
             "min_order": 1,
             "per_board": 1,
@@ -1431,7 +1533,19 @@
               "C1"
             ],
             "source": "live",
-            "stock": 22082274,
+            "stock": 7209426,
+            "verified": true
+          },
+          {
+            "age_days": null,
+            "lcsc": "C65114",
+            "min_order": 1,
+            "per_board": 1,
+            "refs": [
+              "J2"
+            ],
+            "source": "offline_catalog",
+            "stock": 59462,
             "verified": false
           },
           {
@@ -1447,15 +1561,15 @@
             "verified": false
           },
           {
-            "age_days": 49,
+            "age_days": null,
             "lcsc": "C965497",
             "min_order": 1,
             "per_board": 1,
             "refs": [
               "U1"
             ],
-            "source": "live",
-            "stock": 126,
+            "source": "offline_catalog",
+            "stock": 119,
             "verified": false
           }
         ],
@@ -1464,14 +1578,10 @@
           "parts_cache": "hit"
         },
         "strict": false,
-        "unresolved": [
-          "C131244",
-          "C17630",
-          "C65114"
-        ]
+        "unresolved": []
       },
-      "details": "C131244, C17630, C65114",
-      "message": "Stock not verified: 3 assigned LCSC number(s) found in neither the parts cache nor the offline catalog; 5 other part(s) have recorded stock; parts cache searched, match found; offline catalog searched, match found",
+      "details": "D1,D2,D3... -> C131244: needs 45, stock 0 (unverified offline_catalog)",
+      "message": "1 LCSC part(s) show insufficient stock for 5 board(s) on unverified data (stale cache/offline catalog)",
       "name": "bom_lcsc_stock",
       "status": "WARN"
     },
