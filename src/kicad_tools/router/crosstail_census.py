@@ -407,10 +407,9 @@ def flush_report(
     records therefore stands down when the target already holds a report that
     measured something.  A run that DID measure always writes.
 
-    Never raises: a diagnostic that can abort a 25-minute route because its
-    output directory is read-only would be worse than no diagnostic (the
-    ``_offboard_preflight`` precedent -- report-only surfaces do not block).
     Returns the written path, or ``None`` when nothing was written.
+    If writing fails, the flush prints a diagnostic to *stream* and leaves
+    the route result unchanged.
     """
     import sys
 

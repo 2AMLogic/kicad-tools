@@ -553,7 +553,7 @@ def test_emit_advisory_never_raises_on_a_missing_or_broken_report(tmp_path, caps
 
 
 def test_route_preflight_is_advisory_and_always_returns_zero(tmp_path, capsys, monkeypatch):
-    """The #4156 offboard gate blocks; this one must never be able to."""
+    """Without the opt-in gate, the census advisory never blocks routing."""
     from kicad_tools.cli import route_cmd
 
     monkeypatch.delenv(ADVISORY_ENV_VAR, raising=False)

@@ -28,9 +28,9 @@ carries an explicit board cross-check (how many of the report's nets still
 exist on the board being routed) and refuses to look confident when the
 overlap is poor.
 
-**Advisory by default.**  Reading a report changes nothing: :func:`emit_advisory`
-swallows every error into a stderr diagnostic, on the ``_offboard_preflight``
-precedent that report-only surfaces must never block a route.
+**Advisory by default.**  Reading a report never blocks routing.
+If the report is missing or malformed, :func:`emit_advisory` prints a
+diagnostic to stderr and routing continues.
 
 **Opt-in go/no-go.**  :func:`evaluate_gate` turns that same prediction into a
 decision for callers that ask for one (``kct route --census-advisory-gate``):
@@ -846,10 +846,9 @@ def emit_advisory(
 ) -> CrossingTailAdvisory | None:
     """Print the pre-route advisory for *report_path*.  Never raises.
 
-    Returns the advisory, or ``None`` when the report could not be read (a
-    one-line diagnostic goes to *stream*).  A missing or malformed report is a
-    missing diagnostic, not a reason to refuse to route -- the
-    ``_offboard_preflight`` precedent.
+    Returns the advisory.  If the report is missing or malformed, this
+    function prints a one-line diagnostic to *stream* and returns ``None``
+    so routing can continue.
 
     *gating* only affects the block's trailer (see
     :meth:`CrossingTailAdvisory.format_human`); the decision itself is
