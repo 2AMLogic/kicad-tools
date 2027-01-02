@@ -37,6 +37,30 @@ def iter_parentheses(text: str) -> Iterator[tuple[int, str]]:
             yield match.start(), paren
 
 
+def iter_list_spans(text: str, name: str) -> Iterator[tuple[int, int]]:
+    """Yield the ``(start, end)`` span of each list called *name*, at any depth.
+
+    Strings and comments are skipped as the parser skips them, including a
+    comment between the opening parenthesis and the name. A match nested in
+    another match is not reported, and an unterminated list yields nothing.
+    """
+    if name not in text:
+        return
+    head = re.compile(rf"(?:[ \t\n\r]|[#;][^\n]*\n)*{re.escape(name)}(?=[ \t\n\r()]|\Z)")
+    depth = 0
+    start = start_depth = -1
+    for pos, paren in iter_parentheses(text):
+        if paren == "(":
+            if start < 0 and head.match(text, pos + 1):
+                start, start_depth = pos, depth
+            depth += 1
+        else:
+            depth -= 1
+            if start >= 0 and depth == start_depth:
+                yield start, pos + 1
+                start = -1
+
+
 @lru_cache(maxsize=64)
 def _scanner(pattern: str) -> re.Pattern[str]:
     # Strings come first in the alternation, so a match that begins at a

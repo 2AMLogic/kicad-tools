@@ -190,6 +190,55 @@ def test_outer_zone_never_makes_a_plane() -> None:
 
 
 @pytest.mark.parametrize(
+    ("n", "layers", "planes"),
+    [
+        (4, '"In1.Cu" "In2.Cu"', ["In1.Cu", "In2.Cu"]),
+        (8, '"In1.Cu" "In3.Cu" "In6.Cu"', ["In1.Cu", "In3.Cu", "In6.Cu"]),
+        (4, '"*.Cu"', _names(4)[1:-1]),
+        (8, '"*.Cu"', _names(8)[1:-1]),
+    ],
+)
+def test_multilayer_pour_matches_separate_inner_zones(
+    n: int, layers: str, planes: list[str]
+) -> None:
+    zone = f'(zone (net "GND") (layers {layers}) (hatch edge 0.5))'
+    separate = "".join(_zone(layer, "GND") for layer in planes)
+    stack = detect_layer_stack(_layer_table(n, extra=zone))
+    assert stack == detect_layer_stack(_layer_table(n, extra=separate))
+    assert [(layer.name, layer.plane_net) for layer in stack.plane_layers] == [
+        (layer, "GND") for layer in planes
+    ]
+
+
+@pytest.mark.parametrize("n", [4, 8])
+def test_outer_pour_and_inner_keepout_leave_stack_unchanged(n: int) -> None:
+    zones = (
+        '(zone (net "GND") (layers "F&B.Cu"))'
+        '(zone (layer "In1.Cu") (keepout (tracks not_allowed)))'
+        '(zone (net "GND") (layer "In2.Cu") (keepout (vias not_allowed)))'
+    )
+    assert detect_layer_stack(_layer_table(n, extra=zones)) == detect_layer_stack(_layer_table(n))
+
+
+def test_multilayer_zone_nets_are_chosen_per_layer() -> None:
+    zones = (
+        '(zone (net "GND") (layers "F.Cu" "In1.Cu" "B.Cu"))'
+        + _zone("In2.Cu", "DATA")
+        + '(zone (net "+3V3") (layers "In1.Cu" "In2.Cu"))'
+    )
+    stack = detect_layer_stack(_layer_table(4, extra=zones))
+    assert {layer.name: layer.plane_net for layer in stack.plane_layers} == {
+        "In1.Cu": "GND",
+        "In2.Cu": "+3V3",
+    }
+
+
+def test_zone_text_in_a_label_does_not_declare_a_plane() -> None:
+    label = '(gr_text "(zone (net GND) (layer In1.Cu))" (layer "F.SilkS"))'
+    assert detect_layer_stack(_layer_table(8, extra=label)).plane_layers == []
+
+
+@pytest.mark.parametrize(
     ("n", "preset"),
     [
         (2, LayerStack.two_layer),
@@ -271,6 +320,86 @@ def test_router_routes_through_the_only_open_inner_layer(
     assert {s.layer.kicad_name for s in crossing} == {deepest}
 
 
+@pytest.mark.parametrize("layers", ['(layer "In1.Cu")', '(layers "In1.Cu" "In2.Cu")'])
+@pytest.mark.parametrize("net", ["+12", "12", "-5"])
+def test_quoted_numeric_net_name_is_a_plane(net: str, layers: str) -> None:
+    """KiCad 10 writes ``(net "+12")``; the quoted text is a name, not an ID."""
+    zone = f'(zone (net "{net}") {layers} (hatch edge 0.5))'
+    stack = detect_layer_stack(_layer_table(8, extra=zone))
+    expected = [name for name in ("In1.Cu", "In2.Cu") if name in layers]
+    assert [(layer.name, layer.plane_net) for layer in stack.plane_layers] == [
+        (name, net) for name in expected
+    ]
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "# option 1) primary plane",
+        "# option (1 primary plane",
+        '# 5" primary plane',
+        "; option 1) primary plane",
+        '# (zone (net "DATA") (layer "In2.Cu"))',
+    ],
+)
+@pytest.mark.parametrize("where", ["before", "head", "inside"])
+def test_zone_comments_do_not_change_planes(comment: str, where: str) -> None:
+    parts = {"before": "", "head": "", "inside": ""} | {where: f"\n{comment}\n"}
+    zones = (
+        f"{parts['before']}({parts['head']}zone {parts['inside']}"
+        '(net "GND") (layer "In1.Cu") (hatch edge 0.5))\n' + _zone("In3.Cu", "+3V3")
+    )
+    plain = _zone("In1.Cu", "GND") + _zone("In3.Cu", "+3V3")
+    assert detect_layer_stack(_layer_table(8, extra=zones)) == detect_layer_stack(
+        _layer_table(8, extra=plain)
+    )
+
+
+@pytest.mark.parametrize(
+    "zone_head",
+    [
+        '(net 2) (net_name "GND") (layers "In1.Cu" "In2.Cu")',
+        '(net "+12") (layer "In1.Cu")',
+        '(net "+12") (layers "In1.Cu" "In2.Cu")',
+        '\n# option 1) primary plane\n(net 2) (net_name "GND") (layer "In1.Cu")',
+    ],
+    ids=["multilayer", "numeric-name", "numeric-name-multilayer", "comment"],
+)
+def test_kct_route_keeps_signals_off_inner_planes(tmp_path: Path, zone_head: str) -> None:
+    """A wall on F.Cu forces the signal to change layers to cross the board (#12157)."""
+    from kicad_tools.cli import main as kct_main
+    from kicad_tools.schema.pcb import PCB
+
+    net = "+12" if "+12" in zone_head else "GND"
+    plane = (
+        f"(zone {zone_head} (hatch edge 0.5) "
+        "(polygon (pts (xy 101 101) (xy 129 101) (xy 129 115) (xy 101 115))))"
+    )
+    board = _board(_wall(layers='"F.Cu"', vias="allowed") + plane)
+    board = board.replace('(net 1 "/SIG")\n', f'(net 1 "/SIG")\n  (net 2 "{net}")\n')
+    src = tmp_path / "board.kicad_pcb"
+    src.write_text(_with_copper(board, 4))
+    out = tmp_path / "out.kicad_pcb"
+    rc = kct_main(
+        [
+            "route",
+            str(src),
+            "-o",
+            str(out),
+            "--grid",
+            "0.1",
+            "--clearance",
+            "0.15",
+            "--no-auto-layers",
+            "--no-auto-pour",
+            "--no-cache",
+            "--no-chain-complete",
+        ]
+    )
+    assert rc == 0
+    assert {s.layer for s in PCB.load(out).segments} == {"F.Cu", "B.Cu"}
+
+
 @pytest.mark.parametrize("kicad10", [True, False], ids=["kicad10-ordinals", "legacy-ordinals"])
 def test_kct_route_writes_copper_on_the_deepest_inner_layer(tmp_path: Path, kicad10: bool) -> None:
     """End to end through the CLI writer (and kicad-cli's zone-fill round trip, when present)."""
@@ -326,6 +455,12 @@ def test_auto_layers_ladder_ends_on_the_board_stack(tmp_path: Path) -> None:
     ladder = _filter_layer_configs_for_pcb(_ladder(), pcb, 8, quiet=True)
     assert [n for n, _ in ladder] == [8]
     assert [layer.name for layer in ladder[0][1].layers] == _names(8)
+
+
+def test_auto_layers_unreadable_board_keeps_two_layer_start(tmp_path: Path) -> None:
+    from kicad_tools.cli.route_cmd import _filter_layer_configs_for_pcb
+
+    assert _filter_layer_configs_for_pcb(_ladder(), tmp_path / "missing.kicad_pcb", 6) == _ladder()
 
 
 def test_auto_layers_cap_below_board_count_still_warns(tmp_path: Path, capsys) -> None:

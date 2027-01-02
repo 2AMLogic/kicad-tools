@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 from kicad_tools.core.geometry import rotate_pad_offset
 from kicad_tools.geometry.copper import pad_chamfered_outline as _pad_chamfered_outline
-from kicad_tools.sexp.scan import iter_unquoted
+from kicad_tools.sexp.scan import iter_list_spans, iter_unquoted
 
 logger = logging.getLogger(__name__)
 
@@ -4568,12 +4568,39 @@ def _segment_to_segment_distance(
     return _geom_seg_to_seg_dist(x1, y1, x2, y2, x3, y3, x4, y4)
 
 
+def _zone_nets_by_layer(pcb_text: str, copper_names: list[str]) -> dict[str, str]:
+    """Pick a plane net per enabled copper layer, preferring ground, then power."""
+    from kicad_tools.core.layers import pad_copper_layers
+    from kicad_tools.schema.pcb import Zone
+    from kicad_tools.sexp import parse_string
+
+    # Parse each zone in isolation so a net cannot pick up a later zone's
+    # layer. Zone handles both legacy net_name and KiCad 10 name-only nets.
+    ground_nets = ("GND", "GNDA", "GNDD")
+    zone_layers: dict[str, str] = {}
+    for start, end in iter_list_spans(pcb_text, "zone"):
+        zone = Zone.from_sexp(parse_string(pcb_text[start:end]))
+        if zone.keepout is not None or not zone.net_name:
+            continue
+        name = zone.net_name.upper()
+        is_power = any(marker in name for marker in ("+", "V", "PWR", "VCC", "VDD"))
+        for layer_name in pad_copper_layers(zone.layers or [zone.layer], copper_names):
+            existing = zone_layers.get(layer_name, "")
+            if (
+                not existing
+                or name in ground_nets
+                or (is_power and existing.upper() not in ground_nets)
+            ):
+                zone_layers[layer_name] = zone.net_name
+    return zone_layers
+
+
 def detect_layer_stack(pcb_text: str) -> LayerStack:
     """Auto-detect layer stack configuration from a KiCad PCB file.
 
     Parses the PCB file to determine:
     1. How many copper layers exist (from the (layers ...) section)
-    2. Which inner layers have zone fills (likely planes)
+    2. Which inner layers have named copper pours (likely planes)
 
     For inner layers with power/ground zones, they are marked as PLANE layers
     and excluded from signal routing. This allows proper handling of common
@@ -4587,7 +4614,7 @@ def detect_layer_stack(pcb_text: str) -> LayerStack:
       :func:`_n_layer_stack_from_declared` -- never silently collapsed to a
       2-layer stack.  There is no preset to copy for 8+ layers, so the stack
       states only what the board itself says: an inner layer is a PLANE when
-      KiCad declares it ``power`` or when it carries a zone, otherwise SIGNAL.
+      KiCad declares it ``power`` or when it carries a named pour, otherwise SIGNAL.
     * Layers are ordered physically (``F.Cu``, ``In1.Cu``, ..., ``B.Cu``) by
       name, not by the ``(layers ...)`` ordinal, so the KiCad 10 format's
       non-contiguous numbering (``F.Cu``=0, ``B.Cu``=2, ``In1.Cu``=4, ...)
@@ -4625,42 +4652,18 @@ def detect_layer_stack(pcb_text: str) -> LayerStack:
     copper_layers.sort(key=lambda x: x[0])
     num_copper = len(copper_layers)
 
-    if num_copper == 0:
-        # Fallback to 2-layer if no layers found
-        return LayerStack.two_layer()
-
-    # Detect which layers have zone fills (likely planes)
-    zone_layers: dict[str, str] = {}  # layer_name -> net_name
-
-    # Parse zone definitions to find layers with fills.  The zone's net is
-    # ``(net_name "X")`` in legacy files and ``(net "X")`` in KiCad 10
-    # (Issue #8693); the quoted form keeps the legacy numeric ``(net 1)`` out.
-    for zone_match in re.finditer(
-        r'\(zone\s+.*?\((?:net_name|net)\s+"([^"]+)"\).*?\(layer\s+"([^"]+)"\)',
-        pcb_text,
-        re.DOTALL,
-    ):
-        net_name = zone_match.group(1)
-        layer_name = zone_match.group(2)
-        # Track the net for this layer (prefer GND/power nets as plane indicators)
-        if layer_name.endswith(".Cu"):
-            # If multiple zones on same layer, prefer power/GND nets
-            existing = zone_layers.get(layer_name, "")
-            if (
-                not existing
-                or net_name.upper() in ("GND", "GNDA", "GNDD")
-                or existing.upper() not in ("GND", "GNDA", "GNDD")
-                and any(c in net_name.upper() for c in ["+", "V", "PWR", "VCC", "VDD"])
-            ):
-                zone_layers[layer_name] = net_name
-
-    # Build layer definitions based on detected configuration
+    # These presets do not depend on zone assignments.
     if num_copper <= 2:
         return LayerStack.two_layer()
+    if num_copper == 6:
+        return LayerStack.six_layer_sig_gnd_sig_sig_pwr_sig()
 
-    elif num_copper == 4:
+    copper_names = [name for _, name in copper_layers]
+    zone_layers = _zone_nets_by_layer(pcb_text, copper_names)
+
+    if num_copper == 4:
         # 4-layer board - check if inner layers are planes
-        inner_layers = [name for _, name in copper_layers if name not in ("F.Cu", "B.Cu")]
+        inner_layers = [name for name in copper_names if name not in ("F.Cu", "B.Cu")]
 
         # Check if inner layers have zones (power/ground planes)
         inner_zones = {name: zone_layers.get(name, "") for name in inner_layers}
@@ -4690,19 +4693,11 @@ def detect_layer_stack(pcb_text: str) -> LayerStack:
                 layers=layers,
             )
         else:
-            # No zones on inner layers - treat all as signal layers
+            # Without inner pours, retain the historical SIG-SIG-GND-PWR preset.
             return LayerStack.four_layer_sig_sig_gnd_pwr()
 
-    elif num_copper == 6:
-        return LayerStack.six_layer_sig_gnd_sig_sig_pwr_sig()
-
-    else:
-        # Issue #6099: 8+ layers (and malformed odd counts) used to fall back
-        # to a 2-layer stack here, silently routing an 8-layer board on
-        # F.Cu/B.Cu only and dropping every inner-layer keepout.
-        return _n_layer_stack_from_declared(
-            [name for _, name in copper_layers], copper_kinds, zone_layers
-        )
+    # Use the declared stack for 8+ layers and malformed odd counts (#6099).
+    return _n_layer_stack_from_declared(copper_names, copper_kinds, zone_layers)
 
 
 def _n_layer_stack_from_declared(
@@ -4718,7 +4713,7 @@ def _n_layer_stack_from_declared(
 
     * ``F.Cu`` and ``B.Cu`` are outer SIGNAL layers.
     * An inner layer is a PLANE when KiCad declares it ``power`` or when a
-      zone sits on it (the same zone signal the 4-layer branch uses, applied
+      named pour sits on it (the same rule the 4-layer branch uses, applied
       per layer); its ``plane_net`` is that zone's net, or ``""`` when the
       layer is ``power`` but carries no zone yet.
     * Every other inner layer is SIGNAL.

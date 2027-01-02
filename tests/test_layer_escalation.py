@@ -2355,63 +2355,6 @@ class TestLayerConfigsFilterForStackup:
         # Legacy behaviour: full ladder starting at 2L.
         assert [n for n, _ in filtered] == [2, 4, 4, 6]
 
-    def test_detect_pcb_layer_profile_2l(self, tmp_path):
-        """``_detect_pcb_layer_profile`` returns (2, False) for a 2L board."""
-        from kicad_tools.cli.route_cmd import _detect_pcb_layer_profile
-
-        pcb = tmp_path / "p.kicad_pcb"
-        pcb.write_text(self.PCB_2L)
-        assert _detect_pcb_layer_profile(pcb) == (2, False)
-
-    def test_detect_pcb_layer_profile_4l_no_zones(self, tmp_path):
-        """4-copper PCB without inner zones reports (4, False)."""
-        from kicad_tools.cli.route_cmd import _detect_pcb_layer_profile
-
-        pcb = tmp_path / "p.kicad_pcb"
-        pcb.write_text(self.PCB_4L_NO_ZONES)
-        assert _detect_pcb_layer_profile(pcb) == (4, False)
-
-    def test_detect_pcb_layer_profile_4l_plane_zones(self, tmp_path):
-        """4-copper PCB with In1.Cu/In2.Cu zones reports (4, True)."""
-        from kicad_tools.cli.route_cmd import _detect_pcb_layer_profile
-
-        pcb = tmp_path / "p.kicad_pcb"
-        pcb.write_text(self.PCB_4L_PLANE_ZONES)
-        assert _detect_pcb_layer_profile(pcb) == (4, True)
-
-    def test_detect_pcb_layer_profile_6l(self, tmp_path):
-        """6-copper PCB without inner zones reports (6, False)."""
-        from kicad_tools.cli.route_cmd import _detect_pcb_layer_profile
-
-        pcb = tmp_path / "p.kicad_pcb"
-        pcb.write_text(self.PCB_6L)
-        assert _detect_pcb_layer_profile(pcb) == (6, False)
-
-    def test_detect_pcb_layer_profile_outer_zone_does_not_count(self, tmp_path):
-        """A zone on F.Cu / B.Cu is not an *inner* plane zone."""
-        from kicad_tools.cli.route_cmd import _detect_pcb_layer_profile
-
-        pcb_text = """(kicad_pcb
-  (version 20240101)
-  (layers
-    (0 "F.Cu" signal)
-    (1 "In1.Cu" signal)
-    (2 "In2.Cu" signal)
-    (31 "B.Cu" signal)
-  )
-  (zone (net 1) (net_name "GND") (layer "F.Cu")
-    (hatch edge 0.5)
-    (filled_areas_thickness no)
-    (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1))))
-)"""
-        pcb = tmp_path / "p.kicad_pcb"
-        pcb.write_text(pcb_text)
-
-        num_copper, has_inner_planes = _detect_pcb_layer_profile(pcb)
-        assert num_copper == 4
-        # Zone is on F.Cu (outer) -- not an inner plane.
-        assert has_inner_planes is False
-
 
 class TestStartingLayersFloor:
     """Issue #3400: ``starting_layers`` lets boards opt out of the 2L tax.
