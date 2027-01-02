@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, ClassVar, TypeVar, cast
 logger = logging.getLogger(__name__)
 
 from kicad_tools.sexp import SExp
+from kicad_tools.sexp.builders import net_ref_node
 
 from ..core.board_outline import (
     OutlineSegments,
@@ -2679,19 +2680,6 @@ class Segment:
 
         return seg
 
-    def _net_sexp(self) -> SExp:
-        """Build the ``(net ...)`` child in the segment's parsed dialect.
-
-        Issue #4416: emit ``(net "name")`` when the segment was read (or
-        constructed) in KiCad-10 name-only dialect and a net name is known;
-        otherwise fall back to the numeric ``(net N)`` form.  The empty-name
-        fallback keeps numeric boards and programmatic construction unchanged
-        and avoids emitting an invalid ``(net "")``.
-        """
-        if self.net_name_only and self.net_name:
-            return SExp.list("net", SExp.quoted_atom(self.net_name))
-        return SExp.list("net", self.net_number)
-
     def to_sexp(self, offset: tuple[float, float] = (0.0, 0.0)) -> SExp:
         """Convert segment to S-expression for serialization.
 
@@ -2714,7 +2702,9 @@ class Segment:
         if not self.uuid:
             self.uuid = str(uuid.uuid4())
         seg_sexp.append(SExp.list("uuid", self.uuid))
-        seg_sexp.append(self._net_sexp())
+        seg_sexp.append(
+            net_ref_node(self.net_number, self.net_name if self.net_name_only else None)
+        )
         return seg_sexp
 
 
@@ -3003,16 +2993,6 @@ class Via:
 
         return via
 
-    def _net_sexp(self) -> SExp:
-        """Build the ``(net ...)`` child in the via's parsed dialect (#4416).
-
-        See :meth:`Segment._net_sexp` -- emit ``(net "name")`` for name-only
-        boards with a known name, numeric ``(net N)`` otherwise.
-        """
-        if self.net_name_only and self.net_name:
-            return SExp.list("net", SExp.quoted_atom(self.net_name))
-        return SExp.list("net", self.net_number)
-
     def to_sexp(self, offset: tuple[float, float] = (0.0, 0.0)) -> SExp:
         """Convert via to S-expression for serialization.
 
@@ -3059,7 +3039,9 @@ class Via:
         if not self.uuid:
             self.uuid = str(uuid.uuid4())
         via_sexp.append(SExp.list("uuid", self.uuid))
-        via_sexp.append(self._net_sexp())
+        via_sexp.append(
+            net_ref_node(self.net_number, self.net_name if self.net_name_only else None)
+        )
         return via_sexp
 
 
