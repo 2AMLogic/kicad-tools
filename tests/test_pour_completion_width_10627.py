@@ -345,3 +345,77 @@ def test_wide_weld_starts_inside_a_real_narrow_land(tmp_path):
     )
     assert _new_widths(board, before) == [0.5] * len(caps)
     assert caps[-1][2:4] == attempt.sites[key][0]
+
+
+C1_PAD_UUID = "ab005e10-8475-43c0-8163-5933e5401afc"
+
+
+def _mask_variant(path: Path, margin: float | None, layers: str) -> Path:
+    """The weld fixture with only C1.1 narrowed to 0.70 x 0.30 mm and its mask changed."""
+    text = WELD_FIXTURE.read_text()
+    head, tail = text[: text.index(C1_PAD_UUID)], text[text.index(C1_PAD_UUID) :]
+    start = head.rindex('(pad "1"')
+    pad = head[start:]
+    assert "(size 1 1)" in pad and '(layers "F.Cu" "F.Mask" "F.Paste")' in pad
+    pad = pad.replace("(size 1 1)", "(size 0.7 0.3)")
+    declared = "" if margin is None else f"(solder_mask_margin {margin})"
+    pad = pad.replace('(layers "F.Cu" "F.Mask" "F.Paste")', f"(layers {layers}) {declared}")
+    path.write_text(head[:start] + pad + tail)
+    return path
+
+
+MASKED, MASKLESS = '"F.Cu" "F.Mask" "F.Paste"', '"F.Cu" "F.Paste"'
+
+
+@pytest.mark.parametrize("ring_mm", [0.0, 0.1751])
+def test_closed_mask_opening_does_not_block_a_wide_weld(tmp_path, ring_mm):
+    """Issue #12253: a margin that closes C1.1's opening leaves nothing to clear."""
+
+    def weld(name: str, margin: float | None, layers: str):
+        board = _mask_variant(tmp_path / f"{name}.kicad_pcb", margin, layers)
+        before = _segs(board)
+        attempt = ClosureAttempt()
+        _closer(
+            0.2,
+            _classes(GNDA=0.5),
+            mask_entry_clearance=0.09,
+            own_pad_mask_clearance=ring_mm,
+        )._weld_pads(board, {"GNDA": {"C1.1"}}, attempt)
+        return _new_widths(board, before), attempt
+
+    closed, closed_attempt = weld("closed", -0.16, MASKED)
+    assert closed and set(closed) == {0.5}, closed_attempt.notes
+    maskless, maskless_attempt = weld("maskless", None, MASKLESS)
+    assert closed == maskless
+    assert closed_attempt.footprints == maskless_attempt.footprints
+    assert closed_attempt.sites == maskless_attempt.sites
+
+    opened, open_attempt = weld("open", 0, MASKED)
+    assert opened and set(opened) == {0.5}, open_attempt.notes
+
+    # A reduced opening is still an opening: the entry gate refuses it.
+    reduced, reduced_attempt = weld("reduced", -0.05, MASKED)
+    assert reduced == []
+    assert any("no clearance-legal full-width pad entry" in n for n in reduced_attempt.notes)
+
+
+@pytest.mark.parametrize(
+    ("margin", "layers", "is_open"),
+    [(0, MASKED, True), (-0.05, MASKED, True), (-0.16, MASKED, False), (None, MASKLESS, False)],
+)
+def test_weld_and_repair_read_the_same_openings(tmp_path, margin, layers, is_open):
+    """Issue #12253: one inventory, keyed per caller, without closed openings."""
+    from kicad_tools.drc.repair_mask_copper import MaskCopperRepairer
+    from kicad_tools.router.oracle_completion import _weld_pad_openings
+
+    board = _mask_variant(tmp_path / "b.kicad_pcb", margin, layers)
+    weld = _weld_pad_openings(board, frozenset({"C1.1"}))
+    repair = MaskCopperRepairer(board)._pad_mask_openings
+    assert set(weld) == ({("C1.1", "F.Cu")} if is_open else set())
+    assert ((C1_PAD_UUID, "F.Cu") in repair) is is_open
+    if is_open:
+        mine, theirs = weld["C1.1", "F.Cu"], repair[C1_PAD_UUID, "F.Cu"]
+        assert (mine.kind, theirs.kind) == ("pad:rect", "pad")
+        assert mine.source_uuid == theirs.source_uuid == C1_PAD_UUID
+        assert mine.margin_mm == theirs.margin_mm == margin
+        assert mine.geometry.equals(theirs.geometry) and mine.copper.equals(theirs.copper)
