@@ -15,7 +15,14 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli.check_cmd import main
-from tests._via_pair_board import BLIND, HV_TRACK, KEEP_ENDS, via_pair_board
+from tests._via_pair_board import (
+    BLIND,
+    HV_TRACK,
+    KEEP_ENDS,
+    REMOVED_PAD,
+    WIDE_BACK_PAD,
+    via_pair_board,
+)
 from tests.router import test_authored_netclass_board as wall
 
 PRE_ROUTE = "(kicad_pcb"
@@ -414,6 +421,11 @@ def test_narrow_authored_margin_above_fab_floor_is_enforced(tmp_path: Path, caps
         (via_pair_board(11.5, outer=0.6, inner=1.2), ["In1.Cu", "In2.Cu"]),
         (via_pair_board(11.5, hv_options=KEEP_ENDS), []),
         (via_pair_board(11.5, hv_options=KEEP_ENDS, extra=HV_TRACK), ["In1.Cu"]),
+        (
+            via_pair_board(11.5, hv_options=KEEP_ENDS, extra=WIDE_BACK_PAD),
+            ["In1.Cu", "In2.Cu"],
+        ),
+        (via_pair_board(11.5, hv_options=KEEP_ENDS, extra=REMOVED_PAD), []),
     ],
     ids=[
         "no-common-endpoint",
@@ -422,6 +434,8 @@ def test_narrow_authored_margin_above_fab_floor_is_enforced(tmp_path: Path, caps
         "larger-inner",
         "removed-rings",
         "one-connected-ring",
+        "rings-held-by-pad-back-land",
+        "removed-pad-land",
     ],
 )
 def test_class_gap_between_through_and_partial_vias(

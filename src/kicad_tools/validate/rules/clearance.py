@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import product
 from typing import TYPE_CHECKING
 
@@ -506,14 +506,90 @@ def _via_diameter(via: Via, layer: str) -> float:
     return via.size if size is None else size
 
 
-def _ring_is_optional(via: Via, layer: str) -> bool:
-    """End rings and stored zone connections can retain a land without a track."""
+def _ring_is_removable(via: Via, layer: str) -> bool:
+    """Whether the via's settings drop its land on ``layer`` when unconnected."""
     return (
         via.remove_unused_layers
         and via.drill > 0
         and not (via.keep_end_layers and layer in via.layers)
-        and layer not in via.zone_layer_connections
     )
+
+
+def _ring_is_optional(via: Via, layer: str) -> bool:
+    """Stored zone connections can retain a removable land without a track."""
+    return _ring_is_removable(via, layer) and layer not in via.zone_layer_connections
+
+
+def _pad_land_is_removable(pad: Pad, layer: str) -> bool:
+    """:func:`_ring_is_removable` for a plated pad.
+
+    The last flag in the pad decides, as KiCad 10.0.6 plots it, and
+    ``(keep_end_layers no)`` removes lands on every layer.
+    """
+    removes = keeps_ends = False
+    if pad._sexp_node is not None:
+        for child in pad._sexp_node.children:
+            enabled = child.name is not None and child.get_string(0) != "no"
+            if child.name == "remove_unused_layers":
+                removes, keeps_ends = enabled, False
+            elif child.name == "keep_end_layers":
+                removes, keeps_ends = True, enabled
+    return removes and not (keeps_ends and layer in ("F.Cu", "B.Cu"))
+
+
+def _enclosing_pad_land(pad: Pad) -> Pad:
+    """A disc around every land of a pad whose copper on a layer is not modelled.
+
+    Too large a land only keeps a via ring, which is the strict answer.
+    """
+    from kicad_tools.sexp import SExp
+
+    def numbers(node: SExp | None) -> list[float]:
+        atoms = [n.value for n in node.iter_all() if n.is_atom] if node is not None else []
+        return [abs(float(v)) for v in atoms if isinstance(v, (int, float))]
+
+    reach = math.hypot(*pad.size) / 2 + math.hypot(*pad.drill_offset)
+    node = pad._sexp_node
+    if node is not None:
+        stack = node.find_child("padstack")
+        for land in [node, *(stack.find_children("layer") if stack is not None else [])]:
+            size, delta = numbers(land.find_child("size")), numbers(land.find_child("rect_delta"))
+            # A circle's rim point is given from the anchor, not its centre,
+            # so twice the sum bounds every primitive.
+            extent = math.hypot(*size) / 2 + sum(delta) + sum(numbers(land.find_child("offset")))
+            reach = max(reach, extent + 2 * sum(numbers(land.find_child("primitives"))))
+    return replace(
+        pad, _sexp_node=None, shape="circle", size=(2 * reach, 2 * reach), drill_offset=(0.0, 0.0)
+    )
+
+
+def _pad_contact_element(pad: Pad, footprint: Footprint, layer: str) -> CopperElement:
+    """The pad copper that can hold a touching via's ring, as it is on ``layer``.
+
+    A removable land never holds one, even where the pad keeps it for a
+    track or a zone: there only the plated barrel counts (KiCad 10.0.6).
+    """
+    from kicad_tools.geometry.copper import (
+        custom_pad_board_outline,
+        pad_outline_is_exact,
+        padstack_layer_pads,
+    )
+
+    drill = pad.drill_size or (pad.drill, pad.drill)
+    if pad.type == "thru_hole" and min(drill) > 0 and _pad_land_is_removable(pad, layer):
+        land = replace(pad, _sexp_node=None, shape="oval", size=drill, drill_offset=(0.0, 0.0))
+        return CopperElement.from_pad(land, footprint)
+    lands = padstack_layer_pads(pad, [layer])
+    if lands is not None:
+        land = lands.get(layer) or _enclosing_pad_land(pad)
+    elif (
+        pad_outline_is_exact(pad)
+        or custom_pad_board_outline(pad, _transform_pad_position(pad, footprint)) is not None
+    ):
+        land = pad
+    else:
+        land = _enclosing_pad_land(pad)
+    return CopperElement.from_pad(land, footprint)
 
 
 def _resolve_unused_via_rings(
@@ -523,43 +599,58 @@ def _resolve_unused_via_rings(
 
     Start with only unconditional copper, so a track grazing the absent
     land cannot restore it. Two plated items can connect on *another*
-    shared layer and retain their rings here. Test those contacts on their
-    actual layers before changing any element, independent of via order.
+    shared layer and retain their rings here. Test those contacts with the
+    copper each item has on that layer before changing any element,
+    independent of via order.
     """
     pending = {i for i, via in vias.items() if _ring_is_optional(via, layer)}
     if not pending:
         return
 
     nets = {vias[i].net_number for i in pending}
-    relevant = {i: elem for i, elem in enumerate(elements) if elem.net_number in nets}
+    tracks = [e for e in elements if _is_track_copper(e) and e.net_number in nets]
+    # A plated hole conducts on every layer, whichever ones its pad lists.
+    # Other pads only meet a via on their own layers, and a bare hole never.
+    pads = [
+        (pad, fp)
+        for fp in pcb.footprints
+        for pad in fp.pads
+        if pad.net_number in nets
+        and (pad.type == "thru_hole" or (pad.type != "np_thru_hole" and _pad_on_layer(pad, layer)))
+    ]
     for other in pcb.copper_layers:
         name = other.name
-        contacts: dict[int, CopperElement] = {}
-        for i, elem in relevant.items():
-            if i in vias:
-                via = vias[i]
-                if _via_spans_layer(via.layers, name):
-                    size = via.drill if _ring_is_optional(via, name) else _via_diameter(via, name)
-                    contacts[i] = CopperElement.from_via(via, diameter=size)
-            elif name == layer or (
-                elem.pad_type == "thru_hole"
-                and elem.source_pad is not None
-                and _pad_on_layer(elem.source_pad, name)
-            ):
-                contacts[i] = elem
+        # The via index of each contact, or None for a track or pad.
+        contacts: list[tuple[int | None, CopperElement]] = [
+            (
+                i,
+                CopperElement.from_via(
+                    via,
+                    diameter=via.drill
+                    if _ring_is_removable(via, name)
+                    else _via_diameter(via, name),
+                ),
+            )
+            for i, via in vias.items()
+            if via.net_number in nets and _via_spans_layer(via.layers, name)
+        ]
+        contacts += [
+            (None, _pad_contact_element(pad, fp, name))
+            for pad, fp in pads
+            if name == layer or pad.type == "thru_hole"
+        ]
+        if name == layer:
+            contacts += [(None, track) for track in tracks]
 
-        indices = list(contacts)
-        for a, b in candidate_pairs([e.bounds() for e in contacts.values()], 0.0):
-            i, j = indices[a], indices[b]
+        for a, b in candidate_pairs([e.bounds() for _, e in contacts], 0.0):
+            (i, first), (j, second) = contacts[a], contacts[b]
             if i not in pending and j not in pending:
                 continue
-            first, second = contacts[i], contacts[j]
             if first.net_number != second.net_number:
                 continue
             gap, _, _ = _calculate_clearance(first, second)
             if gap < -1e-9:  # positive overlap, excluding roundoff at tangency
-                pending.discard(i)
-                pending.discard(j)
+                pending -= {i, j}
                 if not pending:
                     return
 

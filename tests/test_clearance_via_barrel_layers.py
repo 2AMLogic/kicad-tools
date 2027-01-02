@@ -34,7 +34,19 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.core.layers import COPPER_LAYER_ORDER, via_spans_layer
-from tests._via_pair_board import BLIND, BURIED, HV_TRACK, KEEP_ENDS, THROUGH, via_pair_board
+from tests._via_pair_board import (
+    BLIND,
+    BURIED,
+    HV_TRACK,
+    KEEP_ENDS,
+    REMOVE,
+    REMOVED_PAD,
+    THROUGH,
+    WIDE_BACK_PAD,
+    pad_stack,
+    plated_pad,
+    via_pair_board,
+)
 
 # ---------------------------------------------------------------------------
 # Synthetic 4-layer PCB fixtures
@@ -397,6 +409,92 @@ def test_unused_via_rings_follow_layer_connections(tmp_path: Path, extra, layers
     viols = _via_via_violations(_check_clearances(board, tmp_path))
     assert sorted(v.layer for v in viols) == layers
     assert all(v.actual_value == pytest.approx(-0.1) for v in viols)
+
+
+BOTH = ["In1.Cu", "In2.Cu"]
+PAD_TRACK = '(segment (start 9.2 10) (end 6 10) (width 0.2) (layer "In1.Cu") (net 1))'
+
+
+@pytest.mark.parametrize(
+    ("hv_options", "extra", "layers"),
+    [
+        (KEEP_ENDS, WIDE_BACK_PAD, BOTH),
+        (KEEP_ENDS, plated_pad(8.95, KEEP_ENDS + pad_stack(0.6, 1.2)), BOTH),
+        (KEEP_ENDS, plated_pad(8.95, REMOVE + pad_stack(0.6, 1.2)), []),
+        # The wide inner land reaches the bare via barrel, unless it is removed.
+        (KEEP_ENDS, plated_pad(8.5, pad_stack(2.8, 0.6)), BOTH),
+        (KEEP_ENDS, plated_pad(8.5, KEEP_ENDS + pad_stack(2.8, 0.6)), []),
+        (KEEP_ENDS, REMOVED_PAD, []),
+        (KEEP_ENDS, plated_pad(9.2, KEEP_ENDS), BOTH),
+        # The last flag decides.
+        (KEEP_ENDS, plated_pad(9.2, "(keep_end_layers yes) (remove_unused_layers no)"), BOTH),
+        (KEEP_ENDS, plated_pad(9.2, "(remove_unused_layers no) (keep_end_layers no)"), []),
+        # A barrel or slot can reach the via land without the pad's own land.
+        (KEEP_ENDS, plated_pad(9.3, REMOVE), BOTH),
+        (KEEP_ENDS, plated_pad(9, REMOVE, size="1 0.6", drill="oval 0.9 0.3"), BOTH),
+        (KEEP_ENDS, plated_pad(9, REMOVE, size="1 0.6", drill="oval 0.3 0.5"), []),
+        # A land kept only for its own track or zone does not hold the via's ring.
+        (REMOVE, plated_pad(9.2, REMOVE, size="1.6 1.6") + PAD_TRACK, []),
+        (
+            REMOVE,
+            f"({THROUGH} (at 9.2 10) (size 1.6) (drill 0.3) {REMOVE}"
+            ' (zone_layer_connections "In1.Cu") (net 1))',
+            [],
+        ),
+        # The barrel conducts on layers the pad does not list. NPTH never does.
+        (KEEP_ENDS, plated_pad(8.95, size="1.2 1.2", layers="F.Cu"), BOTH),
+        (
+            KEEP_ENDS,
+            plated_pad(8.95, size="1.2 1.2").replace("thru_hole", "np_thru_hole"),
+            [],
+        ),
+        # An unmodelled land may not silently drop the ring.
+        (
+            KEEP_ENDS,
+            plated_pad(8.95, pad_stack(0.6, 1.2, "(chamfer_ratio 0.2) (chamfer top_left)")),
+            BOTH,
+        ),
+    ],
+    ids=[
+        "wide-back",
+        "wide-back-keeps-ends",
+        "wide-back-removed",
+        "wide-inner",
+        "wide-inner-removed",
+        "removed",
+        "ends-kept",
+        "last-flag-keeps",
+        "last-flag-removes",
+        "barrel",
+        "slot-reaches",
+        "slot-misses",
+        "pad-land-kept-by-track",
+        "via-land-kept-by-zone",
+        "front-only-layers",
+        "npth",
+        "unmodelled-land",
+    ],
+)
+def test_ring_follows_each_neighbours_copper_on_the_contact_layer(
+    tmp_path: Path, hv_options, extra, layers
+):
+    """Expected layers are the HV lands KiCad 10.0.6 plots for these boards."""
+    board = via_pair_board(11.1, hv_options=hv_options, extra=extra)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == layers
+    assert all(v.actual_value == pytest.approx(-0.1) for v in viols)
+
+
+def test_custom_pad_primitives_cannot_silently_drop_a_ring(tmp_path: Path):
+    """A padstack entry with primitives is bounded, not measured by its anchor."""
+    stack = pad_stack(
+        0.6,
+        0.6,
+        "(primitives (gr_circle (center 0.3 0) (end 0.6 0) (width 0) (fill yes)))",
+    )
+    board = via_pair_board(11.1, hv_options=KEEP_ENDS, extra=plated_pad(8.95, stack))
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == BOTH
 
 
 def test_removed_ring_leaves_the_barrel_on_both_inner_layers(tmp_path: Path):
