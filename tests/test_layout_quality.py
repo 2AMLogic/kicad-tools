@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.analysis import analyze_layout_quality
-from kicad_tools.analysis.layout_quality import _classify_angle
+from kicad_tools.analysis.layout_quality import _classify_angle, board_material_geometry
 from kicad_tools.explain.checks.acid_trap import ANGLE_FLOAT_EPS_DEG, is_acute_corner_angle
 from kicad_tools.schema.pcb import PCB
 
@@ -934,6 +934,127 @@ def test_fp_poly_semicircle_cutout_matches_gr_poly_representation(rot):
     ).outline_area_mm2
     assert fp == pytest.approx(gr, abs=1e-4)
     assert fp == pytest.approx(100 * 50 - (100.0 + 12.5 * math.pi), abs=0.01)
+
+
+# A 100x50 board away from the sheet origin, so a sheet/board frame mix-up
+# displaces the cutout (Issue #12340).
+OFFSET_FP_CUTOUT_PCB = """(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (net 0 "")
+
+  (gr_rect (start 120 80) (end 220 130) (stroke (width 0.1)) (layer "Edge.Cuts"))
+
+  (footprint "Mech:BoardCutout"
+    (layer "F.Cu")
+    (at 145 95 {rot})
+    (property "Reference" "J9")
+    {graphics}
+  )
+)
+"""
+_EDGE = '(stroke (width 0.1)) (layer "Edge.Cuts"))'
+_OFFSET_CUTOUTS = {
+    "circle": (f"(fp_circle (center 0 0) (end 5 0) {_EDGE}", 25 * math.pi),
+    "modern_arcs": (
+        f"(fp_arc (start -5 0) (mid 0 5) (end 5 0) {_EDGE}"
+        f"(fp_arc (start 5 0) (mid 0 -5) (end -5 0) {_EDGE}",
+        25 * math.pi,
+    ),
+    "legacy_arcs": (
+        f"(fp_arc (start 0 0) (end -5 0) (angle 180) {_EDGE}"
+        f"(fp_arc (start 0 0) (end 5 0) (angle 180) {_EDGE}",
+        25 * math.pi,
+    ),
+    "rounded_rect": (
+        f"(fp_rect (start -5 -5) (end 5 5) (radius 2) {_EDGE}",
+        84 + 4 * math.pi,
+    ),
+    "stadium": (
+        f"(fp_rect (start -5 -2) (end 5 2) (radius 2) {_EDGE}",
+        24 + 4 * math.pi,
+    ),
+    "arc_poly": (
+        "(fp_poly (pts (xy -5 -5) (xy 5 -5) (arc (start 5 -5) (mid 10 0) (end 5 5))"
+        f" (xy -5 5)) {_EDGE}",
+        100 + 12.5 * math.pi,
+    ),
+}
+
+
+def _expected_cutout(kind: str, anchor: tuple[float, float], rot: float):
+    """The cutout's ideal shape, placed independently of the reader under test."""
+    from shapely import affinity
+    from shapely.geometry import Point, box
+    from shapely.ops import unary_union
+
+    if kind == "rounded_rect":
+        shape = box(-3, -3, 3, 3).buffer(2, quad_segs=256)
+    elif kind == "stadium":
+        shape = box(-3, -1e-9, 3, 1e-9).buffer(2, quad_segs=256)
+    elif kind == "arc_poly":
+        shape = unary_union([box(-5, -5, 5, 5), Point(5, 0).buffer(5, quad_segs=256)])
+    else:
+        shape = Point(0, 0).buffer(5, quad_segs=256)
+    # KiCad angles are counter-clockwise on screen, where y points down.
+    return affinity.translate(affinity.rotate(shape, -rot, origin=(0, 0)), *anchor)
+
+
+@pytest.mark.parametrize("kind", sorted(_OFFSET_CUTOUTS))
+def test_transformed_footprint_cutout_is_board_relative_and_follows_the_model(kind):
+    from shapely.geometry import box
+
+    graphics, cutout_area = _OFFSET_CUTOUTS[kind]
+    pcb = _load_pcb(OFFSET_FP_CUTOUT_PCB.format(rot=37, graphics=graphics))
+    (footprint,) = pcb.footprints
+    for position, rotation in (((25, 15), 37), ((60, 30), 112)):
+        footprint.position, footprint.rotation = position, rotation
+        material = board_material_geometry(pcb)
+        assert material is not None
+        assert material.area == pytest.approx(5000 - cutout_area, abs=0.01)
+        expected = box(0, 0, 100, 50).difference(_expected_cutout(kind, position, rotation))
+        assert material.symmetric_difference(expected).area < 0.01
+
+
+def test_closed_footprint_curve_is_refused_but_lenient_reader_keeps_its_edges():
+    # A closed cubic loop is a measurable contour, so only the fp_curve policy
+    # refuses it (FP_CURVE_CUTOUT_PCB is open and fails on topology anyway).
+    from kicad_tools.analysis.layout_quality import _edge_cuts_segments
+
+    loop = "(pts (xy 0 0) (xy 8 -6) (xy 8 6) (xy 0 0))"
+    pcb = _load_pcb(OFFSET_FP_CUTOUT_PCB.format(rot=0, graphics=f"(fp_curve {loop} {_EDGE}"))
+    assert board_material_geometry(pcb) is None
+    assert len(_edge_cuts_segments(pcb, strict=False)) > 4
+
+    # Control: the same loop authored at board level is measured.
+    board_loop = "(pts (xy 145 95) (xy 153 89) (xy 153 101) (xy 145 95))"
+    text = OFFSET_FP_CUTOUT_PCB.format(rot=0, graphics="")
+    text = text.replace('(net 0 "")', f'(net 0 "")\n  (gr_curve {board_loop} {_EDGE}')
+    material = board_material_geometry(_load_pcb(text))
+    assert material is not None
+    assert material.area < 5000
+
+
+@pytest.mark.parametrize(
+    "graphic",
+    [
+        "(fp_line (start 0 0)",
+        "(fp_circle (center 0 0) (end 0 0)",
+        "(fp_rect (start -5 -5)",
+        "(fp_poly (pts (xy 0 0) (xy 5 0))",
+        "(fp_poly (pts (xy 0 0) (arc (start 5 0) (mid 6 1)) (xy 0 5))",
+        "(fp_arc (start -5 0) (mid 0 0) (end 5 0)",
+    ],
+    ids=["line", "circle", "rect", "poly", "poly_arc", "collinear_arc"],
+)
+def test_malformed_footprint_edge_cuts_refuses_the_area(graphic):
+    pcb = _load_pcb(OFFSET_FP_CUTOUT_PCB.format(rot=0, graphics=f"{graphic} {_EDGE}"))
+    assert board_material_geometry(pcb) is None
 
 
 def test_match_group_skew_reported_with_net_class_map():
