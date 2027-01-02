@@ -28,6 +28,7 @@ so the widened clearance band does not resurrect that false negative.
 
 import pytest
 
+from kicad_tools.schema.pcb import Via
 from kicad_tools.validate.rules.base import DRC_TOLERANCE, KICAD_CLEARANCE_BAND_MM
 from kicad_tools.validate.rules.clearance import ClearanceRule
 from kicad_tools.validate.rules.dimensions import DimensionRules
@@ -71,19 +72,6 @@ class MockSegment:
         self.net_number = net_number
         self.net_name = net_name
         self.uuid = uuid
-
-
-class MockVia:
-    def __init__(self, position, size, drill, layers, net_number, net_name="", uuid="via0001"):
-        self.position = position
-        self.size = size
-        self.drill = drill
-        self.layers = layers
-        self.net_number = net_number
-        self.net_name = net_name
-        self.uuid = uuid
-        # Real ``Via`` default: no padstack, so ``size`` applies on every layer.
-        self.padstack_sizes = {}
 
 
 class MockPad:
@@ -206,7 +194,7 @@ class TestClearanceRuleTolerance:
             layer="F.Cu",
             net_number=1,
         )
-        via = MockVia(
+        via = Via(
             position=(5.0, center_dist),
             size=via_size,
             drill=0.3,
@@ -342,7 +330,7 @@ class TestDimensionRulesTolerance:
         shortfall of 100 nm outright (``drill_out_of_range``) -- drill
         size gets NO acceptance band -- so kct must flag 400/500/600 nm
         shortfalls (0.3 mm floor) too."""
-        via = MockVia(
+        via = Via(
             position=(5, 5),
             size=0.8,
             drill=drill,
@@ -378,7 +366,7 @@ class TestDimensionRulesTolerance:
 
     def test_via_drill_marginal_shortfall_fails(self):
         """Via drill 0.297mm vs 0.300mm min -- 3 um short, now a TRUE positive."""
-        via = MockVia(
+        via = Via(
             position=(5, 5),
             size=0.8,
             drill=0.297,
@@ -395,7 +383,7 @@ class TestDimensionRulesTolerance:
 
     def test_drill_clearance_marginal_shortfall_fails(self):
         """Drill edge-to-edge 0.124mm vs 0.127mm min -- 3 um short, now fails."""
-        via1 = MockVia(
+        via1 = Via(
             position=(0, 0),
             size=0.6,
             drill=0.3,
@@ -403,7 +391,7 @@ class TestDimensionRulesTolerance:
             net_number=1,
         )
         # edge = center_dist - drill1/2 - drill2/2 = 0.424 - 0.15 - 0.15 = 0.124
-        via2 = MockVia(
+        via2 = Via(
             position=(0.424, 0),
             size=0.6,
             drill=0.3,

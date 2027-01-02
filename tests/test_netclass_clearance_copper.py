@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli.check_cmd import main
-from tests._via_pair_board import BLIND, BURIED, via_pair_board
+from tests._via_pair_board import BLIND, HV_TRACK, KEEP_ENDS, via_pair_board
 from tests.router import test_authored_netclass_board as wall
 
 PRE_ROUTE = "(kicad_pcb"
@@ -406,21 +406,30 @@ def test_narrow_authored_margin_above_fab_floor_is_enforced(tmp_path: Path, caps
 
 
 @pytest.mark.parametrize(
-    ("second", "outer", "inner", "layers"),
+    ("board", "layers"),
     [
-        (BURIED, 1.2, None, ["In1.Cu", "In2.Cu"]),
-        (BLIND, 1.2, None, ["F.Cu"]),
-        (BURIED, 1.2, 0.6, []),
-        (BURIED, 0.6, 1.2, ["In1.Cu", "In2.Cu"]),
+        (via_pair_board(11.5), ["In1.Cu", "In2.Cu"]),
+        (via_pair_board(11.5, BLIND), ["F.Cu"]),
+        (via_pair_board(11.5, inner=0.6), []),
+        (via_pair_board(11.5, outer=0.6, inner=1.2), ["In1.Cu", "In2.Cu"]),
+        (via_pair_board(11.5, hv_options=KEEP_ENDS), []),
+        (via_pair_board(11.5, hv_options=KEEP_ENDS, extra=HV_TRACK), ["In1.Cu"]),
     ],
-    ids=["no-common-endpoint", "common-endpoint", "smaller-inner", "larger-inner"],
+    ids=[
+        "no-common-endpoint",
+        "common-endpoint",
+        "smaller-inner",
+        "larger-inner",
+        "removed-rings",
+        "one-connected-ring",
+    ],
 )
 def test_class_gap_between_through_and_partial_vias(
-    tmp_path: Path, capsys, second: str, outer: float, inner: float | None, layers: list[str]
+    tmp_path: Path, capsys, board: str, layers: list[str]
 ) -> None:
-    """The HV floor catches the 0.30 mm gap and allows the 0.60 mm gap (#12203)."""
+    """The HV floor catches only layers with the 0.30 mm gap (#12203)."""
     pcb = tmp_path / "hv.kicad_pcb"
-    pcb.write_text(via_pair_board(11.5, second, outer=outer, inner=inner))
+    pcb.write_text(board)
     pcb.with_suffix(".kicad_pro").write_text(json.dumps(wall.project("hv")))
     out = tmp_path / "report.json"
     argv = [str(pcb), "--mfr", "pcbway", "--only", "clearance,netclass_clearance_copper"]

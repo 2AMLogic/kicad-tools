@@ -5648,6 +5648,22 @@ def test_via_lock_survives_rebuilding_the_node(token, locked):
     assert Via.from_sexp(via.to_sexp()).locked is locked
 
 
+def test_via_ring_settings_survive_rebuilding_the_node():
+    from kicad_tools.schema.pcb import Via
+    from kicad_tools.sexp import parse_string
+
+    via = Via.from_sexp(
+        parse_string(
+            '(via (at 6 5) (size 0.7) (drill 0.3) (layers "F.Cu" "B.Cu")'
+            " (remove_unused_layers) (keep_end_layers)"
+            ' (zone_layer_connections "In1.Cu" "In3.Cu") (net 1))'
+        )
+    )
+    assert via.remove_unused_layers and via.keep_end_layers
+    assert via.zone_layer_connections == ("In1.Cu", "In3.Cu")
+    assert Via.from_sexp(via.to_sexp()) == via
+
+
 class TestViaTentingRoundTrip:
     """Per-via and setup-level ``(tenting ...)`` parsing + round-trip (#4624).
 

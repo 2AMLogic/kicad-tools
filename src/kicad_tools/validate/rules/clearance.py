@@ -502,6 +502,70 @@ def _via_diameter(via: Via, layer: str) -> float:
     return via.size if size is None else size
 
 
+def _ring_is_optional(via: Via, layer: str) -> bool:
+    """End rings and stored zone connections can retain a land without a track."""
+    return (
+        via.remove_unused_layers
+        and via.drill > 0
+        and not (via.keep_end_layers and layer in via.layers)
+        and layer not in via.zone_layer_connections
+    )
+
+
+def _resolve_unused_via_rings(
+    pcb: PCB, layer: str, elements: list[CopperElement], vias: dict[int, Via]
+) -> None:
+    """Keep rings connected to other copper, otherwise check the barrel (#12203).
+
+    Start with only unconditional copper, so a track grazing the absent
+    land cannot restore it. Two plated items can connect on *another*
+    shared layer and retain their rings here. Test those contacts on their
+    actual layers before changing any element, independent of via order.
+    """
+    pending = {i for i, via in vias.items() if _ring_is_optional(via, layer)}
+    if not pending:
+        return
+
+    nets = {vias[i].net_number for i in pending}
+    relevant = {i: elem for i, elem in enumerate(elements) if elem.net_number in nets}
+    for other in pcb.copper_layers:
+        name = other.name
+        contacts: dict[int, CopperElement] = {}
+        for i, elem in relevant.items():
+            if i in vias:
+                via = vias[i]
+                if _via_spans_layer(via.layers, name):
+                    size = via.drill if _ring_is_optional(via, name) else _via_diameter(via, name)
+                    contacts[i] = CopperElement.from_via(via, diameter=size)
+            elif name == layer or (
+                elem.pad_type == "thru_hole"
+                and elem.source_pad is not None
+                and _pad_on_layer(elem.source_pad, name)
+            ):
+                contacts[i] = elem
+
+        indices = list(contacts)
+        for a, b in candidate_pairs([e.bounds() for e in contacts.values()], 0.0):
+            i, j = indices[a], indices[b]
+            if i not in pending and j not in pending:
+                continue
+            first, second = contacts[i], contacts[j]
+            if first.net_number != second.net_number:
+                continue
+            gap, _, _ = _calculate_clearance(first, second)
+            if gap < -1e-9:  # positive overlap, excluding roundoff at tangency
+                pending.discard(i)
+                pending.discard(j)
+                if not pending:
+                    return
+
+    for i in pending:
+        via = vias[i]
+        elements[i] = CopperElement.from_via(
+            via, board_origin(pcb), layer=layer, diameter=via.drill
+        )
+
+
 def _is_track_copper(elem: CopperElement) -> bool:
     """Whether this element is track copper pinned to one declared layer.
 
@@ -517,7 +581,7 @@ def _is_track_copper(elem: CopperElement) -> bool:
 def _pair_reported_on_layer(elem1: CopperElement, elem2: CopperElement, layer_name: str) -> bool:
     """Whether a pair collected on ``layer_name`` is judged on that layer.
 
-    Tracks and varying via padstacks require a check on every shared layer.
+    Tracks, varying padstacks and removable rings require a check on every shared layer.
     For uniform vias, keep the common endpoint reports. If there is no
     common endpoint, collection already limits the pair to its overlap, so
     either via's endpoints give the ends of that overlap (Issue #12203).
@@ -2368,23 +2432,24 @@ class ClearanceRule(DRCRule):
         # ``layer_name in via.layers`` test silently skipped barrel-vs-
         # inner-layer-segment conflicts (issue #3487: three real shorts
         # on the softstart board were invisible to ``kct check``).
+        vias: dict[int, Via] = {}
         for via in pcb.vias:
             if not _via_spans_layer(via.layers, layer_name):
                 continue
-            diameter = via.size
+            vias[len(elements)] = via
+            diameter = _via_diameter(via, layer_name)
+            # Only variation within the actual span matters. With both
+            # ends kept, a two-layer blind via can still be uniform.
             scope = "*"
-            if via.padstack_sizes:
-                diameter = _via_diameter(via, layer_name)
-                # Only variation within the barrel's actual span matters.
-                # Even a nominal-sized layer can be the only one that shorts.
-                if any(
-                    _via_diameter(via, other.name) != diameter
-                    for other in pcb.copper_layers
-                    if _via_spans_layer(via.layers, other.name)
-                ):
-                    scope = layer_name
+            if (via.remove_unused_layers or via.padstack_sizes) and any(
+                _ring_is_optional(via, other.name) or _via_diameter(via, other.name) != diameter
+                for other in pcb.copper_layers
+                if _via_spans_layer(via.layers, other.name)
+            ):
+                scope = layer_name
             elements.append(CopperElement.from_via(via, origin, layer=scope, diameter=diameter))
 
+        _resolve_unused_via_rings(pcb, layer_name, elements, vias)
         return elements
 
     def _elements_touch(self, a: CopperElement, b: CopperElement) -> bool:

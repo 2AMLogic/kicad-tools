@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.core.layers import COPPER_LAYER_ORDER, via_spans_layer
-from tests._via_pair_board import BLIND, BURIED, THROUGH, via_pair_board
+from tests._via_pair_board import BLIND, BURIED, HV_TRACK, KEEP_ENDS, THROUGH, via_pair_board
 
 # ---------------------------------------------------------------------------
 # Synthetic 4-layer PCB fixtures
@@ -330,6 +330,11 @@ class TestNonSegmentPairCountsUnchanged:
         viols = _via_via_violations(_check_clearances(board, tmp_path))
         assert sorted(v.layer for v in viols) == ["B.Cu", "F.Cu"]
 
+    def test_blind_via_with_both_rings_kept_still_has_uniform_copper(self, tmp_path: Path):
+        board = via_pair_board(11.1, BLIND + " " + KEEP_ENDS)
+        viols = _via_via_violations(_check_clearances(board, tmp_path))
+        assert [v.layer for v in viols] == ["F.Cu"]
+
     def test_size_outside_blind_span_does_not_duplicate_reports(self, tmp_path: Path):
         """The blind via is uniform on F.Cu and In1.Cu even though B.Cu differs."""
         blind = (
@@ -364,6 +369,71 @@ def test_omitted_inner_size_keeps_nominal_diameter(tmp_path: Path):
     (violation,) = _via_via_violations(_check_clearances(board, tmp_path))
     assert violation.layer == "In2.Cu"
     assert violation.actual_value == pytest.approx(-0.05)
+
+
+@pytest.mark.parametrize(
+    ("extra", "layers"),
+    [
+        ("", []),
+        (HV_TRACK, ["In1.Cu"]),
+        (
+            '(arc (start 6 10) (mid 8 9) (end 10 10) (width 0.2) (layer "In2.Cu") (net 1))',
+            ["In2.Cu"],
+        ),
+        # A track ending on the nominal ring alone misses the bare barrel.
+        (HV_TRACK.replace("start 10", "start 9.5"), []),
+        # A neighbouring same-net plated pad overlaps the via land.
+        (
+            '(footprint "test:TH" (layer "F.Cu") (at 9.3 10)'
+            ' (pad "1" thru_hole circle (at 0 0) (size 0.6 0.6) (drill 0.3)'
+            ' (layers "*.Cu") (net 1 "HV")))',
+            ["In1.Cu", "In2.Cu"],
+        ),
+    ],
+    ids=["removed", "track", "arc", "track-misses-barrel", "plated-pad"],
+)
+def test_unused_via_rings_follow_layer_connections(tmp_path: Path, extra, layers):
+    board = via_pair_board(11.1, hv_options=KEEP_ENDS, extra=extra)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == layers
+    assert all(v.actual_value == pytest.approx(-0.1) for v in viols)
+
+
+def test_removed_ring_leaves_the_barrel_on_both_inner_layers(tmp_path: Path):
+    board = via_pair_board(10.7, hv_options=KEEP_ENDS)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == ["In1.Cu", "In2.Cu"]
+    # 0.70 mm centre distance minus the 0.15 mm barrel and 0.60 mm land radii.
+    assert all(v.actual_value == pytest.approx(-0.05) for v in viols)
+
+
+@pytest.mark.parametrize(
+    ("neighbor", "layers"),
+    [(THROUGH, ["In1.Cu", "In2.Cu"]), (BLIND, ["In1.Cu"]), (BURIED, [])],
+)
+def test_plated_contact_requires_overlap_on_a_shared_layer(tmp_path: Path, neighbor, layers):
+    # Only the kept outer lands reach the same-net via at x=9.3. A
+    # contact there retains inner rings on the layers both vias span.
+    extra = f"({neighbor} (at 9.3 10) (size 0.6) (drill 0.3) (net 1))"
+    board = via_pair_board(10.9, inner=0.7, hv_options=KEEP_ENDS, extra=extra)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == layers
+    assert all(v.actual_value == pytest.approx(-0.05) for v in viols)
+
+
+@pytest.mark.parametrize(
+    ("options", "layers"),
+    [
+        (KEEP_ENDS, ["B.Cu", "F.Cu"]),
+        ("(remove_unused_layers yes) (keep_end_layers no)", []),
+        ('(remove_unused_layers yes) (zone_layer_connections "In2.Cu")', ["In2.Cu"]),
+        ("(remove_unused_layers no)", ["B.Cu", "F.Cu"]),
+    ],
+)
+def test_unused_rings_respect_end_and_zone_settings(tmp_path: Path, options, layers):
+    board = via_pair_board(11.1, THROUGH, hv_options=options)
+    viols = _via_via_violations(_check_clearances(board, tmp_path))
+    assert sorted(v.layer for v in viols) == layers
 
 
 # ---------------------------------------------------------------------------
