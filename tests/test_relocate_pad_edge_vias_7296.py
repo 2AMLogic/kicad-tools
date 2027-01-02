@@ -48,6 +48,15 @@ def _edge_warnings(pcb: PCB) -> list:
     return [v for v in results.violations if v.rule_id == "via_at_pad_edge"]
 
 
+def _margin_head(version, footprint_margin, pad_margin) -> str:
+    head = _HEAD.replace("20240108", str(version))
+    if footprint_margin is not None:
+        head = head.replace("(at 100 100)", f"(at 100 100) (solder_mask_margin {footprint_margin})")
+    if pad_margin is not None:
+        head = head.replace("(size 1.0 1.0)", f"(size 1.0 1.0) (solder_mask_margin {pad_margin})")
+    return head
+
+
 def test_edge_via_slides_along_its_escape_track(tmp_path):
     pcb = _load(tmp_path, _EDGE_VIA)
     assert len(_edge_warnings(pcb)) == 1, "precondition"
@@ -329,11 +338,20 @@ def test_ring_slide_keeps_the_foreign_pad_clearance(tmp_path, pad_x, floor, stra
     assert (via.position[1] == 100) == straight
 
 
+@pytest.mark.parametrize(
+    ("head", "start_x", "ring_dam_mm"),
+    [
+        pytest.param(_HEAD, 100.78, 0.09, id="ring"),
+        pytest.param(_margin_head(20241229, 0.1, None), 100.65, None, id="drill"),
+    ],
+)
 @pytest.mark.parametrize("explicit_escape", [False, True])
-def test_ring_move_keeps_an_existing_pad_attachment(tmp_path, explicit_escape):
+def test_pad_edge_move_keeps_an_existing_pad_attachment(
+    tmp_path, head, start_x, ring_dam_mm, explicit_escape
+):
     from kicad_tools.validate.connectivity import ConnectivityValidator
 
-    head = _HEAD.replace(
+    head = head.replace(
         "(at 100 100)",
         '(at 100 100) (property "Reference" "U1" (at 0 0) (layer "F.SilkS"))',
     )
@@ -343,21 +361,27 @@ def test_ring_move_keeps_an_existing_pad_attachment(tmp_path, explicit_escape):
         '(pad "1" smd rect (at 0 0) (size .5 .5) (layers "F.Cu") (net 1 "SIG1")))'
     )
     escape = (
-        '(segment (start 100 100) (end 100.78 100) (width .2) (layer "F.Cu") (net 1))'
+        f'(segment (start 100 100) (end {start_x} 100) (width .2) (layer "F.Cu") (net 1))'
         if explicit_escape
         else ""
     )
-    pcb = _load(tmp_path, far_pad + escape + _EDGE_VIA.replace("100.65", "100.78"), head=head)
+    pcb = _load(tmp_path, far_pad + escape + _EDGE_VIA.replace("100.65", str(start_x)), head=head)
     original = pcb._sexp.to_string()
     assert ConnectivityValidator(pcb)._contact_graph(1).open_count() == 0
-    result = relocate_pad_edge_vias(pcb, _RULES, ring_dam_mm=0.09)
+    result = relocate_pad_edge_vias(pcb, _RULES, ring_dam_mm=ring_dam_mm)
     saved = tmp_path / "result.kicad_pcb"
     pcb.save(saved)
     assert ConnectivityValidator(saved)._contact_graph(1).open_count() == 0
     if explicit_escape:
-        assert result.moved
-    elif not result.moved:
-        assert result.unresolvable and pcb._sexp.to_string() == original
+        assert len(result.moved) == 1 and not result.unresolvable
+        assert ViaInPadRule(report_pad_edge=True).check(PCB.load(saved), _RULES).violations == []
+    else:
+        # Only the old annulus reached U1. The 0.2 mm stub stops short of its edge.
+        assert not result.moved and len(result.unresolvable) == 1
+        assert "connections" in result.unresolvable[0].reason
+        assert pcb._sexp.to_string() == original
+        assert pcb.vias[0].position == (start_x, 100)
+        assert len(pcb.segments) == 1
 
 
 @pytest.mark.parametrize(
@@ -464,11 +488,7 @@ def test_ring_dam_uses_an_opening_when_accepting_a_candidate(tmp_path, neighbor_
 def test_ring_dam_resolves_mask_margin_for_detection_and_move(
     tmp_path, version, board_margin, footprint_margin, pad_margin, expected_x
 ):
-    head = _HEAD.replace("20240108", str(version))
-    if footprint_margin is not None:
-        head = head.replace("(at 100 100)", f"(at 100 100) (solder_mask_margin {footprint_margin})")
-    if pad_margin is not None:
-        head = head.replace("(size 1.0 1.0)", f"(size 1.0 1.0) (solder_mask_margin {pad_margin})")
+    head = _margin_head(version, footprint_margin, pad_margin)
     pcb = _load(tmp_path, _EDGE_VIA.replace("100.65", "101.0"), board_margin, head=head)
     result = relocate_pad_edge_vias(pcb, _RULES, ring_dam_mm=0.09)
     assert len(result.moved) == int(expected_x != 101.0)
@@ -509,15 +529,6 @@ _DRILL_MARGIN_CASES = [
     # A footprint margin that is not a number leaves the board's in force.
     (20241229, 0.1, "bogus", None, 100.8, 0.1, 100.875),
 ]
-
-
-def _margin_head(version, footprint_margin, pad_margin) -> str:
-    head = _HEAD.replace("20240108", str(version))
-    if footprint_margin is not None:
-        head = head.replace("(at 100 100)", f"(at 100 100) (solder_mask_margin {footprint_margin})")
-    if pad_margin is not None:
-        head = head.replace("(size 1.0 1.0)", f"(size 1.0 1.0) (solder_mask_margin {pad_margin})")
-    return head
 
 
 @pytest.mark.parametrize(
@@ -562,6 +573,26 @@ def test_drill_dam_resolves_mask_margin_for_detection_and_move(
     # The saved drill clears the resolved opening by the full dam.
     assert saved_x - 0.15 - 100.5 - margin >= dam - 1e-9
     assert _edge_warnings(saved) == []
+    second = relocate_pad_edge_vias(saved, _RULES)
+    assert second.moved == [] and second.unresolvable == []
+
+
+def test_drill_avoids_neighboring_copper_beyond_a_narrowed_mask_opening(tmp_path):
+    # At the first +X exit (100.775), the drill clears the opening by 0.125 mm
+    # but cuts 0.025 mm into the neighboring pad's copper. An off-axis exit is safe.
+    neighbor = """(footprint "test:neighbor" (layer "F.Cu") (at 101.4 100)
+        (solder_mask_margin -0.15)
+        (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "SIG1")))"""
+    pcb = _load(tmp_path, neighbor + _EDGE_VIA, head=_margin_head(20241229, None, None))
+    rule = ViaInPadRule(report_pad_edge=True)
+    assert [v.rule_id for v in rule.check(pcb, _RULES).violations] == ["via_at_pad_edge"]
+
+    result = relocate_pad_edge_vias(pcb, _RULES)
+    assert len(result.moved) == 1 and not result.unresolvable
+    pcb.save(pcb.path)
+    saved = PCB.load(pcb.path)
+    assert [v.rule_id for v in rule.check(saved, _RULES).violations] == []
+    assert saved.vias[0].position[1] != 100
     second = relocate_pad_edge_vias(saved, _RULES)
     assert second.moved == [] and second.unresolvable == []
 
