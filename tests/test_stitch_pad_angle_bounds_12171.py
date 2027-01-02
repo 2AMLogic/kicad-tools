@@ -434,6 +434,71 @@ def test_rotated_pad_leaves_no_slit_on_saved_board(tmp_path: Path, capsys, fille
         assert _snapshot(saved)["components"] == [["U1.1", "U1.2"]]
 
 
+#: Pads whose copper the clearance kernel has no outline for: shape, then the
+#: nodes that follow ``(net ...)``.
+UNKNOWN_OUTLINES = [
+    pytest.param("trapezoid", "(rect_delta 0 0.1)", id="trapezoid"),
+    pytest.param(
+        "custom",
+        "(options (clearance outline) (anchor rect)) (primitives (gr_poly "
+        "(pts (xy -0.3 -0.3) (xy 0.3 -0.3) (xy 0.3 0.3) (xy -0.3 0.3)) (width 0) (fill yes)))",
+        id="custom",
+    ),
+    pytest.param(
+        "roundrect",
+        "(roundrect_rratio 0) (chamfer_ratio 0.2) (chamfer top_left)",
+        id="chamfered",
+    ),
+]
+
+
+def _unknown_outline_board(at: str, shape: str, extra: str) -> str:
+    """The fixture with U1.2 moved to ``at`` and redrawn as ``shape``."""
+    old = f'smd rect {_PAD2} (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "GND")'
+    assert PAD_OVERLAP_TEST_PCB.count(old) == 1
+    new = f'smd {shape} {at} (size 0.6 0.6) (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "GND")'
+    return PAD_OVERLAP_TEST_PCB.replace(old, f"{new} {extra}")
+
+
+@pytest.mark.parametrize("angle", [0, 20, 90])
+@pytest.mark.parametrize(("shape", "extra"), UNKNOWN_OUTLINES)
+def test_stub_can_leave_its_own_pad_of_unknown_outline(
+    tmp_path: Path, capsys, shape: str, extra: str, angle: int
+) -> None:
+    """An isolated pad is stitched where the same-size ``rect`` pad would be."""
+    text = _unknown_outline_board(f"(at 5.0 0 {angle})", shape, extra)
+    saved, report = _stitch_jlcpcb(tmp_path, text, capsys)
+
+    assert report["pads_skipped"] == []
+    assert [(v["pad"], v["via_x"], v["via_y"]) for v in report["vias_added"]] == [
+        ("1", 110.8, 110.0),
+        ("2", 115.8, 110.0),
+    ]
+    assert _via_in_pad_errors(saved) == []
+
+
+@pytest.mark.parametrize(("shape", "extra"), UNKNOWN_OUTLINES)
+def test_stub_still_cannot_claim_a_neighbour_of_unknown_outline(
+    tmp_path: Path, shape: str, extra: str
+) -> None:
+    """Only the stub's own pad is exempt: U1.1's may not cross U1.2's box."""
+    path = _load(tmp_path, _unknown_outline_board("(at 1.0 0)", shape, extra))
+    result = run_stitch(
+        path,
+        ["GND"],
+        preferred_sites={"U1.1": [(112, 110)]},
+        avoid_pad_overlap=True,
+        same_net_pad_gap_mm=0.15,
+    )
+    assert result.pads_skipped == []
+    # U1.2 spans x = 110.7 .. 111.3. U1.1 has to escape the other way, and
+    # U1.2 is not credited through it.
+    assert result.already_connected == 0
+    sites = {via.pad.pad_number: (via.via_x, via.via_y) for via in result.vias_added}
+    assert set(sites) == {"1", "2"}
+    assert sites["1"][0] < 110.3
+
+
 def test_stub_cannot_claim_a_union_with_only_the_rotated_box(tmp_path: Path) -> None:
     # The preferred diagonal stub runs parallel to U1.2. It crosses the
     # box, but leaves a 0.6/sqrt(2) - 0.2 - 0.1 = 0.1243 mm slit.

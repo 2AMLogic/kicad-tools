@@ -3132,7 +3132,7 @@ def _stub_legs_same_net_band_ok(
     be the WRITTEN vertices (:func:`legalize_stub_path` /
     :func:`trace_points`), and ``same_net_pad_bboxes`` only pads that share
     copper with the stub's layer -- the caller filters (see
-    ``run_stitch``'s ``vip_bboxes_by_net_layer``).
+    ``run_stitch``'s ``_stub_band_boxes``).
 
     ``min_gap_mm <= 0`` or an empty pad list disables the test.
     """
@@ -7154,7 +7154,7 @@ def run_stitch(
         # per-leg slit-band check -- the annulus ``same_net_pad_bboxes``
         # pool below seats the via only and never sees the 0.2 mm legs
         # (board 06 U2.B4 / U3.48 GND stubs).
-        stub_band_bboxes = vip_bboxes_by_net_layer.get((pad.net_number, pad.layer), [])
+        stub_band_bboxes = _stub_band_boxes(pad)
         # Issue #6400: own-net fill gate + sibling fills as foreign copper.
         own_net_fill, eff_other_fill = _fill_pools(pad)
 
@@ -7414,14 +7414,33 @@ def run_stitch(
     # slit-band check -- the emitted pad-to-via trace lives on one layer, so
     # only the same-net SMD pads on THAT layer share copper with it (a pad
     # on the opposite outer layer is not a fab finding against this track).
-    vip_bboxes_by_net_layer: dict[tuple[int, str], list[tuple[float, float, float, float]]] = {}
+    # Each box keeps its pad so a stub can recognise the one it starts from.
+    smd_pads_by_net_layer: dict[tuple[int, str], list[tuple[PadInfo, SameNetPadBox]]] = {}
     if avoid_pad_overlap:
         # Keep each physical pad once for vias and once per occupied copper
         # layer for stubs. Both slit checks use the pad's copper corner radius.
-        for net_num, box, layers in _iter_smd_pad_bbox_records(all_target_pads):
-            vip_bboxes_by_net.setdefault(net_num, []).append(box)
-            for layer in layers:
-                vip_bboxes_by_net_layer.setdefault((net_num, layer), []).append(box)
+        for target in all_target_pads:
+            for net_num, box, layers in _iter_smd_pad_bbox_records([target]):
+                vip_bboxes_by_net.setdefault(net_num, []).append(box)
+                for layer in layers:
+                    smd_pads_by_net_layer.setdefault((net_num, layer), []).append(
+                        (target.info, box)
+                    )
+
+    def _stub_band_boxes(source: PadInfo) -> list[tuple[float, float, float, float]]:
+        """Same-net SMD pads to check against a stub leaving ``source``.
+
+        A custom, trapezoid or chamfered pad has no known outline, so a stub
+        near one normally cannot claim a union. ``source`` is the exception:
+        the stub starts at its anchor, which is copper. Keep its plain box so
+        the overlap there counts as the union it is (#12171).
+        """
+        return [
+            SameNetPadBox(*box)
+            if info is source and box.copper is not None and not box.copper.core
+            else box
+            for info, box in smd_pads_by_net_layer.get((source.net_number, source.layer), [])
+        ]
 
     # Issue #8957: the same-net pad slit band is a property of the
     # avoid_pad_overlap mode -- that mode is what pushes vias just outside
@@ -7549,9 +7568,7 @@ def run_stitch(
         # exact vertices the writer emits (``trace_points``).  The placement
         # is dropped and the pad REPORTED (pour fallback), not silently lost.
         if pad_band_edge_mm > 0 and trace is not None:
-            leg_bboxes = vip_bboxes_by_net_layer.get(
-                (placement.pad.net_number, placement.pad.layer), []
-            )
+            leg_bboxes = _stub_band_boxes(placement.pad)
             if not _stub_legs_same_net_band_ok(
                 trace_points(trace), fmt(trace.width) / 2, leg_bboxes, pad_band_edge_mm
             ):
