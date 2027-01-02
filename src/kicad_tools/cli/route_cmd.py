@@ -13261,29 +13261,6 @@ def _board_declared_net_classes(pcb_path) -> dict:
         return {}
 
 
-def _board_base_clearance(net_classes: dict) -> tuple[str, float] | None:
-    """Pick the board's base clearance from its declared net classes.
-
-    KiCad's board-wide class is ``Default``, so it wins when present.  On a
-    board that declares only named classes, the strictest (smallest)
-    declared clearance is used as the base -- ``args.clearance`` is the
-    router's global spacing floor, and a base looser than a declared class
-    would route that class wider than the board asked for.
-
-    Since Epic #5509 Phase 2 this **delegates** to the one implementation,
-    :func:`kicad_tools.router.clearance_resolver.strictest_net_class_clearance`,
-    which the resolver also applies to the ``.kicad_pro`` netclass list.  Two
-    copies of "which class is the base" is precisely the drift this phase
-    exists to remove.
-
-    Returns ``(class_name, clearance_mm)`` or ``None`` when no class
-    declares a positive clearance.
-    """
-    from kicad_tools.router.clearance_resolver import strictest_net_class_clearance
-
-    return strictest_net_class_clearance(net_classes)
-
-
 #: Banner wording per :class:`~kicad_tools.router.clearance_resolver.RuleSource`,
 #: and the ``args._clearance_rule_source`` token each maps to.  The first four
 #: tokens are the ones #4875 shipped and are kept verbatim so anything reading

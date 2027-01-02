@@ -31,6 +31,7 @@ from unittest.mock import patch
 import pytest
 
 from kicad_tools.cli import route_cmd
+from kicad_tools.router.clearance_resolver import strictest_net_class_clearance
 from kicad_tools.router.io import (
     DesignRules,
     GridAutoSelection,
@@ -959,19 +960,19 @@ class TestClearanceRuleSourceHelpers:
             "Power": SimpleNamespace(clearance=0.4),
             "Default": SimpleNamespace(clearance=0.2),
         }
-        assert route_cmd._board_base_clearance(classes) == ("Default", 0.2)
+        assert strictest_net_class_clearance(classes) == ("Default", 0.2)
 
     def test_strictest_named_class_is_the_base_without_a_default(self):
         classes = {
             "Power": SimpleNamespace(clearance=0.4),
             "Signal": SimpleNamespace(clearance=0.18),
         }
-        assert route_cmd._board_base_clearance(classes) == ("Signal", 0.18)
+        assert strictest_net_class_clearance(classes) == ("Signal", 0.18)
 
     def test_classes_without_a_clearance_declare_nothing(self):
         classes = {"Default": SimpleNamespace(clearance=None)}
-        assert route_cmd._board_base_clearance(classes) is None
-        assert route_cmd._board_base_clearance({}) is None
+        assert strictest_net_class_clearance(classes) is None
+        assert strictest_net_class_clearance({}) is None
 
     def test_unreadable_board_falls_back_to_no_declared_rules(self, tmp_path):
         """Rule derivation is an enhancement, never a new failure mode."""
