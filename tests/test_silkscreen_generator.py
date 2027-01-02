@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.sexp.builders import gr_text_node
-from kicad_tools.sexp.parser import SExp, parse_string
+from kicad_tools.sexp.parser import SExp, parse_file, parse_string
+from tests._silk_hide_cases import HIDE_TOKEN_CASES, read_text_item
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -31,6 +32,48 @@ def _write_pcb(tmp_path: Path, content: str) -> Path:
     pcb_path = tmp_path / "test.kicad_pcb"
     pcb_path.write_text(content)
     return pcb_path
+
+
+def _as_reference(item: str) -> str:
+    """A shared ``hide`` case rewritten as its footprint's reference designator."""
+    return item.replace("(fp_text user ", "(fp_text reference ").replace(
+        '(property "Note" ', '(property "Reference" '
+    )
+
+
+#: The shared footprint-text cases, each as a reference (Issue #12098).
+_REFERENCE_HIDE_CASES = [
+    (_as_reference(item), hidden)
+    for item, hidden in HIDE_TOKEN_CASES
+    if not item.startswith("(gr_text")
+]
+
+
+def _reference_nodes(pcb_path: Path) -> list[SExp]:
+    """The saved reference node of every footprint, in board order."""
+    from kicad_tools.silkscreen.generator import SilkscreenGenerator
+
+    nodes = []
+    for footprint in parse_file(pcb_path).find_all("footprint"):
+        node = SilkscreenGenerator._find_ref_text(footprint)
+        assert node is not None
+        nodes.append(node)
+    return nodes
+
+
+# A visible reference with an explicit ``(hide no)``, a hidden reference whose
+# text is "hide", and an ordinary hidden reference as control (Issue #12098).
+_PCB_LITERAL_HIDE_REFERENCE = """
+  (footprint "R:0805" (at 110 100) (layer "F.Cu")
+    (property "Reference" "R1" (at 0 -2) (layer "F.SilkS")
+      (effects (font (size 1 1) (thickness 0.15)) (hide no))))
+  (footprint "R:0805" (at 120 100) (layer "F.Cu")
+    (property "Reference" "hide" (at 0 -2) (layer "F.SilkS")
+      (effects (font (size 1 1) (thickness 0.15)) (hide yes))))
+  (footprint "R:0805" (at 130 100) (layer "F.Cu")
+    (property "Reference" "R2" (at 0 -2) (layer "F.SilkS")
+      (effects (font (size 1 1) (thickness 0.15)) (hide yes))))
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +223,62 @@ class TestRefDesVisibility:
         result = gen.ensure_ref_des_visible()
 
         assert result.refs_unhidden == 1
+
+    @pytest.mark.parametrize(("item", "hidden"), _REFERENCE_HIDE_CASES)
+    def test_unhides_what_the_schema_reads_as_hidden(self, tmp_path, item, hidden):
+        """Only a genuinely hidden reference is changed and counted (Issue #12098)."""
+        from kicad_tools.silkscreen.generator import SilkscreenGenerator
+
+        pcb_path = _write_pcb(
+            tmp_path, _minimal_pcb(f'(footprint "R:0805" (at 110 100) (layer "F.Cu")\n{item})')
+        )
+        (authored,) = map(read_text_item, _reference_nodes(pcb_path))
+        assert authored.hidden is hidden
+
+        gen = SilkscreenGenerator(pcb_path)
+        untouched = gen.doc.to_string()
+        result = gen.ensure_ref_des_visible()
+
+        assert result.refs_unhidden == int(hidden)
+        assert result.messages == ([f"Unhid reference {authored.text}"] if hidden else [])
+        if not hidden:
+            # Visible as authored -- an explicit ``(hide no)`` included.
+            assert gen.doc.to_string() == untouched
+        gen.save()
+
+        # Save and reload: the reference is visible and keeps its text and font,
+        # the only "hide" left on an unhidden one is a text that reads so, and
+        # a second pass finds nothing to unhide.
+        (node,) = _reference_nodes(pcb_path)
+        saved = read_text_item(node)
+        assert (saved.text, saved.hidden) == (authored.text, False)
+        assert saved.font_size == (1.0, 1.0)
+        if hidden:
+            assert node.to_string(compact=True).count("hide") == (authored.text == "hide")
+        assert SilkscreenGenerator(pcb_path).ensure_ref_des_visible().refs_unhidden == 0
+
+    def test_reference_reading_hide_keeps_its_value(self, tmp_path):
+        """Unhiding removes the ``hide`` flags, never a reference whose text is "hide"."""
+        from kicad_tools.silkscreen.generator import SilkscreenGenerator
+
+        pcb_path = _write_pcb(tmp_path, _minimal_pcb(_PCB_LITERAL_HIDE_REFERENCE))
+        visible_r1 = _reference_nodes(pcb_path)[0].to_string(compact=True)
+        assert "(hide no)" in visible_r1
+
+        gen = SilkscreenGenerator(pcb_path)
+        result = gen.ensure_ref_des_visible()
+
+        assert result.refs_unhidden == 2
+        assert result.messages == ["Unhid reference hide", "Unhid reference R2"]
+        gen.save()
+
+        r1, literal, r2 = _reference_nodes(pcb_path)
+        assert r1.to_string(compact=True) == visible_r1
+        assert [read_text_item(n).text for n in (r1, literal, r2)] == ["R1", "hide", "R2"]
+        assert not any(read_text_item(n).hidden for n in (r1, literal, r2))
+        for node in (literal, r2):
+            assert node.find("hide") is None
+            assert node.to_string(compact=True).count("(font (size 1 1) (thickness 0.15))") == 1
 
     def test_non_silkscreen_layer_ignored(self, tmp_path):
         """Hidden ref on non-silkscreen layer should NOT be unhidden."""
@@ -358,6 +457,59 @@ class TestSaveAndReload:
         mark_result = gen2.add_board_markings(name="SaveTest", revision="C", date="2026-01-01")
         assert mark_result.markings_added == 0
         assert mark_result.markings_skipped == 2  # name and date
+
+
+class TestBuildStepReferences:
+    """``kct build --step silkscreen`` on references the old reading got wrong (Issue #12098)."""
+
+    @staticmethod
+    def _run(pcb_path: Path, *, dry_run: bool = False):
+        import io
+
+        from rich.console import Console
+
+        from kicad_tools.cli.build_cmd import BuildContext, _run_step_silkscreen
+
+        out = io.StringIO()
+        ctx = BuildContext(
+            project_dir=pcb_path.parent, spec_file=None, pcb_file=pcb_path, dry_run=dry_run
+        )
+        return _run_step_silkscreen(ctx, Console(file=out, width=200)), out.getvalue()
+
+    def test_literal_reference_survives_build(self, tmp_path):
+        pcb_path = _write_pcb(tmp_path, _minimal_pcb(_PCB_LITERAL_HIDE_REFERENCE))
+
+        result, printed = self._run(pcb_path)
+
+        assert result.success
+        assert result.message == "Silkscreen: 2 ref(s) unhidden"
+        assert "Unhid reference hide" in printed
+        assert "Unhid reference R2" in printed
+        assert "Unhid reference R1" not in printed
+        assert "Unhid reference ?" not in printed
+        saved = [read_text_item(n) for n in _reference_nodes(pcb_path)]
+        assert [(t.text, t.hidden) for t in saved] == [
+            ("R1", False),
+            ("hide", False),
+            ("R2", False),
+        ]
+
+        # A rebuild has nothing left to do and rewrites the same board.
+        built = pcb_path.read_bytes()
+        result, printed = self._run(pcb_path)
+        assert result.message == "Silkscreen: no changes needed"
+        assert "Unhid" not in printed
+        assert pcb_path.read_bytes() == built
+
+    def test_dry_run_leaves_the_board_alone(self, tmp_path):
+        pcb_path = _write_pcb(tmp_path, _minimal_pcb(_PCB_LITERAL_HIDE_REFERENCE))
+        source = pcb_path.read_bytes()
+
+        result, _printed = self._run(pcb_path, dry_run=True)
+
+        assert result.success
+        assert result.message.startswith("[dry-run]")
+        assert pcb_path.read_bytes() == source
 
 
 class TestBuildStepEnum:

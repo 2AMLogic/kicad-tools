@@ -8,7 +8,8 @@ import pytest
 from kicad_tools.cli import main as kct_main
 from kicad_tools.cli.fix_silkscreen_cmd import _get_min_height, _get_min_width, main
 from kicad_tools.drc.repair_silkscreen import SilkscreenRepairer
-from kicad_tools.sexp.parser import parse_file
+from kicad_tools.sexp.parser import SExp, parse_file
+from tests._silk_hide_cases import HIDE_TOKEN_CASES, read_text_item
 
 # --------------------------------------------------------------------------
 # Fixtures: synthetic PCB content -- line width tests
@@ -859,6 +860,202 @@ class TestSilkscreenRepairerTextHeight:
         # Run again on the same (already-mutated) tree
         result2 = repairer.repair_text_heights(min_height_mm=1.0)
         assert result2.total_fixed == 0
+
+
+# --------------------------------------------------------------------------
+# Tests: text visibility is the schema's reading (Issue #12098)
+# --------------------------------------------------------------------------
+
+_VISIBILITY_HEAD = """\
+(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (generator_version "8.0")
+  (general (thickness 1.6) (legacy_teardrops no))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (37 "F.SilkS" user "F.Silkscreen")
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+"""
+
+# The board of the report: a visible reference carrying an explicit
+# ``(hide no)``, a board text that reads "hide", and a hidden value as control.
+_VISIBILITY_THIN = "(font (size 0.4 0.4) (thickness 0.02))"
+PCB_VISIBLE_TEXT_MISREAD_AS_HIDDEN = (
+    _VISIBILITY_HEAD
+    + f"""\
+  (footprint "Test:Visible"
+    (layer "F.Cu")
+    (at 20 20)
+    (property "Reference" "R1" (at 0 -2) (layer "F.SilkS")
+      (effects {_VISIBILITY_THIN} (hide no)))
+    (property "Value" "10k" (at 0 2) (layer "F.SilkS")
+      (effects {_VISIBILITY_THIN} (hide yes)))
+  )
+  (gr_text "hide" (at 25 25) (layer "F.SilkS")
+    (effects {_VISIBILITY_THIN}))
+)
+"""
+)
+
+
+def _one_text_board(tmp_path: Path, item: str) -> Path:
+    """A board holding one text item, inside a footprint unless it is ``gr_text``."""
+    if item.startswith("(gr_text"):
+        body = f"  {item}\n"
+    else:
+        body = f'  (footprint "Test:One" (layer "F.Cu") (at 20 20)\n    {item}\n  )\n'
+    pcb_file = tmp_path / "one_text.kicad_pcb"
+    pcb_file.write_text(_VISIBILITY_HEAD + body + ")\n")
+    return pcb_file
+
+
+def _text_nodes(doc: SExp) -> list[SExp]:
+    """Every ``property``, ``fp_text`` and ``gr_text`` node, in document order."""
+    return [n for n in doc.iter_all() if n.name in ("property", "fp_text", "gr_text")]
+
+
+@pytest.mark.parametrize(("item", "hidden"), HIDE_TOKEN_CASES)
+def test_text_repairs_follow_schema_visibility(tmp_path: Path, item: str, hidden: bool):
+    """Height and stroke repair fix the text the schema reads as visible, and only that."""
+    pcb_file = _one_text_board(tmp_path, item)
+    source = pcb_file.read_bytes()
+    (original,) = map(read_text_item, _text_nodes(parse_file(pcb_file)))
+    # The shared items carry a 1 mm font and author no stroke, so a 2 mm height
+    # floor and a stroke floor above the 0.15 mm default find every visible one.
+    expected = 0 if hidden else 1
+
+    dry = SilkscreenRepairer(pcb_file)
+    untouched = dry.doc.to_string()
+    assert dry.repair_text_heights(2.0, dry_run=True).total_fixed == expected
+    assert dry.repair_text_stroke_widths(0.2, dry_run=True).total_fixed == expected
+    assert dry.doc.to_string() == untouched
+
+    repairer = SilkscreenRepairer(pcb_file)
+    assert repairer.repair_text_heights(2.0).total_fixed == expected
+    assert repairer.repair_text_stroke_widths(0.2).total_fixed == expected
+    if hidden:
+        assert repairer.doc.to_string() == untouched
+        return
+    repairer.save()
+
+    # Save and reload: the repair landed on the item, its text and its ``hide``
+    # tokens are as authored, and a second pass has nothing left to fix.
+    assert pcb_file.read_bytes() != source
+    (saved,) = map(read_text_item, _text_nodes(parse_file(pcb_file)))
+    assert (saved.text, saved.hidden) == (original.text, False)
+    assert (saved.font_size, saved.font_thickness) == ((2.0, 2.0), 0.2)
+    assert item.count("hide") == pcb_file.read_text().count("hide")
+    repeat = SilkscreenRepairer(pcb_file)
+    assert repeat.repair_text_heights(2.0).total_fixed == 0
+    assert repeat.repair_text_stroke_widths(0.2).total_fixed == 0
+
+
+def _reported_text(pcb_file: Path) -> dict[str, tuple[tuple[float, float], float | None, bool]]:
+    """``{text: (font size, stroke, hidden)}`` for every text item on the board."""
+    texts = map(read_text_item, _text_nodes(parse_file(pcb_file)))
+    return {t.text: (t.font_size, t.font_thickness, t.hidden) for t in texts}
+
+
+def _text_minimum_errors(pcb_file: Path) -> list[tuple[str, str]]:
+    """``(rule, item)`` for each text height or stroke error ``kct check`` reports."""
+    from kicad_tools.manufacturers import get_profile
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.rules.silkscreen import (
+        check_silkscreen_text_height,
+        check_silkscreen_text_thickness,
+    )
+
+    rules = get_profile("jlcpcb").get_design_rules(layers=2, copper_oz=1.0)
+    pcb = PCB.load(pcb_file)
+    violations = [
+        *check_silkscreen_text_height(pcb, rules).violations,
+        *check_silkscreen_text_thickness(pcb, rules).violations,
+    ]
+    assert {v.severity for v in violations} <= {"error"}
+    return sorted((v.rule_id, v.items[0]) for v in violations)
+
+
+def test_visible_text_once_misread_as_hidden_is_repaired(tmp_path: Path):
+    """An explicit ``(hide no)`` and a text reading "hide" are repaired; hidden text is not."""
+    pcb_file = tmp_path / "visible_text.kicad_pcb"
+    pcb_file.write_text(PCB_VISIBLE_TEXT_MISREAD_AS_HIDDEN)
+    thin = ((0.4, 0.4), 0.02)
+    assert _reported_text(pcb_file) == {
+        "R1": (*thin, False),
+        "10k": (*thin, True),
+        "hide": (*thin, False),
+    }
+    assert _text_minimum_errors(pcb_file) == [
+        ("silkscreen_text_height", "R1 (reference)"),
+        ("silkscreen_text_height", "hide"),
+        ("silkscreen_text_thickness", "R1 (reference)"),
+        ("silkscreen_text_thickness", "hide"),
+    ]
+
+    dry = SilkscreenRepairer(pcb_file)
+    assert dry.repair_text_heights(1.0, dry_run=True).total_fixed == 2
+    assert dry.repair_text_stroke_widths(0.15, dry_run=True).total_fixed == 2
+    assert _reported_text(pcb_file)["R1"] == (*thin, False)
+
+    repairer = SilkscreenRepairer(pcb_file)
+    heights = repairer.repair_text_heights(1.0)
+    strokes = repairer.repair_text_stroke_widths(0.15)
+    assert sorted((f.element_type, f.footprint_ref) for f in heights.fixes) == [
+        ("gr_text", ""),
+        ("property", "R1"),
+    ]
+    assert strokes.total_fixed == 2
+    repairer.save()
+
+    legal = ((1.0, 1.0), 0.15)
+    assert _reported_text(pcb_file) == {
+        "R1": (*legal, False),
+        "10k": (*thin, True),  # the hidden control is exactly as authored
+        "hide": (*legal, False),
+    }
+    assert _text_minimum_errors(pcb_file) == []
+    saved = pcb_file.read_bytes()
+    repeat = SilkscreenRepairer(pcb_file)
+    assert repeat.repair_text_heights(1.0).total_fixed == 0
+    assert repeat.repair_text_stroke_widths(0.15).total_fixed == 0
+    repeat.save()
+    assert pcb_file.read_bytes() == saved
+
+
+@pytest.mark.usefixtures("unmeasured_silk_text_off")
+@pytest.mark.parametrize("shared_pass", [False, True], ids=["heights", "all"])
+def test_cli_repairs_visible_text_once_misread_as_hidden(tmp_path: Path, capsys, shared_pass):
+    """``kct fix-silkscreen`` repairs the two visible texts and leaves the hidden value."""
+    pcb_file = tmp_path / "visible_text.kicad_pcb"
+    pcb_file.write_text(PCB_VISIBLE_TEXT_MISREAD_AS_HIDDEN)
+    args = ["fix-silkscreen", str(pcb_file), "--mfr", "jlcpcb", "--format", "json"]
+    if shared_pass:
+        args.append("--all")
+
+    def run(*extra: str) -> dict:
+        assert kct_main([*args, *extra]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert run("--dry-run")["total_text_height_fixed"] == 2
+    assert pcb_file.read_text() == PCB_VISIBLE_TEXT_MISREAD_AS_HIDDEN
+
+    report = run()
+    assert report["total_text_height_fixed"] == 2
+    texts = _reported_text(pcb_file)
+    assert texts["R1"][0] == texts["hide"][0] == (1.0, 1.0)
+    assert texts["10k"] == ((0.4, 0.4), 0.02, True)
+    if shared_pass:
+        # The shared pass also floors the stroke, which clears the board.
+        assert report["total_text_stroke_fixed"] == 2
+        assert _text_minimum_errors(pcb_file) == []
+
+    saved = pcb_file.read_bytes()
+    assert run()["total_fixed"] == 0
+    assert pcb_file.read_bytes() == saved
 
 
 # --------------------------------------------------------------------------
