@@ -90,7 +90,10 @@ def _sheet(
 class TestWireStubDetection:
     """End-to-end synthetic-schematic tests."""
 
-    def test_one_grid_short_horizontal_stub(self):
+    @pytest.mark.parametrize(
+        "no_connects", [[], [_no_connect(1e308, 90)]], ids=["plain", "extreme-marker"]
+    )
+    def test_one_grid_short_horizontal_stub(self, no_connects):
         """The canonical chorus-test pattern: wire ends 2.54mm short of J2 pin.
 
         Setup: a wire from (60.0, 80.0) to (81.28, 80.0); the target
@@ -100,7 +103,7 @@ class TestWireStubDetection:
         lib = _FakeLibSymbol({"8": (83.82, 80.0)})
         j2 = _symbol("J2", "Conn:Test")
         w = _wire(60.0, 80.0, 81.28, 80.0)
-        sheet = _sheet(symbols=[j2], wires=[w])
+        sheet = _sheet(symbols=[j2], wires=[w], no_connects=no_connects)
 
         findings = find_wire_stubs(
             sheets=[("connectors.kicad_sch", sheet)],

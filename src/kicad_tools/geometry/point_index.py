@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
+from fractions import Fraction
 
 
 class PointIndex:
@@ -19,15 +20,26 @@ class PointIndex:
         self._cell = 4 * tolerance
         self._grid: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
 
+    def _cell_key(self, x: float, y: float) -> tuple[int, int] | None:
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        try:
+            return math.floor(x / self._cell), math.floor(y / self._cell)
+        except OverflowError:
+            # Dividing a finite coordinate by a small cell can produce infinity.
+            # Floor the exact ratios only in this exceptional case.
+            cell = Fraction(self._cell)
+            return Fraction(x) // cell, Fraction(y) // cell
+
     def add(self, x: float, y: float, item: int) -> None:
-        if math.isfinite(x) and math.isfinite(y):
-            key = (math.floor(x / self._cell), math.floor(y / self._cell))
+        if (key := self._cell_key(x, y)) is not None:
             self._grid.setdefault(key, []).append((x, y, item))
 
     def near(self, x: float, y: float) -> Iterator[int]:
-        if not (math.isfinite(x) and math.isfinite(y)):
+        key = self._cell_key(x, y)
+        if key is None:
             return
-        cx, cy = math.floor(x / self._cell), math.floor(y / self._cell)
+        cx, cy = key
         tol = self._tolerance
         for i in (cx - 1, cx, cx + 1):
             for j in (cy - 1, cy, cy + 1):
