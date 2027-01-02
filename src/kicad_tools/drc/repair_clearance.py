@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ..core.geometry import rotate_pad_offset
+from ..core.geometry import closest_point_on_segment, rotate_pad_offset
 from ..core.pcb_item_locks import is_locally_locked as _is_locked
 from ..router.clearance_kernel import KPad, KSegment, KShape, KVia, copper_gap, make_pad
 from ..schema.pcb import (
@@ -741,9 +741,7 @@ class ClearanceRepairer:
             sx1, sy1, sx2, sy2 = self._segment_xy(seg.node)
             ox1, oy1, ox2, oy2 = self._segment_xy(obstacle.node)
             mid_x, mid_y = (sx1 + sx2) / 2, (sy1 + sy2) / 2
-            closest = self._closest_point_on_segment(ox1, oy1, ox2, oy2, mid_x, mid_y)
-            assert closest is not None
-            obs_x, obs_y = closest[0], closest[1]
+            obs_x, obs_y = closest_point_on_segment(mid_x, mid_y, ox1, oy1, ox2, oy2)
             radius = self._get_node_width(obstacle.node) / 2
         return seg, obstacle, obs_x, obs_y, radius
 
@@ -2394,38 +2392,6 @@ class ClearanceRepairer:
             return True
 
         return False
-
-    def _closest_point_on_segment(
-        self,
-        x1: float,
-        y1: float,
-        x2: float,
-        y2: float,
-        px: float,
-        py: float,
-    ) -> tuple[float, float, float] | None:
-        """Find the closest point on a line segment to a given point.
-
-        Returns: (closest_x, closest_y, distance) or None
-        """
-        dx = x2 - x1
-        dy = y2 - y1
-        seg_len_sq = dx * dx + dy * dy
-
-        if seg_len_sq < 1e-10:
-            # Segment is a point
-            dist = math.sqrt((x1 - px) ** 2 + (y1 - py) ** 2)
-            return (x1, y1, dist)
-
-        # Project point onto line, clamped to segment
-        t = ((px - x1) * dx + (py - y1) * dy) / seg_len_sq
-        t = max(0.0, min(1.0, t))
-
-        cx = x1 + t * dx
-        cy = y1 + t * dy
-        dist = math.sqrt((cx - px) ** 2 + (cy - py) ** 2)
-
-        return (cx, cy, dist)
 
     @staticmethod
     def _is_zone_fill_violation(violation: DRCViolation) -> bool:

@@ -1748,6 +1748,26 @@ PCB_WITH_PAD_PAD_VIOLATION = """(kicad_pcb
 """
 
 
+def test_track_obstacle_sits_at_closest_point_to_rerouted_midpoint(tmp_path):
+    """A track obstacle is placed at the rerouted track's midpoint projection (#12315)."""
+    pcb = tmp_path / "tracks.kicad_pcb"
+    pcb.write_text("""(kicad_pcb (version 20240108) (generator "test")
+      (net 1 "A") (net 2 "B")
+      (segment (start 100 100) (end 104 100) (width 0.2) (layer "F.Cu") (net 1))
+      (segment (start 98 100.3) (end 110 100.3) (width 0.3) (layer "F.Cu") (net 2)))
+""")
+    report = parse_text_report("""** Drc report for tracks.kicad_pcb **
+** Found 1 DRC violations **
+[clearance]: Clearance violation (netclass 'Default' clearance 0.2000 mm; actual 0.0500 mm)
+    Rule: netclass 'Default'; error
+    @(100 mm, 100 mm): Track [A] on F.Cu
+    @(98 mm, 100.3 mm): Track [B] on F.Cu
+""")
+    (violation,) = report.violations
+    obstacle = ClearanceRepairer(pcb)._extract_obstacle_info(violation, margin=0.01)
+    assert obstacle == pytest.approx((102, 100.3, 0.15))
+
+
 class TestPadClearanceRepair:
     """Tests for pad-segment and pad-via clearance repair."""
 
