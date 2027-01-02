@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli.check_cmd import main
+from tests._via_pair_board import BLIND, BURIED, via_pair_board
 from tests.router import test_authored_netclass_board as wall
 
 PRE_ROUTE = "(kicad_pcb"
@@ -405,38 +406,30 @@ def test_narrow_authored_margin_above_fab_floor_is_enforced(tmp_path: Path, caps
 
 
 @pytest.mark.parametrize(
-    ("span", "layers"),
+    ("second", "outer", "inner", "layers"),
     [
-        ('"In1.Cu" "In2.Cu"', ["In1.Cu", "In2.Cu"]),
-        ('"F.Cu" "In1.Cu"', ["F.Cu"]),
+        (BURIED, 1.2, None, ["In1.Cu", "In2.Cu"]),
+        (BLIND, 1.2, None, ["F.Cu"]),
+        (BURIED, 1.2, 0.6, []),
+        (BURIED, 0.6, 1.2, ["In1.Cu", "In2.Cu"]),
     ],
-    ids=["no-common-endpoint", "common-endpoint"],
+    ids=["no-common-endpoint", "common-endpoint", "smaller-inner", "larger-inner"],
 )
 def test_class_gap_between_through_and_partial_vias(
-    tmp_path: Path, capsys, span: str, layers: list[str]
+    tmp_path: Path, capsys, second: str, outer: float, inner: float | None, layers: list[str]
 ) -> None:
-    """A class-only via gap is flagged though the spans share no endpoint (#12203)."""
+    """The HV floor catches the 0.30 mm gap and allows the 0.60 mm gap (#12203)."""
     pcb = tmp_path / "hv.kicad_pcb"
-    pcb.write_text(
-        f"""(kicad_pcb (version 20240108) (generator "pcbnew")
-  (general (thickness 1.6))
-  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal)
-    (31 "B.Cu" signal) (44 "Edge.Cuts" user))
-  (net 0 "") (net 1 "HV") (net 2 "SIG")
-  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type default)) (layer "Edge.Cuts"))
-  (via (at 10 10) (size 1.2) (drill 0.3) (layers "F.Cu" "B.Cu") (free yes) (net 1) (uuid "v1"))
-  (via blind (at 11.5 10) (size 1.2) (drill 0.3) (layers {span}) (free yes) (net 2) (uuid "v2")))
-"""
-    )
+    pcb.write_text(via_pair_board(11.5, second, outer=outer, inner=inner))
     pcb.with_suffix(".kicad_pro").write_text(json.dumps(wall.project("hv")))
     out = tmp_path / "report.json"
     argv = [str(pcb), "--mfr", "pcbway", "--only", "clearance,netclass_clearance_copper"]
     argv += ["--drc-only", "--allow-incomplete", "--format", "json", "--output", str(out)]
-    assert main(argv) != 0
+    assert main(argv) == (2 if layers else 0)
     capsys.readouterr()
     found = json.loads(out.read_text())["violations"]
-    assert {v["rule_id"] for v in found} == {"netclass_clearance_copper"}
     assert sorted(v["layer"] for v in found) == layers
     for v in found:
+        assert v["rule_id"] == "netclass_clearance_copper"
         assert v["actual_value"] == pytest.approx(0.3)
         assert v["required_value"] == pytest.approx(wall.HV_CLEARANCE)

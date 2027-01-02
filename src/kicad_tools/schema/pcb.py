@@ -2895,7 +2895,9 @@ class Via:
 
         if at := sexp.find("at"):
             via.position = (at.get_float(0) or 0.0, at.get_float(1) or 0.0)
-        if size := sexp.find("size"):
+        # A padstack can precede the via's own size. Its nested sizes only
+        # apply to the layers they name.
+        if size := sexp.find_child("size"):
             via.size = size.get_float(0) or 0.0
         if drill := sexp.find("drill"):
             via.drill = drill.get_float(0) or 0.0

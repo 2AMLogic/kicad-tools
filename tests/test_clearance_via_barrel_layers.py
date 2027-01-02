@@ -17,8 +17,8 @@ These tests verify:
 3.  **Blind/micro vias**: the barrel only spans its declared range --
     a segment on a layer OUTSIDE the range must not be flagged.
 4.  **Same-net and far-away segments**: no over-reporting.
-5.  **Non-segment pairs**: via-via / pad-via pair counts are unchanged
-    (no duplicate reports on spanned inner layers).
+5.  **Non-segment pairs**: uniform vias keep their report counts. Varying
+    padstacks are measured on each shared layer.
 6.  **Co-location skip (#2706)**: still applies on inner layers.
 7.  **No common endpoint (#12203)**: via pairs whose spans overlap but
     share no endpoint layer are judged at the ends of the overlap.
@@ -31,7 +31,10 @@ from __future__ import annotations
 from itertools import product
 from pathlib import Path
 
+import pytest
+
 from kicad_tools.core.layers import COPPER_LAYER_ORDER, via_spans_layer
+from tests._via_pair_board import BLIND, BURIED, THROUGH, via_pair_board
 
 # ---------------------------------------------------------------------------
 # Synthetic 4-layer PCB fixtures
@@ -296,7 +299,7 @@ class TestPartialSpanVias:
 
 
 class TestNonSegmentPairCountsUnchanged:
-    """Via-via (and pad-via) pairs must not be duplicated on inner layers.
+    """Uniform via-via and pad-via pairs must not be duplicated on inner layers.
 
     Two overlapping cross-net through-vias on a 4-layer board were
     historically reported once per explicitly-declared layer (F.Cu +
@@ -321,6 +324,46 @@ class TestNonSegmentPairCountsUnchanged:
             f"{[v.layer for v in viols]}"
         )
         assert sorted(v.layer for v in viols) == ["B.Cu", "F.Cu"]
+
+    def test_uniform_padstack_keeps_endpoint_reports(self, tmp_path: Path):
+        board = via_pair_board(11.15, THROUGH, outer=1.2, inner=1.2)
+        viols = _via_via_violations(_check_clearances(board, tmp_path))
+        assert sorted(v.layer for v in viols) == ["B.Cu", "F.Cu"]
+
+    def test_size_outside_blind_span_does_not_duplicate_reports(self, tmp_path: Path):
+        """The blind via is uniform on F.Cu and In1.Cu even though B.Cu differs."""
+        blind = (
+            BLIND + ' (padstack (mode front_inner_back) (layer "Inner" (size 1.2))'
+            ' (layer "B.Cu" (size 0.6)))'
+        )
+        board = via_pair_board(11.15, blind)
+        viols = _via_via_violations(_check_clearances(board, tmp_path))
+        assert [v.layer for v in viols] == ["F.Cu"]
+
+
+def test_custom_via_padstack_only_shorts_on_one_inner_layer(tmp_path: Path):
+    """Two through vias clear at both endpoints. Only In2.Cu has wider copper."""
+    board = (
+        _HEADER_4L + '  (via (at 100 100) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")'
+        ' (padstack (mode custom) (layer "In2.Cu" (size 1.2)) (layer "B.Cu" (size 0.6)))'
+        ' (net 1 "SIG1") (uuid "via-1"))\n'
+        '  (via (at 101.15 100) (size 1.2) (drill 0.3) (layers "F.Cu" "B.Cu")'
+        ' (net 2 "SIG2") (uuid "via-2"))\n'
+        ")\n"
+    )
+    (violation,) = _via_via_violations(_check_clearances(board, tmp_path))
+    assert violation.layer == "In2.Cu"
+    assert violation.actual_value == pytest.approx(-0.05)
+
+
+def test_omitted_inner_size_keeps_nominal_diameter(tmp_path: Path):
+    """A custom stack shrinks In1.Cu only. In2.Cu still shorts."""
+    # The inner override appears before the via's own (size 1.2).
+    buried = BURIED + ' (padstack (mode custom) (layer "In1.Cu" (size 0.6)))'
+    board = via_pair_board(11.15, buried)
+    (violation,) = _via_via_violations(_check_clearances(board, tmp_path))
+    assert violation.layer == "In2.Cu"
+    assert violation.actual_value == pytest.approx(-0.05)
 
 
 # ---------------------------------------------------------------------------

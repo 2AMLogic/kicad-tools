@@ -7,6 +7,7 @@ import pytest
 
 from kicad_tools.cli.pcb_move_via import run_move_via
 from kicad_tools.schema.pcb import PCB
+from tests._via_pair_board import BURIED, THROUGH, via_pair_board
 
 
 def _board(ox: float = 0.0, oy: float = 0.0, extra: str = "") -> str:
@@ -121,23 +122,11 @@ def test_check_refuses_new_violation_and_allows_clean(tmp_path):
     assert f.read_text() != before
 
 
-@pytest.mark.parametrize(
-    "via",
-    ['via buried (layers "In1.Cu" "In2.Cu")', 'via (layers "F.Cu" "B.Cu")'],
-    ids=["buried", "through"],
-)
-def test_check_refuses_short_to_through_via(tmp_path, capsys, via):
+@pytest.mark.parametrize("via", [BURIED, THROUGH], ids=["buried", "through"])
+def test_check_refuses_short_to_through_via(tmp_path, via):
     """A via short is refused whether or not the spans share an endpoint (#12203)."""
     f = tmp_path / "free.kicad_pcb"
-    f.write_text(f"""(kicad_pcb (version 20240108) (generator "pcbnew")
-  (general (thickness 1.6))
-  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal)
-    (31 "B.Cu" signal) (44 "Edge.Cuts" user))
-  (net 0 "") (net 1 "HV") (net 2 "SIG")
-  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type default)) (layer "Edge.Cuts"))
-  (via (at 10 10) (size 1.2) (drill 0.3) (layers "F.Cu" "B.Cu") (free yes) (net 1) (uuid "v1"))
-  ({via} (at 15 10) (size 1.2) (drill 0.3) (free yes) (net 2) (uuid "v2")))
-""")
+    f.write_text(via_pair_board(15, via))
     out = tmp_path / "moved.kicad_pcb"
     args = {"at": (15, 10), "check": True, "manufacturer": "pcbway", "output_path": out}
     assert run_move_via(f, to=(11.1, 10), **args) == 1
@@ -145,6 +134,38 @@ def test_check_refuses_short_to_through_via(tmp_path, capsys, via):
     # Clear of the through via, the same move is written.
     assert run_move_via(f, to=(12, 10), **args) == 0
     assert out.exists()
+
+
+@pytest.mark.parametrize(
+    ("outer", "inner", "expected_code"),
+    [(1.2, 0.6, 0), (0.6, 1.2, 1)],
+    ids=["inner-gap-0.25", "inner-overlap-0.05"],
+)
+def test_checked_move_uses_inner_via_diameter(tmp_path, capsys, outer, inner, expected_code):
+    """The buried via only sees the through via's inner copper (#12203)."""
+    source = tmp_path / "free.kicad_pcb"
+    source.write_text(via_pair_board(15, outer=outer, inner=inner))
+    out = tmp_path / "moved.kicad_pcb"
+    code = run_move_via(
+        source,
+        at=(15, 10),
+        to=(11.15, 10),
+        check=True,
+        manufacturer="pcbway",
+        output_path=out,
+        output_format="json",
+    )
+    assert code == expected_code
+    check = json.loads(capsys.readouterr().out)["check"]
+    if expected_code:
+        assert not out.exists()
+        assert sorted((d["rule_id"], d["layer"]) for d in check["details"]) == [
+            ("clearance_via_via", "In1.Cu"),
+            ("clearance_via_via", "In2.Cu"),
+        ]
+    else:
+        assert check["new_violations"] == 0
+        assert PCB.load(out).vias[1].position == pytest.approx((11.15, 10))
 
 
 def _hole_board(tmp_path, extra="", project=None):

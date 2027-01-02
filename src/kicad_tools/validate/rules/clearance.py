@@ -166,7 +166,7 @@ class CopperElement:
     """
 
     element_type: str  # "segment", "arc", "pad", "via"
-    layer: str
+    layer: str  # "*" when the same geometry is used across layers
     net_number: int
     # For segments: (start_x, start_y, end_x, end_y, width)
     # For pads/vias: (center_x, center_y, width, height)
@@ -178,9 +178,8 @@ class CopperElement:
     # For vias: the layer names explicitly declared on the via (the
     # endpoint pair, e.g. ("F.Cu", "B.Cu")).  A through-via barrel is
     # physical copper on every layer it SPANS, so the element is
-    # collected on inner layers too (issue #3487) -- but via-via and
-    # pad-via pairs are not re-reported on every spanned layer: see
-    # ``_pair_reported_on_layer``.
+    # collected on inner layers too (issue #3487). For uniform vias,
+    # ``_pair_reported_on_layer`` uses the endpoints to avoid duplicates.
     explicit_layers: tuple[str, ...] = ()
     # For pads: a precomputed shapely polygon of the TRUE copper outline
     # (roundrect/oval honored) in board coordinates.  When two elements
@@ -337,13 +336,22 @@ class CopperElement:
         )
 
     @classmethod
-    def from_via(cls, via: Via, origin: Origin = (0.0, 0.0)) -> CopperElement:
-        """Create from a PCB via (``origin``: see :meth:`from_segment`)."""
+    def from_via(
+        cls,
+        via: Via,
+        origin: Origin = (0.0, 0.0),
+        *,
+        layer: str = "*",
+        diameter: float | None = None,
+    ) -> CopperElement:
+        """Use the same copper disc for candidate bounds and exact distances."""
+        if diameter is None:
+            diameter = via.size
         return cls(
             element_type="via",
-            layer="*",  # Vias span multiple layers
+            layer=layer,
             net_number=via.net_number,
-            geometry=(via.position[0], via.position[1], via.size, via.size),
+            geometry=(via.position[0], via.position[1], diameter, diameter),
             reference=via_ref(via, origin),
             net_name=via.net_name if via.net_number != 0 else "",
             explicit_layers=tuple(via.layers),
@@ -488,6 +496,12 @@ class CopperElement:
         return self.layer == layer
 
 
+def _via_diameter(via: Via, layer: str) -> float:
+    """Omitted padstack sizes retain the via's top-level diameter."""
+    size = via.copper_diameter(layer)
+    return via.size if size is None else size
+
+
 def _is_track_copper(elem: CopperElement) -> bool:
     """Whether this element is track copper pinned to one declared layer.
 
@@ -503,25 +517,19 @@ def _is_track_copper(elem: CopperElement) -> bool:
 def _pair_reported_on_layer(elem1: CopperElement, elem2: CopperElement, layer_name: str) -> bool:
     """Whether a pair collected on ``layer_name`` is judged on that layer.
 
-    Both elements must already be known to have copper on ``layer_name``
-    (``ClearanceRule._collect_elements``).  Vias are collected on every layer
-    their barrel spans (Issue #3487), but a pair without track copper has the
-    same geometry on each of them, so judging all of them would repeat one
-    finding per layer:
-
-    * Track copper (segment or arc) lives on one layer: always judged.
-    * Pad-via: judged on the layers the via declares as endpoints.
-    * Via-via: judged on the endpoint layers both declare.  Overlapping spans
-      need not share one (a buried ``In1-In2`` via beside a through via, Issue
-      #12203); the pair is then judged where either via ends, which are the
-      ends of the overlap.
+    Tracks and varying via padstacks require a check on every shared layer.
+    For uniform vias, keep the common endpoint reports. If there is no
+    common endpoint, collection already limits the pair to its overlap, so
+    either via's endpoints give the ends of that overlap (Issue #12203).
+    Pads have no via endpoints and leave the other element's choice intact.
     """
-    if _is_track_copper(elem1) or _is_track_copper(elem2):
+    if elem1.layer != "*" or elem2.layer != "*":
         return True
-    endpoints = [set(e.explicit_layers) for e in (elem1, elem2) if e.element_type == "via"]
-    if not endpoints:
+    first, second = elem1.explicit_layers, elem2.explicit_layers
+    if not first and not second:
         return True
-    return layer_name in (set.intersection(*endpoints) or set.union(*endpoints))
+    common = set(first).intersection(second)
+    return layer_name in (common or first + second)
 
 
 def pair_clearance_tolerance_mm(elem1: CopperElement, elem2: CopperElement) -> float:
@@ -2253,8 +2261,6 @@ class ClearanceRule(DRCRule):
             if elem1.net_number == elem2.net_number:
                 continue
 
-            # A barrel pair has the same geometry on every layer it shares:
-            # report it at the ends of that overlap only.
             if not _pair_reported_on_layer(elem1, elem2, layer_name):
                 continue
 
@@ -2363,8 +2369,21 @@ class ClearanceRule(DRCRule):
         # inner-layer-segment conflicts (issue #3487: three real shorts
         # on the softstart board were invisible to ``kct check``).
         for via in pcb.vias:
-            if _via_spans_layer(via.layers, layer_name):
-                elements.append(CopperElement.from_via(via, origin))
+            if not _via_spans_layer(via.layers, layer_name):
+                continue
+            diameter = via.size
+            scope = "*"
+            if via.padstack_sizes:
+                diameter = _via_diameter(via, layer_name)
+                # Only variation within the barrel's actual span matters.
+                # Even a nominal-sized layer can be the only one that shorts.
+                if any(
+                    _via_diameter(via, other.name) != diameter
+                    for other in pcb.copper_layers
+                    if _via_spans_layer(via.layers, other.name)
+                ):
+                    scope = layer_name
+            elements.append(CopperElement.from_via(via, origin, layer=scope, diameter=diameter))
 
         return elements
 
