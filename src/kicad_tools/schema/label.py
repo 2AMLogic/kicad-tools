@@ -10,7 +10,14 @@ import uuid as uuid_mod
 from dataclasses import dataclass
 
 from kicad_tools.sexp import SExp
-from kicad_tools.sexp.power import LibSymbolLookup, is_power_flag, is_power_symbol
+from kicad_tools.sexp.power import (
+    LibSymbolLookup,
+    is_local_power,
+    is_power_flag,
+    is_power_symbol,
+    lib_symbol_key,
+    names_net,
+)
 
 
 def label_net_name(text: str, sheet_path: str | None = None) -> str:
@@ -225,11 +232,21 @@ class PowerSymbol:
     rotation: float = 0
     uuid: str = ""
     value: str = ""  # The net name (GND, +5V, etc.)
+    scope: str = "global"  # "local" for ``(power local)``: the name stays on its sheet
+    # Whether the embedded pin type names a net; None when it is not known.
+    names_net: bool | None = None
 
     @property
     def net_name(self) -> str | None:
-        """The placed rail name. A PWR_FLAG declares a driver even if its Value was edited."""
-        if is_power_flag(self.lib_id):
+        """The placed rail name, or None for a symbol that only declares a driver.
+
+        The embedded pin type decides, whatever the symbol is called or its
+        Value says. Without a definition only the name ``PWR_FLAG`` tells.
+        """
+        named = self.names_net
+        if named is None:
+            named = not is_power_flag(self.lib_id)
+        if not named:
             return None
         return self.value or self.lib_id.split(":", 1)[-1]
 
@@ -270,4 +287,13 @@ class PowerSymbol:
         if uuid_node := sexp.find("uuid"):
             uuid = uuid_node.get_string(0) or ""
 
-        return cls(lib_id=lib_id, position=pos, rotation=rot, uuid=uuid, value=value)
+        key = lib_symbol_key(sexp, lib_id)
+        return cls(
+            lib_id=lib_id,
+            position=pos,
+            rotation=rot,
+            uuid=uuid,
+            value=value,
+            scope="local" if lookup is not None and is_local_power(lookup, key) else "global",
+            names_net=None if lookup is None else names_net(lookup, key),
+        )

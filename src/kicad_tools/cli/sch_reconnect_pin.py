@@ -42,12 +42,13 @@ from kicad_tools.schema.library import LibrarySymbol
 from kicad_tools.sexp import SExp
 from kicad_tools.sexp.power import (
     POWER_LIB_PREFIXES,
+    is_local_power,
     is_power_flag,
     is_power_lib_symbol,
     lib_symbol_key,
 )
 
-from .sch_wire_common import _wire_start_end, resolve_placed_pin, resolve_symbol_pins
+from .sch_wire_common import _wire_start_end, resolve_symbol_pins
 
 Point = tuple[float, float]
 UNITS_PER_MM = 10_000
@@ -140,11 +141,12 @@ class StubTrace:
     global_labels: list[SExp] = field(default_factory=list)
     others: list[str] = field(default_factory=list)  # pins etc. that must keep their net
     occupied: dict[Point, str] = field(default_factory=dict)  # attachments by position
+    elsewhere: set[tuple[str, str]] = field(default_factory=set)  # names not joined to the pin
 
     @property
     def names(self) -> list[tuple[str, str]]:
         """Distinct (scope, name) pairs on the net, rails first. Skip driver flags."""
-        found = [("global", power.net_name) for power in self.power_symbols.values()]
+        found = [(power.scope, power.net_name) for power in self.power_symbols.values()]
         found += [("global", label.get_string(0)) for label in self.global_labels]
         found += [("local", label.get_string(0)) for label in self.labels]
         return list(dict.fromkeys((scope, name) for scope, name in found if name))
@@ -154,9 +156,19 @@ class StubTrace:
         """True when only the pin would lose its net if the names were removed.
 
         Two different names mean the stub joins two nets elsewhere, so it has
-        to stay even when no other pin is attached here.
+        to stay even when no other pin is attached here. So does a global name
+        that is the sheet's only link from a local name to other sheets.
         """
-        return not self.others and len(self.names) <= 1
+        return (
+            not self.others
+            and len(self.names) <= 1
+            and not any(
+                scope == "global"
+                and ("local", name) in self.elsewhere
+                and ("global", name) not in self.elsewhere
+                for scope, name in self.names
+            )
+        )
 
     def wires_at(self, point: Point) -> list[WireEnds]:
         return [wire for wire in self.wires if point in (wire.start, wire.end)]
@@ -243,19 +255,34 @@ def _symbol_pins(
 ) -> list[tuple[str, Point]]:
     """Every pin's number and exact position, including repeated numbers.
 
-    A symbol edited on the sheet has its own definition, named by ``lib_name``.
+    KiCad places pins from the definition embedded in the sheet. A symbol
+    edited on the sheet has its own, named by ``lib_name``. Library files only
+    help when nothing is embedded.
     """
     key = lib_symbol_key(symbol._sexp, symbol.lib_id)
-    if key != symbol.lib_id and (node := schematic.lib_symbol_lookup(key)) is not None:
-        definition = LibrarySymbol.from_sexp(node)
-    elif (pins := resolve_symbol_pins(symbol, lib_manager)) is not None:
+    definition = schematic.get_lib_symbol_resolved(key)
+    if definition is None:
+        pins = resolve_symbol_pins(symbol, lib_manager)
+        if pins is None:
+            return []
         definition = pins.library
-    else:
-        return []
     return [
         (pin.number, pin.schematic_position(symbol.position, symbol.rotation, symbol.mirror, False))
         for pin in definition.get_pins_for_unit(symbol.unit)
     ]
+
+
+def _find_pin(
+    schematic: Schematic, lib_manager: LibraryManager, reference: str, pin_number: str
+) -> tuple[SymbolInstance, Point] | None:
+    """The first placed unit that has this pin, and the pin's exact position."""
+    for symbol in schematic.symbols:
+        if symbol.reference != reference:
+            continue
+        for number, position in _symbol_pins(schematic, lib_manager, symbol):
+            if number == pin_number:
+                return symbol, position
+    return None
 
 
 def _at(node: SExp) -> Point | None:
@@ -279,9 +306,16 @@ def _trace_wires(
     endpoints = {p for wire in untraced for p in (wire.start, wire.end)}
     dots = {p for node in schematic.sexp.find_children("junction") if (p := _at(node)) is not None}
 
-    # A label on a pin with no wire end cannot lead us onto a passing
-    # wire, or vice versa. A dot still joins wires at that exact point.
-    wire_labels = label_points - (pin_points - endpoints)
+    # A label on a pin with no wire end cannot lead us onto a single passing
+    # wire, or vice versa. Two wires through the point are joined, and a dot
+    # still joins wires at that exact point.
+    wire_labels = {
+        point
+        for point in label_points
+        if point not in pin_points
+        or point in endpoints
+        or sum(wire.distance(point) == 0 for wire in untraced) > 1
+    }
     loose = [Anchor(point, 1) for point in wire_labels]
     loose.extend(Anchor(point, 0) for point in dots)
 
@@ -340,6 +374,7 @@ def trace_stub(
     pin_pos = _connection_point(pin_pos)
     trace = StubTrace(pin_pos)
 
+    lookup = schematic.lib_symbol_lookup
     pin_points = {pin_pos}
     other_pins: list[tuple[Point, str]] = []
     power_pins: list[tuple[Point, SExp, PowerSymbol]] = []
@@ -348,9 +383,14 @@ def trace_stub(
         if placed is None:
             continue
         pins = _symbol_pins(schematic, lib_manager, symbol)
-        power = PowerSymbol.from_symbol_sexp(placed, schematic.lib_symbol_lookup)
+        power = PowerSymbol.from_symbol_sexp(placed, lookup)
         if power is not None:
             pins = pins or [("1", symbol.position)]
+            key = lib_symbol_key(placed, symbol.lib_id)
+            if lookup(key) is not None and not is_power_lib_symbol(lookup, key):
+                # KiCad takes no name from an embedded definition without the
+                # flag. Older versions of this command embedded such rails.
+                power.names_net = False
         for number, position in pins:
             point = _connection_point(position)
             pin_points.add(point)
@@ -377,10 +417,12 @@ def trace_stub(
             trace.others.append(item)
 
     for point, node in labels:
-        if point not in points:
-            continue
         kind = (node.name or "").replace("_", " ")
         text = node.get_string(0)
+        if point not in points:
+            if text and kind != "netclass flag":
+                trace.elsewhere.add(("global" if kind == "global label" else "local", text))
+            continue
         if kind == "label":
             trace.labels.append(node)
         elif kind == "global label":
@@ -391,6 +433,9 @@ def trace_stub(
         if point in points:
             trace.power_symbols[placed] = power
         occupy(point, f"power symbol {power.net_name or power.lib_id}", keep=False)
+    for _, placed, power in power_pins:
+        if placed not in trace.power_symbols and power.net_name:
+            trace.elsewhere.add((power.scope, power.net_name))
     for point, item in other_pins:
         occupy(point, item, keep=True)
 
@@ -428,18 +473,33 @@ def _is_power_net(name: str, schematic: Schematic) -> bool:
 def _rail_lib_id(name: str, schematic: Schematic) -> tuple[str, bool]:
     """Choose the library symbol for a rail, and whether it must be embedded.
 
-    KiCad ignores a power symbol whose embedded definition has no ``(power)``
-    flag. Such a definition is left alone, because flagging it would change
-    the net of every symbol that already uses it.
+    An embedded definition is reused only if placing it names the net on every
+    sheet, at the point where it is placed. Others are left alone, because
+    changing one would affect every symbol that already uses it.
     """
     lib_ids = [f"{prefix}{name}" for prefix in POWER_LIB_PREFIXES]
     for lib_id in lib_ids:
-        if is_power_lib_symbol(schematic.lib_symbol_lookup, lib_id):
+        if _is_plain_rail(schematic, lib_id):
             return lib_id, False
     for lib_id in lib_ids:
         if schematic.get_lib_symbol(lib_id) is None:
             return lib_id, True
-    raise ValueError(f"The embedded definitions of {' and '.join(lib_ids)} lack the (power) flag.")
+    raise ValueError(
+        f"Neither embedded definition ({' or '.join(lib_ids)}) can be reused. A rail symbol "
+        "needs a global (power) flag and a power_in pin at its origin."
+    )
+
+
+def _is_plain_rail(schematic: Schematic, lib_id: str) -> bool:
+    """True for a flagged global rail symbol whose only contact is its origin."""
+    lookup = schematic.lib_symbol_lookup
+    if not is_power_lib_symbol(lookup, lib_id) or is_local_power(lookup, lib_id):
+        return False
+    definition = schematic.get_lib_symbol_resolved(lib_id)
+    pins = definition.get_pins_for_unit(1) if definition is not None else []
+    return bool(pins) and all(
+        pin.type == "power_in" and _connection_point(pin.position) == (0, 0) for pin in pins
+    )
 
 
 def _make_power_lib_sym(name: str, lib_id: str | None = None) -> LibrarySymbol:
@@ -480,8 +540,9 @@ def plan_reconnect(
     planned: list[PlannedAction] = []
 
     # 1. Resolve pin position
-    # Snapping an off-grid library pin can move it onto a different net.
-    placed = resolve_placed_pin(schematic, lib_manager, reference, pin_number, snap_to_grid=False)
+    # Use the same definitions and unsnapped positions as the trace below.
+    # Any difference can put the pin on another net.
+    placed = _find_pin(schematic, lib_manager, reference, pin_number)
     if placed is None:
         return planned, None, None
     symbol, pos = placed

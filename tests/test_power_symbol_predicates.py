@@ -511,6 +511,17 @@ def test_reconnect_pin_keeps_joined_crossing_in_kicad_netlist(tmp_path, connecti
 
 
 @pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+def test_reconnect_pin_follows_a_labelled_pin_crossed_by_two_wires(tmp_path):
+    """KiCad joins the labelled pin once a second wire passes through it."""
+    sch = _crossing_pin()
+    sch.add_label("SENSE", (101.6, 43.18))
+    sch.add_wire((100.33, 43.18), (102.87, 43.18))
+    before, after = _reconnect_nets(tmp_path, sch, "NEWNET")
+    assert before == ["VCC", "GND", "unconnected-(R2-Pad1)", "VCC"]
+    assert after == ["NEWNET", *before[1:]]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
 @pytest.mark.parametrize("extra", ["none", "junction", "second-end"])
 def test_reconnect_pin_preserves_last_connection_of_labelled_pin(tmp_path, extra):
     """R1's branch ends on R2.2, whose label joins a passing VCC wire."""
@@ -643,6 +654,187 @@ def test_reconnect_pin_sees_pins_of_symbols_edited_on_the_sheet(tmp_path):
     libs.load_embedded(sch)
     _, _, stub = sch_reconnect_pin.plan_reconnect(sch, libs, "R1", "1", "NEWNET")
     assert stub is not None and stub.others == ["R2 pin 1"]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("target", ["NEWNET", "GND"])
+@pytest.mark.parametrize("library_file", [False, True], ids=["embedded", "with-library-file"])
+def test_reconnect_pin_places_a_pin_edited_on_the_sheet(tmp_path, target, library_file):
+    """R1 has its own definition. Pin 1 differs in the one R2 uses."""
+    sch = _power_sheet()
+    shared = sch.get_lib_symbol("local:R")
+    own = shared.to_string().replace("local:R", "R_1")
+    for unit in ("0_1", "1_1"):
+        own = own.replace(f'"R_{unit}"', f'"R_1_{unit}"')
+    moved = shared.to_string().replace("(at 0 3.81 270)", "(at 0 3.85 270)")
+    assert moved != shared.to_string()
+    sch.lib_symbols.remove(shared)
+    sch.lib_symbols.append(parse_string(moved))
+    sch.lib_symbols.append(parse_string(own))
+    sch.get_symbol("R1")._sexp.insert(0, parse_string('(lib_name "R_1")'))
+    for wire in sch.sexp.find_children("wire"):
+        xy = wire.find("xy")
+        if (xy.get_float(0), xy.get_float(1)) == (127, 46.99):
+            xy.set_atom(1, 46.95)
+    path = tmp_path / POWER_SHEET.name
+    sch.save(path)
+    before = _four_nets(path)
+    assert before == ["VCC", "GND", "VCC", "GND"]
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", target]
+    if library_file:  # a library file must not override the sheet's definition
+        library = tmp_path / "local.kicad_sym"
+        unqualified = moved.replace('"local:R"', '"R"')
+        library.write_text(f"(kicad_symbol_lib (version 20231120) {unqualified})")
+        argv += ["--lib", str(library)]
+    assert sch_reconnect_pin.main(argv) == 0
+    assert _four_nets(path) == [target, *before[1:]]
+
+
+def _offset_rail(lib, rail="VBUS"):
+    """GND becomes *rail*, whose pin is 2.54 mm off the symbol's origin. R2's
+    VCC wire ends where that offset would put a new symbol's pin."""
+    text = POWER_SHEET.read_text().replace('"power:GND"', f'"{lib}:{rail}"')
+    text = text.replace('"GND', f'"{rail}')
+    pin = "(pin power_in line (at 0 0 270)"
+    assert text.count(pin) == 1
+    sch = SchemaSchematic(parse_string(text.replace(pin, "(pin power_in line (at 0 2.54 270)")))
+    _move_symbol(sch, "#PWR02", 101.6, 63.5)
+    _move_symbol(sch, "#PWR04", 127, 63.5)
+    sch.add_wire((127, 40.64), (127, 38.1))
+    sch.add_wire((127, 38.1), (101.6, 38.1))
+    return sch
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("lib", ["power", "kicad_tools_pwr"])
+def test_reconnect_pin_does_not_reuse_a_rail_with_an_offset_pin(tmp_path, lib):
+    before, after = _reconnect_nets(tmp_path, _offset_rail(lib), "VBUS")
+    assert before == ["VCC", "VBUS", "VCC", "VBUS"]
+    assert after == ["VBUS", *before[1:]]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize(
+    "change", [("(power)", "(power local)"), ("pin power_in", "pin passive")], ids=["local", "type"]
+)
+def test_reconnect_pin_does_not_reuse_a_definition_that_names_no_global_net(tmp_path, change):
+    sch = _power_sheet()
+    definition = sch.get_lib_symbol("power:GND").to_string().replace("GND", "VBUS")
+    assert change[0] in definition
+    sch.lib_symbols.append(parse_string(definition.replace(*change)))
+    sch.invalidate_cache()
+    before, after = _reconnect_nets(tmp_path, sch, "VBUS")
+    assert after == ["VBUS", *before[1:]]
+
+
+def test_reconnect_pin_refuses_when_no_rail_definition_is_usable(tmp_path, capsys):
+    sch = _offset_rail("power")
+    offset = sch.get_lib_symbol("power:VBUS").to_string()
+    sch.lib_symbols.append(parse_string(offset.replace("power:VBUS", "kicad_tools_pwr:VBUS")))
+    path = tmp_path / POWER_SHEET.name
+    sch.save(path)
+    before = path.read_bytes()
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "VBUS"]
+    assert sch_reconnect_pin.main(argv) == 1
+    assert "power_in pin at its origin" in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+def test_reconnect_pin_replaces_a_rail_that_kicad_ignores(tmp_path):
+    """Older versions embedded rails without the flag. The pin is not on GND yet."""
+    sch = _unflagged_gnd()
+    rail = sch.get_symbol("#PWR01")._sexp
+    rail.find_child("lib_id").set_atom(0, "power:GND")
+    for prop in rail.find_children("property"):
+        if prop.get_string(0) == "Value":
+            prop.set_atom(1, "GND")
+    before, after = _reconnect_nets(tmp_path, sch, "GND")
+    assert before == ["Net-(R1-Pad1)", "GND", "VCC", "GND"]
+    assert after == ["GND", *before[1:]]
+
+
+TWO_SHEETS = REPO / "tests/fixtures/erc_two_sheet/power_driver_on_subsheet"
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize(
+    ("scope", "r1_global", "r2_label"),
+    [("local", True, False), ("global", True, False), ("local", False, False), (None, False, True)],
+    ids=["local-and-label", "global-and-label", "local-elsewhere", "label-elsewhere"],
+)
+def test_reconnect_pin_keeps_the_link_between_local_and_global_names(
+    tmp_path, scope, r1_global, r2_label
+):
+    """R1's stub has the only global VCC on the sheet. It links R2.1, which has
+    a local VCC, to the parent sheet."""
+    root = tmp_path / "h.kicad_sch"
+    for name in ("h.kicad_sch", "h.kicad_pro"):
+        (tmp_path / name).write_text((TWO_SHEETS / name).read_text())
+    instance = re.search(r'\(path "(/[^"]+/[^"]+)"', (TWO_SHEETS / "sub.kicad_sch").read_text())
+    assert instance is not None
+    text = POWER_SHEET.read_text().replace('(project "board"', '(project "h"')
+    text = re.sub(r'\(path "[^"]+"', f'(path "{instance[1]}"', text)
+    if scope:
+        text = text.replace('"power:VCC" (power)', f'"power:VCC" (power {scope})')
+    sch = SchemaSchematic(parse_string(text.replace("power:VCC", "mylib:VCC")))
+    if r1_global or not r2_label:
+        sch.add_global_label("VCC", (101.6, 40.64))
+    if not r1_global and not r2_label:  # R1 has the global name only
+        sch.sexp.remove(sch.get_symbol("#PWR01")._sexp)
+    if r2_label:
+        sch.sexp.remove(sch.get_symbol("#PWR03")._sexp)
+        sch.add_label("VCC", (127, 40.64))
+    sub = tmp_path / "sub.kicad_sch"
+    sch.save(sub)
+
+    def nets():
+        netlist = export_netlist(root, tmp_path / "h.net", fallback=False)
+        pins = [("U1", "1"), ("R1", "1"), ("R1", "2"), ("R2", "1"), ("R2", "2")]
+        return [netlist.get_net_by_pin(ref, pin).name for ref, pin in pins]
+
+    assert nets() == ["VCC", "VCC", "GND", "VCC", "GND"]
+    argv = [str(sub), "--ref", "R1", "--pin", "1", "--to-net", "NEWNET"]
+    assert sch_reconnect_pin.main(argv) == 0
+    assert nets() == ["VCC", "NEWNET", "GND", "VCC", "GND"]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("at_pin", [False, True], ids=["branch", "on-pin"])
+@pytest.mark.parametrize(
+    ("pin_type", "rail", "net"),
+    [("power_out", True, "VCC"), ("power_out", False, None), ("power_in", False, "NEWNET")],
+    ids=["driver-on-rail", "driver-alone", "rail-only"],
+)
+def test_pin_type_decides_whether_a_power_symbol_names_the_net(
+    tmp_path, pin_type, rail, net, at_pin
+):
+    """A renamed driver whose Value is NEWNET does not put its pin on NEWNET."""
+    text = (TWO_SHEETS / "sub.kicad_sch").read_text()
+    text = text.replace("power:PWR_FLAG", "mine:DRIVER").replace("PWR_FLAG_0_0", "DRIVER_0_0")
+    text = text.replace('"PWR_FLAG"', '"NEWNET"').replace("pin power_out", f"pin {pin_type}")
+    sch = SchemaSchematic(parse_string(text))
+    if at_pin:
+        _move_symbol(sch, "#FLG01", 101.6, 46.99)
+    if not rail:
+        sch.sexp.remove(sch.get_symbol("#PWR02")._sexp)
+    path = tmp_path / "sub.kicad_sch"
+    sch.save(path)
+
+    def kicad_net():
+        netlist = export_netlist(path, tmp_path / "sub.net", fallback=False)
+        return netlist.get_net_by_pin("R2", "1").name
+
+    reported = sch_pin_map.resolve_pin_map(SchemaSchematic.load(path))["R2"]["pins"]["1"]["net"]
+    if net is None:
+        # Each tool makes up its own name for an unnamed net.
+        assert kicad_net() == "Net-(R2-Pad1)"
+        assert reported.startswith("_local_")
+    else:
+        assert kicad_net() == reported == net
+    argv = [str(path), "--ref", "R2", "--pin", "1", "--to-net", "NEWNET"]
+    assert sch_reconnect_pin.main(argv) == 0
+    assert kicad_net() == "NEWNET"
 
 
 def test_library_symbol_round_trip_keeps_the_power_flag():
