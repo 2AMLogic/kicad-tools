@@ -15,7 +15,7 @@ from kicad_tools.optim.components import (
     ClusterType,
     Component,
     FunctionalCluster,
-    net_names_by_id,
+    PinNetResolver,
 )
 from kicad_tools.router.net_class import is_ground_rail_name, is_power_rail_name, is_power_rail_pin
 
@@ -102,18 +102,16 @@ class ClusterDetector:
         """
         self.components = components
         self._component_map: dict[str, Component] = {c.ref: c for c in components}
-        self._net_to_pins: dict[int, list[tuple[str, str]]] = {}
-        self._net_names = net_names_by_id(components)
+        self._nets = PinNetResolver(components)
+        self._net_to_pins: dict[int | str, list[tuple[str, str]]] = {}
         self._build_net_index()
 
     def _build_net_index(self):
         """Build index of nets to (component_ref, pin_number) tuples."""
         for comp in self.components:
             for pin in comp.pins:
-                if pin.net > 0:  # Skip unconnected
-                    if pin.net not in self._net_to_pins:
-                        self._net_to_pins[pin.net] = []
-                    self._net_to_pins[pin.net].append((comp.ref, pin.number))
+                if net := self._nets.key(pin):
+                    self._net_to_pins.setdefault(net, []).append((comp.ref, pin.number))
 
     def _get_ref_prefix(self, ref: str) -> str:
         """Extract alphabetic prefix from reference designator."""
@@ -152,7 +150,7 @@ class ClusterDetector:
         name_upper = pin_name.upper()
         return any(re.match(pattern, name_upper, re.IGNORECASE) for pattern in CRYSTAL_PIN_PATTERNS)
 
-    def _components_on_net(self, net: int) -> list[str]:
+    def _components_on_net(self, net: int | str) -> list[str]:
         """Get all component refs connected to a net."""
         pins = self._net_to_pins.get(net, [])
         return sorted({ref for ref, _ in pins})
@@ -196,7 +194,7 @@ class ClusterDetector:
                     pin_types[key] = (pin.pintype, pin.pinfunction)
                 positions.setdefault(key, (pin.x, pin.y))
         groups = identify_decoupling_groups(
-            [Net(self._net_names.get(net, ""), pins) for net, pins in self._net_to_pins.items()],
+            [Net(self._nets.name(net), pins) for net, pins in self._net_to_pins.items()],
             pin_types=pin_types,
             designated_pins=designated_pins,
         )
@@ -218,20 +216,23 @@ class ClusterDetector:
             for ic, caps in sorted(served.items())
         ]
 
-    def _supply_and_return_nets(self, designated_pins: Mapping[str, SupplyPin] | None) -> set[int]:
+    def _supply_and_return_nets(
+        self, designated_pins: Mapping[str, SupplyPin] | None
+    ) -> set[int | str]:
         """Nets that carry power or ground, by name, pin type or schematic choice."""
         designated = {(pin.reference, pin.pad) for pin in (designated_pins or {}).values()}
-        nets = {
-            net
-            for net, name in self._net_names.items()
-            if is_ground_rail_name(name) or is_power_rail_name(name)
-        }
+        nets = set()
+        for net in self._net_to_pins:
+            name = self._nets.name(net)
+            if is_ground_rail_name(name) or is_power_rail_name(name):
+                nets.add(net)
         for comp in self.components:
             for pin in comp.pins:
                 if (comp.ref, pin.number) in designated or is_power_rail_pin(
                     pin.pintype, pin.pinfunction
                 ):
-                    nets.add(pin.net)
+                    if net := self._nets.key(pin):
+                        nets.add(net)
         return nets
 
     def detect_timing_clusters(
@@ -260,9 +261,10 @@ class ClusterDetector:
 
             # Find what's connected to crystal pins
             for pin in crystal.pins:
-                if pin.net in power_nets:
+                net = self._nets.key(pin)
+                if not net or net in power_nets:
                     continue
-                connected_refs = self._components_on_net(pin.net)
+                connected_refs = self._components_on_net(net)
 
                 for ref in connected_refs:
                     if ref == crystal.ref:
@@ -273,9 +275,8 @@ class ClusterDetector:
                         cap_comp = self._component_map.get(ref)
                         if cap_comp:
                             for cap_pin in cap_comp.pins:
-                                if cap_pin.net != pin.net and is_ground_rail_name(
-                                    self._net_names.get(cap_pin.net, "")
-                                ):
+                                other = self._nets.key(cap_pin)
+                                if other != net and is_ground_rail_name(self._nets.name(other)):
                                     if ref not in load_caps:
                                         load_caps.append(ref)
                                     break
@@ -315,7 +316,7 @@ class ClusterDetector:
 
             # Check each connector pin
             for pin in conn.pins:
-                connected_refs = self._components_on_net(pin.net)
+                connected_refs = self._components_on_net(self._nets.key(pin))
 
                 for ref in connected_refs:
                     if ref == conn.ref:
@@ -330,7 +331,7 @@ class ClusterDetector:
                         # Check if resistor is in series (has exactly 2 pins with different nets)
                         res_comp = self._component_map.get(ref)
                         if res_comp and len(res_comp.pins) == 2:
-                            nets = {p.net for p in res_comp.pins}
+                            nets = {key for p in res_comp.pins if (key := self._nets.key(p))}
                             if len(nets) == 2:  # Different nets on each pin = series
                                 series_resistors.append(ref)
 
@@ -361,7 +362,7 @@ class ClusterDetector:
             flyback_diodes: list[str] = []
 
             for pin in ic.pins:
-                connected_refs = self._components_on_net(pin.net)
+                connected_refs = self._components_on_net(self._nets.key(pin))
 
                 for ref in connected_refs:
                     if ref == ic.ref:

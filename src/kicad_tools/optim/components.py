@@ -8,6 +8,7 @@ and keepout zones used in the force-directed placement algorithm.
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
@@ -239,13 +240,32 @@ class Spring:
     net_name: str = ""
 
 
-def net_names_by_id(components: Iterable[Component]) -> dict[int, str]:
-    """Net number -> name, from whichever pins carry the name.
+class PinNetResolver:
+    """Resolve pin connectivity consistently for cluster detection and springs.
 
-    A pin may hold a net number without its name. The number identifies the
-    net, so a name on any other pin of that net applies to it too.
+    Positive net IDs are authoritative. A name-only pin joins a numbered
+    net only when the name identifies exactly one ID. Otherwise the name
+    is its own key, distinct from every numbered net. The empty key means
+    the pin has neither an ID nor a name and must be skipped.
     """
-    return {p.net: p.net_name for c in components for p in c.pins if p.net > 0 and p.net_name}
+
+    def __init__(self, components: Iterable[Component]):
+        self._names: dict[int, str] = {}
+        ids: dict[str, set[int]] = defaultdict(set)
+        for component in components:
+            for pin in component.pins:
+                if pin.net > 0 and pin.net_name:
+                    self._names[pin.net] = pin.net_name
+                    ids[pin.net_name].add(pin.net)
+        self._unique = {name: next(iter(nums)) for name, nums in ids.items() if len(nums) == 1}
+
+    def key(self, pin: Pin) -> int | str:
+        if pin.net > 0:
+            return pin.net
+        return self._unique.get(pin.net_name, pin.net_name)
+
+    def name(self, key: int | str) -> str:
+        return self._names.get(key, "") if isinstance(key, int) else key
 
 
 @dataclass

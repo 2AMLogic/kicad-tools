@@ -36,7 +36,7 @@ Usage::
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Collection, Sequence
 
 import numpy as np
@@ -640,7 +640,7 @@ def slide_off_overlaps(
         )
         overlap_details = tuple(detail_list)
 
-    return PlacementVector(data=out_data), SlideOffResult(
+    return replace(vector, data=out_data), SlideOffResult(
         iterations_run=iterations_run,
         overlaps_resolved=actual_resolved,
         overlaps_remaining=remaining_overlaps,

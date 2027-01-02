@@ -38,7 +38,7 @@ import sys
 import tempfile
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, ParamSpec, Sequence, TypeVar
 
@@ -84,6 +84,7 @@ from kicad_tools.placement.seed import force_directed_placement, random_placemen
 from kicad_tools.placement.strategy import PlacementStrategy, StrategyConfig
 from kicad_tools.placement.vector import (
     ComponentDef,
+    PadDef,
     PlacementVector,
     bounds,
     decode,
@@ -96,7 +97,7 @@ from kicad_tools.placement.writeback import write_footprint_placements
 
 if TYPE_CHECKING:
     from kicad_tools.cli.export_netlist import Component as NetlistComponent
-    from kicad_tools.schema.pcb import PCB, FootprintGraphic
+    from kicad_tools.schema.pcb import PCB, Footprint, FootprintGraphic
 
 # Placement grid for slide-off displacements on a ``--seed current`` warm
 # start (issue #6250). Matches the decoupling snap's grid and board 04's
@@ -304,9 +305,11 @@ class _BoardPins(list):
         self,
         sides: Sequence[int],
         poses: dict[int, tuple[float, float, float]] | None = None,
+        exact_rotations: dict[str, float] | None = None,
     ) -> None:
         super().__init__(sides)
         self.poses: dict[int, tuple[float, float, float]] = dict(poses or {})
+        self.exact_rotations = exact_rotations or {}
 
 
 def _board_pins(
@@ -321,7 +324,8 @@ def _board_pins(
         for i, comp in enumerate(components)
         if comp.reference in locked_refs
     }
-    return _BoardPins([int(s) for s in data[3::4]], poses)
+    exact = {ref: rot for ref, rot in board_vector.exact_rotations.items() if ref in locked_refs}
+    return _BoardPins([int(s) for s in data[3::4]], poses, exact)
 
 
 def _without_caps(
@@ -365,7 +369,8 @@ def _with_sides(vector: PlacementVector, sides: Sequence[int]) -> PlacementVecto
     data[3::4] = np.asarray(sides, dtype=np.float64)
     for index, (x, y, rotation) in getattr(sides, "poses", {}).items():
         data[4 * index : 4 * index + 3] = (x, y, rotation)
-    return PlacementVector(data=data)
+    exact = sides.exact_rotations if isinstance(sides, _BoardPins) else vector.exact_rotations
+    return PlacementVector(data=data, exact_rotations=exact)
 
 
 def _read_pad_pin_types(pcb_path: str) -> dict[tuple[str, str], tuple[str, str]]:
@@ -406,6 +411,25 @@ def _graphic_extent_points(graphic: FootprintGraphic) -> list[tuple[float, float
     return [graphic.start, graphic.end]
 
 
+def _local_pads(fp: Footprint) -> tuple[PadDef, ...]:
+    """KiCad stores pad centres locally but pad angles in the board frame."""
+    return tuple(
+        PadDef(pad.number, *pad.position, *pad.size, rotation=pad.rotation - fp.rotation)
+        for pad in fp.pads
+    )
+
+
+def _pad_bounds(pads: Sequence[PadDef]) -> tuple[float, float, float, float]:
+    """Local extent of a nonempty set of pads, including their own rotations."""
+    xs: list[float] = []
+    ys: list[float] = []
+    for pad in pads:
+        sx, sy = pad.bounding_size()
+        xs.extend((pad.local_x - sx / 2, pad.local_x + sx / 2))
+        ys.extend((pad.local_y - sy / 2, pad.local_y + sy / 2))
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def _read_local_courtyards(pcb_path: str) -> dict[str, tuple[float, float, float, float]]:
     """Each footprint's body box in its own frame, for the decoupling snap.
 
@@ -438,9 +462,9 @@ def _read_local_courtyards(pcb_path: str) -> dict[str, tuple[float, float, float
         pts = points((f"{side}.CrtYd",))
         if not pts:
             pts = points((f"{side}.SilkS", f"{side}.Fab"))
-            for pad in fp.pads:
-                (px, py), (sx, sy) = pad.position, pad.size
-                pts.extend([(px - sx / 2, py - sy / 2), (px + sx / 2, py + sy / 2)])
+            if fp.pads:
+                x0, y0, x1, y1 = _pad_bounds(_local_pads(fp))
+                pts.extend([(x0, y0), (x1, y1)])
         if pts:
             xs = [x for x, _ in pts]
             ys = [y for _, y in pts]
@@ -540,45 +564,6 @@ def designated_decoupling_groups(source: Path, pcb: PCB, *, quiet: bool) -> list
     return groups
 
 
-def _off_axis_angles(pcb_path: str) -> dict[str, float]:
-    """Degrees each footprint sits beyond the 90-degree step ``encode`` picks."""
-    from kicad_tools.schema.pcb import PCB
-
-    rest = {
-        fp.reference: fp.rotation - 90.0 * round(fp.rotation / 90.0)
-        for fp in PCB.load(pcb_path).footprints
-    }
-    return {ref: angle for ref, angle in rest.items() if abs(angle) >= 1e-9}
-
-
-def _turn_pads(comp: ComponentDef, angle: float) -> ComponentDef:
-    """*comp* with its local pads turned by *angle* degrees.
-
-    A placement vector holds rotation in 90-degree steps, but the save-step
-    snap writes back only the caps it moves: an IC the optimizer left at 342
-    degrees stays there. Turning its local pads by the remainder puts each
-    decoded pad where the board has it, so the snap measures to the same pin
-    as the check after it (issue #12128).
-    """
-    from kicad_tools.core.geometry import rotate_pad_offset
-
-    cos, sin = abs(math.cos(math.radians(angle))), abs(math.sin(math.radians(angle)))
-    pads = []
-    for pad in comp.pads:
-        x, y = rotate_pad_offset(pad.local_x, pad.local_y, angle)
-        pads.append(
-            dataclasses.replace(
-                pad,
-                local_x=x,
-                local_y=y,
-                # Pads are axis-aligned boxes here: use the enclosing one.
-                size_x=pad.size_x * cos + pad.size_y * sin,
-                size_y=pad.size_x * sin + pad.size_y * cos,
-            )
-        )
-    return dataclasses.replace(comp, pads=tuple(pads))
-
-
 def snap_and_check_designated_caps(
     candidate: Path, groups: Sequence[DecouplingGroup], fixed_refs: set[str], radius_mm: float
 ) -> list[str]:
@@ -589,16 +574,8 @@ def snap_and_check_designated_caps(
     if movable:
         path = str(candidate)
         components, nets, board, rules, origin = _read_board_data(path)
-        off_axis = _off_axis_angles(path)
-        # A cap the snap may move keeps its own pads: it is written on its step.
-        components = [
-            _turn_pads(c, off_axis[c.reference])
-            if c.reference in off_axis and c.reference not in movable
-            else c
-            for c in components
-        ]
         vector, moves = snap_decoupling(
-            _read_current_vector(path, components),
+            _read_current_vector(path, components, preserve_angles=True),
             path,
             components,
             nets,
@@ -610,7 +587,6 @@ def snap_and_check_designated_caps(
             fixed_refs=fixed_refs,
             flippable_refs=movable,
             max_radius_mm=radius_mm,
-            off_axis=off_axis,
         )
         if moves:
             _write_placements_to_pcb(
@@ -645,7 +621,6 @@ def snap_decoupling(
     ref_sheets: dict[str, str] | None = None,
     pad_anchored: bool = False,
     max_radius_mm: float = DEFAULT_DECOUPLING_RADIUS_MM,
-    off_axis: Mapping[str, float] | None = None,
 ) -> tuple[PlacementVector, list[SnapMove]]:
     """Run the post-optimize decoupling-cap snap (issue #6020).
 
@@ -663,10 +638,6 @@ def snap_decoupling(
 
     *ref_sheets* (issue #10146) keeps the snap's acceptance scoring on the
     same schematic-group terms as the optimizer loop.
-
-    *off_axis* (issue #12128) names the parts that will stay at an angle the
-    vector cannot hold, so that courtyards are kept clear as they are on the
-    board. Leave it out when every part is written back from the vector.
     """
     if not decoupling_groups:
         return vector, []
@@ -704,7 +675,6 @@ def snap_decoupling(
         cap_values=_read_cap_values(pcb_path),
         allow_flip=flippable_refs,
         fixed_refs=fixed_refs,
-        off_axis=off_axis,
     )
 
 
@@ -1263,6 +1233,8 @@ def _create_strategy(strategy_name: str) -> PlacementStrategy:
 def _read_current_vector(
     pcb_path: str,
     components: Sequence[ComponentDef],
+    *,
+    preserve_angles: bool = False,
 ) -> PlacementVector:
     """Encode the current on-disk footprint placement as a PlacementVector.
 
@@ -1273,7 +1245,7 @@ def _read_current_vector(
     Positions are read via ``PCB.load``, which converts footprint coordinates
     to board-relative space (offset by the detected board origin) -- the same
     coordinate space :func:`evaluate_placement` and the writer operate in.
-    Rotation is snapped to the nearest 90-degree step and ``side`` is derived
+    Rotation defaults to the nearest 90-degree step and ``side`` is derived
     from the footprint layer (``B.Cu`` -> back).
 
     Args:
@@ -1281,6 +1253,8 @@ def _read_current_vector(
         components: Component definitions in the order produced by
             :func:`_read_board_data`. The returned vector uses this same
             order so ``decode(vector, components)`` round-trips correctly.
+        preserve_angles: Keep the actual orientation of untouched parts
+            when only the capacitors that move will be written back.
 
     Returns:
         A :class:`PlacementVector` encoding the current placement, aligned to
@@ -1315,7 +1289,7 @@ def _read_current_vector(
             )
         )
 
-    return encode(placed)
+    return encode(placed, preserve_angles=preserve_angles)
 
 
 def _generate_seed(
@@ -1406,7 +1380,6 @@ def _read_board_data(
             ``f`` is the fraction of the net's pins that land on locked
             footprints (range 0..1). Default 0.0 preserves uniform weighting.
     """
-    from kicad_tools.placement.vector import PadDef
     from kicad_tools.schema.pcb import PCB as SchemaPCB
 
     pcb = SchemaPCB.load(pcb_path)
@@ -1448,26 +1421,17 @@ def _read_board_data(
         if getattr(fp, "locked", False):
             locked_refs.add(ref)
 
-        # Compute footprint size from pad extents
-        width, height = _footprint_size_from_pads(fp)
-
-        # Build PadDef list (positions are local to footprint origin)
-        pad_defs: list[PadDef] = []
-        for pad in fp.pads:
-            pad_defs.append(
-                PadDef(
-                    name=pad.number,
-                    local_x=pad.position[0],
-                    local_y=pad.position[1],
-                    size_x=pad.size[0],
-                    size_y=pad.size[1],
-                )
-            )
+        pad_defs = _local_pads(fp)
+        if pad_defs:
+            x0, y0, x1, y1 = _pad_bounds(pad_defs)
+            width, height = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
+        else:
+            width, height = 2.0, 2.0
 
         components.append(
             ComponentDef(
                 reference=ref,
-                pads=tuple(pad_defs),
+                pads=pad_defs,
                 width=width,
                 height=height,
                 # Pads are read as stored, i.e. already flipped for a
@@ -1528,27 +1492,6 @@ def _compute_net_anchor_weight(
 
 # _extract_board_outline is imported from kicad_tools.placement.geometry
 # (consolidated in #2349).
-
-
-def _footprint_size_from_pads(fp) -> tuple[float, float]:
-    """Estimate footprint bounding box from pad positions and sizes."""
-    if not fp.pads:
-        return (2.0, 2.0)
-
-    xs: list[float] = []
-    ys: list[float] = []
-    for pad in fp.pads:
-        px, py = pad.position
-        sx, sy = pad.size
-        xs.extend([px - sx / 2, px + sx / 2])
-        ys.extend([py - sy / 2, py + sy / 2])
-
-    if xs and ys:
-        w = max(xs) - min(xs)
-        h = max(ys) - min(ys)
-        return (max(w, 1.0), max(h, 1.0))
-
-    return (2.0, 2.0)
 
 
 def _write_placements_to_pcb(
@@ -1883,7 +1826,8 @@ def run_optimize_placement(
     # Locked footprints keep their board pose too (issue #6262): the writer
     # never moves them, so neither may any score or the slide-off pass.
     locked_refs = _locked_refs(pcb_path)
-    fixed_sides = _board_pins(_read_current_vector(pcb_path, components), components, locked_refs)
+    board_vector = _read_current_vector(pcb_path, components, preserve_angles=True)
+    fixed_sides = _board_pins(board_vector, components, locked_refs)
     locked_indices = sorted(fixed_sides.poses)
 
     # Decoupling-cap affinity (issue #6020): pull each decoupling cap onto the
@@ -1952,7 +1896,7 @@ def run_optimize_placement(
         if not quiet:
             print("\n[dry-run] Evaluating current placement...")
 
-        current_vector = _read_current_vector(pcb_path, components)
+        current_vector = _with_sides(board_vector, fixed_sides)
         score = _evaluate(
             current_vector,
             components,
@@ -2082,7 +2026,7 @@ def run_optimize_placement(
         # encoder used by --dry-run) so the optimizer refines the existing
         # layout; other methods synthesise a fresh seed.
         if seed_method == "current":
-            seed_vector = _read_current_vector(pcb_path, components)
+            seed_vector = board_vector
         else:
             seed_vector = _generate_seed(seed_method, components, nets, board_outline)
         seed_vector = _with_sides(seed_vector, fixed_sides)

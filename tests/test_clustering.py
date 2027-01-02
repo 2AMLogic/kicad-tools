@@ -412,6 +412,42 @@ class TestPowerClustersSharedPairing:
         ]
         assert springs == [("U1", "7", "C1", "2")]
 
+    @pytest.mark.parametrize("designated", [False, True])
+    @pytest.mark.parametrize("ground_net", [0, 2])
+    def test_name_only_return_reaches_power_springs(self, designated, ground_net):
+        from kicad_tools.placement.decoupling import SupplyPin
+
+        ic = Component("U1", pins=[Pin("1", 0, 0, ground_net, "GND"), Pin("7", 5, 0, 1, "VCC")])
+        cap = Component("C1", pins=[Pin("1", 9, 0, net_name="GND"), Pin("2", 8, 0, 1, "VCC")])
+        pins = {"C1": SupplyPin("U1", "7")} if designated else None
+        [cluster] = ClusterDetector([ic, cap]).detect_power_clusters(pins)
+        assert cluster.member_pins == {"C1": "7"}
+        optimizer = PlacementOptimizer(Polygon.rectangle(0, 0, 50, 50))
+        optimizer.add_component(ic)
+        optimizer.add_component(cap)
+        optimizer.add_cluster(cluster)
+        [spring] = [s for s in optimizer.springs if s.net_name == "_cluster_power"]
+        assert (spring.comp1_ref, spring.pin1_num, spring.comp2_ref, spring.pin2_num) == (
+            "U1",
+            "7",
+            "C1",
+            "2",
+        )
+
+    @pytest.mark.parametrize("signal_net", [0, 1])
+    def test_crystal_load_with_name_only_return(self, signal_net):
+        ic = Component("U1", pins=[Pin("1", 0, 0, 1, "XTAL_IN"), Pin("2", 0, 1, 2, "GND")])
+        crystal = Component("Y1", pins=[Pin("1", 1, 0, signal_net, "XTAL_IN")])
+        cap = Component("C1", pins=[Pin("1", 2, 0, 1, "XTAL_IN"), Pin("2", 2, 1, net_name="GND")])
+        [cluster] = ClusterDetector([ic, crystal, cap]).detect_timing_clusters()
+        assert (cluster.anchor, cluster.members) == ("U1", ["Y1", "C1"])
+
+    def test_unconnected_pins_do_not_form_a_net(self):
+        ic = Component("U1", pins=[Pin("1", 0, 0, pintype="power_in")])
+        crystal = Component("Y1", pins=[Pin("1", 1, 0)])
+        cap = Component("C1", pins=[Pin("1", 2, 0), Pin("2", 2, 1, 2, "GND")])
+        assert detect_functional_clusters([ic, crystal, cap]) == []
+
     @pytest.mark.parametrize(
         "anchor_net, cap_nets, expected",
         [
@@ -427,7 +463,9 @@ class TestPowerClustersSharedPairing:
             (1, [1, 3, 0], {"C1": "7"}),
         ],
     )
-    def test_springs_pair_numbered_and_name_only_pins(self, anchor_net, cap_nets, expected):
+    def test_clusters_and_springs_pair_numbered_and_name_only_pins(
+        self, anchor_net, cap_nets, expected
+    ):
         from kicad_tools.optim.geometry import Polygon
         from kicad_tools.optim.placement import PlacementOptimizer
 
@@ -443,6 +481,9 @@ class TestPowerClustersSharedPairing:
             optimizer.add_component(
                 Component(ref=ref, pins=[Pin("1", 9, 0, 2, "GND"), Pin("2", 8, 0, net, "VCC")])
             )
+        [cluster] = ClusterDetector(optimizer.components).detect_power_clusters()
+        assert cluster.member_pins == expected
+        # A hand-built cluster has to resolve the same nets without the detector's pairing.
         optimizer.add_cluster(FunctionalCluster(ClusterType.POWER, "U1", caps))
         springs = [s for s in optimizer.springs if s.net_name == "_cluster_power"]
         assert {s.comp2_ref: s.pin1_num for s in springs} == expected

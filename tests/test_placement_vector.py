@@ -147,6 +147,21 @@ class TestEncode:
 
 
 class TestDecode:
+    @pytest.mark.parametrize("side, expected", [(0, (0.6, 4)), (1, (4, 0.6))])
+    def test_pad_and_footprint_angles_compose_before_projection(self, side, expected):
+        # A 45° pad on a 45° part is vertical, or horizontal after a flip.
+        # Projecting either rotation separately would give an oversized square.
+        comp = ComponentDef("TP1", pads=(PadDef("1", 0, 0, 4, 0.6, rotation=45),))
+        pose = [PlacedComponent("TP1", 10, 10, 45, side)]
+        exact = encode(pose, preserve_angles=True)
+        [placed] = decode(exact, [comp])
+        assert placed.rotation == 45
+        [pad] = placed.pads
+        assert (pad.size_x, pad.size_y) == pytest.approx(expected)
+        discrete = encode(pose)
+        assert discrete != exact
+        assert decode(discrete, [comp])[0].rotation == 0
+
     def test_single_component_no_pads(self):
         comp = ComponentDef(reference="U1")
         vec = PlacementVector(data=np.array([10.0, 20.0, 1.0, 0.0]))

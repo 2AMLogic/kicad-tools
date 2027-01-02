@@ -783,23 +783,15 @@ def _extent_corners(
     y: float,
     rotation: float,
     side: int,
-    turn_deg: float = 0.0,
 ) -> list[tuple[float, float]] | None:
-    """Board-space corners, in order, of *reference*'s local extent at ``(x, y)``.
-
-    *turn_deg* turns the box in the footprint's own frame first, for a part
-    whose real angle is not the 90-degree step in *rotation*.
-    """
+    """Board-space corners of the local extent at the given pose, in order."""
     if not extents or reference not in extents:
         return None
-    from kicad_tools.core.geometry import rotate_pad_offset
-
     from .vector import PadDef, _transform_pad
 
     x0, y0, x1, y1 = extents[reference]
     corners = []
-    for corner in ((x0, y0), (x0, y1), (x1, y1), (x1, y0)):
-        cx, cy = rotate_pad_offset(*corner, turn_deg) if turn_deg else corner
+    for cx, cy in ((x0, y0), (x0, y1), (x1, y1), (x1, y0)):
         pad = _transform_pad(PadDef("", cx, cy, 0.0, 0.0), x, y, rotation, side)
         corners.append((pad.x, pad.y))
     return corners
@@ -892,7 +884,6 @@ def snap_decoupling_caps(
     cap_values: Mapping[str, float] | None = None,
     allow_flip: bool | Collection[str] = False,
     fixed_refs: Collection[str] = (),
-    off_axis: Mapping[str, float] | None = None,
 ) -> tuple[PlacementVector, list[SnapMove]]:
     """Move each decoupling cap to the nearest free spot beside its pin.
 
@@ -959,10 +950,6 @@ def snap_decoupling_caps(
             ordering; caps missing from the map are not ordered.
         allow_flip: Allow all caps, or only the named caps, to flip to their IC side.
         fixed_refs: Leave these caps in place and include them in value ordering.
-        off_axis: ``reference -> degrees`` a part really sits at beyond its
-            90-degree step in *vector* (issue #12128). Its *extents* box is
-            turned by that much for the *yard_gap_mm* rule, until the snap
-            moves it: a moved cap is written on its step.
 
     Returns:
         ``(new_vector, moves)``.
@@ -981,22 +968,19 @@ def snap_decoupling_caps(
     designated = {ref for group in groups for ref, _ in group.associated}
     if isinstance(allow_flip, bool):
         allow_flip = set(index) if allow_flip else set()
-    data = vector.data.copy()
-    current = PlacementVector(data=data.copy())
+    current = vector
     best_score = score_fn(current)
     best_violation = _violation(best_score, config)
 
-    def coverage(vec_data) -> float:
-        placed_ = decode(PlacementVector(data=vec_data), components)
+    def coverage(placed_) -> float:
         return compute_pin_coverage(
             groups,
             [ComponentPlacement(p.reference, p.x, p.y, p.rotation) for p in placed_],
             build_pad_position_map(placed_),
         )
 
-    best_coverage = coverage(data)
-
     placed = decode(current, components)
+    best_coverage = coverage(placed)
     placements = [ComponentPlacement(p.reference, p.x, p.y, p.rotation) for p in placed]
     pairs = sorted(
         decoupling_pairs(groups, placements, build_pad_position_map(placed)),
@@ -1026,7 +1010,6 @@ def snap_decoupling_caps(
 
     angles = [2 * math.pi * k / directions for k in range(directions)]
     moves: list[SnapMove] = []
-    turned = dict(off_axis or {})
 
     for net, cap, pin, before in pairs:
         if cap.reference in fixed_refs:
@@ -1040,7 +1023,6 @@ def snap_decoupling_caps(
         if supply is None:
             continue
 
-        placed = decode(PlacementVector(data=data), components)
         pin_pad = next((p for p in placed[pin_i].pads if p.name == pin.pad), None)
         if pin_pad is None:
             continue
@@ -1059,7 +1041,6 @@ def snap_decoupling_caps(
                     pc.y,
                     pc.rotation,
                     pc.side ^ components[j].side,
-                    turned.get(pc.reference, 0.0),
                 )
             )
         ]
@@ -1093,8 +1074,12 @@ def snap_decoupling_caps(
             )
 
         base = ci * FIELDS_PER_COMPONENT
-        side = int(round(float(data[base + 3])))
-        ic_side = int(round(float(data[pin_i * FIELDS_PER_COMPONENT + 3])))
+        # Only a cap we move will be written on a 90-degree step. All
+        # other pads and courtyards keep their actual orientations (#12128).
+        remaining = dict(current.exact_rotations)
+        remaining.pop(cap.reference, None)
+        side = placed[ci].side
+        ic_side = placed[pin_i].side
         flip = side != ic_side and cap.reference in allow_flip
         if flip:
             side = ic_side
@@ -1147,10 +1132,11 @@ def snap_decoupling_caps(
                     yard = _extent_corners(extents, cap.reference, cx, cy, rot, side ^ cap_def.side)
                     if bb is None or not legal(bb, yard):
                         continue
-                    trial = data.copy()
+                    trial = current.data.copy()
                     trial[base], trial[base + 1], trial[base + 2] = cx, cy, float(rot_idx)
                     trial[base + 3] = float(side)
-                    score = score_fn(PlacementVector(data=trial))
+                    candidate = PlacementVector(data=trial, exact_rotations=remaining)
+                    score = score_fn(candidate)
                     violation = _violation(score, config)
                     improved = (
                         score.breakdown.decoupling <= best_score.breakdown.decoupling
@@ -1159,12 +1145,13 @@ def snap_decoupling_caps(
                     )
                     if violation > best_violation or not (improved or (named and move_outward)):
                         continue
-                    cov = coverage(trial)
+                    candidate_placed = decode(candidate, components)
+                    cov = coverage(candidate_placed)
                     if (named and move_outward) or cov <= best_coverage + 1e-9:
-                        data, best_score, best_violation = trial, score, violation
+                        current, placed = candidate, candidate_placed
+                        best_score, best_violation = score, violation
                         best_coverage = cov
                         accepted = True
-                        turned.pop(cap.reference, None)
                         moves.append(
                             SnapMove(cap.reference, f"{pin.reference}.{pin.pad}", before, after)
                         )
@@ -1177,4 +1164,4 @@ def snap_decoupling_caps(
         if value is not None:
             handled[pin].append((value, final if accepted else before))
 
-    return PlacementVector(data=data), moves
+    return current, moves

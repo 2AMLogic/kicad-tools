@@ -236,6 +236,26 @@ class TestSnapSideAndValueOrder:
         Net("GND", [("U1", "2"), ("C1", "2"), ("C2", "2")]),
     ]
 
+    def test_only_a_moved_cap_loses_its_original_angle(self):
+        groups = identify_decoupling_groups(self.NETS)
+        placed = [
+            PlacedComponent("U1", 30, 30, 32, 0),
+            PlacedComponent("C1", 30, 44, 77, 0),
+            PlacedComponent("C2", 30, 38, -24, 0),
+        ]
+        components, _, config, score_fn = _snap_setup(placed, self.NETS, groups)
+        vector = encode(placed, preserve_angles=True)
+        new, moves = snap_decoupling_caps(
+            vector, components, groups, _BOARD, score_fn, config, fixed_refs={"C2"}
+        )
+        [move] = moves
+        assert move.cap == "C1"
+        assert move.before_mm == pytest.approx(_pad_dist(vector, components, "C1", "U1"))
+        assert move.after_mm == pytest.approx(_pad_dist(new, components, "C1", "U1"))
+        ic, cap, fixed = decode(new, components)
+        assert (ic.rotation, fixed.rotation) == (32, -24)
+        assert cap.rotation % 90 == 0
+
     def test_back_side_cap_ends_on_the_ic_side(self):
         nets = self.NETS[:1] + [Net("GND", [("U1", "2"), ("C1", "2")])]
         nets[0] = Net("+3V3", [("U1", "1"), ("C1", "1")])
@@ -919,6 +939,71 @@ def test_snap_keeps_clear_of_a_circular_courtyard(tmp_path, command):
     assert cap.distance(hole_yard) > 0
 
 
+@pytest.mark.parametrize("mode", ["plain", "cluster", "locked"])
+@pytest.mark.parametrize("angle, size", [(100, "4 0.6"), (10, "0.6 4")])
+def test_snap_keeps_saved_copper_clear_of_rotated_pad(tmp_path, capsys, mode, angle, size):
+    """TP1 has identical copper in both encodings, with no courtyard (#12128)."""
+    import json
+
+    from kicad_tools.cli.optimize_placement_cmd import (
+        _read_local_courtyards,
+        run_optimize_placement,
+    )
+    from kicad_tools.geometry.copper import pad_copper_outline
+    from kicad_tools.schema.pcb import PCB
+    from tests.test_decoupling_association import make_sheet
+    from tests.test_placement_decoupling import _silk_board
+
+    source = tmp_path / "board.kicad_pcb"
+    output = tmp_path / "placed.kicad_pcb"
+    board = _silk_board().replace("(at 15.0 15.0 0)", "(at 15.0 15.0 30)")
+    board = board.replace(") (size 1.0 0.5)", " 30) (size 1.0 0.5)")
+    test_point = f"""(footprint "TestPad" (layer "F.Cu") (at 17.8 8 10)
+      (property "Reference" "TP1" (at 0 -3 0) (layer "F.SilkS"))
+      (pad "1" smd rect (at 0 0 {angle}) (size {size}) (layers "F.Cu" "F.Mask") (net 3 "EN")))
+    """
+    board = (
+        board[: board.index('(footprint "R_0805"')] + test_point + board[board.index("(gr_line") :]
+    )
+    if mode == "locked":
+        board = board.replace('(footprint "SOIC"', '(footprint "SOIC" (locked yes)').replace(
+            '(footprint "TestPad"', '(footprint "TestPad" (locked yes)'
+        )
+    source.write_text(board)
+    assert _read_local_courtyards(str(source))["TP1"] == pytest.approx((-0.3, -2, 0.3, 2))
+    make_sheet(
+        source.with_suffix(".kicad_sch"),
+        [("U1", 50.8, 50.8, "+3V3", None), ("C1", 55.88, 50.8, "+3V3", None)],
+        [(50.8, 50.8, 55.88, 50.8)],
+    )
+    if mode == "locked":
+        rc = run_optimize_placement(
+            str(source),
+            output_path=str(output),
+            seed_method="current",
+            max_iterations=0,
+            as_json=True,
+            silk_fix=False,
+        )
+        result = json.loads(capsys.readouterr().out)
+    else:
+        options = ["--cluster"] if mode == "cluster" else []
+        rc, result = _placement_result(capsys, source, options, "-o", str(output), fixed="U1,TP1")
+    assert rc == 0 and result["success"], result
+    saved = PCB.load(str(output))
+    distance = math.dist(saved.get_pad_position("C1", "1"), saved.get_pad_position("U1", "1"))
+    assert distance <= 6.0
+    if mode == "locked":
+        assert result["decoupling"][0]["distance_mm"] == pytest.approx(distance, abs=1e-3)
+    tp = saved.get_footprint("TP1")
+    cap = saved.get_footprint("C1")
+    assert tp.rotation == 10 and tp.pads[0].rotation == angle
+    obstacle = pad_copper_outline(tp.pads[0], tp.position, tp.rotation)
+    for pad in cap.pads:
+        copper = pad_copper_outline(pad, cap.position, cap.rotation)
+        assert copper.distance(obstacle) >= 0.5 - 1e-6
+
+
 @pytest.mark.parametrize("layer", ["F.CrtYd", "F.Fab"])
 @pytest.mark.parametrize(
     "graphic, expected",
@@ -962,6 +1047,6 @@ def test_boxes_closer_than(turn, gap, closer):
 
     extents = {"A": (-1.0, -1.0, 1.0, 1.0)}
     a = _extent_corners(extents, "A", 0.0, 0.0, 0.0, 0)
-    b = _extent_corners(extents, "A", 3.0, 0.0, 0.0, 0, turn)
+    b = _extent_corners(extents, "A", 3.0, 0.0, turn, 0)
     assert _boxes_closer_than(a, b, gap) is closer
     assert _boxes_closer_than(b, a, gap) is closer
