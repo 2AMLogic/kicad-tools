@@ -106,6 +106,7 @@ from shapely.ops import unary_union  # type: ignore[import-untyped]
 from .flat_link_clearance import (
     NOMINAL,
     Eye,
+    _accept_record_films,
     _describe_minimum,
     _Drill,
     _edge_measurement,
@@ -118,7 +119,6 @@ from .flat_link_clearance import (
     _number,
     _point,
     _Refused,
-    _same_archive,
     _unmeasured_edge,
     _unmeasured_face,
 )
@@ -1658,33 +1658,10 @@ def measure_formed_lead_clearance(
     for name, path in (films or {}).items():
         sources[str(name)] = None if path is None else Path(path)
     for index, item in enumerate(parsed):
-        if not isinstance(item, FormedLead):
-            continue
-        declared: dict[str, Path] = {}
-        conflict: tuple[str, Path, Path | None] | None = None
-        for name, path in item.films.items():
-            if name == NOMINAL:
-                continue
-            target = Path(path)
-            target = target if target.is_absolute() else base / path
-            if name not in sources:
-                declared[name] = target
-            elif conflict is None and not _same_archive(target, sources[name]):
-                conflict = (name, target, sources[name])
-        if conflict is None:
-            sources.update(declared)
-            continue
-        name, mine, kept = conflict
-        already = (
-            f"{kept} is already the {name} film"
-            if kept is not None
-            else f"the {name} film is already declared absent"
-        )
-        parsed[index] = _Refused(
-            item.label,
-            "film_conflict",
-            f"films.{name} is declared as {mine} by {item.label}, but {already}",
-        )
+        if isinstance(item, FormedLead):
+            refused = _accept_record_films(sources, base, item.label, item.films)
+            if refused is not None:
+                parsed[index] = refused
     loaded = {name: _load_film(name, source) for name, source in sources.items()}
     nominal_source = sources[NOMINAL]
     drill = _load_drill(nominal_source, nominal_source.stem if nominal_source else "")
