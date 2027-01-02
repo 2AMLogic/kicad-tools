@@ -243,6 +243,14 @@ class TestTranslationExactness:
 # --------------------------------------------------------------------------
 
 
+def _a4_rect(width: float, height: float, x: float = 100, y: float = 100) -> str:
+    return f"""(kicad_pcb
+    (paper "A4")
+    (gr_rect (start {x} {y}) (end {x + width:.6f} {y + height:.6f}) (layer "Edge.Cuts"))
+)
+"""
+
+
 class TestIdempotency:
     def test_second_run_is_noop(self):
         first, r1 = center_pcb_text(make_pcb())
@@ -261,6 +269,44 @@ class TestIdempotency:
         r2 = center_on_sheet(p)
         assert not r2.changed
         assert p.read_bytes() == blob
+
+    @pytest.mark.parametrize(
+        "width, height, grid",
+        [
+            (30.05, 20, 0.05),
+            (10.25, 20, 0.05),
+            (30, 10.05, 0.05),
+            (30.05, 10.05, 0.05),
+            (30.1, 20, 0.1),
+            (96.950001, 20, 0.049999),  # Half a step is 24,999.5 nm.
+        ],
+    )
+    def test_half_step_second_run_is_noop(self, tmp_path, width, height, grid):
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(_a4_rect(width, height))
+        first = center_on_sheet(pcb, grid=grid)
+        assert first.changed
+        for delta in (first.dx_mm, first.dy_mm):
+            assert delta / grid == pytest.approx(round(delta / grid), abs=1e-12)
+
+        blob = pcb.read_bytes()
+        bbox = edge_cuts_bbox(blob.decode())
+        assert bbox is not None
+        x0, y0, x1, y1 = bbox
+        # Either side of a tie is valid. Allow for float noise at the boundary.
+        assert (x0 + x1) / 2 == pytest.approx(USABLE_CX, abs=grid / 2 + 1e-12)
+        assert (y0 + y1) / 2 == pytest.approx(USABLE_CY, abs=grid / 2 + 1e-12)
+
+        second = center_on_sheet(pcb, grid=grid)
+        assert not second.changed
+        assert pcb.read_bytes() == blob
+
+    @pytest.mark.parametrize("width", [10.05, 30.05])
+    def test_half_step_at_centered_origin_is_noop(self, width):
+        text = _a4_rect(width, 20, *centered_origin(width, 20))
+        result, report = center_pcb_text(text)
+        assert not report.changed
+        assert result == text
 
 
 # --------------------------------------------------------------------------
