@@ -14916,6 +14916,9 @@ def route_with_layer_escalation(
         # Issue #6280: the board's own via rule, not the 0.20mm default.
         via_clearance=_effective_via_clearance(args),
         via_diameter=args.via_diameter,
+        # Issue #12172: the library net classes' own via sizes must not
+        # undercut the via this run asked for.
+        min_via_diameter_floor=args.via_diameter,
         fine_pitch_clearance=fine_pitch_cl,
         strict_pad_clearance=getattr(args, "strict_pad_clearance", False),
         # Issue #2695: forward manufacturer so the escape router can opt in
@@ -16515,6 +16518,9 @@ def route_with_rule_relaxation(
             # Issue #6280: the board's own via rule, not the 0.20mm default.
             via_clearance=_effective_via_clearance(args),
             via_diameter=tier.via_diameter,
+            # Issue #12172: the library net classes' own via sizes must not
+            # undercut the via this run asked for.
+            min_via_diameter_floor=tier.via_diameter,
             fine_pitch_clearance=fine_pitch_cl,
             strict_pad_clearance=getattr(args, "strict_pad_clearance", False),
             # Issue #2695: forward manufacturer so the escape router can opt
@@ -19049,6 +19055,9 @@ def route_with_combined_escalation(
                 # Issue #6280: the board's own via rule, not the 0.20mm default.
                 via_clearance=_effective_via_clearance(args),
                 via_diameter=tier.via_diameter,
+                # Issue #12172: the library net classes' own via sizes must not
+                # undercut the via this run asked for.
+                min_via_diameter_floor=tier.via_diameter,
                 fine_pitch_clearance=fine_pitch_cl,
                 strict_pad_clearance=getattr(args, "strict_pad_clearance", False),
                 # Issue #2695: forward manufacturer so the escape router
@@ -27682,6 +27691,9 @@ def _run_main_impl(args, parser, argv) -> int:
         # Issue #6280: the board's own via rule, not the 0.20mm default.
         via_clearance=_effective_via_clearance(args),
         via_diameter=args.via_diameter,
+        # Issue #12172: the library net classes' own via sizes must not
+        # undercut the via this run asked for.
+        min_via_diameter_floor=args.via_diameter,
         fine_pitch_clearance=fine_pitch_cl,
         strict_pad_clearance=getattr(args, "strict_pad_clearance", False),
         # Issue #2605: forward manufacturer so the escape router can opt in
