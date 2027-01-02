@@ -8,10 +8,11 @@ components are kept away from heat sources.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
+
+from kicad_tools.validate.rules.led_drive_current import parse_resistance_ohms
 
 if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB
@@ -113,7 +114,7 @@ def _classify_component(ref: str, value: str, footprint_name: str, fp) -> Therma
     footprint_lower = footprint_name.lower()
 
     # Heat sources: LDOs, regulators, power MOSFETs, power resistors
-    if _is_heat_source(ref_prefix, value_lower, footprint_lower, fp):
+    if _is_heat_source(ref_prefix, value, footprint_lower, fp):
         return ThermalProperties(
             thermal_class=ThermalClass.HEAT_SOURCE,
             power_dissipation_w=_estimate_power_dissipation(ref_prefix, value, fp),
@@ -142,8 +143,10 @@ def _classify_component(ref: str, value: str, footprint_name: str, fp) -> Therma
     )
 
 
-def _is_heat_source(ref_prefix: str, value_lower: str, footprint_lower: str, fp) -> bool:
+def _is_heat_source(ref_prefix: str, value: str, footprint_lower: str, fp) -> bool:
     """Determine if component is a heat source."""
+    value_lower = value.lower()
+
     # LDO/Regulator by value
     regulator_keywords = [
         "ldo",
@@ -177,7 +180,8 @@ def _is_heat_source(ref_prefix: str, value_lower: str, footprint_lower: str, fp)
 
     # Power resistor: low value (<= 10 ohm) or high wattage
     if ref_prefix == "R":
-        resistance = _parse_resistance(value_lower)
+        # Original case: lower-casing turns 1M (megohm) into 1m (milliohm).
+        resistance = parse_resistance_ohms(value)
         if resistance is not None and resistance <= 10.0:
             return True
         # Check for power rating in footprint name
@@ -233,32 +237,6 @@ def _is_heat_sensitive(ref_prefix: str, value_lower: str, footprint_lower: str) 
     return False
 
 
-def _parse_resistance(value: str) -> float | None:
-    """Parse resistance value from component value string."""
-    value = value.strip().lower()
-
-    # Match patterns like "10", "10r", "10k", "10ohm", "10.5k", etc.
-    patterns = [
-        (r"^(\d+\.?\d*)\s*m\s*ohm", 0.001),  # milliohm
-        (r"^(\d+\.?\d*)\s*ohm", 1.0),  # ohm
-        (r"^(\d+\.?\d*)\s*r\b", 1.0),  # R notation
-        (r"^(\d+\.?\d*)\s*k", 1000.0),  # kilohm
-        (r"^(\d+\.?\d*)\s*meg", 1000000.0),  # megohm
-        (r"^(\d+\.?\d*)$", 1.0),  # bare number (assume ohms for low values)
-        (r"^r(\d+)", 1.0),  # R10 format
-    ]
-
-    for pattern, multiplier in patterns:
-        match = re.match(pattern, value)
-        if match:
-            try:
-                return float(match.group(1)) * multiplier
-            except ValueError:
-                pass
-
-    return None
-
-
 def _estimate_power_dissipation(ref_prefix: str, value: str, fp) -> float:
     """Estimate typical power dissipation for a component."""
     value_lower = value.lower()
@@ -270,7 +248,7 @@ def _estimate_power_dissipation(ref_prefix: str, value: str, fp) -> float:
 
     # Power resistors
     if ref_prefix == "R":
-        resistance = _parse_resistance(value_lower)
+        resistance = parse_resistance_ohms(value)
         if resistance is not None and resistance <= 1.0:
             return 0.5  # Current sense resistors can dissipate significant power
 
