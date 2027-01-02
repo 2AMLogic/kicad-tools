@@ -45,6 +45,8 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from kicad_tools.validate._sch_pins import resolve_pin_positions
+
 # Names that look like power/ground rails should not be considered
 # "intended-signal" labels.  KiCad treats these specially (a single
 # pad connected to GND or +3V3 is a legitimate test point or pour
@@ -154,49 +156,6 @@ def _collect_label_positions(
             if text:
                 positions.setdefault(text, []).append((pos[0], pos[1], sheet_path))
     return local_positions
-
-
-def _resolve_pin_positions(
-    schematic, lib_symbols: dict[str, object]
-) -> list[tuple[str, str, float, float]]:
-    """Resolve every pin position on every placed symbol in a sheet.
-
-    Args:
-        schematic: A :class:`kicad_tools.schema.Schematic`.
-        lib_symbols: Mapping ``lib_id -> LibrarySymbol`` (resolved).
-            Provided externally so the caller can prebuild it once for
-            a multi-sheet design.
-
-    Returns:
-        List of tuples ``(reference, pin_number, x_mm, y_mm)`` for
-        every pin on every placed (non-DNP) symbol in the sheet.
-    """
-    results: list[tuple[str, str, float, float]] = []
-    for sym in schematic.symbols:
-        if sym.dnp:
-            continue
-        lib_sym = lib_symbols.get(sym.lib_id)
-        if lib_sym is None:
-            # No library definition resolved -- skip pin position
-            # extraction for this symbol.  Tests must seed the
-            # library map.
-            continue
-        ref = sym.reference or ""
-        if not ref:
-            continue
-        try:
-            pin_positions = lib_sym.get_all_pin_positions(
-                instance_pos=sym.position,
-                instance_rot=sym.rotation,
-                mirror=sym.mirror,
-            )
-        except Exception:
-            # Library symbol shape unknown -- safest to skip than to
-            # blow up the whole validation pass.
-            continue
-        for pin_num, (x, y) in pin_positions.items():
-            results.append((ref, pin_num, x, y))
-    return results
 
 
 def _wires_at_point(wires: Iterable, point: tuple[float, float]) -> list[object]:
@@ -322,7 +281,7 @@ def find_orphan_labels(
 
     for sheet_path, sch in sheets:
         local_positions.append(_collect_label_positions(sch, sheet_path, global_positions))
-        per_sheet_pins[sheet_path] = _resolve_pin_positions(sch, lib_symbols)
+        per_sheet_pins[sheet_path] = resolve_pin_positions(sch, lib_symbols)
         per_sheet_wires[sheet_path] = list(sch.wires)
         per_sheet_no_connects[sheet_path] = [
             (nc.position[0], nc.position[1]) for nc in sch.no_connects
