@@ -124,14 +124,22 @@ _POWER_PIN_RE = re.compile(
     re.IGNORECASE,
 )
 
-_RES_EURO_RE = re.compile(r"^(\d+)([rRkKmMgG])(\d+)$")
-# Shunt marking with no leading digit: ``R005`` is 0.005 ohm.  The leading zero
-# is required, so ``R1`` and ``R10`` (which read as references) stay unparsed.
-_RES_LEADING_R_RE = re.compile(r"^[rR](0\d+)$")
-_RES_STD_RE = re.compile(
-    r"^(\d+(?:\.\d+)?|\.\d+)\s*(m|k|K|M|G)?\s*(?:Ω|ohm|ohms|R)?$",
-    re.IGNORECASE,
+# A rating that may follow a resistance: tolerance, power, voltage or package size.
+_RES_RATING = r"(?:(?:±|\+/-)?\s*\d[\d./]*\s*(?:%|(?i:m?W(?:atts?)?|V)\b)|\d{4,5}\b)"
+# ``4k7``, ``R005`` or ``5 mΩ``, then the end or a separator.  In the shunt
+# marking the leading zero is required, so ``R1`` and ``R10`` (which read as
+# references) stay unparsed.
+_RES_UNIT_RE = re.compile(
+    r"(?:(?P<whole>\d+)(?P<mark>[rRkKmMgG])(?P<frac>\d+)"
+    r"|[rR](?P<shunt>0\d+)"
+    r"|(?P<number>\d+(?:\.\d+)?|\.\d+)\s*"
+    r"(?:(?P<prefix>[kKmMgG])\s*(?i:Ω|ohms?|R)?|(?i:Ω|ohms?|R)))"
+    rf"(?=$|[\s,;(±]|/\s*{_RES_RATING})"
 )
+# A number with no unit is ohms only when it stands alone or a rating follows:
+# ``10 1%`` is 10 ohm, but ``10 nF``, ``4,7k`` and ``1/4W`` are not resistances.
+_RES_BARE_RE = re.compile(rf"(\d+(?:\.\d+)?|\.\d+)(?=$|[,;]?\s+{_RES_RATING})")
+_RES_SCALE = {"m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "g": 1e9, "G": 1e9}
 _VOLTAGE_VAL_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(m)?\s*(?:V|volt|volts)?$", re.IGNORECASE)
 _CURRENT_MA_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(u|μ|m)?\s*(?:A)?$", re.IGNORECASE)
 
@@ -348,57 +356,22 @@ def _is_ground_net(net_name: str | None) -> bool:
 
 
 def parse_resistance_ohms(raw: str | None) -> float | None:
-    """Parse a resistor value string into ohms, or ``None`` if unparseable."""
-    if not raw:
+    """Parse a resistor value string into ohms, or ``None`` if unparseable.
+
+    A rating or note may follow the value (``5 mΩ, 1% 1W``).  A unit that is not
+    a resistance gives ``None``; the number is never read without it.
+    """
+    text = (raw or "").strip()
+    bare = _RES_BARE_RE.match(text)
+    if bare:
+        return float(bare.group(1))
+    match = _RES_UNIT_RE.match(text)
+    if match is None:
         return None
-    text = raw.strip()
-    if not text:
-        return None
-
-    parts = text.split()
-    candidates = [text]
-    if len(parts) >= 2:
-        candidates.append(f"{parts[0]} {parts[1]}")
-    if parts:
-        candidates.append(parts[0])
-
-    for candidate in candidates:
-        c = candidate.strip()
-        if not c:
-            continue
-        m_euro = _RES_EURO_RE.match(c)
-        if m_euro:
-            whole, unit, frac = m_euro.group(1), m_euro.group(2), m_euro.group(3)
-            val = float(f"{whole}.{frac}")
-            if unit == "m":
-                return val * 1e-3
-            if unit in ("k", "K"):
-                return val * 1e3
-            if unit == "M":
-                return val * 1e6
-            if unit in ("g", "G"):
-                return val * 1e9
-            return val
-
-        m_leading_r = _RES_LEADING_R_RE.match(c)
-        if m_leading_r:
-            return float(f"0.{m_leading_r.group(1)}")
-
-        m_std = _RES_STD_RE.match(c)
-        if m_std:
-            val = float(m_std.group(1))
-            prefix = m_std.group(2) or ""
-            if prefix == "m":
-                return val * 1e-3
-            if prefix in ("k", "K"):
-                return val * 1e3
-            if prefix == "M":
-                return val * 1e6
-            if prefix in ("g", "G"):
-                return val * 1e9
-            return val
-
-    return None
+    if match["shunt"]:
+        return float(f"0.{match['shunt']}")
+    number = match["number"] or f"{match['whole']}.{match['frac']}"
+    return float(number) * _RES_SCALE.get(match["mark"] or match["prefix"] or "", 1.0)
 
 
 def parse_voltage_volts(raw: str | None) -> float | None:

@@ -1268,7 +1268,19 @@ class TestThermalClassification:
         props = _classify_component("R2", "10k", "0603", None)
         assert props.thermal_class == ThermalClass.NEUTRAL
 
-    @pytest.mark.parametrize("value", ["5mR", "0R005", "R005", "10m 1% 1W", "10mR", "0.005"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "5mR",
+            "0R005",
+            "R005",
+            "10m 1% 1W",
+            "10mR",
+            "0.005",
+            "200 mohm, 1% 1W",
+            "0.1R/1W",
+        ],
+    )
     def test_classify_shunt_spellings_as_heat_source(self, value):
         """Every spelling of a milliohm shunt is a 0.5 W heat source (Issue #12101)."""
         from kicad_tools.optim import ThermalClass
@@ -1278,12 +1290,13 @@ class TestThermalClassification:
         assert props.thermal_class == ThermalClass.HEAT_SOURCE
         assert props.power_dissipation_w == 0.5
 
-    def test_classify_megohm_resistor_as_neutral(self):
-        """1M is a megohm; read in lower case it would be a 1 milliohm shunt."""
+    @pytest.mark.parametrize("value", ["1M", "1 Meg"])
+    def test_classify_megohm_resistor_as_neutral(self, value):
+        """1M read in lower case, or 1 Meg without its unit, would be a low value."""
         from kicad_tools.optim import ThermalClass
         from kicad_tools.optim.thermal import _classify_component
 
-        props = _classify_component("R1", "1M", "R_2512", None)
+        props = _classify_component("R1", value, "R_2512", None)
         assert props.thermal_class == ThermalClass.NEUTRAL
 
     def test_classify_keeps_milli_and_mega_apart(self):

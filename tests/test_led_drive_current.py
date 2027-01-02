@@ -190,6 +190,21 @@ class TestHelpers:
             ("5mR", 0.005),
             ("10m 1% 1W", 0.01),
             (".5R", 0.5),
+            # The unit survives whatever separates it from a rating.
+            ("200 mohm, 1% 1W", 0.2),
+            ("5 mΩ, 1%", 0.005),
+            ("1 kΩ, 1%", 1000.0),
+            ("4k7, 1%", 4700.0),
+            ("R005, 1%", 0.005),
+            ("10k±1%", 10_000.0),
+            ("0.1R/1W", 0.1),
+            # A bare number is ohms when a rating or package size follows it.
+            ("10 1%", 10.0),
+            ("10, 1%", 10.0),
+            ("10 +/-5%", 10.0),
+            ("330 0603 1%", 330.0),
+            ("330 250mW", 330.0),
+            ("1 1/4W", 1.0),
         ],
     )
     def test_parse_resistance_ohms(self, raw: str, expected: float) -> None:
@@ -199,6 +214,29 @@ class TestHelpers:
     # shunt marking, so only the leading-zero form is a value (Issue #12101).
     @pytest.mark.parametrize("raw", ["", "TBD", "DNP", "LED", "100nF", "R1", "R10", "R100", "R0"])
     def test_parse_resistance_invalid_returns_none(self, raw: str) -> None:
+        assert parse_resistance_ohms(raw) is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "10 nF",
+            "1 µF",
+            "10 mH",
+            "3.3 V",
+            "10 W",
+            "1 Meg",
+            "5 milliohm",
+            "330 DNP",
+            "1/4W",
+            "10k/10k",
+            "4,7k",
+            "0,005R",
+            "10 000",
+            "5e-3R",
+        ],
+    )
+    def test_parse_resistance_never_drops_what_it_cannot_read(self, raw: str) -> None:
+        """An unknown unit gives None, not the number in front of it."""
         assert parse_resistance_ohms(raw) is None
 
     def test_parse_resistance_keeps_milli_and_mega_apart(self) -> None:
