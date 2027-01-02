@@ -399,6 +399,28 @@ def test_closed_mask_opening_does_not_block_a_wide_weld(tmp_path, ring_mm):
     assert any("no clearance-legal full-width pad entry" in n for n in reduced_attempt.notes)
 
 
+@pytest.mark.parametrize("neighbour_y", [110.0, 109.55])
+@pytest.mark.parametrize(("margin", "layers"), [(-0.16, MASKED), (None, MASKLESS)])
+def test_wide_weld_without_an_opening_still_avoids_a_neighbours(
+    tmp_path, margin, layers, neighbour_y
+):
+    """Issue #12253: no served pad has an opening, but a same-net neighbour's is open."""
+    board = _mask_variant(tmp_path / "b.kicad_pcb", margin, layers)
+    neighbour = (
+        f'(footprint "Test:OnePad" (layer "F.Cu") (at 110.425 {neighbour_y})\n'
+        '(property "Reference" "C9" (at 0 0) (layer "F.SilkS"))\n'
+        '(pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (net "GNDA")))\n'
+    )
+    board.write_text(board.read_text().replace("(gr_line", neighbour + "(gr_line", 1))
+    before = _segs(board)
+    attempt = ClosureAttempt()
+    _closer(0.2, _classes(GNDA=0.5), mask_entry_clearance=0.09)._weld_pads(
+        board, {"GNDA": {"C1.1"}}, attempt
+    )
+    assert _new_widths(board, before) == []
+    assert any("GNDA C1.1" in note for note in attempt.notes), attempt.notes
+
+
 @pytest.mark.parametrize(
     ("margin", "layers", "is_open"),
     [(0, MASKED, True), (-0.05, MASKED, True), (-0.16, MASKED, False), (None, MASKLESS, False)],

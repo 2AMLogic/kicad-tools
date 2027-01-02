@@ -2375,7 +2375,7 @@ class PourLinkCloser:
                 offset=self.weld_offset,
                 escape_distance=self.weld_escape_distance,
                 trace_width=width,
-                entry_lands=lands if wide_entry else {},
+                entry_lands=lands if wide_entry else None,
                 mask_entry_clearance=self.mask_entry_clearance,
                 avoid_pad_overlap=self.avoid_via_in_pad,
                 only_pads=pads,

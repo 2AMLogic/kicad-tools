@@ -6795,6 +6795,11 @@ def run_stitch(
             placement no strategy can seat legally is dropped at the
             commit chokepoint with an explicit ``same_net_trace_gap``
             skip reason.  ``0.0`` (default) disables the guard.
+        entry_lands: Issue #10627 -- the served pads' mask openings
+            (``"REF.PAD"`` and pad layer -> ``MaskOpening``) for a weld wider
+            than the board width.  Any mapping, an empty one included, also
+            makes the other same-net pads obstacles, so a wide stub does not
+            cross their openings.  ``None`` (default) keeps both checks off.
         pad_escape_class: Issue #9424 -- ``(class_width, class_clearance)``
             when ``trace_width`` is that class's pad-escape neck
             (``PourLinkCloser.neck_width``). Every written stub must then be
@@ -7032,7 +7037,9 @@ def run_stitch(
         """Per-pad obstacle pools = pre-existing other-net copper plus the
         pads/drills of SIBLING stitch nets (every target net except the pad's
         own)."""
-        protect_openings = bool(entry_lands)
+        # An empty map is still a mask-checked wide weld: the served pads have no
+        # opening to clear, but their same-net neighbours may (issue #12253).
+        protect_openings = entry_lands is not None
         pads_pool = other_net_pads + [
             p
             for p in target_pad_circles
