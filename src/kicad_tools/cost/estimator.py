@@ -656,13 +656,16 @@ class ManufacturingCostEstimator:
         costs: list[ComponentCost] = []
         pricing = self.pricing.get("components", {})
 
+        # Only fitted parts are priced. Unpopulated (DNP) references are
+        # dropped one by one before grouping, so a DNP part can neither hide a
+        # fitted sibling nor add to its quantity or lend it an LCSC number.
+        groups = bom.grouped(include_dnp=False)
+
         # Bulk-fetch real prices for groups that have LCSC numbers
         lcsc_map: dict = {}
         unavailable_parts: set[str] = set()
         if self.use_lcsc_pricing:
-            lcsc_numbers = [
-                g.lcsc for g in bom.grouped() if g.lcsc and not (g.items and g.items[0].dnp)
-            ]
+            lcsc_numbers = [g.lcsc for g in groups if g.lcsc]
             if lcsc_numbers:
                 try:
                     from kicad_tools.parts import LCSCClient
@@ -677,11 +680,7 @@ class ManufacturingCostEstimator:
                         unavailable_parts = exc.unavailable_parts
                     # Unresolved entries retain explicitly estimated pricing.
 
-        for group in bom.grouped():
-            # Skip DNP components
-            if group.items and group.items[0].dnp:
-                continue
-
+        for group in groups:
             # Try LCSC pricing first
             lcsc_key = (group.lcsc or "").upper()
             part = lcsc_map.get(lcsc_key)
@@ -785,7 +784,8 @@ class ManufacturingCostEstimator:
         extended_parts = 0
 
         if bom is not None:
-            groups = bom.grouped()
+            # Unpopulated (DNP) references are not placed, so they are not counted.
+            groups = bom.grouped(include_dnp=False)
             unique_parts = len(groups)
 
             for group in groups:
