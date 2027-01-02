@@ -54,8 +54,14 @@ def load_constraints_from_yaml(path: str | Path) -> list[GroupingConstraint]:
     with open(path) as f:
         data = yaml.safe_load(f)
 
-    if not data:
+    # Only a blank document is empty; other falsy roots (false, 0, [], "") are malformed.
+    if data is None:
         return []
+    if not isinstance(data, dict):
+        raise ValueError(
+            "Constraint file must contain a mapping with a 'groups' list, "
+            f"got {type(data).__name__}"
+        )
 
     return _parse_constraints(data)
 

@@ -103,10 +103,24 @@ def test_valid_max_distance_conflict_is_reported(tmp_path, capsys):
     )
 
 
-def test_empty_constraints_file_passes(tmp_path, capsys):
+@pytest.mark.parametrize("content", ["", "# no groups yet\n", "{}", "groups: []"])
+def test_empty_constraints_file_passes(tmp_path, capsys, content):
     """An empty file means no constraints, as in ``kct placement optimize``."""
     constraints = tmp_path / "empty.yaml"
-    constraints.write_text("")
+    constraints.write_text(content)
 
     assert _check(BOARD, constraints, "summary") == 0
     assert "No constraint conflicts" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("content", ["false", "0", "[]", '""', "- name: leds", "leds"])
+def test_non_mapping_root_fails(tmp_path, capsys, content):
+    """A falsy scalar or list is a malformed file, not an empty one."""
+    constraints = tmp_path / "bad.yaml"
+    constraints.write_text(content)
+
+    assert _check(BOARD, constraints, "json") == 1
+
+    captured = capsys.readouterr()
+    assert "Constraint file must contain a mapping with a 'groups' list" in captured.err
+    assert captured.out == ""
