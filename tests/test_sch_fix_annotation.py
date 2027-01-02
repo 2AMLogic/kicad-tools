@@ -26,7 +26,6 @@ from kicad_tools.cli.sch_fix_annotation import (
     _extract_all_symbols,
     _is_flag_symbol,
     _is_power_symbol,
-    _needs_reassignment,
     _run_net_gate,
     build_rename_plan,
     diff_net_membership,
@@ -184,24 +183,6 @@ class TestClassification:
         assert _is_flag_symbol({"lib_id": "power:PWR_FLAG"})
         assert not _is_flag_symbol({"lib_id": "power:GND"})
 
-    def test_net_name_styled_needs_reassignment(self):
-        assert _needs_reassignment({"lib_id": "power:GNDD", "reference": "#GNDD"})
-        assert _needs_reassignment({"lib_id": "power:+3.3V", "reference": "#+3.3V"})
-
-    def test_unpadded_needs_reassignment(self):
-        # Single-digit / unpadded numbers are not canonical (KiCad zero-pads).
-        assert _needs_reassignment({"lib_id": "power:GND", "reference": "#PWR2"})
-
-    def test_canonical_ref_ok(self):
-        assert not _needs_reassignment({"lib_id": "power:GND", "reference": "#PWR01"})
-        assert not _needs_reassignment({"lib_id": "power:PWR_FLAG", "reference": "#FLG03"})
-
-    def test_family_mismatch_needs_reassignment(self):
-        # A flag symbol carrying a #PWR ref is wrong; a ground symbol carrying
-        # a #FLG ref is wrong.
-        assert _needs_reassignment({"lib_id": "power:PWR_FLAG", "reference": "#PWR01"})
-        assert _needs_reassignment({"lib_id": "power:GND", "reference": "#FLG01"})
-
 
 # ---------------------------------------------------------------------------
 # Symbol extraction (all symbols, power not skipped)
@@ -244,6 +225,30 @@ class TestExtractAllSymbols:
 class TestBuildRenamePlan:
     def _power(self, lib_id, ref, uuid):
         return {"lib_id": lib_id, "reference": ref, "uuid": uuid}
+
+    @pytest.mark.parametrize(
+        ("lib_id", "old", "new"),
+        [
+            # Net-name-styled refs.
+            ("power:GNDD", "#GNDD", "#PWR01"),
+            ("power:+3.3V", "#+3.3V", "#PWR01"),
+            # Single-digit / unpadded numbers are not canonical (KiCad zero-pads).
+            ("power:GND", "#PWR2", "#PWR01"),
+            # Family mismatches: a flag carrying #PWR, a ground carrying #FLG.
+            ("power:PWR_FLAG", "#PWR01", "#FLG01"),
+            ("power:GND", "#FLG01", "#PWR01"),
+        ],
+    )
+    def test_single_non_canonical_ref_renamed(self, lib_id, old, new):
+        plan = build_rename_plan([self._power(lib_id, old, "u1")])
+        assert plan == {"u1": {"old": old, "new": new}}
+
+    @pytest.mark.parametrize(
+        ("lib_id", "ref"),
+        [("power:GND", "#PWR01"), ("power:PWR_FLAG", "#FLG03")],
+    )
+    def test_single_canonical_ref_kept(self, lib_id, ref):
+        assert build_rename_plan([self._power(lib_id, ref, "u1")]) == {}
 
     def test_net_name_styled_gets_canonical(self):
         plan = build_rename_plan(
