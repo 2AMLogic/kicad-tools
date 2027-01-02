@@ -271,20 +271,24 @@ def check_tht_smd_spacing(
             continue
         first, last = sorted(layers.index(layer) for layer in via.layers)
         span = set(layers[first : last + 1])
-        identity = via_ref(via, origin)
-        geom = Point(via.position).buffer(via.size / 2, quad_segs=64)
-        net = str(via.net_number)
+        # A NaN drill never qualifies as an anchor. Tenting gates only the annulus.
+        is_anchor = via.drill >= via_drill_mm - TOLERANCE
+        exposed_layers = []
         for layer in sorted(span):
             side = _MASK_SIDE.get(layer)
             if side is not None and not _via_is_tented(via, setup, side):
-                annuli.append((layer, identity, geom, net))
-        # ``not (drill >= limit)`` rather than ``drill < limit`` so a NaN drill
-        # is skipped instead of silently judged, and so ``math.inf`` disables
-        # via judging outright.
-        if not via.drill >= via_drill_mm - TOLERANCE:
+                exposed_layers.append(layer)
+        if not is_anchor and not exposed_layers:
             continue
-        anchor_vias.append(len(tht))
-        tht.append((span, identity, identity, geom, net, None))
+
+        identity = via_ref(via, origin)
+        geom = Point(via.position).buffer(via.size / 2, quad_segs=64)
+        net = str(via.net_number)
+        for layer in exposed_layers:
+            annuli.append((layer, identity, geom, net))
+        if is_anchor:
+            anchor_vias.append(len(tht))
+            tht.append((span, identity, identity, geom, net, None))
 
     def report(
         layer,
