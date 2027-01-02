@@ -551,6 +551,107 @@ def test_reconnect_pin_preserves_last_connection_of_labelled_pin(tmp_path, extra
         assert _four_nets(path) == ["NEWNET", *before[1:]]
 
 
+def _crossed_pin(start, wires="AB", shift=0.0):
+    """Wires on nets AAA (R2.1) and BBB (R2.2) pass through R1.1 without a dot.
+
+    R1.1 starts unconnected, under its own VCC symbol, or on a branch of a VCC
+    net shared with R1.2. *shift* moves the AAA wire off the pin.
+    """
+    sch = _power_sheet()
+    for wire in list(sch.sexp.find_children("wire")):
+        if wire.find("xy").get_float(0) == 127.0 or (
+            start != "shared" and wire.find("xy").get_float(1) == 46.99
+        ):
+            sch.sexp.remove(wire)
+    unused = {"unconnected": "#PWR01", "shared": "#PWR02"}
+    for ref in ("#PWR03", "#PWR04", unused.get(start)):
+        if ref is not None:
+            sch.sexp.remove(sch.get_symbol(ref)._sexp)
+    sch.invalidate_cache()
+    if start == "symbol":
+        _move_symbol(sch, "#PWR01", 101.6, 46.99)
+    elif start == "shared":
+        route = [(101.6, 40.64), (80, 40.64), (80, 60.96), (101.6, 60.96)]
+        for ends in zip(route, route[1:], strict=False):
+            sch.add_wire(*ends)
+    if "A" in wires:
+        y = 46.99 + shift
+        sch.add_wire((95, y), (120, y))
+        sch.add_wire((120, y), (127, 46.99))
+        sch.add_global_label("AAA", (95, y))
+    if "B" in wires:
+        sch.add_wire((90.17, 35.56), (109.22, 54.61))
+        sch.add_wire((109.22, 54.61), (127, 54.61))
+        sch.add_global_label("BBB", (90.17, 35.56))
+    return sch
+
+
+CROSSED_STARTS = {
+    "unconnected": ["unconnected-(R1-Pad1)", "GND"],
+    "symbol": ["VCC", "GND"],
+    "shared": ["VCC", "VCC"],
+}
+
+
+@pytest.mark.parametrize("shift", [0.0, 0.0001], ids=["on-pin", "within-label-reach"])
+@pytest.mark.parametrize("start", CROSSED_STARTS)
+def test_reconnect_pin_refuses_a_label_that_joins_two_crossing_wires(
+    tmp_path, capsys, start, shift
+):
+    path = tmp_path / POWER_SHEET.name
+    _crossed_pin(start, shift=shift).save(path)
+    original = path.read_bytes()
+    argv = [str(path), "--ref", "R1", "--pin", "1", "--to-net", "NEWNET", "--backup"]
+    for extra in (["--dry-run"], []):
+        assert sch_reconnect_pin.main([*argv, *extra]) == 1
+        assert "would connect those wires to each other" in capsys.readouterr().err
+        assert path.read_bytes() == original
+    assert [child.name for child in tmp_path.iterdir()] == [path.name]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("shift", [0.0, 0.0001], ids=["on-pin", "within-label-reach"])
+@pytest.mark.parametrize("start", CROSSED_STARTS)
+def test_reconnect_pin_moves_a_pin_crossed_by_two_wires_to_a_rail(tmp_path, start, shift):
+    """A power symbol joins neither wire, and both start on separate nets."""
+    before, after = _reconnect_nets(tmp_path, _crossed_pin(start, shift=shift), "GND")
+    assert before == [*CROSSED_STARTS[start], "AAA", "BBB"]
+    assert after == ["GND", *before[1:]]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("wires", ["A", "B"])
+@pytest.mark.parametrize("start", CROSSED_STARTS)
+def test_reconnect_pin_labels_a_pin_crossed_by_one_wire(tmp_path, start, wires):
+    before, after = _reconnect_nets(tmp_path, _crossed_pin(start, wires), "NEWNET")
+    assert before == [
+        *CROSSED_STARTS[start],
+        "AAA" if wires == "A" else "unconnected-(R2-Pad1)",
+        "BBB" if wires == "B" else "unconnected-(R2-Pad2)",
+    ]
+    assert after == ["NEWNET", *before[1:]]
+
+
+@pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+@pytest.mark.parametrize("joint", ["label", "junction"])
+def test_reconnect_pin_renames_crossing_wires_already_joined_at_the_pin(tmp_path, joint):
+    """Both wires already belong to R1.1 alone, so a new label joins nothing."""
+    sch = _power_sheet()
+    sch.sexp.remove(sch.sexp.find_child("wire"))
+    _move_symbol(sch, "#PWR01", 101.6, 46.99)
+    sch.add_wire((95, 46.99), (110, 46.99))
+    sch.add_wire((95, 40.39), (108.2, 53.59))
+    if joint == "label":
+        sch.sexp.remove(sch.get_symbol("#PWR01")._sexp)
+        sch.invalidate_cache()
+        sch.add_global_label("VCC", (101.6, 46.99))
+    else:
+        sch.add_junction((101.6, 46.99))
+    before, after = _reconnect_nets(tmp_path, sch, "NEWNET")
+    assert before == ["VCC", "GND"] * 2
+    assert after == ["NEWNET", *before[1:]]
+
+
 def test_reconnect_pin_refuses_to_trim_onto_an_unconnected_pin(tmp_path, capsys):
     sch = _crossing_pin()
     # One schematic unit off the wire, the label names the wire, but its

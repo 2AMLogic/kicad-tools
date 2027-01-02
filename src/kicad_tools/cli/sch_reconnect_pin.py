@@ -176,17 +176,38 @@ class StubTrace:
     def edit(self, is_power: bool) -> Edit:
         """Plan the wire changes, or raise ValueError if no safe edit exists."""
         # Without a wire ending on the pin (including after isolation), a
-        # replacement label belongs to the pin alone. A crossing wire is safe.
-        if not self.is_stub:
-            return self._isolate()
-        if not self.wires_at(self.pin_pos):
-            return Edit(self.pin_pos)
+        # replacement label belongs to the pin alone. One crossing wire is safe.
+        if not self.is_stub or not self.wires_at(self.pin_pos):
+            edit = Edit(self.pin_pos) if self.is_stub else self._isolate()
+            if not is_power:
+                self._check_crossing(edit)
+            return edit
 
         # A label at a retained wire end can also join a passing wire.
         for candidate in (self._far_end(), self.pin_pos):
             if is_power or all(wire.distance(candidate) > 1 for wire in self.other_wires):
                 return Edit(candidate)
         raise ValueError("No safe endpoint for the label. It would connect another wire.")
+
+    def _check_crossing(self, edit: Edit) -> None:
+        """Raise ValueError if a label on the pin would join wires passing it.
+
+        KiCad leaves one passing wire alone, but a label joins two or more.
+        Wires of a stub are already joined here and lose their old name, so
+        only a wire from outside the stub matters. A shared net keeps its name.
+        """
+        detached = [*edit.remove_wires, *(edit.trim or ())[:1]]
+        passing = [
+            wire
+            for wire in [*self.wires, *self.other_wires]
+            if wire not in detached and wire.distance(self.pin_pos) <= 1
+        ]
+        if len(passing) > 1 and not (self.is_stub and all(w in self.wires for w in passing)):
+            raise ValueError(
+                f"{len(passing)} wires pass through the pin at {self.pin_pos}. A label there "
+                "would connect those wires to each other and to the pin. Move the wires off "
+                "the pin first."
+            )
 
     def _far_end(self) -> Point:
         """Follow the wires from the pin to their end or first branch."""
