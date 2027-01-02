@@ -51,6 +51,7 @@ from kicad_tools.cli.repair_plane_split_options import (
     DEFAULT_MAX_TRANSFERS as DEFAULT_MAX_TRANSFERS,
 )
 from kicad_tools.cli.repair_plane_split_options import add_repair_plane_split_args
+from kicad_tools.core.layers import explicit_pour_layers
 from kicad_tools.drc.repair_plane_split import PlaneSplitResult, repair_plane_splits
 
 if TYPE_CHECKING:
@@ -278,7 +279,7 @@ def plotted_contacts(pcb: PCB) -> dict[tuple[str, str], list[int]]:
     from shapely.geometry import Polygon  # type: ignore[import-untyped]
     from shapely.ops import unary_union  # type: ignore[import-untyped]
 
-    from kicad_tools.validate.rules.plane_split import _layers_of, collect_copper_items
+    from kicad_tools.validate.rules.plane_split import collect_copper_items
 
     out: dict[tuple[str, str], list[int]] = {}
     name_to_number = {n.name: n.number for n in pcb.nets.values() if n.name}
@@ -293,7 +294,7 @@ def plotted_contacts(pcb: PCB) -> dict[tuple[str, str], list[int]]:
         net = resolve(zone.net_number, zone.net_name)
         if net == 0:
             continue
-        for layer in _layers_of(zone):
+        for layer in explicit_pour_layers(zone):
             fills_by_net_layer.setdefault((net, layer), []).extend(
                 Polygon(region)
                 for index, region in enumerate(zone.filled_polygons)

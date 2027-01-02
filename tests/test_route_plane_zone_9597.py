@@ -141,6 +141,13 @@ class TestPlaneZoneLoading:
         assert outline.layer_name == "In2.Cu"
         assert outline.net_number == 1
 
+    def test_multilayer_pour_protects_only_explicit_plane_layers(self, board: Path) -> None:
+        # F.Cu is a signal layer and the wildcard must not add In2.Cu.
+        board.write_text(
+            _board_text().replace('(layer "In2.Cu")', '(layers "F.Cu" "*.Cu" "In1.Cu")')
+        )
+        assert [outline.layer_name for outline in _load(board).plane_zones] == ["In1.Cu"]
+
     def test_zone_cells_marked_on_grid(self, board: Path) -> None:
         router = _load(board)
         gx, gy = _zone_cell(router)

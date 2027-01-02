@@ -79,6 +79,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.core.layers import explicit_pour_layers
 from kicad_tools.physics.ampacity import width_for_current
 from kicad_tools.router.layers import Layer, LayerType
 
@@ -356,7 +357,7 @@ def plane_zone_outlines(
         net = resolve(zone.net_number, zone.net_name)
         if net == 0:
             continue
-        for layer in _zone_layer_names(zone):
+        for layer in explicit_pour_layers(zone):
             if layer not in plane_names or (layer, zone.uuid or "") in seen:
                 continue
             seen.add((layer, zone.uuid or ""))
@@ -372,16 +373,6 @@ def plane_zone_outlines(
             )
     outlines.sort(key=lambda o: (o.layer_name, o.net_name, o.polygon[:1]))
     return tuple(outlines)
-
-
-def _zone_layer_names(zone: Any) -> list[str]:
-    """Concrete layer names a zone occupies (wildcards skipped)."""
-    names = [zone.layer, *getattr(zone, "layers", [])]
-    out: list[str] = []
-    for name in names:
-        if name and "*" not in name and "&" not in name and name not in out:
-            out.append(name)
-    return out
 
 
 def _cells_inside_polygon(

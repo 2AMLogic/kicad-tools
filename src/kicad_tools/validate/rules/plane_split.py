@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools._shapely import require_shapely
-from kicad_tools.core.layers import via_spans_layer
+from kicad_tools.core.layers import explicit_pour_layers, via_spans_layer
 
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
@@ -80,16 +80,6 @@ class _Group:
 
     geom: Any
     anchors: list[str] = field(default_factory=list)
-
-
-def _layers_of(zone: Zone) -> list[str]:
-    """Concrete copper layers a pour zone occupies (wildcards are skipped)."""
-    names = [zone.layer, *getattr(zone, "layers", [])]
-    out: list[str] = []
-    for name in names:
-        if name and "*" not in name and "&" not in name and name not in out:
-            out.append(name)
-    return out
 
 
 def _keepout_covers(zone: Zone, layer: str) -> bool:
@@ -293,7 +283,7 @@ class PlaneSplitRule(DRCRule):
             outline = self._outline(zone)
             if outline is None:
                 continue
-            for layer in _layers_of(zone):
+            for layer in explicit_pour_layers(zone):
                 violation = self._check_zone_layer(
                     zone, net, outline, layer, by_layer.get(layer, []), keepouts, resolve, origin
                 )
