@@ -290,7 +290,7 @@ def _resolve_selection(
 
 
 def _measure(
-    pcb_path: Path, net_class_map: dict
+    pcb_path: Path, net_class_map: dict, *, length_names: set[str]
 ) -> tuple[
     dict[str, float],
     dict[tuple[str, str], float],
@@ -299,11 +299,14 @@ def _measure(
 ]:
     """``(group_skew, pair_skew, net_length, pair_skew_ps)`` of a board file, checker-exact.
 
+    Only report lengths are restricted to ``length_names``. Skew checks cover
+    the whole board, including unselected pairs and dropped targets.
+
     Issue #7893: ``pair_skew_ps`` is each pair's delay difference exactly as
     ``kct check`` measures it (:func:`~kicad_tools.validate.diffpair_skew.derive_pair_skews`),
     ``None`` for a pair without per-layer delays.
     """
-    from kicad_tools.router.kicad_length import KicadLengthModel
+    from kicad_tools.router.kicad_length import KicadStackup, measure_pcb_net
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.diffpair_skew import derive_pair_skews, derive_skew_limits
     from kicad_tools.validate.match_group_skew import derive_group_skew_data
@@ -316,12 +319,14 @@ def _measure(
         (m.p_name, m.n_name): m.skew_ps
         for m in derive_pair_skews(pcb, net_class_map, num_copper_layers=layers)
     }
-    model = KicadLengthModel.from_pcb(pcb)
-    lengths = {
-        net.name: model.net_length_pcb(pcb, net_id)
-        for net_id, net in pcb.nets.items()
-        if net_id and net.name
-    }
+    lengths: dict[str, float] = {}
+    if length_names:
+        stackup = KicadStackup.from_pcb(pcb)
+        lengths = {
+            net.name: measure_pcb_net(pcb, net_id, stackup)
+            for net_id, net in pcb.nets.items()
+            if net_id and net.name and net.name in length_names
+        }
     return group_skew, dict(pair_skew), lengths, pair_ps
 
 
@@ -758,7 +763,9 @@ def retune_pcb(
     # The dropped targets as they stand on the written board: their nets may
     # be shared with a written target (a pair that is also a group lane).
     assert net_class_map is not None
-    group_now, pair_now, _, ps_now = _measure(Path(report.output_path), net_class_map)
+    group_now, pair_now, _, ps_now = _measure(
+        Path(report.output_path), net_class_map, length_names=set()
+    )
     for t in dropped.values():
         attempted = t.after_skew_mm
         p_name, _, n_name = t.name.partition("/")
@@ -853,7 +860,9 @@ def _retune_once(
     if missing:
         raise RetuneError("no_geometry", f"selected net(s) {missing} are not routed")
 
-    group_before, pair_before, len_before, ps_before = _measure(src, net_class_map)
+    group_before, pair_before, len_before, ps_before = _measure(
+        src, net_class_map, length_names=selection.net_names
+    )
     # Issue #7893: each selected pair's skew target -- the derived ps budget
     # and the error-level caps, from the resolver ``kct check`` reads.
     for p in selection.pairs:
@@ -1008,7 +1017,9 @@ def _retune_once(
     with tempfile.TemporaryDirectory(prefix="kct-retune-") as scratch:
         probe = Path(scratch) / dst.name
         probe.write_text(new_text, encoding="utf-8")
-        group_after, pair_after, len_after, ps_after = _measure(probe, net_class_map)
+        group_after, pair_after, len_after, ps_after = _measure(
+            probe, net_class_map, length_names=selection.net_names
+        )
 
     _require_no_pair_skew_regression(
         pair_before,
