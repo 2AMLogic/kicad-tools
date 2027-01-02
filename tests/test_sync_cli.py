@@ -1,11 +1,16 @@
 """CLI integration tests for kct sync command."""
 
 import json
+import shutil
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from kicad_tools.cli.sync_cmd import main as sync_main
+from tests.test_validate_hierarchical_sync import (
+    HIERARCHICAL_PCB_MATCHING,
+    HIERARCHICAL_ROOT_SCH,
+)
 
 
 class TestSyncCLIArgParsing:
@@ -343,3 +348,29 @@ class TestSyncCLIMapping:
 
         # Verify the mapping call was made
         mock.save_mapping.assert_called_once()
+
+
+class TestSyncCLIHierarchyInputs:
+    """kct sync on real hierarchical files (issue #12330)."""
+
+    def test_malformed_child_sheet_is_an_input_error(self, tmp_path, capsys):
+        """A child that cannot be loaded exits 1, not 2 with a partial analysis."""
+        project = tmp_path / "hierarchical"
+        shutil.copytree(HIERARCHICAL_ROOT_SCH.parent, project)
+        (project / "board.kicad_pcb").write_text(HIERARCHICAL_PCB_MATCHING)
+        (project / "nested.kicad_sch").write_text("(kicad_sch (version 20231120) (garbage")
+
+        result = sync_main(
+            [
+                "--analyze",
+                "--schematic",
+                str(project / "root.kicad_sch"),
+                "--pcb",
+                str(project / "board.kicad_pcb"),
+            ]
+        )
+
+        assert result == 1
+        captured = capsys.readouterr()
+        assert "Error during analysis" in captured.err
+        assert "IN SYNC" not in captured.out

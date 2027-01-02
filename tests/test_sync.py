@@ -1,6 +1,7 @@
 """Tests for kicad_tools.sync.reconciler module."""
 
 import json
+import logging
 import math
 import shutil
 import tempfile
@@ -9,7 +10,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import kicad_tools.schema.bom as bom_module
 from kicad_tools.schema.bom import BOM, BOMItem
+from kicad_tools.sexp.parser import ParseError
 from kicad_tools.sync.reconciler import (
     Reconciler,
     SyncAnalysis,
@@ -17,6 +20,10 @@ from kicad_tools.sync.reconciler import (
     SyncMatch,
     _is_mounting_hole,
     _values_equivalent,
+)
+from tests.test_validate_hierarchical_sync import (
+    HIERARCHICAL_PCB_MATCHING,
+    HIERARCHICAL_ROOT_SCH,
 )
 
 
@@ -864,6 +871,76 @@ class TestReconcilerAnalyze:
 
         Path(sch_path).unlink()
         Path(pcb_path).unlink()
+
+
+class TestReconcilerAnalyzeHierarchy:
+    """analyze() on the real four-sheet hierarchy: root, sub_a, nested, sub_b."""
+
+    @pytest.fixture
+    def project(self, tmp_path: Path) -> Path:
+        """A copy of the hierarchy with the PCB that holds every sheet's part."""
+        project = tmp_path / "hierarchical"
+        shutil.copytree(HIERARCHICAL_ROOT_SCH.parent, project)
+        (project / "board.kicad_pcb").write_text(HIERARCHICAL_PCB_MATCHING)
+        return project
+
+    @staticmethod
+    def _analyze(project: Path) -> SyncAnalysis:
+        return Reconciler(
+            schematic=str(project / "root.kicad_sch"),
+            pcb=str(project / "board.kicad_pcb"),
+        ).analyze()
+
+    def test_analyze_extracts_the_bom_once(self, project: Path, monkeypatch: pytest.MonkeyPatch):
+        """One analyze() walks the hierarchy for a BOM once, not once per pass."""
+        calls: list[str] = []
+        real_extract = bom_module.extract_bom_hierarchical
+
+        def counting_extract_bom_hierarchical(root_schematic: str):
+            calls.append(root_schematic)
+            return real_extract(root_schematic)
+
+        monkeypatch.setattr(
+            bom_module, "extract_bom_hierarchical", counting_extract_bom_hierarchical
+        )
+
+        analysis = self._analyze(project)
+
+        assert calls == [str(project / "root.kicad_sch")]
+        # The one walk still reaches every sheet: R1 (root), R2/C1 (sub_a),
+        # C2 (nested) and R3/R4 (sub_b).
+        assert {m.schematic_ref for m in analysis.matches} == {"R1", "R2", "C1", "C2", "R3", "R4"}
+        assert analysis.schematic_orphans == []
+        assert analysis.pcb_orphans == []
+
+    def test_analyze_refuses_a_malformed_child_sheet(self, project: Path):
+        """A child that exists but cannot be loaded is an input error.
+
+        The BOM walk skips an unloadable child by itself, which would return
+        a partial analysis missing that sheet's components.
+        """
+        (project / "nested.kicad_sch").write_text("(kicad_sch (version 20231120) (garbage")
+
+        with pytest.raises(ParseError):
+            self._analyze(project)
+
+    def test_analyze_reports_a_missing_child_sheet(
+        self, project: Path, caplog: pytest.LogCaptureFixture
+    ):
+        """A missing child sheet is diagnosed, and the rest is still analysed."""
+        (project / "nested.kicad_sch").unlink()
+
+        with caplog.at_level(logging.WARNING, logger="kicad_tools.operations.netlist"):
+            analysis = self._analyze(project)
+
+        assert any(
+            "Sub-sheet file not found" in record.getMessage()
+            and "nested.kicad_sch" in record.getMessage()
+            for record in caplog.records
+        ), [record.getMessage() for record in caplog.records]
+        # C2 lives on the missing sheet, so the PCB now has it alone.
+        assert analysis.pcb_orphans == ["C2"]
+        assert {m.schematic_ref for m in analysis.matches} == {"R1", "R2", "C1", "R3", "R4"}
 
 
 class TestReconcilerApplyAddFootprint:
