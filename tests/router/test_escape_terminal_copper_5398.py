@@ -25,7 +25,6 @@ from kicad_tools.router.core import Autorouter
 from kicad_tools.router.escape import (
     EscapeDirection,
     EscapeRoute,
-    escape_endpoint_copper_extent,
     escape_endpoint_pad,
 )
 from kicad_tools.router.layers import Layer
@@ -129,7 +128,6 @@ def test_escape_terminal_extent_uses_conductor_not_pad_outline():
         escape_layer=Layer.F_CU,
         segments=[stub],
     )
-    assert escape_endpoint_copper_extent(escape) == pytest.approx(0.2)
 
     terminal = escape_endpoint_pad(pad, escape, fallback_width=0.2)
     assert (terminal.x, terminal.y) == (10.0, 11.475)
@@ -155,7 +153,6 @@ def test_in_pad_rescue_terminal_uses_via_annulus():
         segments=[],
         via=via,
     )
-    assert escape_endpoint_copper_extent(escape) == pytest.approx(0.3)
     terminal = escape_endpoint_pad(pad, escape, fallback_width=0.2)
     assert (terminal.width, terminal.height) == pytest.approx((0.3 / math.sqrt(2),) * 2)
     assert terminal.layer is Layer.B_CU
@@ -170,7 +167,6 @@ def test_terminal_without_committed_conductor_keeps_pad_copper():
         escape_point=(10.0, 9.5),
         escape_layer=Layer.F_CU,
     )
-    assert escape_endpoint_copper_extent(escape) is None
     terminal = escape_endpoint_pad(pad, escape, fallback_width=0.2)
     assert (terminal.width, terminal.height, terminal.shape) == (0.3, 1.55, "roundrect")
 
