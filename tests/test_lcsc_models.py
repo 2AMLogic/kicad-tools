@@ -36,7 +36,6 @@ from kicad_tools.pcb.lcsc_models import (
     LCSC_MODEL_PATH_VAR,
     LcscModelEntry,
     _fetch_lcsc_step,
-    _fmt_num,
     _parse_3d_uuid,
     fetch_enabled,
     lcsc_cache_dir,
@@ -45,6 +44,7 @@ from kicad_tools.pcb.lcsc_models import (
     synthesize_model_block,
 )
 from kicad_tools.pcb.models3d import (
+    _apply_offset_delta,
     add_model_refs_to_text,
     make_library_resolver,
 )
@@ -580,15 +580,30 @@ class TestSynthesize:
         assert "\t(scale\n\t\t(xyz 1 1 1)\n\t)\n" in block
 
     @pytest.mark.parametrize(
-        "value", [0.0, -0.0, 1.0, -90.0, 1.5, -2.0, 0.25, 1.2699999999, 1e-9, 123456.789]
+        ("value", "text"),
+        [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1.0, "1"),
+            (-90.0, "-90"),
+            (1.5, "1.5"),
+            (-2.0, "-2"),
+            (0.25, "0.25"),
+            (1.2699999999, "1.27"),
+            (1e-9, "0"),
+            (123456.789, "123457"),
+        ],
     )
-    def test_number_formatting_matches_the_offset_machinery(self, value):
-        # The synthesized block and a block ``_apply_offset_delta`` has
-        # rewritten must format numbers identically, or an override would
-        # change bytes purely by being re-run through the other formatter.
-        from kicad_tools.pcb.models3d import _fmt_num as models3d_fmt_num
-
-        assert _fmt_num(value) == models3d_fmt_num(value)
+    def test_offset_number_text_survives_an_offset_rewrite(self, value, text):
+        # Synthesis and the ``_apply_offset_delta`` rewrite must both emit
+        # exactly this text, or an override would change bytes purely by being
+        # re-run through the offset machinery.  The nonzero Y delta forces the
+        # rewrite (a zero delta returns the block verbatim).
+        block = synthesize_model_block("C50950", offset=(value, 0.0, 0.0))
+        assert block == IDENTITY_BLOCK.replace("(xyz 0 0 0)", f"(xyz {text} 0 0)", 1)
+        assert _apply_offset_delta(block, 0, 1) == IDENTITY_BLOCK.replace(
+            "(xyz 0 0 0)", f"(xyz {text} -1 0)", 1
+        )
 
 
 # --------------------------------------------------------------------------
