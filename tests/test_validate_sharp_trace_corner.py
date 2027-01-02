@@ -18,18 +18,23 @@ def _seg(a, b, layer="F.Cu", net=1):
     )
 
 
-def _board(*segs: str) -> str:
+_STACK = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+_INNER = ("In1.Cu", "In2.Cu")
+
+
+def _board(*segs: str, four_layer: bool = False) -> str:
+    inner = '(1 "In1.Cu" signal) (2 "In2.Cu" signal) ' if four_layer else ""
     return f"""(kicad_pcb (version 20240108) (generator "test")
-  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (layers (0 "F.Cu" signal) {inner}(31 "B.Cu" signal) (44 "Edge.Cuts" user))
   (net 0 "") (net 1 "SIG") (net 2 "OTHER")
   {"".join(segs)}
 )
 """
 
 
-def _check(tmp_path, *segs):
+def _check(tmp_path, *segs, four_layer: bool = False):
     p = tmp_path / "b.kicad_pcb"
-    p.write_text(_board(*segs))
+    p.write_text(_board(*segs, four_layer=four_layer))
     return SharpTraceCornerRule().check(PCB.load(str(p)), None).violations
 
 
@@ -133,17 +138,12 @@ def _wseg(a, b, width, layer="F.Cu", net=1):
     )
 
 
-def test_vertex_at_through_via_on_inner_layer_not_flagged(tmp_path):
+@pytest.mark.parametrize("layer", _STACK)
+def test_vertex_at_through_via_on_inner_layer_not_flagged(tmp_path, layer):
+    # The pair names only the outer layers; the barrel is copper on all four.
     via = '(via (at 10 0) (size 0.65) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))'
-    p = tmp_path / "b.kicad_pcb"
-    p.write_text(
-        _board(
-            _seg((0, 0), (10, 0), layer="B.Cu"),
-            _seg((10, 0), (0, 3), layer="B.Cu"),
-            via,
-        )
-    )
-    assert SharpTraceCornerRule().check(PCB.load(str(p)), None).violations == []
+    segs = (_seg((0, 0), (10, 0), layer=layer), _seg((10, 0), (0, 3), layer=layer))
+    assert _check(tmp_path, *segs, via, four_layer=True) == []
 
 
 def test_width_filled_hairpin_not_flagged(tmp_path):
@@ -260,13 +260,14 @@ def test_interior_contact_tolerance_and_net_layer_scope(tmp_path, offset, net, l
         assert hits[0].corner_class == "junction"
 
 
-def test_inner_layer_junction_still_reported(tmp_path):
+@pytest.mark.parametrize("layer", _INNER)
+def test_inner_layer_junction_still_reported(tmp_path, layer):
     # Issue #9037 decision: inner-layer acute corners are in scope (the fab
     # never observed one; the angle geometry is layer-independent and these
     # are warnings).  Through-via burial would still exempt the vertex.
-    v = _check(tmp_path, *_junction_segs(layer="B.Cu"))
+    v = _check(tmp_path, *_junction_segs(layer=layer), four_layer=True)
     assert len(v) == 1
-    assert v[0].layer == "B.Cu" and v[0].corner_class == "junction"
+    assert v[0].layer == layer and v[0].corner_class == "junction"
 
 
 def test_corner_class_survives_serialization(tmp_path):
@@ -346,3 +347,93 @@ def test_sharp_vertex_sees_an_added_branch_inside_a_continuous_track(tmp_path):
     branch = Segment(start=(5, 0), end=(8, 3), width=0.2, layer="F.Cu", net_number=1)
     found = sharp_vertex(pcb, "SIG", "F.Cu", (5, 0), added=[branch])
     assert found is not None and found[0] == pytest.approx(45, abs=1) and found[1] == "junction"
+
+
+# --------------------------------------------------------------------------
+# Issue #12158: burial follows the layers the copper is really on
+# --------------------------------------------------------------------------
+
+
+def _via(layers: str, keyword: str = "") -> str:
+    return f"(via {keyword} (at 10 0) (size 0.65) (drill 0.3) (layers {layers}) (net 1))"
+
+
+def _pad_at_vertex(pad_type: str, layers: str) -> str:
+    # 1 x 2 mm: the vertex at its centre is inside the copper on every shape.
+    drill = " (drill 0.5)" if pad_type == "thru_hole" else ""
+    return (
+        '(footprint "Test:FP" (layer "F.Cu") (uuid "fp") (at 10 0)\n'
+        '  (property "Reference" "J1" (at 0 -2 0) (layer "F.SilkS"))\n'
+        f'  (pad "1" {pad_type} rect (at 0 0) (size 1 2){drill} (layers {layers}) '
+        '(net 1 "SIG")))\n'
+    )
+
+
+# Same-net copper centred on the vertex, and the layers it has copper on.
+_COPPER_AT_VERTEX = {
+    "through_via": (_via('"F.Cu" "B.Cu"'), _STACK),
+    "blind_via_front_to_in2": (_via('"F.Cu" "In2.Cu"', "blind"), ("F.Cu", "In1.Cu", "In2.Cu")),
+    "blind_via_back_to_in1": (_via('"B.Cu" "In1.Cu"', "blind"), ("In1.Cu", "In2.Cu", "B.Cu")),
+    "blind_via_back_to_in2": (_via('"B.Cu" "In2.Cu"', "blind"), ("In2.Cu", "B.Cu")),
+    "buried_via": (_via('"In1.Cu" "In2.Cu"', "buried"), _INNER),
+    "micro_via_front_to_in1": (_via('"F.Cu" "In1.Cu"', "micro"), ("F.Cu", "In1.Cu")),
+    "outer_pad_layers_listed": (_pad_at_vertex("connect", '"F.Cu" "B.Cu"'), ("F.Cu", "B.Cu")),
+    "outer_pad_f_and_b_token": (_pad_at_vertex("connect", '"F&B.Cu" "*.Mask"'), ("F.Cu", "B.Cu")),
+    "through_pad": (_pad_at_vertex("thru_hole", '"*.Cu" "*.Mask"'), _STACK),
+    "front_pad": (_pad_at_vertex("smd", '"F.Cu" "F.Mask"'), ("F.Cu",)),
+    "back_pad": (_pad_at_vertex("smd", '"B.Cu" "B.Mask"'), ("B.Cu",)),
+}
+
+_SHAPES = {
+    "bend": lambda layer: (_seg((0, 0), (10, 0), layer=layer), _seg((10, 0), (0, 3), layer=layer)),
+    "junction": lambda layer: _junction_segs(layer=layer),
+}
+
+
+def _flagged_layers(tmp_path, copper: str, shape: str) -> set[str]:
+    """Layers of the stack on which ``shape`` at the vertex is still reported."""
+    flagged = set()
+    for layer in _STACK:
+        hits = _check(tmp_path, *_SHAPES[shape](layer), copper, four_layer=True)
+        assert [(v.layer, v.corner_class) for v in hits] in ([], [(layer, shape)])
+        if hits:
+            flagged.add(layer)
+    return flagged
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+@pytest.mark.parametrize("copper", _COPPER_AT_VERTEX)
+def test_vertex_is_buried_only_on_layers_the_copper_reaches(tmp_path, copper, shape):
+    # A via's pair is a span; a pad's tokens are selectors.  ``"F.Cu" "B.Cu"``
+    # is therefore all four layers on a via and the two outer ones on a pad,
+    # and a pad spelled ``F&B.Cu`` is the same pad as one listing both names.
+    text, covered = _COPPER_AT_VERTEX[copper]
+    assert _flagged_layers(tmp_path, text, shape) == set(_STACK) - set(covered)
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+@pytest.mark.parametrize("copper", _COPPER_AT_VERTEX)
+def test_other_net_copper_buries_no_layer(tmp_path, copper, shape):
+    text, _covered = _COPPER_AT_VERTEX[copper]
+    other = text.replace("(net 1)", "(net 2)").replace('(net 1 "SIG")', '(net 2 "OTHER")')
+    assert other != text
+    assert _flagged_layers(tmp_path, other, shape) == set(_STACK)
+
+
+@pytest.mark.parametrize("copper", ["blind_via_front_to_in2", "outer_pad_f_and_b_token"])
+def test_sharp_vertex_uses_the_same_layers_with_precomputed_discs(tmp_path, copper):
+    # ``kct fix-drc`` judges candidates through ``sharp_vertex`` with the
+    # discs cached once per board; that path must resolve layers identically.
+    from kicad_tools.validate.rules.sharp_trace_corner import _copper_discs, sharp_vertex
+
+    text, covered = _COPPER_AT_VERTEX[copper]
+    flagged = set()
+    for layer in _STACK:
+        p = tmp_path / f"{layer}.kicad_pcb"
+        p.write_text(_board(*_SHAPES["bend"](layer), text, four_layer=True))
+        pcb = PCB.load(str(p))
+        found = sharp_vertex(pcb, "SIG", layer, (10, 0), copper_discs=_copper_discs(pcb))
+        assert found == sharp_vertex(pcb, "SIG", layer, (10, 0))
+        if found is not None:
+            flagged.add(layer)
+    assert flagged == set(_STACK) - set(covered)
