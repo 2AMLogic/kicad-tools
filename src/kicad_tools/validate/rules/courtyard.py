@@ -63,6 +63,7 @@ from kicad_tools.geometry.courtyard import (
     courtyard_exempt,
 )
 
+from ..spatial import candidate_pairs
 from ..violations import DRCResults, DRCViolation
 
 if TYPE_CHECKING:
@@ -105,11 +106,10 @@ COURTYARD_UNUSED_WAIVER_RULE_ID = "courtyard_waiver_unused"
 class CourtyardOverlapRule:
     """Detect footprints whose courtyards overlap on the same board side.
 
-    For each unordered pair of footprints on the same side (front/back) the
-    rule builds their real ``F.CrtYd`` / ``B.CrtYd`` polygons and tests for a
-    positive-area intersection.  Overlapping pairs are reported as
-    ``severity="error"`` unless matched by a waiver entry, in which case the
-    finding is emitted with ``waived=True`` (visible, counted, non-blocking).
+    The rule builds each footprint's ``F.CrtYd`` / ``B.CrtYd`` polygons and checks
+    same-side pairs whose bounding boxes intersect. Only a positive area of
+    overlap produces an error. A matching waiver sets ``waived=True``, keeping
+    the finding visible and counted without blocking the check.
 
     Rule IDs generated:
         - ``courtyards_overlap``: two courtyards overlap (error, or waived).
@@ -200,26 +200,21 @@ class CourtyardOverlapRule:
                     )
                 )
 
-        # Pairwise overlap test within each side.
-        keys = list(polygons.keys())
-        for i in range(len(keys)):
-            for j in range(i + 1, len(keys)):
-                ref_a, side_a = keys[i]
-                ref_b, side_b = keys[j]
-                if side_a != side_b:
-                    # Courtyards on different board sides never conflict.
-                    continue
-                if ref_a == ref_b:
-                    continue
-                poly_a = polygons[keys[i]]
-                poly_b = polygons[keys[j]]
-                if not poly_a.intersects(poly_b):
-                    continue
-                inter = poly_a.intersection(poly_b)
-                if inter.is_empty or inter.area <= 0:
-                    # Exactly-touching (zero-area) courtyards do not conflict.
-                    continue
-                self._emit_overlap(results, ref_a, ref_b, side_a, inter.area)
+        # Keep both sides in one sequence to preserve interleaved finding order.
+        outlines = list(polygons.items())
+        bounds = [poly.bounds for _, poly in outlines]
+        for i, j in candidate_pairs(bounds, margin=0.0):
+            (ref_a, side_a), poly_a = outlines[i]
+            (ref_b, side_b), poly_b = outlines[j]
+            if side_a != side_b:
+                continue
+            if not poly_a.intersects(poly_b):
+                continue
+            inter = poly_a.intersection(poly_b)
+            if inter.is_empty or inter.area <= 0:
+                # Exactly-touching (zero-area) courtyards do not conflict.
+                continue
+            self._emit_overlap(results, ref_a, ref_b, side_a, inter.area)
 
         # Advisory: waivers that did not match any board pair (stale entries).
         if self.waivers is not None:
