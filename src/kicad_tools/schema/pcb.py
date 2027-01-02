@@ -1310,6 +1310,10 @@ class Pad:
     # ``power_out`` switch-node pin from a regulator output (issue #5998).
     pinfunction: str = ""
 
+    # Read as ``(net "name")``, with no number.  ``(net 0 "name")`` is not: KiCad
+    # leaves that pad unassigned whatever the name (issue #12151).
+    net_name_only: bool = field(default=False, compare=False)
+
     # A plain front shape cannot serialize the pad-wide custom zone mode.
     _custom_clearance: SExp | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -1469,6 +1473,7 @@ class Pad:
                 # KiCad 10 name-only format: (net "name")
                 pad.net_number = 0
                 pad.net_name = net.get_string(0) or ""
+                pad.net_name_only = True
 
         # Drill
         if drill := sexp.find("drill"):
@@ -3146,6 +3151,8 @@ class Zone:
     # Authored exterior and interior rings for curved zones or zones with cutouts.
     # The historical field name also covers copper pours. Simple zones use polygon.
     rule_area_contours: list[list[tuple[float, float]]] = field(default_factory=list)
+    # Read as ``(net "name")``, with no number (see :class:`Segment.net_name_only`).
+    net_name_only: bool = field(default=False, compare=False)
 
     def is_stroked_fill(self) -> bool:
         """Whether ``filled_polygons`` are centre-lines rather than final copper.
@@ -3279,6 +3286,7 @@ class Zone:
                 zone.net_number = 0
                 # Name-only format: (net "GND") — store name from net node
                 zone.net_name = net.get_string(0) or ""
+                zone.net_name_only = True
         if net_name := index.get("net_name"):
             zone.net_name = net_name.get_string(0) or ""
         # A filled polygon has its own layer, which may differ from the
@@ -4343,20 +4351,28 @@ class PCB:
         """
         # Issue #4416: detect the board-level net-reference dialect BEFORE the
         # recovery loop rewrites name-only elements' net_number.  The board is
-        # treated as name-only when any parsed segment/via was read in
-        # ``(net "name")`` form, or when any pad carries a name but no number
-        # (the pad-level name-only signal).  The kicad-cli --save-board case
+        # treated as name-only when any parsed pad/segment/via was read in
+        # ``(net "name")`` form.  The kicad-cli --save-board case
         # (stripped header table) is covered by these same element-level flags
         # -- its inline copper/pad refs are all name-only.  We deliberately do
         # NOT treat an empty ``self._nets`` alone as name-only, so a freshly
         # constructed board with no header table keeps numeric emission.
+        #
+        # A zone counts only when the table omits its net: copper added to that
+        # net by number would refer to a number the file never declares (issue
+        # #12151).  A pour named on an otherwise numbered board does not.
+        declared = {net.name for net in self._nets.values() if net.number != 0}
         self._net_name_only_dialect = (
             any(seg.net_name_only for seg in [*self._segments, *self._arcs])
             or any(via.net_name_only for via in self._vias)
             or any(
-                pad.net_number == 0 and bool(pad.net_name)
+                pad.net_name_only and bool(pad.net_name)
                 for fp in self._footprints
                 for pad in fp.pads
+            )
+            or any(
+                zone.net_name_only and bool(zone.net_name) and zone.net_name not in declared
+                for zone in self._zones
             )
         )
 
@@ -4374,10 +4390,14 @@ class PCB:
         if not name_to_number and not self._nets:
             return
 
+        # An explicit ``(net 0 "name")`` on a pad, track or via is no net, as in
+        # KiCad, so only a reference with no number is resolved by name.  A zone
+        # is different: KiCad connects ``(net 0) (net_name "GND")`` to GND.
+
         # Fix pads
         for fp in self._footprints:
             for pad in fp.pads:
-                if pad.net_number == 0 and pad.net_name:
+                if pad.net_name_only and pad.net_name:
                     pad.net_number = name_to_number.get(pad.net_name, 0)
                 elif pad.net_number != 0 and not pad.net_name:
                     net = self._nets.get(pad.net_number)
@@ -4386,7 +4406,7 @@ class PCB:
 
         # Fix straight and curved tracks
         for seg in [*self._segments, *self._arcs]:
-            if seg.net_number == 0 and seg.net_name:
+            if seg.net_name_only and seg.net_name:
                 seg.net_number = name_to_number.get(seg.net_name, 0)
             elif seg.net_number != 0 and not seg.net_name:
                 net = self._nets.get(seg.net_number)
@@ -4395,7 +4415,7 @@ class PCB:
 
         # Fix vias
         for via in self._vias:
-            if via.net_number == 0 and via.net_name:
+            if via.net_name_only and via.net_name:
                 via.net_number = name_to_number.get(via.net_name, 0)
             elif via.net_number != 0 and not via.net_name:
                 net = self._nets.get(via.net_number)
@@ -4433,6 +4453,8 @@ class PCB:
         * Any *surviving* numeric reference (e.g. an inline ``(net 3 "GND")``
           that escaped the name-only rewrite) is honored, so its name keeps
           its original number, unless another net already has that number.
+        * An explicit number 0 on a pad, track or via is no net, whatever name
+          follows it, so it adds nothing.
         * Remaining named nets are assigned numbers deterministically, in
           first-seen order across pads -> segments -> vias -> zones, filling
           the lowest positive integers no net or item uses.  This is stable
@@ -4457,6 +4479,8 @@ class PCB:
         items += [*self._segments, *self._arcs, *self._vias, *self._zones]
         for item in items:
             used.add(item.net_number)
+            if not (item.net_number or item.net_name_only or isinstance(item, Zone)):
+                continue  # explicitly unassigned
             if item.net_name and item.net_name not in declared:
                 missing[item.net_name] = missing.get(item.net_name) or item.net_number
 

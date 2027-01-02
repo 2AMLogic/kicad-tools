@@ -22,6 +22,7 @@ from ..router.grid import RoutingGrid
 from ..router.layers import Layer, LayerStack
 from ..router.pathfinder import Router
 from ..router.primitives import Pad, Route, Segment
+from ..router.primitives import Via as RouterVia
 from ..router.rules import DesignRules
 from ..schema.pcb import PCB, Via
 from .commands import (
@@ -55,7 +56,7 @@ class ObstacleGridBuilder:
 
     This populates the grid with:
     - All component pads as obstacles (except for routing net)
-    - Existing traces as obstacles
+    - Existing traces and vias as obstacles
     - Zones/keepouts as blocked regions
     """
 
@@ -110,6 +111,10 @@ class ObstacleGridBuilder:
         # Add existing traces as obstacles
         for trace in self.state.traces:
             self._add_trace_to_grid(grid, trace)
+
+        # Add existing vias as obstacles
+        for via in self.state.vias:
+            self._add_via_to_grid(grid, via)
 
         # Add zones as keepouts (except for their own net)
         for zone in self.state.zones:
@@ -167,6 +172,25 @@ class ObstacleGridBuilder:
         # Create a minimal route to use the grid's mark_route method
         route = Route(net=trace.net_id, net_name=trace.net)
         route.segments.append(seg)
+        grid.mark_route(route)
+
+    def _add_via_to_grid(self, grid: RoutingGrid, via: ViaState) -> None:
+        """Add an existing via to the grid as an obstacle on every layer."""
+        route = Route(net=via.net_id, net_name=via.net)
+        route.vias.append(
+            RouterVia(
+                x=via.x,
+                y=via.y,
+                drill=via.drill,
+                diameter=via.size,
+                layers=(
+                    self._layer_from_string(via.layers[0]),
+                    self._layer_from_string(via.layers[1]),
+                ),
+                net=via.net_id,
+                net_name=via.net,
+            )
+        )
         grid.mark_route(route)
 
     def _add_zone_to_grid(self, grid: RoutingGrid, zone) -> None:
@@ -371,6 +395,11 @@ class CommandInterpreter:
                 message=f"Execution error: {str(e)}",
                 details={"exception": str(e)},
             )
+        finally:
+            # Also after a failure: a route can stop with some copper added.
+            if isinstance(command, RouteNetCommand | DeleteTraceCommand | AddViaCommand):
+                self.state.sync_copper(self.pcb)
+                self._invalidate_routing_cache()
 
     # =========================================================================
     # Placement Execution
@@ -561,9 +590,6 @@ class CommandInterpreter:
             )
 
         self.modifications.append(f"Routed {cmd.net}: {successful_routes}/{len(edges)} connections")
-
-        # Invalidate routing cache after modifications
-        self._invalidate_routing_cache()
 
         details: dict = {}
         reused_note = ""

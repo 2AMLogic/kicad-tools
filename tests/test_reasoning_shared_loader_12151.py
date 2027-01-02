@@ -10,6 +10,7 @@ and deleting a net's routing removed nothing.
 from __future__ import annotations
 
 import re
+from itertools import combinations
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +36,10 @@ NET_TABLE = """  (net 0 "")
 """
 
 OUTLINE = '  (gr_rect (start 100 100) (end 130 120) (layer "Edge.Cuts"))\n'
+
+ZONE = """  (zone (net "GND") (layer "B.Cu") (uuid "z-gnd") (hatch edge 0.5)
+    (polygon (pts (xy 101 101) (xy 129 101) (xy 129 119) (xy 101 119))))
+"""
 
 # SIG is routed between two extra pads so the boards carry copper to read and
 # delete; R1.2 to R2.1 on SIG is left for the router.
@@ -460,6 +465,159 @@ class TestPartialNetTable:
         assert not result.success
         assert "same net number as VCC" in result.message
         assert len(interp.pcb.segments) == before
+
+
+class TestExplicitZero:
+    """A pad, track or via numbered 0 is on no net, whatever name follows (as in KiCad)."""
+
+    @pytest.mark.parametrize("table", ["", '  (net 0 "")\n  (net 1 "GND")\n', NET_TABLE])
+    def test_named_pad_numbered_zero_stays_unassigned(self, tmp_path: Path, table: str):
+        text = _board(net_table=False, by_name=True, copper=False).replace(
+            '(net "SIG"))', '(net 0 "SIG"))', 1
+        )
+        path = _write(tmp_path, text.replace(OUTLINE, table + OUTLINE))
+
+        pcb = PCB.load(path)
+        r1, r2 = (pcb.get_footprint(ref) for ref in ("R1", "R2"))
+        assert r1.pads[1].net_number == 0
+        assert r2.pads[0].net_number == pcb.get_net_by_name("SIG").number != 0
+
+        state = PCBState.from_pcb(path)
+        assert state.get_pad("R1", "2").net == ""
+        assert state.nets["SIG"].pads == [("R2", "1")]
+
+    def test_zone_numbered_zero_is_still_resolved_by_name(self, tmp_path: Path):
+        """KiCad connects ``(net 0) (net_name "GND")`` to GND."""
+        zone = ZONE.replace('(net "GND")', '(net 0) (net_name "GND")')
+        text = _board(net_table=True, by_name=False).rstrip().removesuffix(")") + zone + ")\n"
+
+        (loaded,) = PCB.load(_write(tmp_path, text)).zones
+        assert (loaded.net_number, loaded.net_name) == (1, "GND")
+
+
+def _crossing_board(**dialect: bool) -> str:
+    """GND and SIG, whose straight routes on F.Cu cross at (115, 110)."""
+
+    def net(number: int, name: str) -> str:
+        return f'"{name}"' if dialect["by_name"] else f'{number} "{name}"'
+
+    head = _board(**dialect, copper=False).split('  (footprint "')[0]
+    pads = [(115, 104, 1, "GND"), (115, 116, 1, "GND"), (108, 110, 2, "SIG"), (122, 110, 2, "SIG")]
+    return (
+        head
+        + "".join(
+            f"""  (footprint "Test:Pad" (layer "F.Cu") (uuid "fp-{i}") (at {x} {y})
+    (property "Reference" "P{i}" (at 0 -1.5) (layer "F.SilkS"))
+    (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net {net(number, name)})))
+"""
+            for i, (x, y, number, name) in enumerate(pads, 1)
+        )
+        + ")\n"
+    )
+
+
+def _crossings(pcb: PCB) -> list[tuple]:
+    """Tracks of different nets that cross or touch on one layer."""
+
+    def side(a, b, c) -> float:
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    return [
+        (s, t)
+        for s, t in combinations(pcb.segments, 2)
+        if s.net_name != t.net_name
+        and s.layer == t.layer
+        and side(s.start, s.end, t.start) * side(s.start, s.end, t.end) <= 0
+        and side(t.start, t.end, s.start) * side(t.start, t.end, s.end) <= 0
+    ]
+
+
+class TestLiveCopper:
+    """Each command sees the copper earlier commands added or removed."""
+
+    @pytest.fixture
+    def crossing_board(self, tmp_path: Path, dialect: str) -> Path:
+        return _write(tmp_path, _crossing_board(**DIALECTS[dialect]))
+
+    def test_nets_auto_routed_in_one_run_do_not_cross(
+        self, crossing_board: Path, tmp_path: Path, capsys
+    ):
+        saved = tmp_path / "routed.kicad_pcb"
+        assert (
+            reason_main([str(crossing_board), "--auto-route", "--no-drc", "-o", str(saved)]) == 0
+        ), capsys.readouterr()
+
+        pcb = PCB.load(saved)
+        assert {seg.net_name for seg in pcb.segments} == {"GND", "SIG"}
+        assert pcb.vias, "one of the two has to change layers"
+        assert _crossings(pcb) == []
+
+    def test_state_follows_each_command(self, crossing_board: Path):
+        interpreter = CommandInterpreter(str(crossing_board))
+        state = interpreter.state
+        assert {net.name for net in state.unrouted_nets} == {"GND", "SIG"}
+
+        assert interpreter.execute(RouteNetCommand(net="GND")).success
+        assert {net.name for net in state.unrouted_nets} == {"SIG"}
+        assert {trace.net for trace in state.traces} == {"GND"}
+
+        assert interpreter.execute(AddViaCommand(net="SIG", position=(112, 112))).success
+        assert [(via.net, via.position) for via in state.vias] == [("SIG", (112, 112))]
+
+        delete = DeleteTraceCommand(net="GND", delete_all_routing=True)
+        assert interpreter.execute(delete).success
+        assert state.traces == []
+        assert {net.name for net in state.unrouted_nets} == {"GND", "SIG"}
+
+        # With GND gone the straight route is free again.
+        result = interpreter.execute(RouteNetCommand(net="SIG"))
+        assert result.success and result.vias_added == 0
+        assert result.trace_length == pytest.approx(14.0, abs=0.3)
+
+    def test_route_avoids_a_via_of_another_net(self, crossing_board: Path):
+        interpreter = CommandInterpreter(str(crossing_board))
+        assert interpreter.execute(AddViaCommand(net="GND", position=(112, 110))).success
+        assert interpreter.execute(RouteNetCommand(net="SIG")).success
+
+        x, y = interpreter._to_board(112, 110)
+        for seg in interpreter.pcb.segments:
+            # Via radius 0.3, half the track and the 0.1 mm the grid can round by.
+            assert not interpreter._point_near_segment(
+                x, y, *seg.start, *seg.end, 0.3 + seg.width / 2 + 0.1
+            )
+
+
+class TestNetNamedOnlyByAZone:
+    """No pad or track names GND and no table declares it, so a number would be lost."""
+
+    def _path(self, tmp_path: Path, table: str = "") -> Path:
+        head = _board(net_table=False, by_name=True).split('  (footprint "')[0]
+        return _write(tmp_path, head + table + ZONE + ")\n")
+
+    @pytest.mark.parametrize("table", ["", '  (net 0 "")\n  (net 1 "SIG")\n'])
+    def test_added_via_keeps_its_net_and_can_be_deleted(self, tmp_path: Path, table: str):
+        interpreter = CommandInterpreter(str(self._path(tmp_path, table)))
+        assert interpreter.execute(AddViaCommand(net="GND", position=(113, 112))).success
+        saved = tmp_path / "saved.kicad_pcb"
+        interpreter.save(str(saved))
+
+        pcb = PCB.load(saved)
+        (via,), (zone,) = pcb.vias, pcb.zones
+        assert via.net_name == zone.net_name == "GND"
+        assert via.net_number == zone.net_number != 0
+
+        again = CommandInterpreter(str(saved))
+        assert again.execute(DeleteTraceCommand(net="GND", delete_all_routing=True)).success
+        again.save(str(saved))
+        assert PCB.load(saved).vias == []
+        assert len(PCB.load(saved).zones) == 1
+
+    def test_a_named_pour_leaves_a_numbered_board_numbered(self, tmp_path: Path):
+        text = _board(net_table=True, by_name=False).rstrip().removesuffix(")") + ZONE + ")\n"
+        pcb = PCB.load(_write(tmp_path, text))
+
+        via = pcb.add_via(13, 12, net="GND")
+        assert "(net 1)" in via.to_sexp().to_string()
 
 
 class TestExactRemoval:

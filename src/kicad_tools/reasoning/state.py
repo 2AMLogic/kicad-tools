@@ -271,6 +271,18 @@ def _outline(pcb: PCB, components: dict[str, ComponentState]) -> BoardOutline:
     )
 
 
+def _net_name(nets: dict[str, NetState], item: Pad | Segment | Via | Zone) -> str:
+    """The name of ``item``'s net, adding to ``nets`` one the board's table omits.
+
+    A pad, track or via numbered 0 is on no net even if the file names one.
+    """
+    if item.net_number == 0 and not isinstance(item, Zone):
+        return ""
+    if item.net_name and item.net_name not in nets:
+        nets[item.net_name] = _net_state(item.net_number, item.net_name)
+    return item.net_name
+
+
 @dataclass
 class PCBState:
     """Complete state of a PCB for reasoning.
@@ -328,12 +340,6 @@ class PCBState:
 
         nets = {net.name: _net_state(net.number, net.name) for net in pcb.nets.values()}
 
-        def net_name(item: Pad | Segment | Via | Zone) -> str:
-            """The name of ``item``'s net, adding a net the board's table omits."""
-            if item.net_name and item.net_name not in nets:
-                nets[item.net_name] = _net_state(item.net_number, item.net_name)
-            return item.net_name
-
         # Copper layers end with ".Cu" (F.Cu, B.Cu, In1.Cu), which Edge.Cuts does not.
         layers = [layer.name for layer in pcb.layers.values() if layer.name.endswith(".Cu")]
 
@@ -345,7 +351,7 @@ class PCBState:
             pads: list[PadState] = []
             for pad in fp.pads:
                 dx, dy = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
-                name = net_name(pad)
+                name = _net_name(nets, pad)
                 if name:
                     nets[name].pads.append((fp.reference, pad.number))
                 pads.append(
@@ -374,42 +380,6 @@ class PCBState:
                 value=fp.value,
             )
 
-        traces: list[TraceState] = []
-        for seg in pcb.segments:
-            trace = TraceState(
-                net=net_name(seg),
-                net_id=seg.net_number,
-                x1=seg.start[0] + ox,
-                y1=seg.start[1] + oy,
-                x2=seg.end[0] + ox,
-                y2=seg.end[1] + oy,
-                width=seg.width,
-                layer=seg.layer,
-                uuid=seg.uuid,
-            )
-            traces.append(trace)
-            if trace.net in nets:
-                nets[trace.net].traces.append(trace)
-
-        vias: list[ViaState] = []
-        for pcb_via in pcb.vias:
-            # ``PCB`` has already widened a via with no blind/buried/micro
-            # keyword to the through span KiCad reads (issue #6614).
-            span = pcb_via.layers if len(pcb_via.layers) >= 2 else ["F.Cu", "B.Cu"]
-            via = ViaState(
-                net=net_name(pcb_via),
-                net_id=pcb_via.net_number,
-                x=pcb_via.position[0] + ox,
-                y=pcb_via.position[1] + oy,
-                size=pcb_via.size,
-                drill=pcb_via.drill,
-                layers=(span[0], span[-1]),
-                uuid=pcb_via.uuid,
-            )
-            vias.append(via)
-            if via.net in nets:
-                nets[via.net].vias.append(via)
-
         zones: list[ZoneState] = []
         for zone in pcb.zones:
             bounds = (0.0, 0.0, 0.0, 0.0)
@@ -423,7 +393,7 @@ class PCBState:
                 )
             zones.append(
                 ZoneState(
-                    net=net_name(zone),
+                    net=_net_name(nets, zone),
                     net_id=zone.net_number,
                     layer=zone.layer or "F.Cu",
                     priority=zone.priority,
@@ -448,17 +418,66 @@ class PCBState:
                     )
                 )
 
-        return cls(
+        state = cls(
             outline=_outline(pcb, components),
             layers=layers or ["F.Cu", "B.Cu"],
             components=components,
             nets=nets,
-            traces=traces,
-            vias=vias,
+            traces=[],
+            vias=[],
             zones=zones,
             violations=violations,
             source_file=str(path),
         )
+        state.sync_copper(pcb)
+        return state
+
+    def sync_copper(self, pcb: PCB) -> None:
+        """Make the tracks and vias here those ``pcb`` has now.
+
+        Whoever edits ``pcb`` calls this, so that the next route sees copper
+        added since the state was loaded and not copper that is gone.
+        """
+        ox, oy = pcb.board_origin
+        self.traces = []
+        self.vias = []
+        for net in self.nets.values():
+            net.traces = []
+            net.vias = []
+
+        for seg in pcb.segments:
+            trace = TraceState(
+                net=_net_name(self.nets, seg),
+                net_id=seg.net_number,
+                x1=seg.start[0] + ox,
+                y1=seg.start[1] + oy,
+                x2=seg.end[0] + ox,
+                y2=seg.end[1] + oy,
+                width=seg.width,
+                layer=seg.layer,
+                uuid=seg.uuid,
+            )
+            self.traces.append(trace)
+            if trace.net in self.nets:
+                self.nets[trace.net].traces.append(trace)
+
+        for pcb_via in pcb.vias:
+            # ``PCB`` has already widened a via with no blind/buried/micro
+            # keyword to the through span KiCad reads (issue #6614).
+            span = pcb_via.layers if len(pcb_via.layers) >= 2 else ["F.Cu", "B.Cu"]
+            via = ViaState(
+                net=_net_name(self.nets, pcb_via),
+                net_id=pcb_via.net_number,
+                x=pcb_via.position[0] + ox,
+                y=pcb_via.position[1] + oy,
+                size=pcb_via.size,
+                drill=pcb_via.drill,
+                layers=(span[0], span[-1]),
+                uuid=pcb_via.uuid,
+            )
+            self.vias.append(via)
+            if via.net in self.nets:
+                self.nets[via.net].vias.append(via)
 
     # =========================================================================
     # Query Methods
