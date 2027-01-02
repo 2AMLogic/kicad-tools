@@ -20,6 +20,64 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2027-01-02
 
+- **PR #12177**: fix(cli): accept pad-edge relocation and negative net names in fix-vias
+- **PR #12180**: fix(net-status): report half-routed VSYNC as blocking in fleet status
+- **PR #12176**: fix(export): use swept Edge.Cuts bounds for V-score detection
+- **PR #12179**: fix(sch): respect hidden fields on KiCad 10 properties
+- **PR #12181**: fix(cli): count curved tracks in kct pcb traces and kicad-pcb-query net
+- **PR #12175**: fix(silkscreen): detect and clip silk over slotted holes
+- **PR #12142**: fix(cli): kicad-pcb-modify rename, update-value and delete-traces now edit KiCad 8+ boards
+- **PR #12146**: perf(check): measure only nearby drill pairs in the hole-to-hole check
+- **PR #12139**: perf(check): find net-0 bridges from the layer clearance search
+- **PR #12127**: fix(export): keep manufacturer part numbers in Seeed, PCBWay and generic BOMs
+- **PR #12119**: perf(audit): reduce memory use in analog-ground bridge checks
+- **PR #12141**: refactor(validate): walk the silkscreen once in check_silk_edge_clearance
+- **PR #12136**: perf(sch): stop the orphan-label check at a label's second distinct pin
+- **PR #12145**: perf(check): measure each pad's pour contact once for thermal_asymmetry
+- **PR #12147**: fix(sch): keep add-pull-resistor wires off hierarchical sheet pins
+- **PR #12123**: fix(pcb): use board-space pad bounds for perimeter locks
+- **PR #12124**: perf: reuse copper components for strict net-status and PCB queries
+- **PR #12132**: fix(silkscreen): read text visibility from the schema in repair and build
+- **PR #12143**: fix(check): test missing_plated_hole's hole against pad copper, not the size box
+- **PR #12125**: perf(net-status): skip legacy fill geometry on nets without filled zones
+- **PR #12134**: fix(audit): use shared Edge.Cuts dimensions for size checks, reports and complexity
+- **PR #12126**: perf(validate): skip courtyard pairs with disjoint bounds
+- **PR #12120**: fix: check and relocate vias on custom SMD pad tabs
+- **PR #12131**: perf(check): parse and place schematic sheets once for the sch_fields category
+- **PR #12117**: fix(sch): read capacitor values with one parser in kct sch validate
+- **PR #12076**: perf(sch): index wire-stub connection points once per sheet
+- **PR #12097**: fix(sch): keep pull resistor signal wires off unrelated nets
+- **PR #12085**: perf: prepare mask, stencil and land geometry once per face for --via-land-overlap
+- **PR #12088**: perf(check): compare only detected pairs' segments in diffpair_clearance_intra
+- **Issue #12168** (closed): Parse fix-vias arguments once so kct accepts --relocate-pad-edge and --net=-12V
+- **Issue #12152** (closed): Remove the private power-net name list from net-status: kct fleet status misses a half-routed VSYNC
+- **Issue #12163** (closed): Reuse Edge.Cuts bounds so kct export stops swapping a V-score for a comment line on round boards
+- **Issue #12160** (closed): Remove three hidden-field checks that miss KiCad 10's format: kct sch tidy moves hidden fields and kct check warns about them
+- **Issue #12169** (closed): Remove two length calculations that hide curved tracks in kct pcb traces and kicad-pcb-query net
+- **Issue #12140** (closed): Remove the duplicate drill parser and scalar check that hide slots from kct check and fix-silkscreen
+- **Issue #12106** (closed): Remove three outdated board editors from kicad-pcb-modify: rename reports success but changes nothing on KiCad 8+ boards
+- **Issue #12105** (closed): Use drill bounds to prune hole-to-hole comparisons in DimensionRules
+- **Issue #12102** (closed): Reuse the layer clearance search for net-0 bridges and drop the second copper scan
+- **Issue #12110** (closed): Remove duplicate BOM grouping and fix blank MPNs in Seeed, PCBWay and generic exports
+- **Issue #12103** (closed): Reduce memory use in the kct audit analog-ground bridge check
+- **Issue #12095** (closed): Remove the duplicate text traversal from check_silk_edge_clearance
+- **Issue #12092** (closed): Share the orphan-label check across scopes and stop at the second distinct pin
+- **Issue #12112** (closed): Measure pad-to-pour contacts once for both thermal_asymmetry warnings on passives
+- **Issue #12130** (closed): sch add-pull-resistor ignores hierarchical sheet pins and joins their nets to the target or power pin
+- **Issue #12113** (closed): Remove the duplicate pad transform that makes pcb lock-footprints select the wrong perimeter anchors
+- **Issue #12091** (closed): Remove the redundant all-pairs pad graph from strict net-status and PCB queries
+- **Issue #12098** (closed): Remove two silkscreen visibility checks that skip visible text and can erase a reference
+- **Issue #12118** (closed): Remove the blanket rectangle test that hides missing plated holes on round pads
+- **Issue #12096** (closed): Skip fill geometry for nets without filled zones in legacy net-status
+- **Issue #12114** (closed): Remove three board-size calculations that let kct audit approve an oversized polygon
+- **Issue #12107** (closed): Skip disjoint footprint courtyards in kct check and drop the unreachable reference guard
+- **Issue #12109** (closed): Remove the duplicate pad bounds calculation that makes kct check miss vias on custom SMD tabs
+- **Issue #12100** (closed): Share symbol body boxes and parsed sheets between field overlap and wire crossing checks
+- **Issue #12094** (closed): Remove two capacitance parsers from kct sch validate: they disagree, so 10u and 10uF give different results
+- **Issue #12057** (closed): Remove per-wire endpoint lists from schematic wire-stub detection
+- **Issue #12080** (closed): sch add-pull-resistor joins another net when an existing wire ends at the bend of its reroute
+- **Issue #12055** (closed): Prepare mask, stencil and land geometry once per face for kct export --via-land-overlap
+- **Issue #12064** (closed): Remove the all-pairs segment scan from diffpair_clearance_intra
 - **Issue #12067** (closed): Parse each .kicad_dru condition once instead of on every clearance lookup
 - **PR #12086**: perf(router): reuse parsed .kicad_dru conditions across clearance lookups
 - **Issue #12072** (closed): Skip unselected nets when computing report lengths for kct retune-lengths
