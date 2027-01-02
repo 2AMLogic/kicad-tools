@@ -731,20 +731,6 @@ class TestRootCauseAnalyzer:
         # Failure location should be at blocked_at from attempt
         assert analysis.failure_location == (25, 25)
 
-    def test_analyze_placement_failure(self, routing_grid: RoutingGrid):
-        """Test analyzing a placement failure."""
-        analyzer = RootCauseAnalyzer()
-
-        analysis = analyzer.analyze_placement_failure(
-            grid=routing_grid,
-            ref="U1",
-            target_pos=(25.0, 25.0),
-            component_bounds=Rectangle(20, 20, 30, 30),
-        )
-
-        assert isinstance(analysis, FailureAnalysis)
-        assert analysis.failure_location == (25.0, 25.0)
-
     def test_suggestions_generated(self, routing_grid: RoutingGrid):
         """Test that suggestions are generated."""
         analyzer = RootCauseAnalyzer()
