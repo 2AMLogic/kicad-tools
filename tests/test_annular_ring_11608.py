@@ -687,6 +687,8 @@ STACKUP_2OZ = """(setup (stackup
     (layer "In2.Cu" (type "copper") (thickness 0.0175))
     (layer "B.Cu" (type "copper") (thickness 0.07))))"""
 STACKUP_1OZ = STACKUP_2OZ.replace("0.07)", "0.035)")
+# No DFM table entry and no recognised factory construction.
+STACKUP_2OZ_INNER_1OZ = STACKUP_2OZ.replace("0.0175)", "0.035)")
 
 _DANGER_VIA = via(30, drill=0.4, size=0.5, net=2)  # ring 0.050
 _BAND_VIA = via(10, drill=0.3, size=0.55)  # ring 0.125
@@ -748,6 +750,39 @@ def test_cli_1oz_stackup_has_no_via_warning_band(tmp_path, capsys):
     # 0.050 mm is below 1 oz's 0.10 mm via floor; the band via and the pad are clean.
     assert rc == 2
     assert [v["items"] for v in report["violations"]] == [["Via@30/0:F.Cu-B.Cu:d0.4/s0.5"]]
+
+
+@pytest.mark.parametrize("mfr", ["jlcpcb", "jlc"])
+@pytest.mark.parametrize(
+    ("stackup", "entry", "verdict", "warnings"),
+    [
+        (STACKUP_2OZ, "4layer_2oz", "pass", [(0.125, 0.15)]),
+        (STACKUP_2OZ_INNER_1OZ, None, "incomplete", []),
+    ],
+    ids=["covered", "uncovered"],
+)
+def test_cli_and_fix_drc_use_the_same_via_warning_band(
+    tmp_path, capsys, mfr, stackup, entry, verdict, warnings
+):
+    """Issue #12238: fix-drc must not borrow the 0.5 oz inner entry's warning edge."""
+    from kicad_tools.cli.fix_drc_cmd import _run_python_drc
+
+    path = _write_board(tmp_path, stackup, _BAND_VIA)
+    _rc, report = _cli(capsys, path, mfr=mfr)
+    assert report["copper_weights"]["dfm_table"]["entry"] == entry
+    assert report["verdict"] == verdict
+    assert {v["severity"] for v in report["violations"]} <= {"warning"}
+    assert [
+        (pytest.approx(v["actual_value"]), pytest.approx(v["required_value"]))
+        for v in report["violations"]
+    ] == warnings
+
+    repair = _run_python_drc(path, manufacturer=mfr)
+    rings = [v for v in repair.violations if v.type_str == RULE_ID]
+    assert [
+        (pytest.approx(v.actual_value_mm), pytest.approx(v.required_value_mm)) for v in rings
+    ] == warnings
+    assert not any(v.is_error for v in rings)
 
 
 def test_cli_other_manufacturer_skips_the_category(tmp_path, capsys):
