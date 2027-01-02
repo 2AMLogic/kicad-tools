@@ -120,8 +120,9 @@ import fnmatch
 import json
 import logging
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -600,11 +601,70 @@ def _strings_equal(a: str, b: str) -> bool:
     )
 
 
-class _Evaluator:
-    def __init__(self, tokens: list[tuple[str, str]], ctx: _PairContext):
+def _compare(left: Any, op: str, right: Any) -> bool | None:
+    if left is _UNKNOWN or right is _UNKNOWN:
+        return None
+    if left is _NULL or right is _NULL:
+        return False
+    if op in ("==", "!="):
+        if isinstance(left, _PadLayer) or isinstance(right, _PadLayer):
+            pad, other = (left, right) if isinstance(left, _PadLayer) else (right, left)
+            return pad.compare(other, op) if isinstance(other, str) else None
+        if isinstance(left, _LayerName) or isinstance(right, _LayerName):
+            if not (isinstance(left, str) and isinstance(right, str)):
+                return None
+            eq = (
+                left == right
+                or fnmatch.fnmatchcase(left, right)
+                or fnmatch.fnmatchcase(right, left)
+            )
+        elif isinstance(left, str) and isinstance(right, str):
+            eq = _strings_equal(left, right)
+        elif isinstance(left, (int, float)) and isinstance(right, (int, float)):
+            eq = left == right
+        elif isinstance(left, bool) or isinstance(right, bool):
+            eq = _truth(left) == _truth(right)
+        else:
+            return None
+        return eq if op == "==" else _not3(eq)
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return {
+            "<": left < right,
+            ">": left > right,
+            "<=": left <= right,
+            ">=": left >= right,
+        }[op]
+    return None
+
+
+# Expressions can yield raw property values and literals as well as truth values.
+_Expression = Callable[["_PairContext"], Any]
+
+
+def _logical_chain(
+    terms: list[_Expression],
+    combine: Callable[[bool | None, bool | None], bool | None],
+) -> _Expression:
+    if len(terms) == 1:
+        return terms[0]
+    first, *rest = terms
+
+    # Keep long runs of && or || iterative, just as they are during parsing.
+    def evaluate(ctx: _PairContext) -> bool | None:
+        result = _truth(first(ctx))
+        for term in rest:
+            result = combine(result, _truth(term(ctx)))
+        return result
+
+    return evaluate
+
+
+class _ConditionParser:
+    """Parse once, deferring all item and board lookups to evaluation."""
+
+    def __init__(self, tokens: list[tuple[str, str]]):
         self.tokens = tokens
         self.pos = 0
-        self.ctx = ctx
 
     def _peek(self) -> tuple[str, str] | None:
         return self.tokens[self.pos] if self.pos < len(self.tokens) else None
@@ -616,77 +676,44 @@ class _Evaluator:
         self.pos += 1
         return tok
 
-    def parse(self) -> bool | None:
+    def parse(self) -> _Expression:
         result = self._or()
         if self._peek() is not None:
             raise ConditionError(f"trailing tokens {self.tokens[self.pos :]!r}")
-        return _truth(result) if not isinstance(result, bool) else result
+        return result
 
-    def _or(self) -> Any:
-        left = self._and()
+    def _or(self) -> _Expression:
+        terms = [self._and()]
         while (tok := self._peek()) is not None and tok[1] == "||":
             self._take()
-            right = self._and()
-            left = _or3(_truth(left), _truth(right))
-        return left
+            terms.append(self._and())
+        return _logical_chain(terms, _or3)
 
-    def _and(self) -> Any:
-        left = self._not()
+    def _and(self) -> _Expression:
+        terms = [self._not()]
         while (tok := self._peek()) is not None and tok[1] == "&&":
             self._take()
-            right = self._not()
-            left = _and3(_truth(left), _truth(right))
-        return left
+            terms.append(self._not())
+        return _logical_chain(terms, _and3)
 
-    def _not(self) -> Any:
+    def _not(self) -> _Expression:
         tok = self._peek()
         if tok is not None and tok[1] == "!":
             self._take()
-            return _not3(_truth(self._not()))
+            operand = self._not()
+            return lambda ctx: _not3(_truth(operand(ctx)))
         return self._cmp()
 
-    def _cmp(self) -> Any:
+    def _cmp(self) -> _Expression:
         left = self._primary()
         tok = self._peek()
         if tok is None or tok[1] not in ("==", "!=", "<", ">", "<=", ">="):
             return left
         op = self._take()[1]
         right = self._primary()
-        if left is _UNKNOWN or right is _UNKNOWN:
-            return None
-        if left is _NULL or right is _NULL:
-            return False
-        if op in ("==", "!="):
-            if isinstance(left, _PadLayer) or isinstance(right, _PadLayer):
-                pad, other = (left, right) if isinstance(left, _PadLayer) else (right, left)
-                return pad.compare(other, op) if isinstance(other, str) else None
-            if isinstance(left, _LayerName) or isinstance(right, _LayerName):
-                if not (isinstance(left, str) and isinstance(right, str)):
-                    return None
-                eq = (
-                    left == right
-                    or fnmatch.fnmatchcase(left, right)
-                    or fnmatch.fnmatchcase(right, left)
-                )
-            elif isinstance(left, str) and isinstance(right, str):
-                eq = _strings_equal(left, right)
-            elif isinstance(left, (int, float)) and isinstance(right, (int, float)):
-                eq = left == right
-            elif isinstance(left, bool) or isinstance(right, bool):
-                eq = _truth(left) == _truth(right)
-            else:
-                return None
-            return eq if op == "==" else _not3(eq)
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
-            return {
-                "<": left < right,
-                ">": left > right,
-                "<=": left <= right,
-                ">=": left >= right,
-            }[op]
-        return None
+        return lambda ctx: _compare(left(ctx), op, right(ctx))
 
-    def _primary(self) -> Any:
+    def _primary(self) -> _Expression:
         tok = self._take()
         kind, text = tok
         if text == "(":
@@ -694,24 +721,34 @@ class _Evaluator:
             self._take(")")
             return value
         if kind == "str":
-            return text[1:-1]
+            literal = text[1:-1]
+            return lambda _: literal
         if kind == "num":
-            value = _parse_length_mm(text)
-            return _UNKNOWN if value is None else value
+            length = _parse_length_mm(text)
+            return lambda _: _UNKNOWN if length is None else length
         if kind == "ident":
             nxt = self._peek()
             if nxt is not None and nxt[1] == "(":
                 self._take("(")
-                args: list[Any] = []
+                args: list[_Expression] = []
                 if (p := self._peek()) is not None and p[1] != ")":
                     args.append(self._or())
                     while (p := self._peek()) is not None and p[1] == ",":
                         self._take()
                         args.append(self._or())
                 self._take(")")
-                return self.ctx.call(text, args)
-            return self.ctx.prop(text)
+                return lambda ctx: ctx.call(text, [arg(ctx) for arg in args])
+            return lambda ctx: ctx.prop(text)
         raise ConditionError(f"unexpected token {text!r}")
+
+
+@lru_cache(maxsize=512)
+def _parse_condition(condition: str) -> _Expression | None:
+    """Cache only the syntax, including failed parses, across pairs and boards."""
+    try:
+        return _ConditionParser(_tokenize(condition)).parse()
+    except ConditionError:
+        return None
 
 
 def _norm(name: str) -> str:
@@ -835,11 +872,10 @@ def evaluate_condition(
     Returns ``True`` / ``False``, or ``None`` when the answer depends on
     something the evaluator does not model (or the condition does not parse).
     """
-    try:
-        tokens = _tokenize(condition)
-        return _Evaluator(tokens, _PairContext(rules or BoardClearanceRules(), a, b)).parse()
-    except ConditionError:
+    expression = _parse_condition(condition)
+    if expression is None:
         return None
+    return _truth(expression(_PairContext(rules or BoardClearanceRules(), a, b)))
 
 
 def _layer_matches(clause: str | None, layer: str | None) -> bool | None:
