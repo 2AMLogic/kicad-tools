@@ -554,3 +554,42 @@ class TestCheckBoot0Pulldown:
 
         issues = check_boot0_pulldown(str(sch_path))
         assert [i for i in issues if i.category == "boot0_pulldown"] == []
+
+    @pytest.mark.parametrize("gnd_net", ["GND", "VSSA"])
+    @pytest.mark.parametrize("pulled_net", [None, "LED", "MCU2_BOOT0"])
+    def test_boot0_wired_to_ground_needs_no_pulldown(
+        self, tmp_path: Path, gnd_net: str, pulled_net: str | None
+    ):
+        """BOOT0 directly on ground is held low, and that ground still serves other nets."""
+        mcu_pins = [("1", "BOOT0", "input"), ("2", "VDD", "power_in")]
+        components = [
+            {
+                "ref": "U1",
+                "lib_id": "MCU_ST_STM32:STM32F401",
+                "pins": mcu_pins,
+                "pin_nets": {"1": gnd_net, "2": "+3.3V"},
+            },
+        ]
+        if pulled_net is not None:
+            components.append(
+                {
+                    "ref": "R1",
+                    "lib_id": "Device:R",
+                    "pins": [("1", "~", "passive"), ("2", "~", "passive")],
+                    "pin_nets": {"1": pulled_net, "2": gnd_net},
+                }
+            )
+            if pulled_net == "MCU2_BOOT0":
+                components.append(
+                    {
+                        "ref": "U2",
+                        "lib_id": "MCU_ST_STM32:STM32F401",
+                        "pins": mcu_pins,
+                        "pin_nets": {"1": pulled_net, "2": "+3.3V"},
+                    }
+                )
+        sch_path = tmp_path / "boot0_on_ground.kicad_sch"
+        sch_path.write_text(_build_schematic(components))
+
+        issues = check_boot0_pulldown(str(sch_path))
+        assert [i for i in issues if i.category == "boot0_pulldown"] == []

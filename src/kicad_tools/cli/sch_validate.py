@@ -1489,7 +1489,8 @@ def check_boot0_pulldown(
     1. Walk all sheets and resolve pin maps.
     2. Find STM32 symbols (``lib_id`` contains ``STM32``).
     3. For each BOOT0 pin, collect the net name.
-    4. Verify a resistor bridges the net to a GND-family rail.
+    4. Verify a resistor bridges the net to a GND-family rail, unless the
+       pin is wired straight to one.
     5. Check for unrelated signal contamination on the net.
     """
     issues: list[ValidationIssue] = []
@@ -1538,11 +1539,15 @@ def check_boot0_pulldown(
                 issues.append(_skipped_sheet("boot0_pulldown", node, e))
 
         # Check 1: Verify pull-down resistor to GND exists for each BOOT0 net
+        # BOOT0 wired straight to a ground rail is already held low. That rail is
+        # not a signal, so it can still be the ground of another MCU's pull-down.
+        # A ground-like BOOT0 signal name (BOOT0_VSSA) is not such a rail.
+        boot0_signals = {n for n in boot0_nets if _is_boot0_pin(n) or not _is_power_negative_net(n)}
         boot0_nets_with_pulldown = _nets_with_pull_resistor(
-            boot0_nets, resistor_pin_nets, _is_power_negative_net
+            boot0_signals, resistor_pin_nets, _is_power_negative_net
         )
 
-        for net_name in sorted(boot0_nets - boot0_nets_with_pulldown):
+        for net_name in sorted(boot0_signals - boot0_nets_with_pulldown):
             sheets = sorted(net_to_sheets.get(net_name, set()))
             sheet_str = ", ".join(sheets) if sheets else "unknown"
             mcu_refs = boot0_net_to_refs.get(net_name, [])
