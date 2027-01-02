@@ -9,6 +9,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
+from kicad_tools.cli.utils import waiver_report_before_board
+
 __all__ = ["run_pcb_command"]
 
 
@@ -811,24 +813,6 @@ def _print_waiver_invalidation_report(
         print(line, file=out)
 
 
-def _waiver_report_before_board(pcb_path: Path):
-    """Pre-edit geometry for the waiver-invalidation report, or ``None``.
-
-    Prune overwrites its input when ``--output`` is not given, so the board
-    must be captured before the edit.  ``None`` (no sidecar next to the
-    board) skips the report entirely -- and the extra load.
-    """
-    try:
-        from kicad_tools.schema.pcb import PCB
-        from kicad_tools.validate.rules.waivers import discover_waivers_sidecar
-
-        if discover_waivers_sidecar(pcb_path) is None:
-            return None
-        return PCB.load(pcb_path)
-    except Exception:  # noqa: BLE001 - the report must never fail the command
-        return None
-
-
 def _run_prune_command(args, pcb_path: Path) -> int:
     """Handle the 'pcb prune' command (issue #8216).
 
@@ -978,7 +962,7 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
     res = None
     # Issue #9331: pre-edit geometry for the invalidated-waiver report;
     # prune overwrites the input when --output is not given.
-    waiver_before_board = _waiver_report_before_board(pcb_path)
+    waiver_before_board = waiver_report_before_board(pcb_path)
     try:
         # Issue #8730: one invocation iterates to a fixed point -- a pass can
         # expose more redundant copper (a split container's piece is frozen

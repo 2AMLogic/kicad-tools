@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import traceback
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kicad_tools.exceptions import KiCadToolsError
@@ -11,7 +12,9 @@ from kicad_tools.exceptions import KiCadToolsError
 if TYPE_CHECKING:
     from rich.console import Console
 
-__all__ = ["format_error", "print_error"]
+    from kicad_tools.schema.pcb import PCB
+
+__all__ = ["format_error", "print_error", "waiver_report_before_board"]
 
 # Module-level console for error output, created lazily
 _error_console: Console | None = None
@@ -88,3 +91,22 @@ def format_error(e: Exception, verbose: bool = False) -> str:
 
     # For other exceptions, show type and message
     return f"Error: {type(e).__name__}: {e}"
+
+
+def waiver_report_before_board(pcb_path: Path) -> PCB | None:
+    """Pre-edit geometry for the invalidated-waiver report, or ``None``.
+
+    Commands that overwrite their input when ``--output`` is not given must
+    call this before the first edit.  ``None`` (no waivers sidecar for the
+    board, or a failed lookup or load) skips the report; without a sidecar
+    the board is not parsed an extra time.
+    """
+    try:
+        from kicad_tools.schema.pcb import PCB
+        from kicad_tools.validate.rules.waivers import discover_waivers_sidecar
+
+        if discover_waivers_sidecar(pcb_path) is None:
+            return None
+        return PCB.load(pcb_path)
+    except Exception:  # noqa: BLE001 - the report must never fail the command
+        return None
