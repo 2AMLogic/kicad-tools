@@ -1325,18 +1325,6 @@ class PlacementOptimizer:
 
         return total_force, total_torque
 
-    def compute_charge_force(
-        self, point: Vector2D, edge_start: Vector2D, edge_end: Vector2D
-    ) -> Vector2D:
-        """
-        Compute repulsion force on a point from a charged line segment.
-
-        Convenience wrapper for compute_edge_to_point_force using default charge density.
-        """
-        return self.compute_edge_to_point_force(
-            point, edge_start, edge_end, self.config.charge_density
-        )
-
     def compute_spring_force(self, spring: Spring) -> tuple[Vector2D, Vector2D]:
         """
         Compute spring forces between two pins.
@@ -1620,36 +1608,6 @@ class PlacementOptimizer:
             forces[comp.ref] = Vector2D(stiffness * error_x, stiffness * error_y)
 
         return forces
-
-    def compute_boundary_force(self, point: Vector2D) -> Vector2D:
-        """
-        Compute force keeping point inside board boundary.
-
-        Board edges have charge that repels components, keeping them inside.
-        The repulsion is stronger when closer to edges.
-        """
-        total_force = Vector2D(0.0, 0.0)
-
-        # Check if inside board
-        inside = self.board_outline.contains_point(point)
-
-        for edge_start, edge_end in self.board_outline.edges():
-            # Compute repulsion from edge (points away from edge)
-            force = self.compute_charge_force(point, edge_start, edge_end)
-
-            # Scale by boundary charge strength (auto-scaled for dense boards)
-            scale = self._effective_boundary_charge() / self.config.charge_density
-
-            if inside:
-                # Inside board: edge charges repel component away from edges
-                # This keeps components away from the board perimeter
-                total_force = total_force + force * scale
-            else:
-                # Outside board: very strong force to push back inside
-                # Invert the force direction to push toward board center
-                total_force = total_force - force * scale * 10
-
-        return total_force
 
     def _init_gpu_accelerator(self) -> None:
         """Initialize GPU accelerator if not already done.
