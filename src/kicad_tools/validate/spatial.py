@@ -1,12 +1,24 @@
 """Conservative, deterministic broad-phase candidates for exact copper checks."""
 
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from itertools import combinations
+from typing import Protocol
 
 from kicad_tools._shapely import has_shapely
 
 Bounds = tuple[float, float, float, float]
+
+
+class _Track(Protocol):
+    """The slice of a trace segment the segment broad phase reads."""
+
+    @property
+    def start(self) -> tuple[float, float]: ...
+
+    @property
+    def end(self) -> tuple[float, float]: ...
+
 
 # Query envelopes are built and probed in blocks rather than one geometry at a
 # time: the vectorized Shapely entry points do the per-box construction and the
@@ -66,6 +78,25 @@ def candidate_pairs(bounds: Sequence[Bounds], margin: float) -> Iterator[tuple[i
         sources, targets = sources[retained], targets[retained]
         for position in np.lexsort((targets, sources)):
             yield int(sources[position]), int(targets[position])
+
+
+def nearby_segment_pairs(segments: Iterable[_Track], margin: float) -> Iterator[tuple[int, int]]:
+    """Yield index pairs of segments whose centreline boxes come within ``margin``.
+
+    Each segment is bounded by the box through its two endpoints and the pairs
+    are the :func:`candidate_pairs` of those boxes: each once, in exhaustive
+    ``(i, j)`` order, and every pair when Shapely is unavailable.  Endpoints
+    within ``margin`` of each other on both axes always share a pair, a
+    diagonal offset included, and so does an endpoint within ``margin`` of
+    another segment's interior; the caller's exact endpoint or tap test then
+    decides the contact.  Copper width is not part of the box.
+    """
+    bounds = []
+    for seg in segments:
+        ax, ay = seg.start
+        bx, by = seg.end
+        bounds.append((min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)))
+    return candidate_pairs(bounds, margin)
 
 
 def _scalar_candidate_pairs(bounds: Sequence[Bounds], margin: float) -> Iterator[tuple[int, int]]:

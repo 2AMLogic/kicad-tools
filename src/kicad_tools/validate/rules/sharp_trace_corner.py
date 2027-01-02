@@ -64,6 +64,7 @@ from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
 from ...geometry.acute_wedge import wedge_is_open as _wedge_is_open
+from ..spatial import nearby_segment_pairs
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
 
@@ -150,17 +151,6 @@ def _is_buried(discs, net_name: str, layer: str, point: tuple[float, float]) -> 
 _JUNCTION_TOL = 0.01  # mm, matches AcidTrapCheck._find_junction
 
 
-def _nearby_pairs(segments: list[Segment]) -> Iterator[tuple[int, int]]:
-    from ..spatial import candidate_pairs
-
-    bounds = []
-    for seg in segments:
-        ax, ay = seg.start
-        bx, by = seg.end
-        bounds.append((min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)))
-    return candidate_pairs(bounds, _JUNCTION_TOL)
-
-
 @dataclass
 class _TraceJunction:
     """Incident copper at one vertex, grouped by direction and width."""
@@ -216,7 +206,7 @@ def _group_junctions(segments: list[Segment], check: AcidTrapCheck) -> Iterator[
 
     vertices: dict[tuple[float, float], tuple[tuple[float, float], set[int]]] = {}
     runs = _UnionFind()
-    for i, j in _nearby_pairs(segments):
+    for i, j in nearby_segment_pairs(segments, _JUNCTION_TOL):
         first, second = segments[i], segments[j]
         if (
             first.width == second.width
