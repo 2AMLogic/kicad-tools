@@ -125,8 +125,11 @@ _POWER_PIN_RE = re.compile(
 )
 
 _RES_EURO_RE = re.compile(r"^(\d+)([rRkKmMgG])(\d+)$")
+# Shunt marking with no leading digit: ``R005`` is 0.005 ohm.  The leading zero
+# is required, so ``R1`` and ``R10`` (which read as references) stay unparsed.
+_RES_LEADING_R_RE = re.compile(r"^[rR](0\d+)$")
 _RES_STD_RE = re.compile(
-    r"^(\d+(?:\.\d+)?)\s*(m|k|K|M|G)?\s*(?:Ω|ohm|ohms|R)?$",
+    r"^(\d+(?:\.\d+)?|\.\d+)\s*(m|k|K|M|G)?\s*(?:Ω|ohm|ohms|R)?$",
     re.IGNORECASE,
 )
 _VOLTAGE_VAL_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(m)?\s*(?:V|volt|volts)?$", re.IGNORECASE)
@@ -376,6 +379,10 @@ def parse_resistance_ohms(raw: str | None) -> float | None:
             if unit in ("g", "G"):
                 return val * 1e9
             return val
+
+        m_leading_r = _RES_LEADING_R_RE.match(c)
+        if m_leading_r:
+            return float(f"0.{m_leading_r.group(1)}")
 
         m_std = _RES_STD_RE.match(c)
         if m_std:

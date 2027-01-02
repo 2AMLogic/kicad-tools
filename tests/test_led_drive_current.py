@@ -183,14 +183,27 @@ class TestHelpers:
             ("1 mohm", 1e-3),
             ("330R 1%", 330.0),
             ("1.2k 0603 1%", 1200.0),
+            # Shunt spellings (Issue #12101): a leading R0 is the decimal point.
+            ("R005", 0.005),
+            ("R010", 0.01),
+            ("R005 1% 2W", 0.005),
+            ("5mR", 0.005),
+            ("10m 1% 1W", 0.01),
+            (".5R", 0.5),
         ],
     )
     def test_parse_resistance_ohms(self, raw: str, expected: float) -> None:
         assert parse_resistance_ohms(raw) == pytest.approx(expected)
 
-    @pytest.mark.parametrize("raw", ["", "TBD", "DNP", "LED", "100nF"])
+    # ``R1`` / ``R10`` read as a reference or a placeholder as easily as a
+    # shunt marking, so only the leading-zero form is a value (Issue #12101).
+    @pytest.mark.parametrize("raw", ["", "TBD", "DNP", "LED", "100nF", "R1", "R10", "R100", "R0"])
     def test_parse_resistance_invalid_returns_none(self, raw: str) -> None:
         assert parse_resistance_ohms(raw) is None
+
+    def test_parse_resistance_keeps_milli_and_mega_apart(self) -> None:
+        assert parse_resistance_ohms("10m") == pytest.approx(0.01)
+        assert parse_resistance_ohms("10M") == pytest.approx(10e6)
 
     @pytest.mark.parametrize(
         "raw",

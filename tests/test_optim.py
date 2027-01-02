@@ -1268,6 +1268,61 @@ class TestThermalClassification:
         props = _classify_component("R2", "10k", "0603", None)
         assert props.thermal_class == ThermalClass.NEUTRAL
 
+    @pytest.mark.parametrize("value", ["5mR", "0R005", "R005", "10m 1% 1W", "10mR", "0.005"])
+    def test_classify_shunt_spellings_as_heat_source(self, value):
+        """Every spelling of a milliohm shunt is a 0.5 W heat source (Issue #12101)."""
+        from kicad_tools.optim import ThermalClass
+        from kicad_tools.optim.thermal import _classify_component
+
+        props = _classify_component("R1", value, "R_2512", None)
+        assert props.thermal_class == ThermalClass.HEAT_SOURCE
+        assert props.power_dissipation_w == 0.5
+
+    def test_classify_megohm_resistor_as_neutral(self):
+        """1M is a megohm; read in lower case it would be a 1 milliohm shunt."""
+        from kicad_tools.optim import ThermalClass
+        from kicad_tools.optim.thermal import _classify_component
+
+        props = _classify_component("R1", "1M", "R_2512", None)
+        assert props.thermal_class == ThermalClass.NEUTRAL
+
+    def test_classify_keeps_milli_and_mega_apart(self):
+        """10m and 10M differ only in case and by nine orders of magnitude."""
+        from kicad_tools.optim import ThermalClass
+        from kicad_tools.optim.thermal import _classify_component
+
+        milli = _classify_component("R1", "10m", "R_2512", None)
+        mega = _classify_component("R1", "10M", "R_2512", None)
+        assert milli.thermal_class == ThermalClass.HEAT_SOURCE
+        assert mega.thermal_class == ThermalClass.NEUTRAL
+
+    @pytest.mark.parametrize("value", ["R1", "R10", "R100"])
+    def test_classify_reference_like_value_as_neutral(self, value):
+        """R10 may be a placeholder reference, so it is not read as 10 ohm."""
+        from kicad_tools.optim import ThermalClass
+        from kicad_tools.optim.thermal import _classify_component
+
+        props = _classify_component("R1", value, "R_2512", None)
+        assert props.thermal_class == ThermalClass.NEUTRAL
+
+    def test_classify_board05_shunts_as_heat_sources(self):
+        """Board 05's three 5mR phase shunts are found on the real board."""
+        from pathlib import Path
+
+        from kicad_tools.optim import ThermalClass, classify_thermal_properties
+        from kicad_tools.schema.pcb import PCB
+
+        board = (
+            Path(__file__).parent
+            / "fixtures/historical_demo_boards/05-bldc-motor-controller"
+            / "output/bldc_controller_routed.kicad_pcb"
+        )
+        props = classify_thermal_properties(PCB.load(str(board)))
+
+        for ref in ("R10", "R11", "R12"):
+            assert props[ref].thermal_class == ThermalClass.HEAT_SOURCE
+            assert props[ref].power_dissipation_w == 0.5
+
 
 class TestThermalConstraintDetection:
     """Tests for thermal constraint detection."""
