@@ -7,6 +7,7 @@ import pytest
 
 from kicad_tools import load_pcb
 from kicad_tools.schema import PCB
+from kicad_tools.sexp import parse_string
 
 try:
     from kicad_tools.footprints.library_path import detect_kicad_library_path
@@ -5335,6 +5336,55 @@ class TestAddFootprintNumericPropertyQuoting:
         assert "(size 1 1)" in contents or "(size " in contents
         assert '(size "1" "1")' not in contents
         assert '(thickness "0.15")' not in contents
+
+
+class TestNetNamedWithADigit:
+    """A quoted ``(net "1")`` names a net; it is not net number 1 (#12106)."""
+
+    BOARD = """(kicad_pcb (version 20240108) (generator "test")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+  (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net "GND"))
+  (segment (start 0 1) (end 1 1) (width 0.2) (layer "F.Cu") (net "1"))
+  (arc (start 0 2) (mid 1 3) (end 2 2) (width 0.2) (layer "F.Cu") (net "1"))
+  (via (at 0 1) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "1"))
+  (zone (net "GND") (layer "F.Cu") (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))))
+  (zone (net "1") (layer "B.Cu") (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))))
+)
+"""
+
+    def _pcb(self) -> PCB:
+        return PCB(parse_string(self.BOARD))
+
+    def test_every_copper_reader_keeps_the_name(self):
+        pcb = self._pcb()
+        number = {net.name: net.number for net in pcb.nets.values()}
+        assert number["GND"] != number["1"]
+        for items, names in (
+            (pcb.segments, ["GND", "1"]),
+            (pcb.arcs, ["1"]),
+            (pcb.vias, ["1"]),
+            (pcb.zones, ["GND", "1"]),
+        ):
+            assert [(item.net_name, item.net_number) for item in items] == [
+                (name, number[name]) for name in names
+            ]
+
+    @pytest.mark.parametrize(
+        ("net", "removed", "kept"),
+        [("GND", (1, 0, 1), "1"), ("1", (1, 1, 1), "GND")],
+    )
+    def test_strip_traces_removes_only_the_named_net(self, net, removed, kept):
+        pcb = self._pcb()
+        stats = pcb.strip_traces(nets=[net], keep_zones=False)
+        assert (stats["segments"], stats["vias"], stats["zones"]) == removed
+        saved = [
+            child.find_child("net").get_string(0)
+            for child in pcb._sexp.iter_children()
+            if child.name in ("segment", "via", "zone")
+        ]
+        parsed = [item.net_name for item in [*pcb.segments, *pcb.vias, *pcb.zones]]
+        assert set(saved) == set(parsed) == {kept}
+        assert len(saved) == len(parsed)
 
 
 class TestCopperDedup:
