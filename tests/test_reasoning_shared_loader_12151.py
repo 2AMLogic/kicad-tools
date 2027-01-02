@@ -9,7 +9,9 @@ and deleting a net's routing removed nothing.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -375,6 +377,237 @@ class TestSaving:
     def test_interpreter_needs_the_board_file(self, tmp_path: Path):
         with pytest.raises(FileNotFoundError):
             CommandInterpreter(str(tmp_path / "missing.kicad_pcb"))
+
+
+# What is left when a net table survives but does not list every net in use.
+PARTIAL_TABLE = """  (net 0 "")
+  (net 1 "GND")
+"""
+
+
+def _partial_table_board(*, copper: bool = True) -> str:
+    text = _board(net_table=True, by_name=True, copper=copper)
+    assert NET_TABLE in text
+    return text.replace(NET_TABLE, PARTIAL_TABLE)
+
+
+class TestPartialNetTable:
+    """Names the table omits used to share number 0, so the router saw one net."""
+
+    def test_every_net_has_its_own_number(self, tmp_path: Path):
+        path = _write(tmp_path, _partial_table_board())
+        pcb, state = PCB.load(path), PCBState.from_pcb(path)
+
+        assert pcb.nets[1].name == "GND"
+        ids = {name: state.nets[name].net_id for name in ("GND", "SIG", "VCC")}
+        assert ids["GND"] == 1
+        assert 0 not in ids.values()
+        assert len(set(ids.values())) == 3
+        items = [p for c in state.components.values() for p in c.pads]
+        for item in [*items, *state.traces, *state.vias]:
+            assert item.net_id == ids[item.net]
+        # The numbers are for this process only; the file keeps its two entries.
+        out = tmp_path / "saved.kicad_pcb"
+        pcb.save(out)
+        assert re.findall(r'\(net \d+ "(\w*)"\)', out.read_text()) == ["", "GND"]
+
+    def test_new_numbers_avoid_those_already_in_use(self, tmp_path: Path):
+        """AUX is undeclared but numbered 2, the first number a new net would take."""
+        text = _partial_table_board().replace('(net "VCC"))', '(net 2 "AUX"))')
+        state = PCBState.from_pcb(_write(tmp_path, text))
+
+        assert state.nets["AUX"].net_id == state.get_pad("R2", "2").net_id == 2
+        assert state.nets["SIG"].net_id not in {0, 1, 2}
+
+    @pytest.mark.parametrize("table", ["full", "partial", "none"])
+    def test_route_avoids_a_pad_of_another_net(self, tmp_path: Path, table: str):
+        """R2.2 (VCC) sits on the straight line between the two SIG pads."""
+        text = (
+            _partial_table_board(copper=False)
+            if table == "partial"
+            else _board(net_table=table == "full", by_name=True, copper=False)
+        )
+        moved = '(pad "2" smd rect (at -7 0) (size 0.9 0.8) (layers "F.Cu") (net "VCC"))'
+        board = _write(tmp_path, text.replace(moved.replace("-7 0", "0.8 0"), moved))
+        out = tmp_path / "routed.kicad_pcb"
+
+        assert reason_main([str(board), "--auto-route", "--no-drc", "-o", str(out)]) == 0
+
+        routed = PCBState.from_pcb(out)
+        vcc = routed.get_pad("R2", "2")
+        assert vcc.position == pytest.approx((115.0, 110.0))
+        assert routed.nets["SIG"].traces
+        for trace in routed.nets["SIG"].traces:
+            if trace.layer != "F.Cu":
+                continue
+            # Sampled every 0.05 mm or closer against the pad's copper.
+            steps = max(1, int(trace.length / 0.05) + 1)
+            for i in range(steps + 1):
+                x = trace.x1 + (trace.x2 - trace.x1) * i / steps
+                y = trace.y1 + (trace.y2 - trace.y1) * i / steps
+                dx = max(abs(x - vcc.x) - vcc.width / 2, 0.0)
+                dy = max(abs(y - vcc.y) - vcc.height / 2, 0.0)
+                assert (dx * dx + dy * dy) ** 0.5 > trace.width / 2, (x, y)
+
+    def test_route_is_refused_when_two_nets_share_a_number(self, tmp_path: Path):
+        """The file itself gives VCC's pad SIG's number, so no router could tell them apart."""
+        text = _board(net_table=True, by_name=False).replace('(net 3 "VCC"))', '(net 2 "VCC"))')
+        interp = CommandInterpreter(str(_write(tmp_path, text)))
+        before = len(interp.pcb.segments)
+
+        result = interp.execute(RouteNetCommand(net="SIG"))
+
+        assert not result.success
+        assert "same net number as VCC" in result.message
+        assert len(interp.pcb.segments) == before
+
+
+class TestExactRemoval:
+    """Removal takes the selected items, not whatever shares their geometry."""
+
+    # GND copper with no uuid, exactly on top of the SIG pair (which has uuids).
+    OVERLAP = """  (segment (start 104 116) (end 126 116) (width 0.25) (layer "F.Cu") (net {gnd}){gnd_id_s})
+  (via (at 115 116) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net {gnd}){gnd_id_v})
+"""
+
+    def _overlap(self, dialect: str, *, sig_ids: bool = True, gnd_ids: bool = False) -> str:
+        text = _board(**DIALECTS[dialect])
+        text = text.replace(
+            text[text.index("  (segment (start 104 104)") :].split("\n")[0] + "\n", ""
+        )
+        if not sig_ids:
+            text = text.replace(' (uuid "s-sig")', "").replace(' (uuid "v-sig")', "")
+        overlap = self.OVERLAP.format(
+            gnd='"GND"' if DIALECTS[dialect]["by_name"] else "1",
+            gnd_id_s=' (uuid "s-sig")' if gnd_ids else "",
+            gnd_id_v=' (uuid "v-sig")' if gnd_ids else "",
+        )
+        return text.rstrip().removesuffix(")") + overlap + ")\n"
+
+    @pytest.mark.parametrize(
+        "ids",
+        [
+            pytest.param({}, id="other-has-uuid"),
+            pytest.param({"sig_ids": False}, id="neither-has-uuid"),
+            pytest.param({"gnd_ids": True}, id="same-uuid"),
+        ],
+    )
+    @pytest.mark.parametrize("net, other", [("GND", "SIG"), ("SIG", "GND")])
+    def test_deleting_a_net_leaves_coincident_copper_of_another(
+        self, tmp_path: Path, dialect: str, ids: dict, net: str, other: str
+    ):
+        out = tmp_path / "deleted.kicad_pcb"
+        interp = CommandInterpreter(str(_write(tmp_path, self._overlap(dialect, **ids))))
+
+        result = interp.execute(DeleteTraceCommand(net=net, delete_all_routing=True))
+        interp.save(str(out))
+
+        assert "Deleted 2 traces/vias" in result.message
+        for pcb in (interp.pcb, PCB.load(out)):
+            assert [seg.net_name for seg in pcb.segments] == [other]
+            assert [via.net_name for via in pcb.vias] == [other]
+
+    @pytest.mark.parametrize("sig_ids", [True, False])
+    def test_items_from_another_load_are_matched_by_net(
+        self, tmp_path: Path, dialect: str, sig_ids: bool
+    ):
+        path = _write(tmp_path, self._overlap(dialect, sig_ids=sig_ids))
+        out = tmp_path / "deleted.kicad_pcb"
+        source, pcb = PCB.load(path), PCB.load(path)
+
+        removed = pcb.remove_segments([s for s in source.segments if s.net_name == "GND"])
+        removed += pcb.remove_vias([v for v in source.vias if v.net_name == "GND"])
+        pcb.save(out)
+
+        assert removed == 2
+        for board in (pcb, PCB.load(out)):
+            assert [seg.net_name for seg in board.segments] == ["SIG"]
+            assert [via.net_name for via in board.vias] == ["SIG"]
+
+    @pytest.mark.parametrize("same_load", [True, False])
+    def test_exposed_track_without_a_uuid_leaves_the_file(self, tmp_path: Path, same_load: bool):
+        text = _board(net_table=True, by_name=False).replace(
+            '(layer "F.Cu") (net 2) (uuid "s-sig")', '(layers "F.Cu" "F.Mask") (net 2)'
+        )
+        assert '"F.Mask"' in text
+        path = _write(tmp_path, text)
+        out = tmp_path / "deleted.kicad_pcb"
+        pcb = PCB.load(path)
+        source = pcb if same_load else PCB.load(path)
+
+        removed = pcb.remove_segments([s for s in source.segments if s.net_name == "SIG"])
+        pcb.save(out)
+
+        assert removed == 1
+        for board in (pcb, PCB.load(out)):
+            assert [seg.net_name for seg in board.segments] == ["GND"]
+
+    def test_added_copper_can_be_removed_again(self, board: Path, tmp_path: Path):
+        out = tmp_path / "out.kicad_pcb"
+        pcb = PCB.load(board)
+        segments = pcb.add_trace((5, 5), (9, 5), net="GND")
+        via = pcb.add_via(9, 5, net="GND")
+
+        assert pcb.remove_segments(segments) == 1
+        assert pcb.remove_vias([via]) == 1
+        pcb.save(out)
+
+        assert _added(out, board) == ([], [])
+
+
+class TestExistingVia:
+    """``board`` has a SIG via of 0.6/0.3 mm at (115, 116)."""
+
+    def test_a_different_via_in_the_same_place_is_refused(self, board: Path, tmp_path: Path):
+        out = tmp_path / "via.kicad_pcb"
+        interp = CommandInterpreter(str(board))
+
+        result = interp.execute(
+            AddViaCommand(net="SIG", position=(115.0, 116.0), size=1.0, drill=0.5)
+        )
+        interp.save(str(out))
+
+        assert not result.success
+        assert result.vias_added == 0
+        assert "already has a via" in result.message
+        assert "0.6" in result.message and "0.3" in result.message
+        assert interp.modifications == []
+        assert [(v.size, v.drill) for v in PCB.load(out).vias] == [(0.6, 0.3)]
+
+    def test_the_same_via_again_adds_nothing(self, board: Path):
+        interp = CommandInterpreter(str(board))
+
+        result = interp.execute(AddViaCommand(net="SIG", position=(115.0, 116.0)))
+
+        assert result.success
+        assert result.vias_added == 0
+        assert "nothing added" in result.message
+        assert len(interp.pcb.vias) == 1
+
+    @pytest.mark.parametrize("size, kept", [(0.6, 0), (1.0, 1)])
+    def test_route_counts_only_the_vias_it_adds(
+        self, unrouted_board: Path, monkeypatch, size: float, kept: int
+    ):
+        """One of the route's two vias lands where SIG already has one."""
+        interp = CommandInterpreter(str(unrouted_board))
+        ox, oy = interp.pcb.board_origin
+        interp.pcb.add_via(111 - ox, 110 - oy, size=size, drill=0.3, net="SIG")
+        vias = [SimpleNamespace(x=x, y=110.0) for x in (111.0, 119.0)]
+        segment = SimpleNamespace(
+            x1=111.0, y1=110.0, x2=119.0, y2=110.0, layer=SimpleNamespace(kicad_name="B.Cu")
+        )
+        route = SimpleNamespace(segments=[segment], vias=vias)
+        router = SimpleNamespace(route=lambda *args, **kwargs: route)
+        monkeypatch.setattr(interp, "_get_router", lambda: router)
+        monkeypatch.setattr(interp._get_routing_grid(), "mark_route", lambda route: None)
+
+        result = interp.execute(RouteNetCommand(net="SIG"))
+
+        assert result.success
+        assert result.vias_added == 1
+        assert len(interp.pcb.vias) == 2
+        assert len(result.details.get("reused_vias", [])) == kept
+        assert ("another size or drill" in result.message) == bool(kept)
 
 
 class TestLegacyTimestampIds:

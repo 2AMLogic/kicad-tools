@@ -23,7 +23,7 @@ from ..router.layers import Layer, LayerStack
 from ..router.pathfinder import Router
 from ..router.primitives import Pad, Route, Segment
 from ..router.rules import DesignRules
-from ..schema.pcb import PCB
+from ..schema.pcb import PCB, Via
 from .commands import (
     AddViaCommand,
     Command,
@@ -34,7 +34,7 @@ from .commands import (
     PlaceComponentCommand,
     RouteNetCommand,
 )
-from .state import PadState, PCBState, TraceState
+from .state import PadState, PCBState, TraceState, ViaState, ZoneState
 from .vocabulary import NetType, RoutingPriority, SpatialRegion
 
 
@@ -211,6 +211,13 @@ class InterpreterConfig:
     zone_clearance: float = 0.3
 
 
+def _via_is(via: Via, size: float, drill: float) -> bool:
+    """Whether ``via`` has this size and drill, to KiCad's 1 nm resolution."""
+    return math.isclose(via.size, size, abs_tol=1e-6) and math.isclose(
+        via.drill, drill, abs_tol=1e-6
+    )
+
+
 class CommandInterpreter:
     """Interprets and executes PCB commands.
 
@@ -323,10 +330,20 @@ class CommandInterpreter:
         )
         return sum(math.dist(a, b) for a, b in pairwise(path))
 
-    def _add_via(self, net: str, position: tuple[float, float], size: float, drill: float) -> None:
-        """Add a through via for ``net`` at a sheet position."""
+    def _add_via(
+        self, net: str, position: tuple[float, float], size: float, drill: float
+    ) -> Via | None:
+        """Add a through via for ``net`` at a sheet position.
+
+        Returns ``None`` when the via was added.  The board keeps one via per
+        net and place, so if ``net`` already has one there nothing is added
+        and that via is returned.
+        """
         x, y = self._to_board(*position)
-        self.pcb.add_via(x, y, size=size, drill=drill, net=net)
+        if self.pcb.add_via(x, y, size=size, drill=drill, net=net) is not None:
+            return None
+        existing = self.pcb.find_vias(x, y, net=net)
+        return next((via for via in existing if _via_is(via, size, drill)), existing[0])
 
     def execute(self, command: Command) -> CommandResult:
         """Execute a command and return the result."""
@@ -467,6 +484,18 @@ class CommandInterpreter:
                 message=f"Could not find pads for net {cmd.net}",
             )
 
+        # The router tells nets apart by id alone, so copper of another net that
+        # shares this one's would not be an obstacle to it.
+        shared = self._net_sharing_id(cmd.net, {pad.net_id for pad in pads})
+        if shared is not None:
+            return CommandResult(
+                success=False,
+                command_type=CommandType.ROUTE_NET,
+                message=(
+                    f"Cannot route {cmd.net}: the board gives it the same net number as {shared}"
+                ),
+            )
+
         # Determine trace parameters
         trace_width = cmd.trace_width or self.config.trace_width
 
@@ -517,11 +546,13 @@ class CommandInterpreter:
                 connected.add(best_edge[1])
                 unconnected.remove(best_edge[1])
 
+        reused_vias: list[dict] = []
+
         # Route each MST edge using A* or simple routing
         if self.config.use_astar:
             # Use A* pathfinding
             successful_routes, failed_routes, total_length, vias_added = self._route_with_astar(
-                cmd, pads, pad_positions, edges, trace_width, avoid_bounds
+                cmd, pads, pad_positions, edges, trace_width, avoid_bounds, reused_vias
             )
         else:
             # Fallback to simple L-routing
@@ -534,24 +565,31 @@ class CommandInterpreter:
         # Invalidate routing cache after modifications
         self._invalidate_routing_cache()
 
+        details: dict = {}
+        reused_note = ""
+        if reused_vias:
+            details["reused_vias"] = reused_vias
+            reused_note = f"; kept {len(reused_vias)} existing via(s) of another size or drill"
+
         if failed_routes:
             # Build diagnostic details
-            details = {
-                "failed_routes": [
-                    {
-                        "source": d.source_pad,
-                        "target": d.target_pad,
-                        "reason": d.reason,
-                        "blocking_net": d.blocking_net,
-                        "suggestions": d.suggestions,
-                    }
-                    for d in failed_routes
-                ]
-            }
+            details["failed_routes"] = [
+                {
+                    "source": d.source_pad,
+                    "target": d.target_pad,
+                    "reason": d.reason,
+                    "blocking_net": d.blocking_net,
+                    "suggestions": d.suggestions,
+                }
+                for d in failed_routes
+            ]
             return CommandResult(
                 success=successful_routes > 0,
                 command_type=CommandType.ROUTE_NET,
-                message=f"Partially routed {cmd.net}: {successful_routes}/{len(edges)} connections",
+                message=(
+                    f"Partially routed {cmd.net}: {successful_routes}/{len(edges)} connections"
+                    f"{reused_note}"
+                ),
                 details=details,
                 trace_length=total_length,
                 vias_added=vias_added,
@@ -560,7 +598,11 @@ class CommandInterpreter:
         return CommandResult(
             success=True,
             command_type=CommandType.ROUTE_NET,
-            message=f"Routed {cmd.net}: {len(edges)} connections, {total_length:.1f}mm total",
+            message=(
+                f"Routed {cmd.net}: {len(edges)} connections, {total_length:.1f}mm total"
+                f"{reused_note}"
+            ),
+            details=details,
             trace_length=total_length,
             vias_added=vias_added,
         )
@@ -573,8 +615,12 @@ class CommandInterpreter:
         edges: list[tuple[int, int]],
         trace_width: float,
         avoid_bounds: list[tuple[float, float, float, float]],
+        reused_vias: list[dict],
     ) -> tuple[int, list[RoutingDiagnostic], float, int]:
         """Route MST edges using A* pathfinding.
+
+        ``reused_vias`` collects the vias the net already had where the route
+        needed one, when their size or drill is not the configured one.
 
         Returns:
             (successful_routes, failed_diagnostics, total_length, vias_added)
@@ -624,10 +670,19 @@ class CommandInterpreter:
 
                 # Add vias
                 for via in route.vias:
-                    self._add_via(
+                    existing = self._add_via(
                         cmd.net, (via.x, via.y), self.config.via_size, self.config.via_drill
                     )
-                    vias_added += 1
+                    if existing is None:
+                        vias_added += 1
+                    elif not _via_is(existing, self.config.via_size, self.config.via_drill):
+                        reused_vias.append(
+                            {
+                                "position": (via.x, via.y),
+                                "size": existing.size,
+                                "drill": existing.drill,
+                            }
+                        )
 
                 # Mark route on grid for subsequent routing
                 grid.mark_route(route)
@@ -812,6 +867,17 @@ class CommandInterpreter:
             blocking_net=blocking_net,
             suggestions=suggestions,
         )
+
+    def _net_sharing_id(self, net_name: str, net_ids: set[int]) -> str | None:
+        """The name of another net with copper under one of ``net_ids``, if any."""
+        items: list[PadState | TraceState | ViaState | ZoneState] = [
+            pad for comp in self.state.components.values() for pad in comp.pads
+        ]
+        items += [*self.state.traces, *self.state.vias, *self.state.zones]
+        for item in items:
+            if item.net and item.net != net_name and item.net_id in net_ids:
+                return item.net
+        return None
 
     def _get_net_pads(self, net_name: str) -> list[PadState]:
         """Get all pads belonging to a net."""
@@ -1092,7 +1158,23 @@ class CommandInterpreter:
         size = cmd.size or self.config.via_size
         drill = cmd.drill or self.config.via_drill
 
-        self._add_via(cmd.net, cmd.position, size, drill)
+        existing = self._add_via(cmd.net, cmd.position, size, drill)
+        if existing is not None:
+            where = f"{cmd.net} already has a via at ({cmd.position[0]:.1f}, {cmd.position[1]:.1f})"
+            if _via_is(existing, size, drill):
+                return CommandResult(
+                    success=True,
+                    command_type=CommandType.ADD_VIA,
+                    message=f"{where}; nothing added",
+                )
+            return CommandResult(
+                success=False,
+                command_type=CommandType.ADD_VIA,
+                message=(
+                    f"{where} with size {existing.size:g} mm and drill {existing.drill:g} mm, "
+                    f"not {size:g}/{drill:g} mm; nothing added"
+                ),
+            )
 
         self.modifications.append(
             f"Added via for {cmd.net} at ({cmd.position[0]:.1f}, {cmd.position[1]:.1f})"
