@@ -6,6 +6,7 @@ math is covered independently of the connectivity-graph integration.
 
 from kicad_tools.schematic.models.wire_geometry import (
     _collinear_overlap,
+    _point_on_orthogonal_segment_interior,
     _point_on_segment_interior,
     wire_segments_connect,
 )
@@ -36,6 +37,34 @@ class TestCollinearOverlap:
 
     def test_vertical_partial_overlap(self):
         assert _collinear_overlap((50, 100), (50, 109), (50, 103), (50, 112)) is True
+
+
+class TestPointOnOrthogonalSegmentInterior:
+    def test_vertical(self):
+        assert _point_on_orthogonal_segment_interior((10, 15), (10, 10), (10, 20)) is True
+        assert _point_on_orthogonal_segment_interior((10, 15), (10, 20), (10, 10)) is True
+        assert _point_on_orthogonal_segment_interior((10, 25), (10, 10), (10, 20)) is False
+
+    def test_horizontal(self):
+        assert _point_on_orthogonal_segment_interior((15, 10), (10, 10), (20, 10)) is True
+        assert _point_on_orthogonal_segment_interior((15, 10), (20, 10), (10, 10)) is True
+        assert _point_on_orthogonal_segment_interior((25, 10), (10, 10), (20, 10)) is False
+
+    def test_endpoints_excluded(self):
+        for start, end in (((10, 10), (10, 20)), ((10, 10), (20, 10))):
+            assert _point_on_orthogonal_segment_interior(start, start, end) is False
+            assert _point_on_orthogonal_segment_interior(end, start, end) is False
+
+    def test_diagonal_has_no_interior(self):
+        assert _point_on_orthogonal_segment_interior((15, 15), (10, 10), (20, 20)) is False
+
+    def test_zero_length_has_no_interior(self):
+        assert _point_on_orthogonal_segment_interior((10, 10), (10, 10), (10, 10)) is False
+
+    def test_comparison_is_exact(self):
+        # The tolerant wire-to-wire check accepts this point; this one must not.
+        assert _point_on_segment_interior((15, 10.01), (10, 10), (20, 10)) is True
+        assert _point_on_orthogonal_segment_interior((15, 10.01), (10, 10), (20, 10)) is False
 
 
 class TestPointOnSegmentInterior:

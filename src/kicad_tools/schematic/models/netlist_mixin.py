@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
-from .wire_geometry import wire_segments_connect
+from .wire_geometry import _point_on_orthogonal_segment_interior, wire_segments_connect
 
 if TYPE_CHECKING:
     from .elements import PowerSymbol
@@ -197,24 +197,12 @@ class SchematicNetlistMixin:
                 ):
                     union(a_start, b_start)
 
-        # Helper to check if point is on a wire segment
-        def point_on_segment(point: tuple, seg_start: tuple, seg_end: tuple) -> bool:
-            """Check if a point lies on a line segment (for orthogonal wires)."""
-            px, py = point
-            x1, y1 = seg_start
-            x2, y2 = seg_end
-            if x1 == x2 == px:  # Vertical segment
-                return min(y1, y2) < py < max(y1, y2)
-            if y1 == y2 == py:  # Horizontal segment
-                return min(x1, x2) < px < max(x1, x2)
-            return False
-
         def wires_at(point: tuple) -> list[tuple]:
             """Return one endpoint per wire touching the point, including mid-span."""
             return [
                 start
                 for start, end in wire_segments
-                if point in (start, end) or point_on_segment(point, start, end)
+                if point in (start, end) or _point_on_orthogonal_segment_interior(point, start, end)
             ]
 
         for junction in junction_points:

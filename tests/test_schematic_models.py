@@ -1545,24 +1545,6 @@ class TestSchematicValidation:
         assert sch._point_near((10.0, 20.0), (11.0, 20.0), tolerance=2) is True
         assert sch._point_near((10.0, 20.0), (20.0, 20.0), tolerance=2) is False
 
-    def test_point_on_segment_vertical(self):
-        """Check if point is on vertical segment."""
-        sch = Schematic(title="Test")
-        assert sch._point_on_segment((10, 15), (10, 10), (10, 20)) is True
-        assert sch._point_on_segment((10, 25), (10, 10), (10, 20)) is False
-
-    def test_point_on_segment_horizontal(self):
-        """Check if point is on horizontal segment."""
-        sch = Schematic(title="Test")
-        assert sch._point_on_segment((15, 10), (10, 10), (20, 10)) is True
-        assert sch._point_on_segment((25, 10), (10, 10), (20, 10)) is False
-
-    def test_point_on_segment_diagonal(self):
-        """Diagonal segments return False (orthogonal wires only)."""
-        sch = Schematic(title="Test")
-        # Diagonal segments are not orthogonal - should return False
-        assert sch._point_on_segment((15, 15), (10, 10), (20, 20)) is False
-
 
 class TestSchematicLoadAndParse:
     """Tests for Schematic loading and parsing."""

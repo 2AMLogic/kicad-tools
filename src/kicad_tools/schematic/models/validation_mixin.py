@@ -13,7 +13,7 @@ from ..grid import is_on_grid, snap_to_grid
 from ..logging import _log_debug, _log_info, _log_warning
 from .elements import WireCollision
 from .netlist_mixin import _component_root, _instance_owns_pin
-from .wire_geometry import wire_segments_connect
+from .wire_geometry import _point_on_orthogonal_segment_interior, wire_segments_connect
 
 if TYPE_CHECKING:
     pass
@@ -242,7 +242,7 @@ class SchematicValidationMixin:
             for seg_start, seg_end in wire_segments:
                 if endpoint in (seg_start, seg_end):
                     continue
-                if self._point_on_segment(endpoint, seg_start, seg_end):
+                if _point_on_orthogonal_segment_interior(endpoint, seg_start, seg_end):
                     on_wire = True
                     issues.append(
                         {
@@ -267,18 +267,6 @@ class SchematicValidationMixin:
                 )
 
         return issues
-
-    def _point_on_segment(self, point: tuple, seg_start: tuple, seg_end: tuple) -> bool:
-        """Check if a point lies on a line segment (for orthogonal wires)."""
-        px, py = point
-        x1, y1 = seg_start
-        x2, y2 = seg_end
-
-        if x1 == x2 == px:  # Vertical segment
-            return min(y1, y2) < py < max(y1, y2)
-        if y1 == y2 == py:  # Horizontal segment
-            return min(x1, x2) < px < max(x1, x2)
-        return False
 
     def _points_connected_elsewhere(self) -> set[tuple[float, float]]:
         """Return points sharing a net with at least one other position.
@@ -529,7 +517,7 @@ class SchematicValidationMixin:
 
         # Check if on a wire segment
         for seg_start, seg_end in wire_segments:
-            if self._point_on_segment(point, seg_start, seg_end):
+            if _point_on_orthogonal_segment_interior(point, seg_start, seg_end):
                 return True
 
         return False
