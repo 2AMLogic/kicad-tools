@@ -27,9 +27,8 @@ Tier 2 -- ampacity-vs-inner-layer conflict
     own inner-layer copper as impossibly under-rated (the reporter's
     "requires 65.5 mm" self-contradiction).
     :func:`ampacity_inner_layer_conflicts` predicts that DRC failure at
-    route time, reusing the *exact* ``width_for_current`` call shape the
-    DRC uses (``inner_copper_oz`` / ``layer="internal"``) so the route-time
-    number and the DRC number agree to the last digit.
+    route time, calling the same ``required_trace_width_mm`` the DRC uses
+    so the route-time number and the DRC number agree to the last digit.
 
 Drift-prevention contract
     When the net-class-map declares no ``is_pour_net`` classes and no
@@ -80,7 +79,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools.core.layers import explicit_pour_layers
-from kicad_tools.physics.ampacity import width_for_current
+from kicad_tools.physics.ampacity import required_trace_width_mm
 from kicad_tools.router.layers import Layer, LayerType
 
 if TYPE_CHECKING:
@@ -241,9 +240,8 @@ def ampacity_inner_layer_conflicts(
 
     For each net-class that sets ``target_ampacity`` (and is not itself a
     pour net -- pour nets become plane fills, not routed signal), computes
-    the IPC-2221 internal-copper required width via the *exact*
-    ``width_for_current`` call shape the ampacity DRC uses
-    (``copper_weight_oz=design_rules.inner_copper_oz``, ``layer="internal"``).
+    the IPC-2221 internal-copper required width via the same
+    ``required_trace_width_mm`` the ampacity DRC uses.
     A conflict is reported when the stack routes signal on inner layers and
     that required width exceeds the widest trace the router will lay for the
     class (its ``trace_width``) -- i.e. the router would produce inner-layer
@@ -275,11 +273,7 @@ def ampacity_inner_layer_conflicts(
         if getattr(nc, "is_pour_net", False):
             continue
 
-        required_internal = width_for_current(
-            float(current),
-            copper_weight_oz=design_rules.inner_copper_oz,
-            layer="internal",
-        )
+        required_internal = required_trace_width_mm(float(current), design_rules, external=False)
         max_width = float(getattr(nc, "trace_width", 0.2))
         if required_internal > max_width:
             conflicts.append(

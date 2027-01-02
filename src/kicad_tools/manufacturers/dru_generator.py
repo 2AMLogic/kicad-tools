@@ -900,26 +900,18 @@ def generate_dru(
     # ``target_ampacity``; otherwise the output is byte-for-byte identical to
     # the board-wide rule set above (drift-prevention pass-through).
     if net_classes:
-        from kicad_tools.physics.ampacity import width_for_current
+        from kicad_tools.physics.ampacity import required_trace_width_mm
 
         for nc in net_classes:
             if nc.target_ampacity is None:
                 continue
 
-            external_width_mm = width_for_current(
-                nc.target_ampacity,
-                copper_weight_oz=rules.outer_copper_oz,
-                layer="external",
-            )
+            external_width_mm = required_trace_width_mm(nc.target_ampacity, rules, external=True)
             # 2-layer profiles have no inner copper (inner_copper_oz == 0):
             # there is no internal layer to constrain (#6171).
             has_inner = rules.inner_copper_oz > 0
             internal_width_mm = (
-                width_for_current(
-                    nc.target_ampacity,
-                    copper_weight_oz=rules.inner_copper_oz,
-                    layer="internal",
-                )
+                required_trace_width_mm(nc.target_ampacity, rules, external=False)
                 if has_inner
                 else 0.0
             )

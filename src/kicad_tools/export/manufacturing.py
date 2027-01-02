@@ -4036,16 +4036,18 @@ class ManufacturingPackage:
     @staticmethod
     def _warn_oversize_ampacity(net_classes, rules, max_width_mm, result) -> None:
         """Warn for each ampacity minimum wider than the board (skipped by generate_dru)."""
-        from ..physics.ampacity import width_for_current
+        from ..physics.ampacity import required_trace_width_mm
 
         for nc in net_classes:
             if nc.target_ampacity is None:
                 continue
-            layers = [("external", rules.outer_copper_oz)]
+            layers = ["external"]
             if rules.inner_copper_oz > 0:
-                layers.append(("internal", rules.inner_copper_oz))
-            for layer, oz in layers:
-                width = width_for_current(nc.target_ampacity, copper_weight_oz=oz, layer=layer)
+                layers.append("internal")
+            for layer in layers:
+                width = required_trace_width_mm(
+                    nc.target_ampacity, rules, external=layer == "external"
+                )
                 if width > max_width_mm:
                     msg = (
                         f"Skipped ampacity rule '{nc.name} {nc.target_ampacity:g}A, {layer}': "

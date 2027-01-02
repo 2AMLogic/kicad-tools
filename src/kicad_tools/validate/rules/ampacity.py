@@ -7,14 +7,11 @@ Verifies that every routed copper segment of a net whose class declares a
 width required to carry that current at the board's copper weight and for
 the segment's layer position (external vs internal).
 
-The required-width derivation reuses
-:func:`kicad_tools.physics.ampacity.width_for_current` — the *identical*
-function (and the identical ``outer_copper_oz`` / ``inner_copper_oz`` +
-external/internal-layer split) that
-:func:`kicad_tools.manufacturers.dru_generator.generate_dru` uses to emit
-net-scoped ``.kicad_dru`` ``track_width`` rules.  Because both paths feed
-the same inputs to the same closed-form formula, the Python check and the
-emitted KiCad custom rule agree on the required width for a given
+The required width comes from
+:func:`kicad_tools.physics.ampacity.required_trace_width_mm`, which
+:func:`kicad_tools.manufacturers.dru_generator.generate_dru` also uses to
+emit net-scoped ``.kicad_dru`` ``track_width`` rules, so the Python check
+and the emitted KiCad custom rule agree on the required width for a given
 net / copper-weight / layer.
 
 Example::
@@ -37,7 +34,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from kicad_tools.physics.ampacity import width_for_current
+from kicad_tools.physics.ampacity import required_trace_width_mm
 
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
@@ -105,39 +102,6 @@ class AmpacityRule(DRCRule):
         """
         return layer in _EXTERNAL_LAYERS
 
-    def _required_width_mm(
-        self,
-        current_a: float,
-        design_rules: DesignRules,
-        *,
-        external: bool,
-    ) -> float:
-        """Derive the IPC-2221 minimum trace width (mm) for a target current.
-
-        Deliberately kept as a standalone step, separate from the
-        width-comparison loop in :meth:`check` — a future reinforcement
-        credit (Unit E of #4218/#4220) needs to intercept the per-segment
-        comparison to subtract wire-carried current, which requires these
-        two concerns to stay unfused.
-
-        Reuses the exact ``width_for_current`` call shape from
-        :func:`kicad_tools.manufacturers.dru_generator.generate_dru`
-        (external -> ``outer_copper_oz`` / ``layer="external"``; internal
-        -> ``inner_copper_oz`` / ``layer="internal"``; default 10 C rise)
-        so the check and the ``.kicad_dru`` generator agree.
-        """
-        if external:
-            return width_for_current(
-                current_a,
-                copper_weight_oz=design_rules.outer_copper_oz,
-                layer="external",
-            )
-        return width_for_current(
-            current_a,
-            copper_weight_oz=design_rules.inner_copper_oz,
-            layer="internal",
-        )
-
     def check(
         self,
         pcb: PCB,
@@ -192,10 +156,12 @@ class AmpacityRule(DRCRule):
                 # derive an internal width from (#6171).
                 continue
 
+            # The width derivation stays separate from the comparison below so a
+            # reinforcement credit (#4218/#4220) can adjust the comparison alone.
             cache_key = (net_name, external)
             required_width_mm = required_cache.get(cache_key)
             if required_width_mm is None:
-                required_width_mm = self._required_width_mm(
+                required_width_mm = required_trace_width_mm(
                     current_a, design_rules, external=external
                 )
                 required_cache[cache_key] = required_width_mm
