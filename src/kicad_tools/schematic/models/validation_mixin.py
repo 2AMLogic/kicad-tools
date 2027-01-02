@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from ..grid import is_on_grid, snap_to_grid
 from ..logging import _log_debug, _log_info, _log_warning
 from .elements import WireCollision
+from .netlist_mixin import _instance_owns_pin
 from .wire_geometry import wire_segments_connect
 
 if TYPE_CHECKING:
@@ -586,6 +587,8 @@ class SchematicValidationMixin:
         # Connect symbol pins to wires
         for sym in self.symbols:
             for pin in sym.symbol_def.pins:
+                if not _instance_owns_pin(sym, pin):
+                    continue
                 pos = sym.pin_position(pin.number)
                 pos_rounded = (round(pos[0], 2), round(pos[1], 2))
                 # Check if this pin touches a wire endpoint
@@ -625,6 +628,9 @@ class SchematicValidationMixin:
 
         for sym in self.symbols:
             for pin in sym.symbol_def.pins:
+                # Another unit's pin is not at this instance (issue #12195).
+                if not _instance_owns_pin(sym, pin):
+                    continue
                 if pin.pin_type == "power_out":
                     pos = sym.pin_position(pin.number)
                     pos_rounded = (round(pos[0], 2), round(pos[1], 2))

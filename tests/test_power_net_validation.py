@@ -439,3 +439,86 @@ class TestPowerNetValidationIntegration:
         assert "power output" in v33_issues[0].message.lower()
         # Should list all 3 power symbol locations
         assert len(v33_issues[0].locations) == 3
+
+
+def unit_pin(name: str, number: str, y: float, pin_type: str, unit: int) -> Pin:
+    """Zero-length pin on the symbol's vertical axis, owned by ``unit``."""
+    return Pin(name=name, number=number, x=0, y=y, angle=0, length=0, pin_type=pin_type, unit=unit)
+
+
+def place_units(sch: Schematic, pins: list[Pin], units: tuple[int, ...]) -> list[SymbolInstance]:
+    """Place the given units of one part, U1, 50 mm apart."""
+    symbol_def = SymbolDef(lib_id="Test:MultiUnit", name="MultiUnit", raw_sexp="", pins=pins)
+    placed = [
+        SymbolInstance(symbol_def, 100 + 50 * i, 100, 0, "U1", "MultiUnit", unit=unit)
+        for i, unit in enumerate(units)
+    ]
+    sch.symbols.extend(placed)
+    return placed
+
+
+class TestValidatePowerNetsMultiUnit:
+    """A power pin is checked only on the unit that carries it (issue #12195)."""
+
+    LM393_PINS = [
+        unit_pin("OUT_A", "1", 0, "open_collector", 1),
+        unit_pin("OUT_B", "7", 0, "open_collector", 2),
+        unit_pin("V+", "8", 5.08, "power_in", 3),
+        unit_pin("V-", "4", -5.08, "power_in", 3),
+    ]
+
+    def test_supplied_power_unit_has_no_findings(self):
+        """Units 1 and 2 are not checked for the power pins of unit 3."""
+        sch = Schematic("Test")
+        power_unit = place_units(sch, self.LM393_PINS, (1, 2, 3))[2]
+        for number, rail in (("8", "+5V"), ("4", "GND")):
+            x, y = power_unit.pin_position(number)
+            add_power_symbol(sch, f"power:{rail}", x, y)
+            add_power_symbol(sch, "power:PWR_FLAG", x, y)
+
+        assert sch.validate_power_nets() == []
+
+    def test_unsupplied_power_unit_is_reported_once_per_pin(self):
+        """Unsupplied pins are reported at the power unit and nowhere else."""
+        sch = Schematic("Test")
+        power_unit = place_units(sch, self.LM393_PINS, (1, 2, 3))[2]
+
+        issues = sch.validate_power_nets()
+
+        assert {i.issue_type for i in issues} == {"undriven_input"}
+        assert sorted(loc for i in issues for loc in i.locations) == sorted(
+            power_unit.pin_position(number) for number in ("8", "4")
+        )
+
+    def test_other_units_output_does_not_drive_rail(self):
+        """Unit 2's output, at the same offset as unit 1's VCC, does not drive it."""
+        sch = Schematic("Test")
+        pins = [
+            unit_pin("IN", "1", 0, "passive", 1),
+            unit_pin("VO", "2", 5.08, "power_out", 2),
+            unit_pin("VCC", "3", 5.08, "power_in", 1),
+        ]
+        unit_1, _ = place_units(sch, pins, (1, 2))
+        add_power_symbol(sch, "power:+3V3", *unit_1.pin_position("3"))
+
+        issues = sch.validate_power_nets()
+
+        assert [i.net for i in issues] == ["+3V3"]
+        assert issues[0].issue_type in ("not_driven", "isolated")
+
+    def test_common_power_pin_is_checked_on_every_unit(self):
+        """A unit-0 power pin is drawn on, and checked at, each placed unit."""
+        sch = Schematic("Test")
+        pins = [
+            unit_pin("A", "1", 0, "passive", 1),
+            unit_pin("B", "2", 0, "passive", 2),
+            unit_pin("VCC", "3", 5.08, "power_in", 0),
+        ]
+        placed = place_units(sch, pins, (1, 2))
+
+        issues = sch.validate_power_nets()
+
+        assert [i.issue_type for i in issues] == ["undriven_input"] * 2
+        assert sorted(loc for i in issues for loc in i.locations) == sorted(
+            sym.pin_position("3") for sym in placed
+        )
