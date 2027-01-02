@@ -176,49 +176,64 @@ def _primary_outline(pcb):
     return Polygon(outline).buffer(0)
 
 
-def _laminate(pcb, board):
-    """Solid board material inside ``board``, the primary outline (board-relative mm).
+def _cutout_area(edges):
+    """Fill every closed face, refusing open paths even when they touch a loop."""
+    from shapely.geometry import LineString, MultiLineString
+    from shapely.ops import polygonize_full, unary_union  # type: ignore[import-untyped]
 
-    ``board_material_geometry`` measures every Edge.Cuts contour and is used
-    whenever it resolves. It refuses a contour with a small closure gap, a
-    duplicated or overlapping one, and ``fp_curve``. A lone outline then serves
-    as is; any other contour has its whole area removed, joining gaps at the
-    schema's 0.01 mm tolerance, so an opening is never taken for laminate.
+    open_contour = (
+        "Edge.Cuts has an open contour besides the board outline; close or remove it "
+        "so fiducials can be kept off board cutouts"
+    )
+    # Check the original endpoints before splitting crossings. A stray line
+    # across a closed loop could otherwise look like two closed faces. Only
+    # bridge unmatched ends, since arc chords can be shorter than the tolerance.
+    lines = MultiLineString(edges)
+    ends = list(lines.boundary.geoms)
+    bridges = []
+    while ends:
+        start = ends.pop()
+        mates = [end for end in ends if start.distance(end) <= _JOIN_TOLERANCE_MM]
+        if len(mates) != 1:
+            raise ValueError(open_contour)
+        end = mates[0]
+        ends.remove(end)
+        bridges.append(LineString([start, end]))
 
-    Raises:
-        ValueError: if a contour besides the outline is open, which leaves no
-            way to tell which side of it is board.
+    # Union splits crossings and removes duplicate edges. Check for leftovers
+    # again, since a doubled open path also has an even degree at every vertex.
+    faces, cuts, dangles, invalid = polygonize_full(unary_union([lines, *bridges]))
+    if faces.is_empty or any(not part.is_empty for part in (cuts, dangles, invalid)):
+        raise ValueError(open_contour)
+    return unary_union(faces.geoms)
+
+
+def _laminate(pcb):
+    """Solid board material in board-relative mm.
+
+    When ``board_material_geometry`` cannot resolve the contours (e.g. small
+    closure gaps, duplicate or overlapping cutouts, ``fp_curve``), subtract
+    every other contour from the tessellated primary outline. An open path
+    beyond the schema's 0.01 mm join tolerance makes placement unsafe.
     """
-    from shapely import get_parts  # type: ignore[import-untyped]
     from shapely.geometry import LineString, Polygon
-    from shapely.ops import unary_union  # type: ignore[import-untyped]
 
     from kicad_tools.analysis.layout_quality import board_material_geometry
-    from kicad_tools.core.board_outline import board_outline_segments
-    from kicad_tools.core.outline_tessellation import DEFAULT_MAX_ERROR_MM
 
     material = board_material_geometry(pcb)
     if material is not None:
         return material
 
+    # The grid's primary outline represents a standalone arc with two chords.
+    # For containment that can put a site inside a concave notch.
     outline, error = pcb.get_board_outline_tessellated()
-    rim = Polygon(outline).exterior.buffer(_JOIN_TOLERANCE_MM + error + DEFAULT_MAX_ERROR_MM)
-    ox, oy = pcb._board_origin
-    edges = (
-        LineString([(ax - ox, ay - oy), (bx - ox, by - oy)])
-        for (ax, ay), (bx, by) in board_outline_segments(pcb._sexp)
-    )
-    others = [edge for edge in edges if not rim.covers(edge)]
-    if not others:
-        return board
-    # Strokes half the tolerance wide bridge the gaps; a closed contour's stroke is a ring.
-    strokes = get_parts(unary_union([edge.buffer(_JOIN_TOLERANCE_MM / 2) for edge in others]))
-    if any(not stroke.interiors for stroke in strokes):
-        raise ValueError(
-            "Edge.Cuts has an open contour besides the board outline; close or remove it "
-            "so fiducials can be kept off board cutouts"
-        )
-    return board.difference(unary_union([Polygon(stroke.exterior) for stroke in strokes]))
+    board = Polygon(outline)
+    if board.is_empty or not board.is_valid:
+        raise ValueError("board has no valid Edge.Cuts outline to place fiducials inside")
+    edges = pcb.get_board_outline_segments()
+    rim = board.exterior.buffer(_JOIN_TOLERANCE_MM + error + getattr(edges, "max_error_mm", 0.0))
+    others = [edge for edge in map(LineString, edges) if not rim.covers(edge)]
+    return board.difference(_cutout_area(others)) if others else board
 
 
 def eligible_sites(pcb, obstacles, keepout: float, edge_margin: float) -> list[tuple[float, float]]:
@@ -241,7 +256,9 @@ def eligible_sites(pcb, obstacles, keepout: float, edge_margin: float) -> list[t
     from shapely.strtree import STRtree  # type: ignore[import-untyped]
 
     board = _primary_outline(pcb)
-    inner = _laminate(pcb, board).buffer(-edge_margin)
+    material = _laminate(pcb)
+    boundary = material.boundary
+    inner = material.buffer(-edge_margin)
     if inner.is_empty:
         raise ValueError(f"board is too small for an edge margin of {edge_margin} mm")
     tree = STRtree(obstacles) if obstacles else None
@@ -252,7 +269,9 @@ def eligible_sites(pcb, obstacles, keepout: float, edge_margin: float) -> list[t
         for j in range(int((y1 - y0) / _GRID_STEP_MM) + 2):
             x, y = x0 + i * _GRID_STEP_MM, y0 + j * _GRID_STEP_MM
             pt = Point(x, y)
-            if not inner.contains(pt):
+            # The inset approximates round joins with chords, so a point just
+            # inside it can still be too close to a cutout corner.
+            if not inner.contains(pt) or boundary.distance(pt) < edge_margin:
                 continue
             if tree is not None:
                 disc = pt.buffer(keepout)

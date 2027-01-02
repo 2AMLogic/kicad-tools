@@ -272,6 +272,20 @@ def test_sites_clear_the_rim_of_a_cutout(tmp_path, capsys, cutout, first):
         assert opening.distance(Point(x + 100, y + 80)) >= 3.0
 
 
+def test_diagonal_cutout_corner_keeps_the_full_edge_margin(tmp_path):
+    """The polygonal inset admits (3.5, 3.5), just 2.996665 mm from the corner."""
+    from shapely.geometry import Point, box
+
+    cutout = _CUTOUT_RECT.replace("(start 102 82)", "(start 104.8 86.2)")
+    p = _write(tmp_path, _cutout_board(cutout))
+    opening = box(104.8, 86.2, 108, 88)
+    assert run_add_fiducials(p, sides="front") == 0
+    sites = [fp.position for fp in _fids(p)]
+    assert len(sites) == 3
+    for x, y in sites:
+        assert opening.distance(Point(x + 100, y + 80)) >= 3.0
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_cutout_rim_narrower_than_the_edge_margin_fails_without_writing(tmp_path, capsys, dry_run):
     """A 1 mm rim around an opening is board material, but not 3 mm of it."""
@@ -345,6 +359,40 @@ _BIG_CUTOUT = _edge_rect(102, 82, 114, 94)  # wide enough to hold a whole 3 mm m
 
 
 @pytest.mark.parametrize(
+    "slot",
+    [
+        pytest.param(_edge_rect(4.5, 2, 6.5, 15, gap=0.005), id="gapped-slot"),
+        pytest.param(
+            '(footprint "Conn:Slot" (layer "F.Cu") (at 4.5 2) '
+            '(property "Reference" "X1" (at 0 0 0) (layer "F.Fab")) '
+            '(fp_line (start 0 0) (end 2 0) (layer "Edge.Cuts")) '
+            '(fp_line (start 2 0) (end 2 13) (layer "Edge.Cuts")) '
+            '(fp_curve (pts (xy 2 13) (xy 2 14) (xy 0 14) (xy 0 13)) (layer "Edge.Cuts")) '
+            '(fp_line (start 0 13) (end 0 0) (layer "Edge.Cuts")))',
+            id="closed-footprint-slot",
+        ),
+    ],
+)
+def test_fallback_keeps_saved_sites_clear_of_semicircular_notch(tmp_path, slot):
+    """The two chords through the arc's midpoint leave (10, 6.5) inside the notch."""
+    from kicad_tools.analysis.layout_quality import board_material_geometry
+
+    text = _board(width=60, height=50, extra=slot).replace(
+        "(gr_line (start 0 0) (end 60 0)",
+        '(gr_line (start 0 0) (end 8 0) (layer "Edge.Cuts")) '
+        '(gr_arc (start 8 0) (mid 28 20) (end 48 0) (layer "Edge.Cuts")) '
+        "(gr_line (start 48 0) (end 60 0)",
+    )
+    p = _write(tmp_path, text)
+    assert board_material_geometry(PCB.load(p)) is None
+    assert run_add_fiducials(p, sides="front") == 0
+    sites = [fp.position for fp in _fids(p)]
+    assert len(sites) == 3
+    for x, y in sites:
+        assert math.hypot(x - 28, y) >= 20 + 3
+
+
+@pytest.mark.parametrize(
     "extra,gapped_outer,openings",
     [
         pytest.param(_CUTOUT_RECT, True, [(102, 82, 108, 88)], id="gapped-outer"),
@@ -352,6 +400,12 @@ _BIG_CUTOUT = _edge_rect(102, 82, 114, 94)  # wide enough to hold a whole 3 mm m
         pytest.param(_CUTOUT_CIRCLE, True, [(103, 83, 107, 87)], id="gapped-outer-circle"),
         pytest.param(
             _edge_rect(102, 82, 114, 94, gap=0.005), False, [(102, 82, 114, 94)], id="gapped-cutout"
+        ),
+        pytest.param(
+            _edge_rect(102, 82, 114, 94, gap=0.005) + _edge_rect(114, 94, 116, 96),
+            False,
+            [(102, 82, 114, 94), (114, 94, 116, 96)],
+            id="joinable-cutout-touching-closed-loop",
         ),
         pytest.param(_BIG_CUTOUT * 2, False, [(102, 82, 114, 94)], id="duplicated-cutout"),
         pytest.param(
@@ -387,7 +441,16 @@ def test_sites_clear_a_cutout_the_material_scan_refuses(tmp_path, extra, gapped_
     "extra",
     [
         pytest.param(_CUTOUT_RECT + _STRAY_LINE, id="stray-line"),
+        pytest.param(_CUTOUT_RECT + _STRAY_LINE * 2, id="duplicated-open-line"),
         pytest.param(_edge_rect(102, 82, 114, 94, gap=0.05), id="cutout-gap-beyond-tolerance"),
+        pytest.param(
+            _edge_rect(102, 82, 114, 94, gap=0.05) + _edge_rect(114, 94, 116, 96),
+            id="open-cutout-touching-closed-loop",
+        ),
+        pytest.param(
+            _BIG_CUTOUT + '(gr_line (start 102 88) (end 114 88) (layer "Edge.Cuts"))',
+            id="open-line-touching-loop-at-both-ends",
+        ),
     ],
 )
 def test_open_contour_beside_the_outline_fails_without_writing(tmp_path, capsys, extra):
