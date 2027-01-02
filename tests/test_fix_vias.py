@@ -3187,6 +3187,311 @@ def test_plane_stitch_native_refill_preserves_connection(tmp_path, via_x):
     assert refill("after") == []
 
 
+# --- Issue #12161: a pour on several layers needs its connection kept on each ---
+
+_ISOLATED_PLANE_FIXTURE = (
+    Path(__file__).parent / "fixtures/via_relocation/isolated_inner_plane.kicad_pcb"
+)
+
+
+def _pour_keepout(layer, x1, y1, x2, y2):
+    return f"""(zone (net "") (layer "{layer}") (hatch edge 0.5)
+      (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)
+        (footprints allowed))
+      (polygon (pts (xy {x1} {y1}) (xy {x2} {y1}) (xy {x2} {y2}) (xy {x1} {y2}))))"""
+
+
+# J1 gets no pour on In1.Cu, and the first relocation target (10.9016, 10) gets
+# none on In2.Cu. Only In2.Cu copper reaching back to the via's original
+# position then keeps J1 on GND after the move.
+_J1_OFF_IN1 = _pour_keepout("In1.Cu", 13, 13, 17, 17)
+_TARGET_OFF_IN2 = _pour_keepout("In2.Cu", 10.45, 9, 12, 11)
+
+
+def _foreign_in2(*points):
+    """A 0.1 mm OTHER-net track on In2.Cu through ``points``."""
+    return "".join(
+        f"""(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.1) (layer "In2.Cu")
+          (net "OTHER") (uuid "44444444-4444-4444-8444-{index:012d}"))"""
+        for index, ((x1, y1), (x2, y2)) in enumerate(zip(points, points[1:], strict=False))
+    )
+
+
+def _multilayer_pour_board(pour_layers, *extras):
+    """The isolated-plane fixture, unfilled, with its GND pour on ``pour_layers``.
+
+    ``None`` keeps one single-layer zone per inner layer (the control).
+    """
+    board, pour = _ISOLATED_PLANE_FIXTURE.read_text().split("(zone", 1)
+    pour = "(zone" + pour.split("(filled_polygon", 1)[0] + ")"
+    if pour_layers is None:
+        zones = pour + pour.replace("In1.Cu", "In2.Cu").replace("22222222", "33333333")
+    else:
+        zones = pour.replace('(layer "In1.Cu")', f"(layers {pour_layers})")
+    return board + zones + "".join(extras) + ")"
+
+
+# name -> (board, via position after the pass, stub layers written)
+_MULTILAYER_POUR_CASES = {
+    "one-zone-two-layers": (
+        _multilayer_pour_board('"In1.Cu" "In2.Cu"', _J1_OFF_IN1, _TARGET_OFF_IN2),
+        (10.9016, 10),
+        ["F.Cu", "In1.Cu", "In2.Cu"],
+    ),
+    "one-zone-per-layer": (
+        _multilayer_pour_board(None, _J1_OFF_IN1, _TARGET_OFF_IN2),
+        (10.9016, 10),
+        ["F.Cu", "In1.Cu", "In2.Cu"],
+    ),
+    "outer-wildcard": (
+        _multilayer_pour_board('"F&B.Cu"', _J1_OFF_IN1, _TARGET_OFF_IN2),
+        (10.9016, 10),
+        ["F.Cu", "B.Cu"],
+    ),
+    "all-wildcard": (
+        _multilayer_pour_board('"*.Cu"', _J1_OFF_IN1, _TARGET_OFF_IN2),
+        (10.9016, 10),
+        ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"],
+    ),
+    # Foreign In2.Cu copper beside the +X and +Y stubs: only the In2.Cu stub is
+    # blocked there, so the pass takes the third candidate (-X) instead.
+    "in2-stub-blocked-then-next-candidate": (
+        _multilayer_pour_board(
+            '"In1.Cu" "In2.Cu"',
+            _J1_OFF_IN1,
+            _TARGET_OFF_IN2,
+            _foreign_in2((10.4, 10.42), (10.5, 10.42)),
+        ),
+        (9.0984, 10),
+        ["F.Cu", "In1.Cu", "In2.Cu"],
+    ),
+    # A closed foreign loop on In2.Cu: every candidate either lands on it or
+    # needs an In2.Cu stub across it, so the via must stay where it is.
+    "in2-stub-blocked-everywhere": (
+        _multilayer_pour_board(
+            '"In1.Cu" "In2.Cu"',
+            _foreign_in2((9.38, 9.38), (10.62, 9.38), (10.62, 10.62), (9.38, 10.62), (9.38, 9.38)),
+        ),
+        (10, 10),
+        [],
+    ),
+}
+
+
+def _stub_layers_from(pcb, start):
+    return [s.layer for s in pcb.segments if s.start == start and s.end == pcb.vias[0].position]
+
+
+@pytest.mark.parametrize("case", _MULTILAYER_POUR_CASES)
+def test_plane_stitch_multilayer_pour_stubs_every_shared_layer(tmp_path, case):
+    text, position, stub_layers = _MULTILAYER_POUR_CASES[case]
+    board = _write(tmp_path, text)
+    pcb = PCB.load(board)
+    rules = get_mfr_design_rules("jlcpcb", 4, 1.0)
+    dry = relocate_in_pad_vias(pcb, rules, dry_run=True)
+    before = str(pcb._sexp)
+    existing = len(pcb.segments)
+    result = relocate_in_pad_vias(pcb, rules)
+    assert result == dry
+    assert pcb.vias[0].position == pytest.approx(position)
+    if not stub_layers:
+        assert not result.moved
+        assert [skip.uuid for skip in result.unresolvable] == [pcb.vias[0].uuid]
+        assert str(pcb._sexp) == before
+        return
+    assert [move.stub_layers for move in result.moved] == [stub_layers]
+    pcb.save(board)
+    saved = PCB.load(board)
+    assert saved.vias[0].position == pytest.approx(position)
+    # Every stub is real copper on a layer the board declares -- never the
+    # zone's literal ``F&B.Cu`` / ``*.Cu`` selector, which KiCad refuses to load.
+    assert _stub_layers_from(saved, (10, 10)) == stub_layers
+    assert len(saved.segments) == existing + len(stub_layers)
+
+
+def _kicad_cli_or_skip():
+    from kicad_tools.cli.runner import find_kicad_cli
+
+    native = find_kicad_cli()
+    if native is None:
+        pytest.skip(
+            "find_kicad_cli() found no kicad-cli install (checked PATH and common install locations)"
+        )
+    return native
+
+
+def _refill_unconnected(native, board, report):
+    """Refill and save ``board`` with native KiCad; return its unconnected items."""
+    import json
+    import subprocess
+
+    subprocess.run(
+        [
+            native,
+            "pcb",
+            "drc",
+            "--refill-zones",
+            "--save-board",
+            "--format",
+            "json",
+            "-o",
+            str(report),
+            str(board),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return json.loads(report.read_text())["unconnected_items"]
+
+
+@pytest.mark.parametrize("case", _MULTILAYER_POUR_CASES)
+def test_plane_stitch_multilayer_pour_native_refill_preserves_connection(tmp_path, case):
+    native = _kicad_cli_or_skip()
+    text, _position, stub_layers = _MULTILAYER_POUR_CASES[case]
+    board = _write(tmp_path, text)
+    # Check the starting point on a copy: refilling the input itself would cache
+    # a fill per layer in it, and the unfilled pour is the case under test.
+    before = tmp_path / "before.kicad_pcb"
+    before.write_text(text)
+    assert _refill_unconnected(native, before, tmp_path / "before.json") == []
+    pcb = PCB.load(board)
+    assert not any(zone.filled_polygons for zone in pcb.zones)
+    result = relocate_in_pad_vias(pcb, get_mfr_design_rules("jlcpcb", 4, 1.0))
+    assert bool(result.moved) == bool(stub_layers)
+    pcb.save(board)
+    assert _refill_unconnected(native, board, tmp_path / "after.json") == []
+
+
+def test_plane_stitch_partial_native_fill_keeps_unfilled_layer_stub(tmp_path):
+    """A cached fill on one layer of a pour proves nothing about the other."""
+    native = _kicad_cli_or_skip()
+    board = _write(tmp_path, _MULTILAYER_POUR_CASES["one-zone-two-layers"][0])
+    assert _refill_unconnected(native, board, tmp_path / "before.json") == []
+    pcb = PCB.load(board)
+    # KiCad reorders zones on save, so find the pour rather than index it.
+    (pour,) = (zone for zone in pcb.zones if zone.keepout is None)
+    assert set(pour.filled_polygon_layers) == {"In1.Cu", "In2.Cu"}
+    for zone in pcb._sexp.find_children("zone"):
+        zone.children[:] = [
+            child
+            for child in zone.children
+            if child.is_atom
+            or child.name != "filled_polygon"
+            or child.find("layer").get_string(0) != "In2.Cu"
+        ]
+    pcb.save(board)
+    pcb = PCB.load(board)
+    (pour,) = (zone for zone in pcb.zones if zone.keepout is None)
+    assert set(pour.filled_polygon_layers) == {"In1.Cu"}
+    result = relocate_in_pad_vias(pcb, get_mfr_design_rules("jlcpcb", 4, 1.0))
+    # The In1.Cu fill covers both via lands, so only In2.Cu needs its stub.
+    assert [move.stub_layers for move in result.moved] == [["F.Cu", "In2.Cu"]]
+    pcb.save(board)
+    assert _refill_unconnected(native, board, tmp_path / "after.json") == []
+
+
+_SOLID = "(xy 95 95) (xy 108 95) (xy 108 108) (xy 95 108)"
+_OLD_LAND_ISLAND = "(xy 99.6 99.6) (xy 100.4 99.6) (xy 100.4 100.4) (xy 99.6 100.4)"
+_AWAY_FROM_VIA = "(xy 104 104) (xy 107 104) (xy 107 107) (xy 104 107)"
+
+
+@pytest.mark.parametrize(
+    "fills,expected",
+    [
+        ({}, ["F.Cu", "In1.Cu", "In2.Cu"]),
+        # One layer's fill proves that layer only; the unfilled one keeps its stub.
+        ({"In1.Cu": _SOLID}, ["F.Cu", "In2.Cu"]),
+        ({"In2.Cu": _SOLID}, ["F.Cu", "In1.Cu"]),
+        ({"In1.Cu": _SOLID, "In2.Cu": _SOLID}, ["F.Cu"]),
+        # A fill that touches the old land without reaching the new one.
+        ({"In1.Cu": _OLD_LAND_ISLAND}, ["F.Cu", "In1.Cu", "In2.Cu"]),
+        ({"In1.Cu": _SOLID, "In2.Cu": _OLD_LAND_ISLAND}, ["F.Cu", "In2.Cu"]),
+        # A fill that never touched the via: nothing on that layer to preserve.
+        ({"In1.Cu": _AWAY_FROM_VIA}, ["F.Cu", "In2.Cu"]),
+    ],
+)
+def test_plane_fill_proof_is_per_layer_of_a_multilayer_pour(tmp_path, fills, expected):
+    board = _PCB_PLANE_STITCH_WITH_ZONE.replace(
+        '(0 "F.Cu" signal)', '(0 "F.Cu" signal) (1 "In1.Cu" power) (2 "In2.Cu" power)'
+    )
+    filled = "".join(
+        f'(filled_polygon (layer "{layer}") (pts {points}))' for layer, points in fills.items()
+    )
+    board = board.replace(
+        '(layer "F.Cu") (uuid "zone-gnd")', f'(layers "In1.Cu" "In2.Cu") (uuid "zone-gnd") {filled}'
+    )
+    pcb = PCB.load(_write(tmp_path, board))
+    result = relocate_in_pad_vias(pcb, get_mfr_design_rules("jlcpcb", 4, 1.0))
+    assert [move.stub_layers for move in result.moved] == [expected]
+    assert _stub_layers_from(pcb, (100, 100)) == expected
+
+
+@pytest.mark.parametrize(
+    "zone_layers,via,expected",
+    [
+        # The declared order does not matter; stubs follow the stackup.
+        ('(layers "B.Cu" "F.Cu")', '(layers "F.Cu" "B.Cu")', ["F.Cu", "B.Cu"]),
+        ('(layers "In2.Cu" "In1.Cu")', '(layers "F.Cu" "B.Cu")', ["F.Cu", "In1.Cu", "In2.Cu"]),
+        # A blind via takes only the pour layers its barrel reaches ...
+        ('(layers "*.Cu")', 'blind (layers "F.Cu" "In1.Cu")', ["F.Cu", "In1.Cu"]),
+        ('(layers "In1.Cu" "In2.Cu")', 'blind (layers "F.Cu" "In1.Cu")', ["F.Cu", "In1.Cu"]),
+        ('(layers "F&B.Cu")', 'blind (layers "F.Cu" "In2.Cu")', ["F.Cu"]),
+        # ... including a layer between its ends that it does not name ...
+        ('(layer "In1.Cu")', 'blind (layers "F.Cu" "In2.Cu")', ["F.Cu", "In1.Cu"]),
+        # ... and has no pour to move into when they share no layer.
+        ('(layers "In2.Cu" "B.Cu")', 'blind (layers "F.Cu" "In1.Cu")', None),
+        ('(layer "B.Cu")', 'blind (layers "F.Cu" "In2.Cu")', None),
+    ],
+)
+def test_plane_stub_layers_are_the_layers_via_and_pour_share(tmp_path, zone_layers, via, expected):
+    board = _PCB_PLANE_STITCH_WITH_ZONE.replace(
+        '(0 "F.Cu" signal)', '(0 "F.Cu" signal) (1 "In1.Cu" power) (2 "In2.Cu" power)'
+    )
+    kind, _, span = via.rpartition("(layers")
+    board = board.replace("(via (at 100 100)", f"(via {kind}(at 100 100)")
+    board = board.replace('(drill 0.3) (layers "F.Cu" "B.Cu")', f"(drill 0.3) (layers{span}")
+    board = board.replace('(layer "F.Cu") (uuid "zone-gnd")', f'{zone_layers} (uuid "zone-gnd")')
+    pcb = PCB.load(_write(tmp_path, board))
+    before = str(pcb._sexp)
+    result = relocate_in_pad_vias(pcb, get_mfr_design_rules("jlcpcb", 4, 1.0))
+    if expected is None:
+        assert not result.moved
+        assert "no same-net zone on a via layer" in result.unresolvable[0].reason
+        assert str(pcb._sexp) == before
+        return
+    assert [move.stub_layers for move in result.moved] == [expected]
+    assert _stub_layers_from(pcb, (100, 100)) == expected
+
+
+def test_plane_stub_list_written_is_the_list_that_was_checked(tmp_path, monkeypatch):
+    import importlib
+
+    relocation = importlib.import_module("kicad_tools.cli.relocate_in_pad_vias")
+    pcb = PCB.load(_write(tmp_path, _MULTILAYER_POUR_CASES["one-zone-two-layers"][0]))
+    gate = relocation._check_stub_clearance
+    checked = []
+
+    def record(pcb, via, target, stub_layers, *args):
+        reason = gate(pcb, via, target, stub_layers, *args)
+        checked.append((target, stub_layers, reason))
+        return reason
+
+    monkeypatch.setattr(relocation, "_check_stub_clearance", record)
+    monkeypatch.setattr(
+        relocation,
+        "_plane_stub_layers",
+        lambda *args, real=relocation._plane_stub_layers: real(*args) if not checked else [],
+    )
+    result = relocate_in_pad_vias(pcb, get_mfr_design_rules("jlcpcb", 4, 1.0))
+    # The layer list is derived once, checked, and then written as checked: a
+    # second derivation after the check (empty here) must not replace it.
+    ((target, stub_layers, reason),) = checked
+    assert target == pytest.approx((10.9016, 10))
+    assert stub_layers == ["F.Cu", "In1.Cu", "In2.Cu"] and reason is None
+    assert result.moved[0].stub_layers == stub_layers
+    assert _stub_layers_from(pcb, (10, 10)) == stub_layers
+
+
 def test_plane_stitch_partial_success_preserves_blocked_via(tmp_path, monkeypatch):
     import importlib
 

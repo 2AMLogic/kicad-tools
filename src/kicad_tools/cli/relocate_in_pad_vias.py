@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING
@@ -69,6 +69,12 @@ from shapely.geometry import LineString, Point, Polygon, box  # type: ignore[imp
 
 from kicad_tools.cli.stitch_cmd import point_in_polygon
 from kicad_tools.core.geometry import point_to_segment_distance
+from kicad_tools.core.layers import (
+    COPPER_LAYER_ORDER,
+    is_declared_copper_layer,
+    pad_copper_layers,
+    via_spans_layer,
+)
 from kicad_tools.schema.pcb import source_path_of
 from kicad_tools.validate.rules.base import WRITER_CLEARANCE_MARGIN_MM
 from kicad_tools.validate.rules.via_pad_geometry import (
@@ -239,42 +245,40 @@ _PLANE_DIRECTIONS: tuple[tuple[float, float], ...] = (
 )
 
 
-def _via_spans_zone_layer(via: Via, zone: Zone) -> bool:
-    """True when ``zone.layer`` is a copper layer the ``via`` connects on.
+def _same_net_pours(pcb: PCB, via: Via, net_name: str) -> Iterator[tuple[Zone, list[str]]]:
+    """Yield each same-net pour with the copper layers it shares with ``via``.
 
-    A candidate is only plane-legal on layers the via actually touches.  A via
-    whose ``layers`` list names the zone layer clearly spans it; a full
-    through-hole via (both ``F.Cu`` and ``B.Cu`` present) passes through every
-    copper layer, so any copper zone layer counts.
+    A pour may declare several layers or a wildcard (``(layers "In1.Cu"
+    "In2.Cu")``, ``*.Cu``, ``F&B.Cu``), so ``zone.layer`` -- only the first
+    token -- names neither every layer the pour is on nor always a real one
+    (Issue #12161). The yielded layers are the board's enabled copper layers
+    the via barrel reaches, front to back; a pour sharing none is not yielded.
+
+    Keepouts are rule areas, not pours. Net matching is by number when the via
+    has one, falling back to name (KiCad 10 may emit ``(net "GND")`` with no
+    numeric id).
     """
-    via_layers = set(via.layers)
-    if zone.layer in via_layers:
-        return True
-    if "F.Cu" in via_layers and "B.Cu" in via_layers and zone.layer.endswith(".Cu"):
-        return True
-    return False
-
-
-def _same_net_zone_boundaries(pcb: PCB, via: Via, net_name: str) -> list[list[tuple[float, float]]]:
-    """Return boundary polygons of same-net zones on a layer the via spans.
-
-    Boundaries restrict the candidate search; they do not prove connectivity.
-    Actual filled copper or explicit stubs preserve the original attachment.
-    Net matching is by number when both are non-zero, falling back to name
-    (KiCad 10 may emit ``(net "GND")`` with no numeric id).
-    """
-    polygons: list[list[tuple[float, float]]] = []
+    enabled = [
+        layer.name
+        for layer in pcb.layers.values()
+        if is_declared_copper_layer(layer.name, layer.type)
+    ]
     for zone in pcb.zones:
-        net_matches = (via.net_number != 0 and zone.net_number == via.net_number) or (
-            bool(net_name) and zone.net_name == net_name
-        )
-        if not net_matches:
+        if zone.keepout is not None:
             continue
-        if not _via_spans_zone_layer(via, zone):
+        if not (
+            (via.net_number and zone.net_number == via.net_number)
+            or (net_name and zone.net_name == net_name)
+        ):
             continue
-        if zone.polygon:
-            polygons.append(zone.polygon)
-    return polygons
+        declared = pad_copper_layers(zone.layers or [zone.layer], enabled)
+        shared = [
+            layer
+            for layer in COPPER_LAYER_ORDER
+            if layer in declared and via_spans_layer(via.layers, layer)
+        ]
+        if shared:
+            yield zone, shared
 
 
 def _plane_stub_layers(
@@ -284,7 +288,9 @@ def _plane_stub_layers(
 
     Only one actual solid fill component covering both complete via lands is
     sufficient evidence to omit a stub. Boundary membership, holes, and separate
-    islands cannot establish continuity. Missing fills retain explicit copper.
+    islands cannot establish continuity. Missing fills retain explicit copper,
+    judged per layer: a fill on one layer of a multilayer pour proves nothing
+    about its other layers.
     Stubs use the via diameter to preserve its entire original copper land,
     including edge-only pad contacts and multiple pads touching the annulus.
     """
@@ -294,28 +300,26 @@ def _plane_stub_layers(
     new_land = Point(target).buffer(via.size / 2)
     layers = [_pad_copper_layer(pad)]
     connected_layers: set[str] = set()
-    for zone in pcb.zones:
-        if zone.keepout is not None or not _via_spans_zone_layer(via, zone):
-            continue
-        if not (
-            (via.net_number and zone.net_number == via.net_number)
-            or (net_name and zone.net_name == net_name)
-        ):
-            continue
-        # Preserve potential original attachments when no fill is available.
-        if not zone.filled_polygons and point_in_polygon(*via.position, zone.polygon):
-            layers.append(zone.layer)
+    for zone, shared in _same_net_pours(pcb, via, net_name):
+        filled: set[str] = set()
+        touched: set[str] = set()
         for index, points in enumerate(zone.filled_polygons):
             layer = zone.filled_polygon_layer(index)
             solid = ConnectivityValidator._fill_solid_region(points)
-            if solid is None:
+            if layer not in shared or solid is None:
                 continue
+            filled.add(layer)
             components = list(solid.geoms) if hasattr(solid, "geoms") else [solid]
             for component in components:
                 if component.intersects(old_land):
-                    layers.append(layer)
+                    touched.add(layer)
                 if component.covers(old_land) and component.covers(new_land):
                     connected_layers.add(layer)
+        # Preserve potential original attachments on each layer with no fill.
+        inside = point_in_polygon(*via.position, zone.polygon)
+        layers.extend(
+            layer for layer in shared if layer in touched or (inside and layer not in filled)
+        )
     return list(dict.fromkeys(layer for layer in layers if layer and layer not in connected_layers))
 
 
@@ -331,7 +335,7 @@ def _first_offpad_plane_candidate(
     pad: Pad,
     net_name: str,
     min_hole_clearance: float | None = None,
-) -> tuple[float, float] | None:
+) -> tuple[tuple[float, float], list[str]] | None:
     """Find the first plane-legal, clearance-safe off-pad location for a via.
 
     Walks the 8-direction x 3-offset ladder from the pad centre.  A candidate is
@@ -339,8 +343,10 @@ def _first_offpad_plane_candidate(
     copper radius), (b) lands inside a same-net zone boundary polygon, and (c)
     introduces no other-net clearance or hole-to-hole violation
     (:func:`_check_clearance`), including every required connection stub.
-    Returns ``None`` when every candidate fails --
-    the caller then reports the via as ``unresolvable`` and leaves it in place.
+    Returns the location with the stub layers that were checked for it, so the
+    caller writes exactly the copper that passed. Returns ``None`` when every
+    candidate fails -- the caller then reports the via as ``unresolvable`` and
+    leaves it in place.
     """
     pad_cx = (bbox[0] + bbox[2]) / 2.0
     pad_cy = (bbox[1] + bbox[3]) / 2.0
@@ -384,7 +390,7 @@ def _first_offpad_plane_candidate(
                 pcb, via, (nx, ny), stub_layers, via.size, min_clearance, min_hole_clearance
             ):
                 continue
-            return (nx, ny)
+            return (nx, ny), stub_layers
 
     return None
 
@@ -1640,7 +1646,9 @@ def relocate_in_pad_vias(
             # Preserve both the surface land and original plane attachment.
             # A zone outline selects candidates; only filled copper proves a
             # connection that can safely omit its layer's stub.
-            zone_polygons = _same_net_zone_boundaries(pcb, via, net_name)
+            zone_polygons = [
+                zone.polygon for zone, _ in _same_net_pours(pcb, via, net_name) if zone.polygon
+            ]
             if not zone_polygons:
                 result.unresolvable.append(
                     ViaRelocationSkip(
@@ -1658,7 +1666,7 @@ def relocate_in_pad_vias(
                 )
                 continue
 
-            target = _first_offpad_plane_candidate(
+            candidate = _first_offpad_plane_candidate(
                 pcb,
                 via,
                 bbox,
@@ -1671,7 +1679,7 @@ def relocate_in_pad_vias(
                 net_name,
                 min_hole_clearance,
             )
-            if target is None:
+            if candidate is None:
                 result.unresolvable.append(
                     ViaRelocationSkip(
                         x=vx,
@@ -1689,11 +1697,10 @@ def relocate_in_pad_vias(
                 )
                 continue
 
-            new_x, new_y = target
-            plane_stub_layers = _plane_stub_layers(pcb, via, pad, target, net_name)
+            (new_x, new_y), plane_stub_layers = candidate
             if not dry_run:
                 moved_ok = _persist_via_with_stubs(
-                    pcb, via, target, plane_stub_layers, via.size, net_name
+                    pcb, via, (new_x, new_y), plane_stub_layers, via.size, net_name
                 )
                 if not moved_ok:
                     result.unresolvable.append(
