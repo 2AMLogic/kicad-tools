@@ -48,7 +48,7 @@ from kicad_tools.core.arcs import arc_sweep
 from kicad_tools.core.board_outline import board_outline_bounds, outline_graphics
 from kicad_tools.core.sexp_file import save_pcb
 from kicad_tools.geometry.courtyard import _courtyard_polygon, _fp_transform, _side_has_geometry
-from kicad_tools.schema.pcb import PCB, _is_footprint_tag
+from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp.parser import SExp, parse_file
 
 # Issue #5240: the numeric defaults live in the dependency-free
@@ -208,18 +208,6 @@ def references_over_holes(pcb: PCB, *, include_vias: bool = True) -> set[str]:
         for violation in check_silk_hole_overlap(pcb, include_vias=include_vias).violations
         if violation.items and violation.items[0].endswith(suffix)
     }
-
-
-def _find_all_footprints(doc: SExp) -> list[SExp]:
-    """Return every footprint node in *doc*, in document order.
-
-    Mirrors ``repair_silkscreen._find_all_footprints`` / matches both the
-    modern ``(footprint ...)`` spelling and the legacy pre-KiCad-6
-    ``(module ...)`` spelling.
-    """
-    return [
-        node for child in doc.children for node in child.iter_all() if _is_footprint_tag(node.name)
-    ]
 
 
 def _find_reference_node(footprint: Footprint) -> SExp | None:
