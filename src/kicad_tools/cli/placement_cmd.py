@@ -1537,6 +1537,9 @@ def cmd_optimize(args) -> int:
         fixed_refs=fixed_refs,
         boundary_margin=boundary_margin,
         use_routing_fitness=getattr(args, "use_routing_fitness", False),
+        # The save-time check below holds these caps to their schematic pin,
+        # so the cluster springs must pull them to the same pin (issue #12128).
+        designated_pins={ref: pin for group in groups for ref, pin in group.associated},
     )
 
     # Create and run workflow

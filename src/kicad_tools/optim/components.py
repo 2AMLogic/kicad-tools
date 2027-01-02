@@ -234,6 +234,9 @@ class FunctionalCluster:
         members: List of other component reference designators in the cluster
         max_distance_mm: Maximum allowed distance from anchor center (in mm)
         anchor_pin: Optional specific pin on anchor that members should be near
+        member_pins: Optional member reference -> the anchor pin that member
+            serves. Power clusters use it to spring each bypass capacitor to
+            its own supply pin; members left out are paired by distance.
     """
 
     cluster_type: ClusterType
@@ -241,6 +244,7 @@ class FunctionalCluster:
     members: list[str] = field(default_factory=list)  # Other components in cluster
     max_distance_mm: float = 5.0  # Maximum distance from anchor
     anchor_pin: str | None = None  # Specific pin on anchor (e.g., "VCC")
+    member_pins: dict[str, str] = field(default_factory=dict)  # Member -> anchor pin
 
     @property
     def all_components(self) -> list[str]:

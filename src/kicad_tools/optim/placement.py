@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from kicad_tools.acceleration.kernels.placement import PlacementGPUAccelerator
     from kicad_tools.optim.zones import PlacementZone
     from kicad_tools.performance import PerformanceConfig
+    from kicad_tools.placement.decoupling import SupplyPin
     from kicad_tools.schema.pcb import PCB
 
 __all__ = ["PlacementOptimizer"]
@@ -206,6 +207,7 @@ class PlacementOptimizer:
         perf_config: PerformanceConfig | None = None,
         allow_estimated_outline: bool = False,
         mating_faces: Mapping[str, float] | None = None,
+        designated_pins: Mapping[str, SupplyPin] | None = None,
     ) -> PlacementOptimizer:
         """
         Create optimizer from a loaded PCB.
@@ -234,6 +236,12 @@ class PlacementOptimizer:
                 also rotated to face off-board (issue #4450). Ignored when
                 ``edge_detect`` is False; references not in the map keep the
                 translation-only edge behavior.
+            designated_pins: Optional ``{capacitor reference: supply pin}``
+                map of the bypass capacitors whose IC pin the schematic
+                designates (issue #12128). With clustering enabled, those
+                capacitors are clustered with, and sprung to, that pin
+                instead of the one the distance pairing would pick. Ignored
+                when clustering is off.
 
         Raises:
             ValueError: If the board outline cannot be parsed from Edge.Cuts
@@ -396,7 +404,9 @@ class PlacementOptimizer:
         if use_clustering:
             from kicad_tools.optim.clustering import detect_functional_clusters
 
-            clusters = detect_functional_clusters(optimizer.components)
+            clusters = detect_functional_clusters(
+                optimizer.components, designated_pins=designated_pins
+            )
             for cluster in clusters:
                 optimizer.add_cluster(cluster)
 
@@ -988,9 +998,12 @@ class PlacementOptimizer:
         """Spring each POWER-cluster cap to its assigned IC supply pin.
 
         Uses :func:`kicad_tools.placement.decoupling.assign_caps_to_pins` on
-        the current pin positions. Returns False (caller falls back to the
-        anchor-centre springs) when no member shares a non-ground net with
-        the anchor.
+        the current pin positions. A cap listed in ``cluster.member_pins``
+        takes that pin (issue #12128): the detector records its own pairing
+        there, including the pins the schematic designates, so the springs
+        pull each cap to the pin the save-time decoupling check measures.
+        Returns False (caller falls back to the anchor-centre springs) when
+        no member shares a non-ground net with the anchor.
         """
         from kicad_tools.placement.decoupling import (
             DecouplingCap,
@@ -1026,7 +1039,16 @@ class PlacementOptimizer:
         for net_name, (caps, pins) in groups.items():
             if not caps:
                 continue
-            group = DecouplingGroup(net_name, tuple(caps), tuple(pins))
+            group = DecouplingGroup(
+                net_name,
+                tuple(caps),
+                tuple(pins),
+                tuple(
+                    (cap.reference, SupplyPin(anchor_comp.ref, cluster.member_pins[cap.reference]))
+                    for cap in caps
+                    if cap.reference in cluster.member_pins
+                ),
+            )
             for cap, supply_pin, _ in assign_caps_to_pins(group, positions):
                 self.springs.append(
                     Spring(

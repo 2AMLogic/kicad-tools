@@ -28,6 +28,7 @@ from kicad_tools.placement.decoupling import (
     SupplyPin,
     apply_cap_associations,
     assign_caps_to_pins,
+    designate_cap_pins,
     identify_decoupling_groups,
     parse_capacitance_farads,
     snap_decoupling_caps,
@@ -128,6 +129,15 @@ class TestApplyCapAssociations:
     def test_no_associations_leaves_groups_unchanged(self):
         groups = self._groups()
         assert apply_cap_associations(groups, []) == groups
+
+    def test_designate_cap_pins_is_the_mapping_form(self):
+        """Issue #12128: the cluster detector holds the pairs, not the records."""
+        groups = self._groups()
+        named = {"C1": SupplyPin("U2", "1"), "C2": SupplyPin("U9", "4"), "C7": SupplyPin("U1", "1")}
+        [out] = designate_cap_pins(groups, named)
+        # C2 names a pin off the rail and C7 is not on it: both stay greedy.
+        assert out.associated == (("C1", SupplyPin("U2", "1")),)
+        assert designate_cap_pins(groups, {}) == groups
 
 
 def test_parse_capacitance_farads():
@@ -622,6 +632,49 @@ def test_placement_optimize_checks_routing_on_the_serialized_candidate(
     )
     assert source.read_bytes() == original
     assert output.read_bytes() == b"previous destination"
+
+
+@pytest.mark.parametrize("strategy", ["force-directed", "evolutionary", "hybrid"])
+def test_placement_optimize_cluster_follows_designated_pins(
+    swapped_board, tmp_path, capsys, monkeypatch, strategy
+):
+    """Issue #12128: ``--cluster`` pulls each cap to the pin the save check measures."""
+    from kicad_tools.optim import ClusterDetector, ClusterType, PlacementOptimizer
+    from kicad_tools.schema.pcb import PCB
+
+    source = swapped_board()
+    # C1 sits beside U2 and C2 beside U1, so distance alone pairs them that
+    # way; the schematic draws C1 on U1 and C2 on U2.
+    parts = PlacementOptimizer.from_pcb(PCB.load(str(source))).components
+    by_distance = ClusterDetector(parts).detect_power_clusters()
+    assert {c.anchor: c.members for c in by_distance} == {"U1": ["C2"], "U2": ["C1"]}
+
+    seen = []
+    add_cluster = PlacementOptimizer.add_cluster
+
+    def record(self, cluster):
+        add_cluster(self, cluster)
+        seen.append((self, cluster))
+
+    monkeypatch.setattr(PlacementOptimizer, "add_cluster", record)
+    rc, result = _placement_result(
+        capsys,
+        source,
+        ["--cluster", "--strategy", strategy, "--generations", "1", "--population", "4"],
+        "-o",
+        str(tmp_path / "placed.kicad_pcb"),
+    )
+    assert rc == 0 and result["success"], result
+
+    power = {c.anchor: c.member_pins for _, c in seen if c.cluster_type == ClusterType.POWER}
+    assert power == {"U1": {"C1": "1"}, "U2": {"C2": "1"}}
+    optimizer = seen[0][0]
+    springs = {
+        s.comp2_ref: (s.comp1_ref, s.pin1_num)
+        for s in optimizer.springs
+        if s.net_name == "_cluster_power"
+    }
+    assert springs == {"C1": ("U1", "1"), "C2": ("U2", "1")}
 
 
 def test_placement_optimize_no_designations(swapped_board, placement_mode, tmp_path, capsys):

@@ -256,6 +256,177 @@ class TestClusterDetector:
         assert len(timing_clusters) == 0
 
 
+def _rail_ic(ref: str, x: float, rail: str = "+3V3", ground: str = "GND") -> Component:
+    """An IC with one supply pin at its origin and one ground pin."""
+    return Component(
+        ref=ref,
+        x=x,
+        y=0.0,
+        pins=[
+            Pin(number="1", x=x, y=0.0, net=1, net_name=rail),
+            Pin(number="2", x=x, y=2.0, net=2, net_name=ground),
+        ],
+    )
+
+
+def _rail_cap(ref: str, x: float, rail: str = "+3V3", ground: str = "GND") -> Component:
+    """A capacitor from the rail to ground, 1 mm beside ``x``."""
+    return Component(
+        ref=ref,
+        x=x,
+        y=0.0,
+        pins=[
+            Pin(number="1", x=x, y=0.0, net=1, net_name=rail),
+            Pin(number="2", x=x + 1.0, y=0.0, net=2, net_name=ground),
+        ],
+    )
+
+
+def _power_members(components: list[Component], **kwargs) -> dict[str, list[str]]:
+    clusters = ClusterDetector(components).detect_power_clusters(**kwargs)
+    assert all(c.cluster_type == ClusterType.POWER for c in clusters)
+    return {c.anchor: c.members for c in clusters}
+
+
+class TestPowerClustersSharedPairing:
+    """Power clusters come from the shared decoupling pairing (issue #12128)."""
+
+    def test_two_ics_sharing_a_rail_each_get_capacitors(self):
+        parts = [
+            _rail_ic("U1", 10.0),
+            _rail_ic("U2", 50.0),
+            _rail_cap("C1", 11.0),
+            _rail_cap("C2", 51.0),
+        ]
+        # The first IC in the list used to take every capacitor on the rail.
+        assert _power_members(parts) == {"U1": ["C1"], "U2": ["C2"]}
+
+    def test_every_pin_gets_a_capacitor_before_any_gets_a_second(self):
+        # All three capacitors sit beside U1; U2 is 40 mm away.
+        parts = [
+            _rail_ic("U1", 10.0),
+            _rail_ic("U2", 50.0),
+            _rail_cap("C1", 11.0),
+            _rail_cap("C2", 12.0),
+            _rail_cap("C3", 13.0),
+        ]
+        assert _power_members(parts) == {"U1": ["C1", "C2"], "U2": ["C3"]}
+
+    def test_result_does_not_depend_on_component_order(self):
+        import itertools
+
+        parts = [
+            _rail_ic("U1", 10.0),
+            _rail_ic("U2", 50.0),
+            _rail_ic("U3", 90.0),
+            _rail_cap("C1", 12.0),
+            _rail_cap("C2", 52.0),
+            _rail_cap("C3", 88.0),
+            _rail_cap("C4", 30.0),
+        ]
+        expected = ClusterDetector(parts).detect_power_clusters()
+        assert [c.anchor for c in expected] == ["U1", "U2", "U3"]
+        for order in itertools.permutations(parts):
+            assert ClusterDetector(list(order)).detect_power_clusters() == expected
+
+    def test_member_pins_record_the_supply_pin_each_capacitor_was_given(self):
+        ic = Component(
+            ref="U1",
+            pins=[
+                Pin(number="7", x=0.0, y=0.0, net=1, net_name="VDD"),
+                Pin(number="9", x=10.0, y=0.0, net=1, net_name="VDD"),
+                Pin(number="8", x=5.0, y=5.0, net=2, net_name="GND"),
+            ],
+        )
+        [cluster] = ClusterDetector(
+            [ic, _rail_cap("C1", 1.0, "VDD"), _rail_cap("C2", 9.0, "VDD")]
+        ).detect_power_clusters()
+        assert cluster.members == ["C1", "C2"]
+        assert cluster.member_pins == {"C1": "7", "C2": "9"}
+        assert cluster.max_distance_mm == 3.0
+
+    @pytest.mark.parametrize("rail", ["+3.3V", "VBUS", "VM", "V3P3"])
+    def test_common_rail_names_are_recognised(self, rail):
+        parts = [_rail_ic("U1", 10.0, rail), _rail_cap("C1", 11.0, rail)]
+        assert _power_members(parts) == {"U1": ["C1"]}
+
+    def test_power_ground_net_is_recognised(self):
+        parts = [_rail_ic("U1", 10.0, "VCC", "PGND"), _rail_cap("C1", 11.0, "VCC", "PGND")]
+        assert _power_members(parts) == {"U1": ["C1"]}
+
+    def test_ic_prefixed_reference_anchors_a_cluster(self):
+        parts = [_rail_ic("IC1", 10.0), _rail_cap("C1", 11.0)]
+        assert _power_members(parts) == {"IC1": ["C1"]}
+
+    @pytest.mark.parametrize(
+        "rail, ground",
+        [
+            ("VCC", "VEE"),  # between two supplies
+            ("VCC", "0V"),  # not a ground name the shared classifier knows
+            ("PWR_IN", "GND"),  # not a rail name
+            ("VIN_SENSE", "GND"),  # a signal that mentions a rail
+            ("VOUT_FB", "GND"),
+        ],
+    )
+    def test_not_a_bypass_capacitor(self, rail, ground):
+        # ``kct optimize-placement`` already treats these this way.
+        parts = [_rail_ic("U1", 10.0, rail, ground), _rail_cap("C1", 11.0, rail, ground)]
+        assert _power_members(parts) == {}
+
+    def test_three_pad_capacitor_is_not_a_bypass_capacitor(self):
+        cap = _rail_cap("C1", 11.0)
+        cap.pins.append(Pin(number="3", x=12.0, y=1.0, net=2, net_name="GND"))
+        assert _power_members([_rail_ic("U1", 10.0), cap]) == {}
+
+    def test_designated_pin_overrides_the_distance_pairing(self):
+        from kicad_tools.placement.decoupling import SupplyPin
+
+        parts = [
+            _rail_ic("U1", 10.0),
+            _rail_ic("U2", 50.0),
+            _rail_cap("C1", 11.0),
+            _rail_cap("C2", 51.0),
+        ]
+        # The schematic says both capacitors serve U2, though C1 sits beside U1.
+        designated = {"C1": SupplyPin("U2", "1"), "C2": SupplyPin("U2", "1")}
+        [cluster] = ClusterDetector(parts).detect_power_clusters(designated)
+        assert (cluster.anchor, cluster.members) == ("U2", ["C1", "C2"])
+        assert cluster.member_pins == {"C1": "1", "C2": "1"}
+        assert detect_functional_clusters(
+            parts, include_driver=False, designated_pins=designated
+        ) == [cluster]
+
+    def test_designation_naming_a_pin_off_the_rail_is_ignored(self):
+        from kicad_tools.placement.decoupling import SupplyPin
+
+        parts = [_rail_ic("U1", 10.0), _rail_ic("U2", 50.0), _rail_cap("C1", 11.0)]
+        # U2 pad 2 is its ground pin, not a supply pin on C1's rail.
+        assert _power_members(parts, designated_pins={"C1": SupplyPin("U2", "2")}) == {"U1": ["C1"]}
+
+    def test_board_06_no_longer_gives_one_ic_the_whole_rail(self):
+        """Swapping two footprints used to move all 17 capacitors (issue #12128)."""
+        from pathlib import Path
+
+        from kicad_tools.schema.pcb import PCB
+
+        board = Path(__file__).parent.parent / "boards/06-diffpair-test/output"
+        parts = PlacementOptimizer.from_pcb(
+            PCB.load(str(board / "diffpair_test.kicad_pcb"))
+        ).components
+        first = _power_members(parts)
+
+        swapped = list(parts)
+        u1, u2 = (next(i for i, c in enumerate(parts) if c.ref == ref) for ref in ("U1", "U2"))
+        swapped[u1], swapped[u2] = swapped[u2], swapped[u1]
+        assert _power_members(swapped) == first
+
+        ics = {c.ref for c in parts if c.ref.startswith("U")}
+        assert set(first) == ics and len(ics) > 1
+        sizes = [len(members) for members in first.values()]
+        assert max(sizes) - min(sizes) <= 1
+        assert sum(sizes) == len({cap for members in first.values() for cap in members})
+
+
 class TestDetectFunctionalClusters:
     """Tests for the top-level detect_functional_clusters function."""
 

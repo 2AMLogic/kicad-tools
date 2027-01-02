@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from kicad_tools.optim.keepout import KeepoutZone
     from kicad_tools.optim.placement import PlacementOptimizer
     from kicad_tools.placement.conflict import Conflict
+    from kicad_tools.placement.decoupling import SupplyPin
     from kicad_tools.router.primitives import Route
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.violations import DRCResults
@@ -206,6 +207,11 @@ class WorkflowConfig:
     # Fixed components (list of reference designators)
     fixed_refs: list[str] = field(default_factory=list)
 
+    # Bypass capacitor reference -> the IC supply pin its schematic designates
+    # (issue #12128). With ``enable_clustering``, those capacitors are
+    # clustered with that pin instead of the one the distance pairing picks.
+    designated_pins: dict[str, SupplyPin] = field(default_factory=dict)
+
     # Routing-based fitness (KiCad-2 / Issue #2720).
     # When True, the evolutionary / hybrid strategies construct a
     # ``CppAstarRoutingEvaluator`` from the loaded PCB and inject it into the
@@ -326,6 +332,7 @@ class OptimizationWorkflow:
             fixed_refs=self.config.fixed_refs,
             enable_clustering=self.config.enable_clustering,
             edge_detect=self.config.edge_detect,
+            designated_pins=self.config.designated_pins,
         )
 
         # Add constraints if loaded
@@ -459,6 +466,7 @@ class OptimizationWorkflow:
             fixed_refs=self.config.fixed_refs,
             enable_clustering=self.config.enable_clustering,
             routing_evaluator=routing_evaluator,
+            designated_pins=self.config.designated_pins,
         )
 
         # Add keepout zones
@@ -532,6 +540,7 @@ class OptimizationWorkflow:
             fixed_refs=self.config.fixed_refs,
             enable_clustering=self.config.enable_clustering,
             routing_evaluator=routing_evaluator,
+            designated_pins=self.config.designated_pins,
         )
 
         # Add keepout zones

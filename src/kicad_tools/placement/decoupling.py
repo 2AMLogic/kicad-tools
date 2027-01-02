@@ -11,12 +11,13 @@ This module supplies the term in three steps:
 
 1. :func:`identify_decoupling_groups` finds the decoupling structure in the
    netlist. A *decoupling cap* is a capacitor (``C<n>``) with one pad on a
-   supply net and the other on ground. A *supply pin* is an IC (``U<n>``) pad
-   on the same supply net. Net names are classified by the shared
-   :func:`~kicad_tools.router.net_class.is_power_rail_name` /
+   supply net and the other on ground. A *supply pin* is an IC (``U<n>`` or
+   ``IC<n>``) pad on the same supply net. Net names are classified by the
+   shared :func:`~kicad_tools.router.net_class.is_power_rail_name` /
    :func:`~kicad_tools.router.net_class.is_ground_rail_name`, the same
    classifiers the ``decoupling_proximity`` FOM term uses after #5939. The
-   reference predicates are that term's own helpers. When the PCB carries
+   capacitor predicate is that term's own helper; the IC predicate also
+   accepts ``IC<n>`` (issue #12128). When the PCB carries
    schematic pin types (``(pintype "power_in")``, #5985), they are used as
    extra evidence: a net with a ``power_in``/``power_out`` IC pin counts as a
    supply, and an IC pin on a supply net that is typed as something else (an
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -61,6 +63,7 @@ __all__ = [
     "compute_decoupling_distance",
     "compute_pin_coverage",
     "decoupling_pairs",
+    "designate_cap_pins",
     "identify_decoupling_groups",
     "parse_capacitance_farads",
     "schematic_cap_associations",
@@ -69,6 +72,8 @@ __all__ = [
 
 PadKey = tuple[str, str]
 """``(reference, pad_number)``."""
+
+_IC_REFERENCE = re.compile(r"(U|IC)\d", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -429,9 +434,8 @@ def _is_capacitor(reference: str) -> bool:
 
 
 def _is_ic(reference: str) -> bool:
-    from kicad_tools.optim.fom_electrical import _looks_like_ic
-
-    return _looks_like_ic(reference)
+    """``U1`` or ``IC1``: an IC with supply pins to decouple (issue #12128)."""
+    return _IC_REFERENCE.match(reference or "") is not None
 
 
 def identify_decoupling_groups(
@@ -528,16 +532,32 @@ def apply_cap_associations(
     distance-greedy pairing. Caps are matched by reference, so net names that
     differ between schematic and board (hierarchical labels) do not matter.
     """
-    named = {a.cap.reference: a.pin for a in associations if a.pin is not None}
-    if not named:
+    return designate_cap_pins(
+        groups, {a.cap.reference: a.pin for a in associations if a.pin is not None}
+    )
+
+
+def designate_cap_pins(
+    groups: Sequence[DecouplingGroup],
+    designated: Mapping[str, SupplyPin],
+) -> list[DecouplingGroup]:
+    """Attach ``cap reference -> supply pin`` designations to *groups*.
+
+    The mapping form of :func:`apply_cap_associations`, for callers that hold
+    the designations without the schematic records they came from (the
+    ``kct placement optimize --cluster`` detector, issue #12128). The same
+    rule applies: a designation is used only when its pin is one of the
+    group's own supply pins and its cap is one of the group's caps.
+    """
+    if not designated:
         return list(groups)
     out: list[DecouplingGroup] = []
     for group in groups:
         pins = set(group.pins)
         pairs = tuple(
-            (cap.reference, named[cap.reference])
+            (cap.reference, designated[cap.reference])
             for cap in group.caps
-            if named.get(cap.reference) in pins
+            if designated.get(cap.reference) in pins
         )
         out.append(dataclasses.replace(group, associated=pairs) if pairs else group)
     return out

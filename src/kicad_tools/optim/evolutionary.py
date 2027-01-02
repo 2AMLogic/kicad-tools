@@ -30,6 +30,7 @@ import copy
 import math
 import os
 import random
+from collections.abc import Mapping
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Protocol
@@ -44,6 +45,7 @@ from kicad_tools.performance import PerformanceConfig
 
 if TYPE_CHECKING:
     from kicad_tools.acceleration.backend import ArrayBackend
+    from kicad_tools.placement.decoupling import SupplyPin
     from kicad_tools.schema.pcb import PCB
 
 # Try to import C++ fitness evaluator
@@ -534,6 +536,7 @@ class EvolutionaryPlacementOptimizer:
         fixed_refs: list[str] | None = None,
         enable_clustering: bool = False,
         routing_evaluator: RoutingEvaluator | None = None,
+        designated_pins: Mapping[str, SupplyPin] | None = None,
     ) -> EvolutionaryPlacementOptimizer:
         """
         Create optimizer from a loaded PCB.
@@ -548,10 +551,16 @@ class EvolutionaryPlacementOptimizer:
             enable_clustering: If True, detect and preserve functional clusters
             routing_evaluator: Optional routing evaluator for actual
                 routability scoring (replaces spacing proxy)
+            designated_pins: Optional ``{capacitor reference: supply pin}``
+                map the schematic designates, forwarded to
+                PlacementOptimizer.from_pcb() for the power clusters
         """
         # Use PlacementOptimizer to extract components and nets
         physics_opt = PlacementOptimizer.from_pcb(
-            pcb, fixed_refs=fixed_refs, enable_clustering=enable_clustering
+            pcb,
+            fixed_refs=fixed_refs,
+            enable_clustering=enable_clustering,
+            designated_pins=designated_pins,
         )
 
         optimizer = cls(physics_opt.board_outline, config, routing_evaluator=routing_evaluator)
