@@ -52,7 +52,8 @@ Via at pad edge (issue #7220):
 * A drill that does NOT overlap pad copper can still sit closer than the
   fab's ``design_rules.min_solder_mask_dam_mm`` (JLCPCB 0.1 mm) to the
   pad's solder-mask aperture -- the copper outline grown by the pad's
-  ``solder_mask_margin``, else ``setup.pad_to_mask_clearance``.  No mask
+  ``solder_mask_margin``, else its footprint's, else
+  ``setup.pad_to_mask_clearance`` (issue #12170).  No mask
   web is left to hold the via tent, so in practice it wicks like a
   via-in-pad without the filled-and-capped process.  Reported as the
   advisory warning ``via_at_pad_edge`` (never on a pair already reported
@@ -211,9 +212,19 @@ class ViaInPadRule(DRCRule):
             int,
             dict[
                 tuple[int, str],
-                list[tuple[Footprint, Pad, tuple[float, float, float, float]]],
+                list[tuple[Footprint, Pad, tuple[float, float, float, float], float]],
             ],
         ] = {}
+        # Issue #7220: ``via_at_pad_edge`` inputs.  Each piece's mask aperture
+        # is its copper grown by the pad's own margin, else its footprint's,
+        # else the board-wide ``pad_to_mask_clearance`` (issue #12170).  The
+        # margin is resolved once per piece, and only when edges are reported.
+        dam = float(getattr(design_rules, "min_solder_mask_dam_mm", 0.0) or 0.0)
+        report_edges = self.report_pad_edge and dam > DRC_TOLERANCE
+        setup = getattr(pcb, "setup", None)
+        pad_to_mask = float(getattr(setup, "pad_to_mask_clearance", 0.0) or 0.0)
+        file_version = getattr(pcb, "_file_version", None)
+        board_version = file_version() if callable(file_version) else 0
         # Share the router's complete physical census: anonymous NPTH holes
         # count too, and malformed drilled geometry must fail closed.
         component_holes = component_holes_from_document(pcb)
@@ -224,27 +235,15 @@ class ViaInPadRule(DRCRule):
                 if pad.net_number == 0:
                     continue
                 bbox = _pad_absolute_bbox(pad, fp, include_custom_copper=True)
+                margin = (
+                    pad_mask_margin(pad, pad_to_mask, fp, board_version=board_version)
+                    if report_edges
+                    else 0.0
+                )
                 logical_pads = pads_by_net.setdefault(pad.net_number, {})
-                logical_pads.setdefault((id(fp), pad.number), []).append((fp, pad, bbox))
+                logical_pads.setdefault((id(fp), pad.number), []).append((fp, pad, bbox, margin))
 
         layer_count = len(pcb.copper_layers) if hasattr(pcb, "copper_layers") else None
-
-        # Issue #7220: ``via_at_pad_edge`` inputs.  The mask aperture is the
-        # copper grown by the pad's own margin, else the board-wide
-        # ``pad_to_mask_clearance``.
-        dam = float(getattr(design_rules, "min_solder_mask_dam_mm", 0.0) or 0.0)
-        setup = getattr(pcb, "setup", None)
-        pad_to_mask = float(getattr(setup, "pad_to_mask_clearance", 0.0) or 0.0)
-        mask_reach = max(
-            [pad_to_mask, 0.0]
-            + [
-                float(margin)
-                for logical_pads in pads_by_net.values()
-                for pieces in logical_pads.values()
-                for _fp, pad, _bbox in pieces
-                if (margin := getattr(pad, "solder_mask_margin", None)) is not None
-            ]
-        )
 
         # For each via, check the logical pads on the same net.
         for via in pcb.vias:
@@ -255,34 +254,32 @@ class ViaInPadRule(DRCRule):
                 continue
             for pieces in candidates.values():
                 in_pad = next(
-                    ((fp, pad) for fp, pad, bbox in pieces if _via_inside_pad(via, bbox, pad, fp)),
+                    (
+                        (fp, pad)
+                        for fp, pad, bbox, _margin in pieces
+                        if _via_inside_pad(via, bbox, pad, fp)
+                    ),
                     None,
                 )
                 if in_pad is None:
                     # Issue #7220: a drill that misses the copper can still
                     # sit closer to the pad's mask aperture than the fab's
                     # minimum mask dam -- no web is left to hold the tent.
-                    if not (self.report_pad_edge and dam > DRC_TOLERANCE):
+                    if not report_edges:
                         continue
+                    # An aperture reaches at most its own positive margin
+                    # past the copper box; a negative one pulls it inside.
                     near = [
-                        (gap, fp, pad)
-                        for fp, pad, bbox in pieces
-                        if self._near_bbox(via, bbox, dam + mask_reach)
-                        and (
-                            gap := drill_to_mask_aperture_gap(
-                                via, pad, fp, pad_to_mask_clearance=pad_to_mask
-                            )
-                        )
+                        (gap, fp, pad, margin)
+                        for fp, pad, bbox, margin in pieces
+                        if self._near_bbox(via, bbox, dam + max(0.0, margin))
+                        and (gap := drill_to_mask_aperture_gap(via, pad, fp, margin=margin))
                         is not None
                         and gap < dam - DRC_TOLERANCE
                     ]
                     if near and not self._pofv_eligible(via, process, layer_count, component_holes):
-                        gap, fp, pad = min(near, key=lambda item: item[0])
-                        results.add(
-                            self._make_edge_violation(
-                                via, fp, pad, gap, dam, pad_mask_margin(pad, pad_to_mask)
-                            )
-                        )
+                        gap, fp, pad, margin = min(near, key=lambda item: item[0])
+                        results.add(self._make_edge_violation(via, fp, pad, gap, dam, margin))
                     continue
                 fp, pad = in_pad
                 if not supported:

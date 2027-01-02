@@ -2048,7 +2048,9 @@ def relocate_pad_edge_vias(
     aperture.  The via moves along its escape track (then an 8-direction
     ladder) to the nearest spot where, for every same-net SMD pad, the drill
     edge is at least the dam from the aperture, using the checker's own
-    :func:`~kicad_tools.validate.rules.via_pad_geometry.drill_to_mask_aperture_gap`.
+    :func:`~kicad_tools.validate.rules.via_pad_geometry.drill_to_mask_aperture_gap`
+    and so the checker's mask expansion (pad, then footprint, then board;
+    issue #12170).
     Connectivity is kept with stubs from the old position on every connected
     layer, and the move is gated by the same clearance / hole-to-hole /
     stub-clearance checks as :func:`relocate_in_pad_vias`.  A via with no legal
@@ -2121,13 +2123,20 @@ def relocate_pad_edge_vias(
         _PAD_EDGE_STEP_MM * i for i in range(1, int(_PAD_EDGE_MAX_SLIDE_MM / _PAD_EDGE_STEP_MM) + 1)
     ]
 
-    drill_to_mask = partial(drill_to_mask_aperture_gap, pad_to_mask_clearance=pad_to_mask)
+    # One expansion lookup for detection and for every candidate spot, drill
+    # and ring alike: pad, then footprint, then board, read at the file version.
+    board_version = pcb._file_version()
+    drill_to_mask = partial(
+        drill_to_mask_aperture_gap,
+        pad_to_mask_clearance=pad_to_mask,
+        board_version=board_version,
+    )
     measure = drill_to_mask
     if ring_dam_mm is not None:
         measure = partial(
             via_ring_to_mask_aperture_gap,
             pad_to_mask_clearance=pad_to_mask,
-            board_version=pcb._file_version(),
+            board_version=board_version,
         )
 
     for via in list(pcb.vias):

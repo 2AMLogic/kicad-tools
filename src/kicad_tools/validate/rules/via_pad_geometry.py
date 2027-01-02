@@ -96,14 +96,38 @@ def via_inside_pad(
     return True
 
 
-def pad_mask_margin(pad: Pad, pad_to_mask_clearance: float = 0.0) -> float:
-    """Return the solder-mask expansion of ``pad``'s aperture beyond its copper.
+def pad_mask_margin(
+    pad: Pad,
+    pad_to_mask_clearance: float = 0.0,
+    footprint: Footprint | None = None,
+    *,
+    board_version: int = 0,
+) -> float:
+    """Return the signed solder-mask expansion of ``pad``'s aperture beyond its copper.
 
-    The pad's own ``(solder_mask_margin X)`` override wins; otherwise the
-    board's ``setup.pad_to_mask_clearance`` applies (issue #7220).
+    The pad's own ``(solder_mask_margin X)`` wins, then its footprint's, then
+    the board's ``setup.pad_to_mask_clearance`` -- the lookup every other mask
+    consumer uses (:func:`kicad_tools.validate.mask_geometry.pad_mask_margin`,
+    issue #12170).  ``board_version`` is the file's ``(version N)``: before
+    20240202 a local zero inherits its parent's margin, and the default ``0``
+    reads every zero as explicit.  Without a ``footprint`` only the pad and
+    the board are consulted.  A local margin that cannot be read as a finite
+    number falls back to the board's, and such a board margin to the native
+    default of zero.
     """
-    margin = getattr(pad, "solder_mask_margin", None)
-    return float(margin) if margin is not None else float(pad_to_mask_clearance or 0.0)
+    from kicad_tools.validate.mask_geometry import pad_mask_margin as effective_mask_margin
+
+    board_margin = float(pad_to_mask_clearance or 0.0)
+    if not math.isfinite(board_margin):
+        board_margin = 0.0
+    if not hasattr(pad, "solder_mask_margin"):
+        return board_margin
+    margin, _ = effective_mask_margin(
+        pad, footprint, board_margin, board_declared=True, board_version=board_version
+    )
+    if margin is None or not math.isfinite(margin):
+        return board_margin
+    return float(margin)
 
 
 def drill_to_mask_aperture_gap(
@@ -112,6 +136,8 @@ def drill_to_mask_aperture_gap(
     footprint: Footprint,
     *,
     pad_to_mask_clearance: float = 0.0,
+    board_version: int = 0,
+    margin: float | None = None,
 ) -> float | None:
     """Return the gap from a via's drill edge to ``pad``'s mask aperture, in mm.
 
@@ -119,10 +145,14 @@ def drill_to_mask_aperture_gap(
     angles honoured, via :func:`clearance._pad_polygon`) grown by
     :func:`pad_mask_margin`.  A negative result means the drill reaches into
     the aperture.  ``None`` for a degenerate pad or a via without a drill.
+
+    A caller that already resolved the pad's expansion with
+    :func:`pad_mask_margin` passes it as ``margin``; the board margin and
+    version are then not consulted again.
     """
-    return _via_to_aperture_gap(
-        via.position, via.drill / 2.0, pad, footprint, pad_mask_margin(pad, pad_to_mask_clearance)
-    )
+    if margin is None:
+        margin = pad_mask_margin(pad, pad_to_mask_clearance, footprint, board_version=board_version)
+    return _via_to_aperture_gap(via.position, via.drill / 2.0, pad, footprint, margin)
 
 
 def via_ring_to_mask_aperture_gap(

@@ -477,3 +477,172 @@ def test_ring_dam_resolves_mask_margin_for_detection_and_move(
     saved = PCB.load(tmp_path / "saved.kicad_pcb")
     assert saved.vias[0].position == pytest.approx((expected_x, 100))
     assert not relocate_pad_edge_vias(saved, _RULES, ring_dam_mm=0.09).moved
+
+
+# ---------------------------------------------------------------------------
+# Issue #12170: the plain drill path resolves the same mask expansion
+# ---------------------------------------------------------------------------
+
+# Copper ends at x=100.5 and the drill radius is 0.15, so with an effective
+# expansion ``margin`` the signed drill gap at via x is x - 0.15 - 100.5 - margin.
+_DRILL_MARGIN_CASES = [
+    # (version, board, footprint, pad, start x, effective margin, expected x)
+    # The three boards of the issue: a footprint margin the board lacks, a
+    # footprint margin smaller than the board's, and the board's alone.
+    (20241229, 0.0, 0.2, None, 100.8, 0.2, 100.975),
+    (20241229, 0.1, 0.02, None, 100.8, 0.02, 100.8),
+    (20241229, 0.1, None, None, 100.8, 0.1, 100.875),
+    # Control: the same 0.2 mm set on the board instead of the footprint.
+    (20241229, 0.2, None, None, 100.8, 0.2, 100.975),
+    # The pad's own margin wins over the footprint's, either way round.
+    (20241229, 0.0, 0.2, 0.02, 100.8, 0.02, 100.8),
+    (20241229, 0.0, 0.02, 0.2, 100.8, 0.2, 100.975),
+    # A negative margin pulls the opening inside the copper: tangent is clear.
+    (20241229, 0.1, -0.1, None, 100.65, -0.1, 100.65),
+    # Before 20240202 a local zero inherits its parent; from it, zero is explicit.
+    (20240201, 0.0, 0.2, 0.0, 100.8, 0.2, 100.975),
+    (20240202, 0.0, 0.2, 0.0, 100.8, 0.0, 100.8),
+    (20240201, 0.2, 0.0, None, 100.8, 0.2, 100.975),
+    (20240202, 0.2, 0.0, None, 100.8, 0.0, 100.8),
+    # A tangent drill used to stop 0.025 mm short of a footprint-margin opening.
+    (20241229, 0.0, 0.1, None, 100.65, 0.1, 100.875),
+    # A footprint margin that is not a number leaves the board's in force.
+    (20241229, 0.1, "bogus", None, 100.8, 0.1, 100.875),
+]
+
+
+def _margin_head(version, footprint_margin, pad_margin) -> str:
+    head = _HEAD.replace("20240108", str(version))
+    if footprint_margin is not None:
+        head = head.replace("(at 100 100)", f"(at 100 100) (solder_mask_margin {footprint_margin})")
+    if pad_margin is not None:
+        head = head.replace("(size 1.0 1.0)", f"(size 1.0 1.0) (solder_mask_margin {pad_margin})")
+    return head
+
+
+@pytest.mark.parametrize(
+    (
+        "version",
+        "board_margin",
+        "footprint_margin",
+        "pad_margin",
+        "start_x",
+        "margin",
+        "expected_x",
+    ),
+    _DRILL_MARGIN_CASES,
+)
+def test_drill_dam_resolves_mask_margin_for_detection_and_move(
+    tmp_path, version, board_margin, footprint_margin, pad_margin, start_x, margin, expected_x
+):
+    dam = _RULES.min_solder_mask_dam_mm
+    head = _margin_head(version, footprint_margin, pad_margin)
+    pcb = _load(tmp_path, _EDGE_VIA.replace("100.65", str(start_x)), board_margin, head=head)
+    gap = start_x - 0.15 - 100.5 - margin
+    flagged = expected_x != start_x
+    assert flagged == (gap < dam - 1e-9), "fixture: the move follows from the arithmetic"
+
+    warnings = _edge_warnings(pcb)
+    assert len(warnings) == int(flagged)
+    if flagged:
+        # The reported gap is signed, and is measured to the resolved opening.
+        assert warnings[0].actual_value == pytest.approx(gap, abs=1e-6)
+        assert f"(copper + {margin:.3f}mm)" in warnings[0].message
+    # Direct callers keep edge warnings off whatever the margin says.
+    assert ViaInPadRule().check(pcb, _RULES).violations == []
+
+    result = relocate_pad_edge_vias(pcb, _RULES)
+    assert len(result.moved) == int(flagged)
+    assert not result.unresolvable
+
+    pcb.save(tmp_path / "saved.kicad_pcb")
+    saved = PCB.load(tmp_path / "saved.kicad_pcb")
+    saved_x, saved_y = saved.vias[0].position
+    assert (saved_x, saved_y) == pytest.approx((expected_x, 100))
+    # The saved drill clears the resolved opening by the full dam.
+    assert saved_x - 0.15 - 100.5 - margin >= dam - 1e-9
+    assert _edge_warnings(saved) == []
+    second = relocate_pad_edge_vias(saved, _RULES)
+    assert second.moved == [] and second.unresolvable == []
+
+
+def test_footprint_and_board_margin_give_the_same_strict_check_and_repair(tmp_path, capsys):
+    """``kct check --strict`` and the repair CLI agree wherever the 0.2 mm is set."""
+    import json
+
+    from kicad_tools.cli.check_cmd import main as check_main
+    from kicad_tools.cli.fix_vias_cmd import main as fix_main
+
+    outcomes = {}
+    for name, board_margin, footprint_margin in (("footprint", 0.0, 0.2), ("board", 0.2, None)):
+        path = tmp_path / f"{name}.kicad_pcb"
+        head = _margin_head(20241229, footprint_margin, None).format(mask=board_margin)
+        path.write_text(head + _EDGE_VIA.replace("100.65", "100.8"))
+        check = [str(path), "--mfr", "jlcpcb", "--drc-only", "--only", "via_in_pad", "--strict"]
+        exit_code = check_main([*check, "--format", "json"])
+        report = json.loads(capsys.readouterr().out)
+        findings = [(v["rule_id"], v["actual_value"]) for v in report["violations"]]
+        fix = [str(path), "--mfr", "jlcpcb", "--relocate-pad-edge"]
+        assert fix_main([*fix, "--dry-run", "--format", "json"]) == 0
+        moves = [(m["old_x"], m["new_x"]) for m in json.loads(capsys.readouterr().out)["moved"]]
+        # Saved for real, the repaired board passes the same strict check.
+        assert fix_main([*fix, "--quiet"]) == 0
+        assert check_main([*check, "--format", "json"]) == 0
+        capsys.readouterr()
+        outcomes[name] = (exit_code, findings, moves)
+
+    assert outcomes["footprint"] == outcomes["board"]
+    assert outcomes["board"] == (2, [("via_at_pad_edge", -0.05)], [(100.8, 100.975)])
+
+
+def test_drill_helpers_keep_their_two_argument_contract():
+    """Old call shapes still work: no footprint, version 0, explicit zero wins."""
+    from types import SimpleNamespace
+
+    from kicad_tools.schema.pcb import Footprint, Pad
+    from kicad_tools.validate.rules.via_pad_geometry import (
+        drill_to_mask_aperture_gap,
+        pad_mask_margin,
+    )
+
+    def pad(margin):
+        return Pad("1", "smd", "rect", (0, 0), (1.0, 1.0), ["F.Cu"], solder_mask_margin=margin)
+
+    assert pad_mask_margin(pad(None)) == 0.0
+    assert pad_mask_margin(pad(None), 0.1) == 0.1
+    assert pad_mask_margin(pad(0.0), 0.1) == 0.0
+    assert pad_mask_margin(pad(-0.05), 0.1) == -0.05
+    # A pad double without the field reads as the board's margin.
+    assert pad_mask_margin(SimpleNamespace(), 0.1) == 0.1
+    # Not a finite number: the board's margin, else the native default zero.
+    assert pad_mask_margin(pad(float("nan")), 0.1) == 0.1
+    assert pad_mask_margin(pad(None), float("inf")) == 0.0
+
+    land = pad(None)
+    footprint = Footprint("test", "F.Cu", (100, 100), 0, "R1", "test", pads=[land])
+    via = SimpleNamespace(position=(100.8, 100.0), drill=0.3)
+    assert drill_to_mask_aperture_gap(via, land, footprint) == pytest.approx(0.15)
+    assert drill_to_mask_aperture_gap(
+        via, land, footprint, pad_to_mask_clearance=0.1
+    ) == pytest.approx(0.05)
+    assert drill_to_mask_aperture_gap(via, land, footprint, margin=0.2) == pytest.approx(-0.05)
+
+
+def test_one_warning_per_logical_pad_uses_each_pieces_own_margin(tmp_path):
+    """Two copper pieces of one pad number: the piece with the wider opening sets the gap."""
+    # The second piece sits 0.1 mm farther from the via but opens 0.3 mm wider.
+    piece = (
+        '(pad "1" smd rect (at -0.1 0.9) (size 1.0 0.8) (layers "F.Cu" "F.Mask") '
+        '(solder_mask_margin 0.3) (net 1 "SIG1"))\n  )\n'
+    )
+    head = _HEAD.replace("20240108", "20241229").replace("\n  )\n", "\n    " + piece, 1)
+    pcb = _load(tmp_path, _EDGE_VIA.replace("100.65 100)", "100.85 100.7)"), head=head)
+    assert len(pcb.footprints[0].pads) == 2, "fixture: both pieces parsed"
+
+    (warning,) = _edge_warnings(pcb)
+    # First piece: its copper corner (100.5, 100.5) is 0.403 mm from the via
+    # centre and it has no margin -> the drill is 0.253 mm clear, no finding.
+    # Second piece: copper to x=100.4, opening to 100.7 -> the drill edge at
+    # 100.7 touches it.  Only this piece's own 0.3 mm keeps it in the filter.
+    assert warning.actual_value == pytest.approx(0.0, abs=1e-6)
+    assert "(copper + 0.300mm)" in warning.message

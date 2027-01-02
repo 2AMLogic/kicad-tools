@@ -36,6 +36,12 @@ then board defaults; absent tenting defaults to tented under the tested native
 KiCad 10 behavior. Untented via openings use board expansion. The API does not
 claim to model arbitrary plot-setting overrides.
 
+The same pad, footprint, board order sets the opening that `kct check`'s
+`via_at_pad_edge` warning and the pad-edge via repair (`fix-vias
+--relocate-pad-edge`) measure a drill's solder-mask dam against. In board
+files older than format 20240202 a pad or footprint margin of zero inherits
+its parent's margin.
+
 These semantics are checked against **KiCad 10.0.6** mask and copper Gerbers:
 standard rectangle positive/zero/negative expansion, rotated roundrect corner
 centres/radius, and tented/untented via apertures. The independent native tests
