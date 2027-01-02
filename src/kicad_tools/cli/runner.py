@@ -931,6 +931,45 @@ def run_refill_zones(
         report_path.unlink(missing_ok=True)
 
 
+def _write_native_netlist(
+    schematic_path: Path,
+    output_path: Path,
+    kicad_cli: Path,
+    format: str,
+) -> KiCadCLIResult:
+    """Run one native export, leaving discovery, parsing and fallback to callers."""
+    # Never delete the source if the caller accidentally selected it as output.
+    if output_path.resolve() == Path(schematic_path).resolve():
+        return KiCadCLIResult(success=False, stderr="Netlist output would overwrite the schematic")
+
+    # Neither an earlier export nor an empty mkstemp file proves that KiCad
+    # wrote a netlist this time (issues #6724 and #12228).
+    output_path.unlink(missing_ok=True)
+    cmd = [
+        str(kicad_cli),
+        "sch",
+        "export",
+        "netlist",
+        "--format",
+        format,
+        "--output",
+        str(output_path),
+        str(schematic_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    success = proc.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 0
+    stderr = proc.stderr
+    if proc.returncode == 0 and not success:
+        stderr = stderr or "Netlist export produced no output"
+    return KiCadCLIResult(
+        success=success,
+        output_path=output_path if success else None,
+        stdout=proc.stdout,
+        stderr=stderr,
+        return_code=proc.returncode,
+    )
+
+
 def run_netlist_export(
     schematic_path: Path,
     output_path: Path | None = None,
@@ -941,8 +980,10 @@ def run_netlist_export(
 
     Args:
         schematic_path: Path to .kicad_sch file
-        output_path: Where to save the netlist
-        format: Output format - "kicad", "cadstar", "orcadpcb2", "spice", "spice-model"
+        output_path: Where to save the netlist. If omitted, the caller owns
+            the temporary file returned on success.
+        format: Passed through to kicad-cli. For KiCad 10 use "kicadsexpr"
+            for a KiCad netlist. The legacy default is "kicad".
         kicad_cli: Path to kicad-cli
 
     Returns:
@@ -953,49 +994,26 @@ def run_netlist_export(
         if kicad_cli is None:
             return KiCadCLIResult(success=False, stderr="kicad-cli not found")
 
-    # Determine output path
+    temporary = output_path is None
     if output_path is None:
         suffix = ".net" if format == "kicad" else f".{format}"
         fd, temp_path = tempfile.mkstemp(suffix=suffix, prefix="netlist_")
-        output_path = Path(temp_path)
-        import os
-
         os.close(fd)
-
-    cmd = [
-        str(kicad_cli),
-        "sch",
-        "export",
-        "netlist",
-        "--output",
-        str(output_path),
-        "--format",
-        format,
-        str(schematic_path),
-    ]
+        output_path = Path(temp_path)
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
-
-        if result.returncode == 0 and output_path.exists():
-            return KiCadCLIResult(
-                success=True,
-                output_path=output_path,
-                stdout=result.stdout,
-                stderr=result.stderr,
-                return_code=result.returncode,
-            )
-        else:
-            return KiCadCLIResult(
-                success=False,
-                stderr=result.stderr or "Netlist export failed",
-                return_code=result.returncode,
-            )
-
+        result = _write_native_netlist(schematic_path, output_path, kicad_cli, format)
     except FileNotFoundError as e:
-        return KiCadCLIResult(success=False, stderr=f"kicad-cli not found: {e}")
+        result = KiCadCLIResult(success=False, stderr=f"kicad-cli not found: {e}")
     except subprocess.SubprocessError as e:
-        return KiCadCLIResult(success=False, stderr=f"Failed to export netlist: {e}")
+        result = KiCadCLIResult(success=False, stderr=f"Failed to export netlist: {e}")
+
+    if not result.success:
+        if temporary:
+            output_path.unlink(missing_ok=True)
+        if not result.stderr:
+            result.stderr = "Netlist export failed"
+    return result
 
 
 @lru_cache(maxsize=8)
