@@ -407,6 +407,18 @@ class SchematicPCBChecker:
 
         return ConsistencyResult(issues=issues)
 
+    def check_nets(self) -> list[ConsistencyIssue]:
+        """Run only the net connectivity check.
+
+        Returns the issues of :meth:`_check_nets`. That pass loads the whole
+        sheet hierarchy, so a missing child sheet is reported with a warning
+        and a child that exists but cannot be loaded raises.
+
+        Returns:
+            List of net-related consistency issues
+        """
+        return self._check_nets()
+
     def check_lvs(self, schematic_path: str | Path | None = None) -> LVSResult:
         """Run Layout-vs-Schematic check with hierarchical schematic support.
 

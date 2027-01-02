@@ -434,8 +434,16 @@ class Reconciler:
     def analyze(self) -> SyncAnalysis:
         """Analyze mismatches between schematic and PCB.
 
-        Uses the consistency checker to detect issues, then categorizes
-        them into match types with confidence levels.
+        The matches, purchasing-field updates and proposed actions come from
+        one hierarchical BOM walk of the schematic compared with the loaded
+        PCB. Pad-net actions come from the connectivity-based comparison in
+        :meth:`_find_pad_net_mismatches`, and the stranded-copper scan runs
+        over those mismatches.
+
+        Before that, the consistency checker's net pass runs on the same
+        inputs. Its findings are not used; it is kept because it walks the
+        sheet hierarchy, reporting a missing child sheet and refusing a
+        malformed one as an input error rather than a partial analysis.
 
         Returns:
             SyncAnalysis with categorized results.
@@ -443,12 +451,12 @@ class Reconciler:
         from kicad_tools.validate.consistency import SchematicPCBChecker
 
         checker = SchematicPCBChecker(self._schematic_path, self._pcb_path)
-        checker.check()
+        checker.check_nets()
 
         analysis = SyncAnalysis()
 
         # Build component lookup maps
-        sch_components = self._get_schematic_components(checker)
+        sch_components = self._get_schematic_components()
         sch_refs = set(sch_components.keys())
         pcb_components = self._get_pcb_components(checker, sch_refs)
         pcb_refs = set(pcb_components.keys())
@@ -931,12 +939,12 @@ class Reconciler:
             if i.net_schematic
         ]
 
-    def _get_schematic_components(self, checker) -> dict[str, dict[str, str]]:
+    def _get_schematic_components(self) -> dict[str, dict[str, str]]:
         """Extract component info from schematic using hierarchical BOM extraction.
 
-        Uses extract_bom() with hierarchical=True to traverse all sub-sheets,
-        mirroring the approach in SchematicPCBChecker.check_lvs(). This ensures
-        components in hierarchical sub-sheets are included in the analysis.
+        The analysis's single BOM walk: extract_bom() with hierarchical=True
+        traverses all sub-sheets, so components placed in hierarchical
+        sub-sheets are included in the analysis.
 
         Skips power symbols and components with on_board=False. Components
         that are in_bom=False or dnp=True but have on_board=True (e.g., net
