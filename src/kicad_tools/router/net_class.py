@@ -510,8 +510,9 @@ _RAIL_VOLTAGE_RE = re.compile(
 def rail_voltage_from_name(net_name: str | None) -> float | None:
     """Signed voltage (V) that a supply-rail *name* states, or ``None``.
 
-    ``+3V3``, ``3.3V``, ``/+3V3`` -> 3.3; ``-12V`` -> -12.0; ``1P8V``,
-    ``V1P8`` -> 1.8; ``+5VA``, ``+5V_OUT``, ``P5V``, ``VDD_5V``, ``VIN_5V``
+    ``+3V3``, ``3.3V``, ``/+3V3`` -> 3.3; ``-12V``, ``PWR_-12V`` -> -12.0;
+    ``1P8V``, ``V1P8`` -> 1.8; ``+5VA``, ``+5V_OUT``, ``P5V``, ``VDD_5V``,
+    ``VDD-5V`` (a hyphen between two words separates them; it is no sign)
     -> 5.0; ``VBUS`` -> 5.0 (USB convention).
 
     ``None`` means the name states no voltage -- the caller must not guess:
@@ -525,7 +526,7 @@ def rail_voltage_from_name(net_name: str | None) -> float | None:
       ``USB_5V``, ``REF_1V65``);
     * KiCad's auto-generated names.
     """
-    base = _rail_base_name(net_name or "")
+    base = _rail_match_name(net_name or "")
     if base is None or _has_signal_qualifier(base):
         return None
     if _VBUS_NAME_RE.match(base):

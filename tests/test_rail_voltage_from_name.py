@@ -100,7 +100,14 @@ def test_issue_table_through_both_callers(tmp_path, name, expected):
         ("VBUS_20V", 20.0),
         ("PWR_5V", 5.0),
         ("VEE_-5V", -5.0),
+        ("PWR_-12V", -12.0),
         ("VDD_3V3_ADC", 3.3),
+        # A hyphen or slash between two words separates them; it is no sign.
+        ("VDD-3V3", 3.3),
+        ("+5V-USB", 5.0),
+        ("5V-OUT", 5.0),
+        ("+5V/USB", 5.0),
+        ("+5V{slash}USB", 5.0),
         # Not rail names to is_power_rail_name, but they do state a voltage.
         ("RAIL_5V", 5.0),
         ("VREG_1V2", 1.2),
@@ -142,6 +149,8 @@ def test_names_that_state_a_voltage(name, expected):
         "VIN_12V_SENSE",
         "+12V_SENSE",
         "+3V3_EN",
+        "3V3-EN",
+        "VIN-12V-SENSE",
         # A voltage behind a word that is not a supply rail.
         "EN_12V",
         "FB_12V",
@@ -150,7 +159,9 @@ def test_names_that_state_a_voltage(name, expected):
         "RESET_5V",
         "USB_5V",
         "REF_1V65",
+        "USB-5V",
         "GND_5V",
+        "VSS_5V",
         # A voltage that is not at the head of the name, and free text.
         "VDD_MCU_3V3",
         "5V OUTPUT",
