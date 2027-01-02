@@ -82,6 +82,8 @@ class MockVia:
         self.net_number = net_number
         self.net_name = net_name
         self.uuid = uuid
+        # Real ``Via`` default: no padstack, so ``size`` applies on every layer.
+        self.padstack_sizes = {}
 
 
 class MockPad:
