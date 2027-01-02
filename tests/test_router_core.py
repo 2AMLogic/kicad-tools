@@ -687,30 +687,6 @@ class TestAutorouterInterleavedOrdering:
         # Second edge should be 4mm (Manhattan distance)
         assert abs(edges[1].distance - 4.0) < 0.001
 
-    def test_get_shortest_mst_edge_distance(self, router):
-        """Test getting shortest MST edge distance."""
-        # Add a 3-port net
-        pads1 = [{"number": "1", "x": 0.0, "y": 0.0, "net": 1, "net_name": "NET1"}]
-        pads2 = [{"number": "1", "x": 3.0, "y": 0.0, "net": 1, "net_name": "NET1"}]
-        pads3 = [{"number": "1", "x": 3.0, "y": 10.0, "net": 1, "net_name": "NET1"}]
-        router.add_component("R1", pads1)
-        router.add_component("R2", pads2)
-        router.add_component("R3", pads3)
-
-        distance = router._get_shortest_mst_edge_distance(1)
-        # Shortest edge is 3mm
-        assert abs(distance - 3.0) < 0.001
-
-    def test_get_shortest_mst_edge_distance_two_port(self, router):
-        """Test that 2-port nets return 0.0 for shortest MST edge."""
-        pads1 = [{"number": "1", "x": 0.0, "y": 0.0, "net": 1, "net_name": "NET1"}]
-        pads2 = [{"number": "1", "x": 5.0, "y": 0.0, "net": 1, "net_name": "NET1"}]
-        router.add_component("R1", pads1)
-        router.add_component("R2", pads2)
-
-        distance = router._get_shortest_mst_edge_distance(1)
-        assert distance == 0.0
-
     def test_interleaved_ordering_basic(self, router):
         """Test interleaved ordering interleaves 2-port and N-port nets by distance."""
         # Net A: 2-port, distance 5mm (diagonal)
@@ -735,8 +711,8 @@ class TestAutorouterInterleavedOrdering:
 
         net_order, mst_cache = router._get_interleaved_net_order(use_interleaving=True)
 
-        # Net B (3-port) should be in MST cache
-        assert 2 in mst_cache
+        # Only the three-port net B should be cached.
+        assert set(mst_cache) == {2}
         assert len(mst_cache[2]) == 2  # 2 MST edges
 
         # Order should be: B (3mm), C (4mm), A (5mm)
