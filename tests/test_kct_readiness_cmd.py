@@ -427,6 +427,32 @@ def test_child_sheet_is_hashed_and_its_edit_stales_the_receipt(tmp_path, file_ke
     receipt.write_text(json.dumps(data))
     result = read_readiness(board)
     assert result["status"] == "unverified"
+    assert "output/child.kicad_sch" in result["blockers"][0]
+
+    # Deleting the unrecorded child does not make that receipt complete.
+    child.unlink()
+    result = read_readiness(board)
+    assert result["status"] == "unverified"
+    assert "child.kicad_sch" in result["blockers"][0]
+
+
+def test_receipt_with_an_out_of_project_sheet_is_not_ready(tmp_path):
+    """Issue #12162: an older receipt never recorded the sheet it could not reach."""
+    board = make_board(tmp_path)
+    root = board / "output" / SCH_NAME
+    code, _ = run(board, FakeEngines(board))
+    assert code == 0
+    assert read_readiness(board)["status"] == "ready"
+
+    (tmp_path / "shared.kicad_sch").write_text("(kicad_sch shared)\n")
+    root.write_text('(kicad_sch (sheet (property "Sheet file" "../../shared.kicad_sch")))\n')
+    receipt = board / "output" / "readiness.json"
+    data = json.loads(receipt.read_text())
+    data["inputs"][f"output/{SCH_NAME}"] = hashlib.sha256(root.read_bytes()).hexdigest()
+    receipt.write_text(json.dumps(data))
+    result = read_readiness(board)
+    assert result["status"] == "unverified"
+    assert "shared.kicad_sch" in result["blockers"][0]
 
 
 def check_status(report: dict, name: str) -> str | None:

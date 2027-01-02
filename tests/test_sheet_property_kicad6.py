@@ -134,14 +134,18 @@ def _archive_project(tmp_path: Path, *replacements: tuple[str, str]) -> Path:
     return design
 
 
-def _zipped_sheets(design: Path, tmp_path: Path) -> list[str]:
+def _zipped_files(design: Path, tmp_path: Path) -> list[str]:
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     archive = _create_project_zip(
         design / "board_v07.kicad_pcb", bundle, schematic_path=design / "board.kicad_sch"
     )
     with zipfile.ZipFile(archive) as zf:
-        return sorted(name for name in zf.namelist() if name.endswith(".kicad_sch"))
+        return sorted(zf.namelist())
+
+
+def _zipped_sheets(design: Path, tmp_path: Path) -> list[str]:
+    return [name for name in _zipped_files(design, tmp_path) if name.endswith(".kicad_sch")]
 
 
 def test_subsheet_file_names_reads_both_spellings_and_never_a_sheet_name():
@@ -153,6 +157,20 @@ def test_subsheet_file_names_reads_both_spellings_and_never_a_sheet_name():
         '(sheet (property "Sheetfile" "c"))\n'
     )
     assert subsheet_file_names(text) == ["a.kicad_sch", "sub/b.kicad_sch", "c"]
+
+
+def test_subsheet_file_names_reads_only_properties_directly_inside_a_sheet():
+    text = (
+        '(kicad_sch (lib_symbols (symbol "R" (property "Sheetfile" "lib.txt")))\n'
+        ' (symbol (property "Sheet file" "notes.txt") (property "Sheetfile" "x.kicad_sch"))\n'
+        # Quoted text neither opens a sheet nor closes one.
+        ' (text "(sheet (property \\"Sheetfile\\"" (property "Sheetfile" "text.txt"))\n'
+        ' (sheet (property "Sheetname" "a) b") (fill (color 0 0 0 0))\n'
+        '  (property "Sheetfile" "a.kicad_sch")\n'
+        '  (pin "P" input (property "Sheetfile" "nested.txt")))\n'
+        ' (sheet_instances (property "Sheetfile" "instances.txt")))\n'
+    )
+    assert subsheet_file_names(text) == ["a.kicad_sch"]
 
 
 def test_walk_schematic_hierarchy_matches(projects):
@@ -208,3 +226,32 @@ def test_sheet_named_like_a_schematic_file_exports_without_a_missing_sheet(tmp_p
     walked = walk_schematic_hierarchy(design / "board.kicad_sch")
     assert walked.missing == []
     assert _zipped_sheets(design, tmp_path) == ["board.kicad_sch", "power.kicad_sch"]
+
+
+@pytest.mark.parametrize("file_key", SHEET_FILE_KEYS)
+@pytest.mark.parametrize("exists", [False, True], ids=["absent", "present"])
+def test_symbol_field_named_like_a_sheet_file_is_not_bundled(tmp_path, file_key, exists):
+    # A symbol may carry any field name; its value is BOM metadata, not a sheet.
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "field").mkdir()
+    expected = _zipped_files(_archive_project(tmp_path / "plain"), tmp_path / "plain")
+    assert "power.kicad_sch" in expected
+
+    design = _archive_project(tmp_path / "field")
+    power = design / "power.kicad_sch"
+    text = power.read_text(encoding="utf-8")
+    anchor = '(property "Reference" "R1"'
+    assert anchor in text
+    field = f'(property "{file_key}" "notes.txt" (at 0 0 0))'
+    power.write_text(text.replace(anchor, f"{field} {anchor}", 1), encoding="utf-8")
+    if exists:
+        (design / "notes.txt").write_text("private\n")
+
+    assert walk_schematic_hierarchy(design / "board.kicad_sch").missing == []
+    assert _zipped_files(design, tmp_path / "field") == expected
+
+
+def test_sheet_reference_without_the_suffix_is_bundled(tmp_path):
+    design = _archive_project(tmp_path, ('"Sheetfile" "power.kicad_sch"', '"Sheetfile" "power"'))
+    (design / "power.kicad_sch").rename(design / "power")
+    assert "power" in _zipped_files(design, tmp_path)
