@@ -660,10 +660,35 @@ def _can_drive(fp: Footprint, net: str, *, sink: bool) -> bool:
     return False
 
 
+def _is_supply_net(net: str, net_index: dict[str, list[Footprint]]) -> bool:
+    """Whether a fitted part sources power onto the net or an IC is powered from it."""
+    for fp in net_index.get(net, ()):
+        if fp.dnp:
+            continue
+        for pad in fp.pads:
+            terminal = (pad.pinfunction or "").strip()
+            # A ground pin can sit on a switched return such as 12V_RTN.
+            if (pad.net_name or "").strip() != net or _is_ground_net(terminal):
+                continue
+            if pad.pintype == "power_out" or (
+                _is_ic_footprint(fp)
+                and (
+                    pad.pintype == "power_in"
+                    or _IO_SUPPLY_PIN_RE.match(terminal)
+                    or _POWER_PIN_RE.match(terminal)
+                )
+            ):
+                return True
+    return False
+
+
 def _has_signal_driver(
     net: str, net_index: dict[str, list[Footprint]], fixed_voltage: VoltageLookup
 ) -> bool:
     """A GPIO or low-side switch can drive a net named after its supply."""
+    if _is_supply_net(net, net_index):
+        # A GPIO here is strapped to the rail; it does not set its voltage.
+        return False
     for fp in net_index.get(net, ()):
         if not (_can_drive(fp, net, sink=False) or _can_drive(fp, net, sink=True)):
             continue

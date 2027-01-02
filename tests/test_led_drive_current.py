@@ -2071,6 +2071,67 @@ def test_rail_named_gpio_uses_ic_drive(tmp_path, source, pin_type, signal):
     assert ev.current_ma == pytest.approx(1.0)
 
 
+@pytest.mark.parametrize("active_high", [True, False])
+@pytest.mark.parametrize("supplied_by", ["own_vdd", "other_ic", "regulator"])
+def test_gpio_strapped_to_rail_keeps_supply_voltage(tmp_path, capsys, active_high, supplied_by):
+    # PB1 is tied high. Only PA0 drives the LED.
+    nets = ["+3.3V", "+3V3_MCU", "GPIO_LED", "MID", "GND", "+5V"]
+    vdd = "+3.3V" if supplied_by == "own_vdd" else "+3V3_MCU"
+    mcu = _fp_multi_pad(
+        nets,
+        fp_name="Package_QFP:LQFP-32",
+        ref="U1",
+        value="MCU",
+        pads=[
+            ("1", vdd, "VDD", "power_in"),
+            ("2", "GND", "VSS", "power_in"),
+            ("3", "GPIO_LED", "PA0", "bidirectional"),
+            ("4", "+3.3V", "PB1", "bidirectional"),
+        ],
+    )
+    ends = ("GPIO_LED", "GND") if active_high else ("+3.3V", "GPIO_LED")
+    parts = [*_branch(nets, *ends, "A", resistance="330"), mcu]
+    if supplied_by != "own_vdd":
+        supply_pin = ("VCC", "power_in") if supplied_by == "other_ic" else ("VOUT", "power_out")
+        parts.append(
+            _fp_multi_pad(
+                nets,
+                fp_name="Package_TO_SOT_SMD:SOT-223",
+                ref="U2",
+                value="IC",
+                pads=[
+                    ("1", "GND", "GND", "power_in"),
+                    ("2", "+3.3V", *supply_pin),
+                    ("3", "+5V", "EN", "input"),
+                ],
+            )
+        )
+    path, pcb = _load_pcb(tmp_path, nets, parts)
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert (ev.status, ev.supply_voltage_v) == ("warning", 3.3)
+    assert ev.current_ma == pytest.approx(1.3 / 0.33)
+    args = ["--only", "led_drive_current", "--drc-only", "--strict", "--format", "json"]
+    assert check_cmd.main([str(path), *args]) == 2
+    capsys.readouterr()
+
+
+def test_switched_ground_pin_is_not_a_supply(tmp_path):
+    # U1's ground returns through Q1, so 12V_RTN is still a switched return.
+    nets = ["+12V", "MID", "12V_RTN", "+3V3", "GND"]
+    load = _fp_multi_pad(
+        nets,
+        fp_name="Package_SO:SOIC-8",
+        ref="U1",
+        value="Driver",
+        pads=[("1", "+12V", "VCC", "power_in"), ("2", "12V_RTN", "GND", "power_in")],
+    )
+    parts = [*_branch(nets, "+12V", "12V_RTN", "A"), _mosfet(nets, "12V_RTN"), load]
+    _, pcb = _load_pcb(tmp_path, nets, parts)
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert "sunk by Q1" in ev.supply_source
+    assert ev.current_ma == pytest.approx(10 / 1.3)
+
+
 def test_rail_named_regulator_output_remains_a_supply(tmp_path):
     nets = ["+12V", "+5V_OUT", "MID", "GND"]
     regulator = _fp_multi_pad(
