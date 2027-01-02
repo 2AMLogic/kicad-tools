@@ -31,6 +31,11 @@ from pathlib import Path
 # recipe.  Override with ``--perimeter-margin``.
 _PERIMETER_TOUCH_TOLERANCE_MM = 2.0
 
+# Absorbs floating-point roundoff so the margin stays inclusive.  Far below
+# KiCad's 1 nm (1e-6 mm) coordinate unit, so it never admits a pad that is
+# really outside the margin.
+_ROUNDOFF_MM = 1e-9
+
 
 def run_lock_footprints(
     pcb_path: Path,
@@ -202,8 +207,9 @@ def _find_perimeter_footprints(
 
     xs = [p[0] for p in outline]
     ys = [p[1] for p in outline]
-    left, right = min(xs) + tolerance_mm, max(xs) - tolerance_mm
-    top, bottom = min(ys) + tolerance_mm, max(ys) - tolerance_mm
+    margin = tolerance_mm + _ROUNDOFF_MM
+    left, right = min(xs) + margin, max(xs) - margin
+    top, bottom = min(ys) + margin, max(ys) - margin
 
     perimeter_refs: list[str] = []
     for fp in pcb.footprints:

@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 # Minimal PCB with an Edge.Cuts outline (10mm x 10mm), two
 # perimeter-edge footprints (J1 at corner, J2 inboard), and a central
 # footprint (U1) that should NOT be perimeter.
@@ -194,6 +196,44 @@ class TestRunLockFootprints:
         board = PCB.load(_write_pcb(tmp_path, ROTATED_PADS_PCB))
         assert _find_perimeter_footprints(board, tolerance_mm=1.5) == ["J1", "J3"]
         assert _find_perimeter_footprints(board, tolerance_mm=1.49) == []
+
+    @pytest.mark.parametrize(
+        ("size", "positions"),
+        [
+            pytest.param("0.7 1", ["2.35 5", "2.349999 3", "2.350001 7"], id="left"),
+            pytest.param("0.9 1", ["7.55 5", "7.550001 3", "7.549999 7"], id="right"),
+            pytest.param("1 0.7", ["5 2.35", "3 2.349999", "7 2.350001"], id="top"),
+            pytest.param("1 0.9", ["5 7.55", "3 7.550001", "7 7.549999"], id="bottom"),
+        ],
+    )
+    def test_rounded_pad_inclusive_margin(self, tmp_path, capsys, size, positions):
+        """J1 is exactly on the 2 mm margin, J2 1 nm outboard of it, J3 1 nm inboard.
+
+        Adding the corner radius back to the roundrect core puts J1's computed
+        edge a few 1e-16 mm past the margin, which must not exclude it.
+        """
+        from kicad_tools.cli.optimize_placement_cmd import _locked_refs
+        from kicad_tools.cli.pcb_lock_footprints import run_lock_footprints
+
+        footprints = "".join(
+            f"""
+          (footprint "Test:J{i}" (layer "F.Cu") (at {at})
+            (property "Reference" "J{i}")
+            (pad "1" smd roundrect (at 0 0) (size {size}) (layers "F.Cu")
+              (roundrect_rratio 0.25)))"""
+            for i, at in enumerate(positions, start=1)
+        )
+        contents = f"""(kicad_pcb
+          (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts") (width 0.05)){footprints}
+        )"""
+        pcb = _write_pcb(tmp_path, contents)
+        assert run_lock_footprints(pcb, all_perimeter=True, output_format="json") == 0
+        assert json.loads(capsys.readouterr().out)["targets"] == ["J1", "J2"]
+        assert _locked_refs(str(pcb)) == {"J1", "J2"}
+
+        assert run_lock_footprints(pcb, refs=["J3"]) == 0
+        assert run_lock_footprints(pcb, all_perimeter=True, unlock=True) == 0
+        assert _locked_refs(str(pcb)) == {"J3"}
 
     def test_perimeter_circle_and_degenerate_pad(self, tmp_path):
         """A rotated circle stays 2.1 mm inboard. A zero-width pad keeps its nominal height."""
