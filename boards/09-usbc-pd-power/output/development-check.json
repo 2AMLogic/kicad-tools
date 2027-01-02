@@ -51,7 +51,7 @@
       "summary": {
         "errors": 265,
         "warnings": 71,
-        "infos": 194,
+        "infos": 193,
         "waived": 0,
         "rules_checked": 91,
         "rules_checked_by_rule": {

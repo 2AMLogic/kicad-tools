@@ -6,7 +6,7 @@
   "summary": {
     "errors": 0,
     "warnings": 0,
-    "infos": 283,
+    "infos": 281,
     "waived": 0,
     "rules_checked": 99,
     "rules_checked_by_rule": {
@@ -988,66 +988,6 @@
       "waived": false,
       "key": "bypass_distance_unassociated|C9|+3V3|",
       "evidence_hash": "ev4:fc4bf97f24247593"
-    },
-    {
-      "rule_id": "led_drive_current_unchecked",
-      "type": "unknown",
-      "severity": "info",
-      "message": "LED D1 not checked: GPIO-driven by U1 on net 'LED_PASS' with unknown I/O supply voltage for VDDA on '+3V3_A'",
-      "location": [
-        138.5,
-        135.0
-      ],
-      "layer": "F.Cu",
-      "actual_value": null,
-      "required_value": null,
-      "items": [
-        "D1",
-        "R4"
-      ],
-      "nets": [
-        "GND",
-        "LED_PASS_A"
-      ],
-      "witnesses": [],
-      "same_net": null,
-      "fab_band": null,
-      "corner_class": null,
-      "margin_status": null,
-      "status": "info",
-      "waived": false,
-      "key": "led_drive_current_unchecked|D1,R4|GND,LED_PASS_A|F.Cu",
-      "evidence_hash": "ev4:1526f9256ecc95f0"
-    },
-    {
-      "rule_id": "led_drive_current_unchecked",
-      "type": "unknown",
-      "severity": "info",
-      "message": "LED D2 not checked: GPIO-driven by U1 on net 'LED_FAIL' with unknown I/O supply voltage for VDDA on '+3V3_A'",
-      "location": [
-        144.5,
-        135.0
-      ],
-      "layer": "F.Cu",
-      "actual_value": null,
-      "required_value": null,
-      "items": [
-        "D2",
-        "R5"
-      ],
-      "nets": [
-        "GND",
-        "LED_FAIL_A"
-      ],
-      "witnesses": [],
-      "same_net": null,
-      "fab_band": null,
-      "corner_class": null,
-      "margin_status": null,
-      "status": "info",
-      "waived": false,
-      "key": "led_drive_current_unchecked|D2,R5|GND,LED_FAIL_A|F.Cu",
-      "evidence_hash": "ev4:a900b2fb81bbd527"
     },
     {
       "rule_id": "match_group_length_skew",
@@ -8226,7 +8166,7 @@
       "binding": {
         "source_sha256": "f4f9dd129f4ff7a761e3558c20ad36c9334a9001782b4942e27251d979775bb7",
         "project_sha256": "285bd5ec73c3129d76ec70544309fd2e794f9df53df4bb23b0d439219b9a0f5a",
-        "rules_sha256": "c6cc909f1b1fe676c8a21f75ad028bd079a463d3ae4903876a6ce617fdbef51c",
+        "rules_sha256": "de03eca7a61d4b0dce385b2e79868733e2740115aa955d03fe01d9e06da77f17",
         "export_profile_sha256": "7dc77ad8b01874c52d03792fc1f115d28b933a3fdda05497b209c61b9a611627"
       },
       "measurements": [
@@ -18442,7 +18382,7 @@
         "export": {
           "source_sha256": "f4f9dd129f4ff7a761e3558c20ad36c9334a9001782b4942e27251d979775bb7",
           "project_sha256": "285bd5ec73c3129d76ec70544309fd2e794f9df53df4bb23b0d439219b9a0f5a",
-          "rules_sha256": "c6cc909f1b1fe676c8a21f75ad028bd079a463d3ae4903876a6ce617fdbef51c",
+          "rules_sha256": "de03eca7a61d4b0dce385b2e79868733e2740115aa955d03fe01d9e06da77f17",
           "native_version": "10.0.6",
           "export_identity": {
             "command": [
@@ -41047,10 +40987,10 @@
             }
           },
           "gerber_sha256": {
-            "F.Mask": "8fbaffe3479cc95724840f67bcbc4cda6d4f47989922921729501bfd1a42e2f9",
-            "B.Mask": "cc99e10d8f4c586b0b3622662324ccaf5e64d3b478b1d5f439e9bc39ea4b17b4",
-            "F.Cu": "3302ddbfd48347b68c6ee4fb5e6253a2505de6ea13e6b35eb98bfa77b443c38e",
-            "B.Cu": "9a83eaa1b5b914860ef09ae815e13418ac964351e9db83f1650381ef990d0794"
+            "F.Mask": "137608b579076c6ce537ac48aafd3cc7ffb97f4d0d63bdde64b4a3161511cda2",
+            "B.Mask": "726d37ee6c7499f996aeab4fec6f03922783b7a30c806cd3426e7c12c969f40c",
+            "F.Cu": "30d9c46ab5f5a0ae3b6b2e47ebca9d915b478c4d10d4e8e45fe35a5ff17b680f",
+            "B.Cu": "59412888893b74c80836c7b7c45a0d329f2a513300d2a634b98a0b391622c091"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -61924,8 +61864,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "8fbaffe3479cc95724840f67bcbc4cda6d4f47989922921729501bfd1a42e2f9",
-              "F.Cu": "3302ddbfd48347b68c6ee4fb5e6253a2505de6ea13e6b35eb98bfa77b443c38e"
+              "F.Mask": "137608b579076c6ce537ac48aafd3cc7ffb97f4d0d63bdde64b4a3161511cda2",
+              "F.Cu": "30d9c46ab5f5a0ae3b6b2e47ebca9d915b478c4d10d4e8e45fe35a5ff17b680f"
             },
             "openings": [
               {
@@ -67050,8 +66990,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "cc99e10d8f4c586b0b3622662324ccaf5e64d3b478b1d5f439e9bc39ea4b17b4",
-              "B.Cu": "9a83eaa1b5b914860ef09ae815e13418ac964351e9db83f1650381ef990d0794"
+              "B.Mask": "726d37ee6c7499f996aeab4fec6f03922783b7a30c806cd3426e7c12c969f40c",
+              "B.Cu": "59412888893b74c80836c7b7c45a0d329f2a513300d2a634b98a0b391622c091"
             },
             "openings": [
               {
@@ -69158,50 +69098,6 @@
       ],
       "bbox": null,
       "layer": null,
-      "waived": false
-    },
-    {
-      "schema_version": 1,
-      "rule_id": "led_drive_current_unchecked",
-      "severity": "info",
-      "message": "LED D1 not checked: GPIO-driven by U1 on net 'LED_PASS' with unknown I/O supply voltage for VDDA on '+3V3_A'",
-      "refs": [
-        "D1",
-        "R4"
-      ],
-      "pads": [],
-      "nets": [
-        "GND",
-        "LED_PASS_A"
-      ],
-      "point": [
-        138.5,
-        135.0
-      ],
-      "bbox": null,
-      "layer": "F.Cu",
-      "waived": false
-    },
-    {
-      "schema_version": 1,
-      "rule_id": "led_drive_current_unchecked",
-      "severity": "info",
-      "message": "LED D2 not checked: GPIO-driven by U1 on net 'LED_FAIL' with unknown I/O supply voltage for VDDA on '+3V3_A'",
-      "refs": [
-        "D2",
-        "R5"
-      ],
-      "pads": [],
-      "nets": [
-        "GND",
-        "LED_FAIL_A"
-      ],
-      "point": [
-        144.5,
-        135.0
-      ],
-      "bbox": null,
-      "layer": "F.Cu",
       "waived": false
     },
     {
@@ -73656,7 +73552,7 @@
     "flag_overrides_stackup": false,
     "floors_outer_oz": 1.0,
     "dfm_table": {
-      "version": 5,
+      "version": 6,
       "stackup": "6-layer, 1oz outer / 0.434286oz inner",
       "construction": null,
       "resolved_by": "weight",
@@ -73688,12 +73584,12 @@
           }
         },
         "annular_ring_via": {
-          "danger_mm": 0.15,
+          "danger_mm": 0.05,
           "warning_mm": null,
           "warning_basis": null,
           "basis": "capability_page",
           "source_url": "https://jlcpcb.com/capabilities/pcb-capabilities",
-          "retrieved": "2026-01-16"
+          "retrieved": "2026-12-29"
         },
         "annular_ring_pth": {
           "danger_mm": 0.15,
@@ -73908,15 +73804,15 @@
       "blocking": false
     },
     "mask_multi_segment": {
-      "status": "unknown:incomplete:mask_geometry (custom-rules, project-mask-settings)",
+      "status": "unknown:incomplete:mask_geometry (project-mask-settings)",
       "state": "unknown",
-      "reason": "incomplete:mask_geometry (custom-rules, project-mask-settings)",
+      "reason": "incomplete:mask_geometry (project-mask-settings)",
       "blocking": false
     },
     "mask_negative_expansion": {
-      "status": "unknown:incomplete:mask_geometry (custom-rules, project-mask-settings)",
+      "status": "unknown:incomplete:mask_geometry (project-mask-settings)",
       "state": "unknown",
-      "reason": "incomplete:mask_geometry (custom-rules, project-mask-settings)",
+      "reason": "incomplete:mask_geometry (project-mask-settings)",
       "blocking": false
     },
     "mask_to_copper": {
@@ -74695,39 +74591,39 @@
   "led_evaluations": [
     {
       "reference": "D1",
-      "status": "not_checked",
+      "status": "ok",
       "resistor_ref": "R4",
-      "resistance_ohms": null,
-      "supply_net": null,
-      "supply_voltage_v": null,
-      "supply_source": null,
-      "vf_v": null,
-      "vf_source": null,
-      "current_ma": null,
-      "target_ma": null,
-      "tolerance": null,
-      "power_resistor_mw": null,
-      "power_led_mw": null,
-      "suggested_e24_ohms": null,
-      "reason": "GPIO-driven by U1 on net 'LED_PASS' with unknown I/O supply voltage for VDDA on '+3V3_A'"
+      "resistance_ohms": 1000.0,
+      "supply_net": "LED_PASS",
+      "supply_voltage_v": 3.3,
+      "supply_source": "IC U1 supply '+3V3' via GPIO 'LED_PASS'",
+      "vf_v": 2.1,
+      "vf_source": "default: green",
+      "current_ma": 1.2,
+      "target_ma": 1.0,
+      "tolerance": 0.5,
+      "power_resistor_mw": 1.44,
+      "power_led_mw": 2.52,
+      "suggested_e24_ohms": 1200.0,
+      "reason": null
     },
     {
       "reference": "D2",
-      "status": "not_checked",
+      "status": "ok",
       "resistor_ref": "R5",
-      "resistance_ohms": null,
-      "supply_net": null,
-      "supply_voltage_v": null,
-      "supply_source": null,
-      "vf_v": null,
-      "vf_source": null,
-      "current_ma": null,
-      "target_ma": null,
-      "tolerance": null,
-      "power_resistor_mw": null,
-      "power_led_mw": null,
-      "suggested_e24_ohms": null,
-      "reason": "GPIO-driven by U1 on net 'LED_FAIL' with unknown I/O supply voltage for VDDA on '+3V3_A'"
+      "resistance_ohms": 1000.0,
+      "supply_net": "LED_FAIL",
+      "supply_voltage_v": 3.3,
+      "supply_source": "IC U1 supply '+3V3' via GPIO 'LED_FAIL'",
+      "vf_v": 2.0,
+      "vf_source": "default: red",
+      "current_ma": 1.3,
+      "target_ma": 1.0,
+      "tolerance": 0.5,
+      "power_resistor_mw": 1.69,
+      "power_led_mw": 2.6,
+      "suggested_e24_ohms": 1300.0,
+      "reason": null
     }
   ]
 }

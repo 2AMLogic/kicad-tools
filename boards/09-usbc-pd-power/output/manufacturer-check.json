@@ -6,7 +6,7 @@
   "summary": {
     "errors": 265,
     "warnings": 71,
-    "infos": 194,
+    "infos": 193,
     "waived": 0,
     "rules_checked": 91,
     "rules_checked_by_rule": {
@@ -3042,36 +3042,6 @@
       "waived": false,
       "key": "fiducials_missing|||F.Cu",
       "evidence_hash": "ev4:30a9f751439f0506"
-    },
-    {
-      "rule_id": "led_drive_current_unchecked",
-      "type": "unknown",
-      "severity": "info",
-      "message": "LED D2 not checked: unknown supply voltage for net '+5V_OUT': no populated source-capable pin",
-      "location": [
-        184.5,
-        102.5
-      ],
-      "layer": "F.Cu",
-      "actual_value": null,
-      "required_value": null,
-      "items": [
-        "D2",
-        "R16"
-      ],
-      "nets": [
-        "GND",
-        "LED_A"
-      ],
-      "witnesses": [],
-      "same_net": null,
-      "fab_band": null,
-      "corner_class": null,
-      "margin_status": null,
-      "status": "info",
-      "waived": false,
-      "key": "led_drive_current_unchecked|D2,R16|GND,LED_A|F.Cu",
-      "evidence_hash": "ev4:dceac5316f44dcd4"
     },
     {
       "rule_id": "netclass_sidecar_mismatch",
@@ -35632,10 +35602,10 @@
             }
           },
           "gerber_sha256": {
-            "F.Mask": "3548c2575e5e8dfb96a5176bcc61ba47d98d3560f768e09b0306ff70e3c1c67f",
-            "B.Mask": "26caad8aa3e9d82609b831252aef02b4904f0dfdadc2e7655dbe487126bb8faf",
-            "F.Cu": "59addda79a7d91d7f4b9e0b6c690c24c2a21cd409436c71a4dedb83f02690428",
-            "B.Cu": "6f04774bb3dd8f8c793debe2c4ec5f8390f2fc0f654a9cf6a293bc5fabedc8eb"
+            "F.Mask": "aaea3ce75f7c59d59ff2c2a8e393eb7b213a4e916c83be7bbf25e4ad5410c045",
+            "B.Mask": "0bc9e2dda1ffba246ff19d6cd5743875d7b3bc269f0e023970ec0e37074edc3d",
+            "F.Cu": "c2b08ff9ed41caa77e524a6b91d894317828a9f278d34703b804047b771cd387",
+            "B.Cu": "eaec443f24ecbf6c3457c56957738ecf7e53ecd0da1b34d003b7fcd9b7297639"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -44132,8 +44102,8 @@
             "status": "partial",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "3548c2575e5e8dfb96a5176bcc61ba47d98d3560f768e09b0306ff70e3c1c67f",
-              "F.Cu": "59addda79a7d91d7f4b9e0b6c690c24c2a21cd409436c71a4dedb83f02690428"
+              "F.Mask": "aaea3ce75f7c59d59ff2c2a8e393eb7b213a4e916c83be7bbf25e4ad5410c045",
+              "F.Cu": "c2b08ff9ed41caa77e524a6b91d894317828a9f278d34703b804047b771cd387"
             },
             "openings": [
               {
@@ -47955,8 +47925,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "26caad8aa3e9d82609b831252aef02b4904f0dfdadc2e7655dbe487126bb8faf",
-              "B.Cu": "6f04774bb3dd8f8c793debe2c4ec5f8390f2fc0f654a9cf6a293bc5fabedc8eb"
+              "B.Mask": "0bc9e2dda1ffba246ff19d6cd5743875d7b3bc269f0e023970ec0e37074edc3d",
+              "B.Cu": "eaec443f24ecbf6c3457c56957738ecf7e53ecd0da1b34d003b7fcd9b7297639"
             },
             "openings": [
               {
@@ -49913,28 +49883,6 @@
       "pads": [],
       "nets": [],
       "point": null,
-      "bbox": null,
-      "layer": "F.Cu",
-      "waived": false
-    },
-    {
-      "schema_version": 1,
-      "rule_id": "led_drive_current_unchecked",
-      "severity": "info",
-      "message": "LED D2 not checked: unknown supply voltage for net '+5V_OUT': no populated source-capable pin",
-      "refs": [
-        "D2",
-        "R16"
-      ],
-      "pads": [],
-      "nets": [
-        "GND",
-        "LED_A"
-      ],
-      "point": [
-        184.5,
-        102.5
-      ],
       "bbox": null,
       "layer": "F.Cu",
       "waived": false
@@ -57691,7 +57639,7 @@
     "flag_overrides_stackup": false,
     "floors_outer_oz": 1.0,
     "dfm_table": {
-      "version": 5,
+      "version": 6,
       "stackup": "4-layer, 1oz outer / 0.434286oz inner",
       "construction": null,
       "resolved_by": "weight",
@@ -58325,6 +58273,7 @@
   },
   "verdict": "fail",
   "exit_code": 2,
+  "project_rules": [],
   "bypass_returns": [
     {
       "cap": "C1",
@@ -58484,21 +58433,21 @@
   "led_evaluations": [
     {
       "reference": "D2",
-      "status": "not_checked",
+      "status": "ok",
       "resistor_ref": "R16",
-      "resistance_ohms": null,
-      "supply_net": null,
-      "supply_voltage_v": null,
-      "supply_source": null,
-      "vf_v": null,
-      "vf_source": null,
-      "current_ma": null,
-      "target_ma": null,
-      "tolerance": null,
-      "power_resistor_mw": null,
-      "power_led_mw": null,
-      "suggested_e24_ohms": null,
-      "reason": "unknown supply voltage for net '+5V_OUT': no populated source-capable pin"
+      "resistance_ohms": 2200.0,
+      "supply_net": "+5V_OUT",
+      "supply_voltage_v": 5.0,
+      "supply_source": "net '+5V_OUT'",
+      "vf_v": 2.0,
+      "vf_source": "default: unspecified colour",
+      "current_ma": 1.3636,
+      "target_ma": 1.0,
+      "tolerance": 0.5,
+      "power_resistor_mw": 4.0909,
+      "power_led_mw": 2.7273,
+      "suggested_e24_ohms": 3000.0,
+      "reason": null
     }
   ]
 }

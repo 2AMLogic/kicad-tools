@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "kicad_tools_version": "0.34.0",
-  "generated_at": "2026-12-05T03:40:00+00:00",
+  "kicad_tools_version": "0.41.1",
+  "generated_at": "2026-12-29T18:35:00+00:00",
   "manufacturer": "jlcpcb",
   "files": {
     "README.txt": {
@@ -9,11 +9,11 @@
       "size": 2462
     },
     "assembly-back.pdf": {
-      "sha256": "4f6b7777f7df69bd75d01c66c103b6882aa406be5da210af2345555a62795ef1",
+      "sha256": "89c03142c8b977630e9c04eed2e58c1720e99aca5f9cdd1b59eed4cecfb31246",
       "size": 74515
     },
     "assembly-front.pdf": {
-      "sha256": "2de4db4eb3ac78063afe52215b9063a019a2e2e308b0ff1247948754c7f89f6d",
+      "sha256": "3472fee56563be0c7aecc8a368a2bc104eae836ca798906434462dddc2b51851",
       "size": 103384
     },
     "bom_jlcpcb.csv": {
@@ -21,15 +21,15 @@
       "size": 1079
     },
     "check-report.json": {
-      "sha256": "961ae41d8ca61e65282ada3c57d6ec05752a272ddfc629e2aaeb5c07614ced5a",
-      "size": 2489348
+      "sha256": "82a8ba6fb2cb42a126a708051db1074ecee37a0ad534dc816fa608e7e33070a5",
+      "size": 2486649
     },
     "cpl_jlcpcb.csv": {
       "sha256": "f31483ec5d24ceef3208334eb783590d09ac05f2e6ce37cfc85e114d0ae4d6a7",
       "size": 3356
     },
     "design-source.zip": {
-      "sha256": "a851ae0df743ebe561d4d3b682fce8be13ee7d21ea9304703fd38e3cbac43af7",
+      "sha256": "100d110bde327225d3f8a5c6338c11eb242f9003e2c7dcbe9a1f18402b6c12de",
       "size": 1081410
     },
     "engineering/README.md": {
@@ -173,8 +173,8 @@
       "size": 2237
     },
     "gerbers/gerbers.zip": {
-      "sha256": "81b6516f59809756adfb1d927afe71a1a94d52fdae3b441e2f7dd4b56198653c",
-      "size": 149327
+      "sha256": "4b36ddf46208a153c6754bb8b37d3f24915755aeb93b58960dce8105809c9e93",
+      "size": 149341
     },
     "images/assembly.png": {
       "sha256": "7e0a3c875c624111a6fef80f70f8ae11536d822eb915db36e9a695e7acf94064",
@@ -245,15 +245,15 @@
       "size": 5172
     },
     "report.md": {
-      "sha256": "808937fbe7da5c2c6e06841aa7e4c326bbf50daf4e4fbe4c0f18ddb70e9b5ca6",
-      "size": 4792
+      "sha256": "cd7c3d132cc3158acf48fcd3973b6675474634241429a67cfac7e4177cf2ede1",
+      "size": 4678
     },
     "report.pdf": {
-      "sha256": "581be45e3643fb805080bcce194a26df76e2c6cc6539e8413cfe2af7208a9098",
-      "size": 3884603
+      "sha256": "0236d75031844279ee81ccf91be63c4472f8f49593d6ab3afe031b56d003a4a1",
+      "size": 3884327
     },
     "schematic.pdf": {
-      "sha256": "65c3b08a9d5581bfac37fde15d68b6fcc0ef6163a2b159609f1fceeb30af9190",
+      "sha256": "3888e07e669e40f662e04d37d4422cf70ce2068406ba3fc111976fb77650ee5c",
       "size": 196679
     }
   },
@@ -1896,7 +1896,7 @@
     {
       "name": "bom_lcsc_values",
       "status": "OK",
-      "message": "43 of 43 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches"
+      "message": "43 of 43 assigned item(s) verified against offline catalog; no LCSC value/package mismatches"
     },
     {
       "name": "bom_lcsc_stock",
@@ -1958,10 +1958,10 @@
             ],
             "per_board": 21,
             "min_order": 1,
-            "stock": 33566356,
+            "stock": 50349394,
             "verified": false,
-            "source": "live",
-            "age_days": 7
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C15849",
@@ -2046,10 +2046,10 @@
             ],
             "per_board": 2,
             "min_order": 1,
-            "stock": 30039745,
+            "stock": 24277749,
             "verified": false,
-            "source": "live",
-            "age_days": 7
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C23630",
@@ -2140,7 +2140,7 @@
         ],
         "unresolved": [],
         "sources": {
-          "parts_cache": "hit",
+          "parts_cache": "miss",
           "offline_catalog": "hit"
         }
       }
@@ -2186,7 +2186,7 @@
     "status": "match",
     "construction": null,
     "dfm_table": {
-      "version": 5,
+      "version": 6,
       "construction": null,
       "entry": "6layer_1oz",
       "resolved_by": "weight",

@@ -1,8 +1,8 @@
 ---
 title: "matchgroup_test_routed"
 subtitle: "Design Report"
-author: "kicad-tools 0.34.0"
-date: "Rev B | 2026-12-05 | jlcpcb"
+author: "kicad-tools 0.41.1"
+date: "Rev B | 2026-12-29 | jlcpcb"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
@@ -173,11 +173,6 @@ Board 07 real SDRAM memory test
 
 **Status**: PASS
 
-### Violations by Type
-
-| Violation Type | Count |
-|----------------|-------|
-| led_drive_current_unchecked | 2 |
 
 
 
