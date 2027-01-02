@@ -645,7 +645,9 @@ class RedundantCopperRule(DRCRule):
         # Copper alone holds such a track, so a shortcut past the node would
         # leave it dangling (Issue #10667).  The chain's own neighbours are
         # endpoint-joined -- the adjacent nodes directly, the rest of the run
-        # through them (Issue #10740) -- and never count.
+        # through them (Issue #10740) -- and never count: they are the node's
+        # component, and are passed over before any copper is measured.
+        joined_to = RedundantCopperRule._endpoint_components(split, rebuilt)
         for node, idxs in rebuilt.items():
             if len(idxs) != 2 or node in stops:
                 continue
@@ -653,51 +655,48 @@ class RedundantCopperRule(DRCRule):
             (a1, b1), (a2, b2) = split[idxs[0]][0], split[idxs[1]][0]
             own = {_q(a1), _q(b1), _q(a2), _q(b2)}
             disc = KVia(*node, diameter=max(first.width or 0.0, second.width or 0.0))
-            joined: set[int] | None = None
+            joined = joined_to[idxs[0]]
             for other in segments:
-                if other is first or other is second:
+                if id(other) in joined:
                     continue
                 if any(_q(p) in own for p in (other.start, other.end)):
                     continue
                 if copper_gap(disc, segment_shape(other)) > _CONTACT_EPS_MM:
-                    continue
-                if joined is None:
-                    joined = RedundantCopperRule._endpoint_joined(
-                        split, rebuilt, idxs, without=node
-                    )
-                if id(other) in joined:
                     continue
                 stops.add(node)
                 break
         return split, rebuilt, stops
 
     @staticmethod
-    def _endpoint_joined(
-        split: list[Any],
-        node_edges: dict[tuple[float, float], list[int]],
-        starts: Sequence[int],
-        *,
-        without: tuple[float, float],
-    ) -> set[int]:
-        """``id()`` of every segment endpoint-joined to the ``starts`` pieces.
+    def _endpoint_components(
+        split: list[Any], node_edges: dict[tuple[float, float], list[int]]
+    ) -> dict[int, set[int]]:
+        """For each ``split`` edge index, the ``id()`` of every segment
+        endpoint-joined to that edge.
 
-        The walk follows shared nodes only and never passes through
-        ``without``, so the two sides of a node are not joined merely by
-        meeting there.
+        One set per connected component of the graph, shared by every edge of
+        the component, so each edge is walked once however many nodes ask
+        (Issue #12173).  The walk follows shared nodes only.  Segments are
+        told apart by identity: an exact duplicate or a zero-length segment is
+        no edge of the graph, so it is in no set even where its ends coincide
+        with a node.
         """
-        joined: set[int] = set()
-        seen: set[int] = set()
-        queue = list(starts)
-        while queue:
-            index = queue.pop()
-            if index in seen:
+        joined_to: dict[int, set[int]] = {}
+        for start in range(len(split)):
+            if start in joined_to:
                 continue
-            seen.add(index)
-            joined.add(id(split[index][1]))
-            for end in split[index][0]:
-                if end != without:
-                    queue.extend(node_edges.get(end, ()))
-        return joined
+            joined: set[int] = set()
+            joined_to[start] = joined
+            queue = [start]
+            while queue:
+                index = queue.pop()
+                joined.add(id(split[index][1]))
+                for end in split[index][0]:
+                    for neighbour in node_edges.get(end, ()):
+                        if neighbour not in joined_to:
+                            joined_to[neighbour] = joined
+                            queue.append(neighbour)
+        return joined_to
 
     def _detour_chains(self, graph: _ChainGraph) -> list[list[Any]]:
         """Maximal runs between junctions: every hard stop, and every node a

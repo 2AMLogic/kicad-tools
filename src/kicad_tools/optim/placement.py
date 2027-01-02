@@ -365,26 +365,11 @@ class PlacementOptimizer:
                 if ref_prefix in ("J", "H", "MH"):  # Connectors and mounting holes
                     is_fixed = True
 
-            comp = Component(
-                ref=fp.reference,
-                x=fp.position[0],
-                y=fp.position[1],
-                rotation=fp.rotation,
-                width=max(width, 1.0),
-                height=max(height, 1.0),
-                fixed=is_fixed,
-                pins=[
-                    Pin(
-                        number=p.number,
-                        x=fp.position[0] + p.position[0],
-                        y=fp.position[1] + p.position[1],
-                        net=p.net_number,
-                        net_name=p.net_name,
-                    )
-                    for p in fp.pads
-                ],
+            optimizer.add_component(
+                Component.from_footprint(
+                    fp, width=max(width, 1.0), height=max(height, 1.0), fixed=is_fixed
+                )
             )
-            optimizer.add_component(comp)
 
         # Create springs for nets
         optimizer.create_springs_from_nets()
@@ -1773,13 +1758,17 @@ class PlacementOptimizer:
         available and the component count exceeds the configured threshold.
 
         Returns:
-            Tuple of (forces dict, torques dict)
+            Tuple of (forces dict, torques dict).  A positive torque
+            increases ``Component.rotation``, the KiCad footprint angle.
         """
         # Initialize GPU accelerator on first call
         self._init_gpu_accelerator()
 
         forces: dict[str, Vector2D] = {comp.ref: Vector2D(0.0, 0.0) for comp in self.components}
-        torques: dict[str, float] = {comp.ref: 0.0 for comp in self.components}
+        # Sections 1-4 sum r x F about each component's center.  That is the
+        # torque in the board's x/y axes, which is not yet the torque on
+        # ``Component.rotation``: see the conversion after section 4.
+        lever_torques: dict[str, float] = {comp.ref: 0.0 for comp in self.components}
 
         # 1. Component-component repulsion (edge-to-edge charges)
         # Use GPU when available, then C++ backend, then fall back to Python CPU
@@ -1796,7 +1785,7 @@ class PlacementOptimizer:
         for ref, force in repulsion_forces.items():
             forces[ref] = forces[ref] + force
         for ref, torque in repulsion_torques.items():
-            torques[ref] += torque
+            lever_torques[ref] += torque
 
         # 2. Board boundary forces (edge-to-edge with board)
         if self._cpp_force_available:
@@ -1804,7 +1793,7 @@ class PlacementOptimizer:
             for ref, force in boundary_forces.items():
                 forces[ref] = forces[ref] + force
             for ref, torque in boundary_torques.items():
-                torques[ref] += torque
+                lever_torques[ref] += torque
         else:
             for comp in self.components:
                 if comp.fixed:
@@ -1829,7 +1818,7 @@ class PlacementOptimizer:
                         forces[comp.ref] = forces[comp.ref] + force
                         edge_center = (e_start + e_end) * 0.5
                         r = edge_center - center
-                        torques[comp.ref] += r.cross(force) + edge_torque * scale
+                        lever_torques[comp.ref] += r.cross(force) + edge_torque * scale
 
         # 3. Keepout zone forces
         for keepout in self.keepouts:
@@ -1849,7 +1838,7 @@ class PlacementOptimizer:
                         forces[comp.ref] = forces[comp.ref] + force
                         edge_center = (e_start + e_end) * 0.5
                         r = edge_center - center
-                        torques[comp.ref] += (
+                        lever_torques[comp.ref] += (
                             r.cross(force) + edge_torque * keepout.charge_multiplier
                         )
 
@@ -1866,14 +1855,20 @@ class PlacementOptimizer:
                 pin1 = next((p for p in comp1.pins if p.number == spring.pin1_num), None)
                 if pin1:
                     r = Vector2D(pin1.x, pin1.y) - comp1.position()
-                    torques[comp1.ref] += r.cross(force1)
+                    lever_torques[comp1.ref] += r.cross(force1)
 
             if comp2 and not comp2.fixed:
                 forces[comp2.ref] = forces[comp2.ref] + force2
                 pin2 = next((p for p in comp2.pins if p.number == spring.pin2_num), None)
                 if pin2:
                     r = Vector2D(pin2.x, pin2.y) - comp2.position()
-                    torques[comp2.ref] += r.cross(force2)
+                    lever_torques[comp2.ref] += r.cross(force2)
+
+        # KiCad turns a footprint the opposite way from the x/y axes'
+        # counter-clockwise sense (``rotate_pad_offset``), so a point at lever
+        # arm r moves along -perp(r) as ``rotation`` grows, and the torque on
+        # ``rotation`` is the negated lever-arm torque.
+        torques: dict[str, float] = {ref: -torque for ref, torque in lever_torques.items()}
 
         # 5. Grouping constraint forces
         if self.grouping_constraints:
@@ -1937,6 +1932,9 @@ class PlacementOptimizer:
         Compute torques on all components.
 
         Spring forces applied at pin positions create torque around component center.
+        A positive torque increases ``Component.rotation``, the KiCad footprint
+        angle, which runs opposite to the r x F lever-arm torque (see
+        ``compute_forces_and_torques``).
         """
         torques: dict[str, float] = {comp.ref: 0.0 for comp in self.components}
 
@@ -1966,18 +1964,16 @@ class PlacementOptimizer:
             force_mag = spring.stiffness * extension
             direction = delta.normalized()
 
-            # Torque = r x F (2D cross product gives scalar)
+            # Torque on rotation = -(r x F) (2D cross product gives scalar)
             if not comp1.fixed:
                 r1 = p1 - comp1.position()
                 force1 = direction * force_mag
-                torque1 = r1.cross(force1)
-                torques[comp1.ref] += torque1
+                torques[comp1.ref] -= r1.cross(force1)
 
             if not comp2.fixed:
                 r2 = p2 - comp2.position()
                 force2 = -direction * force_mag
-                torque2 = r2.cross(force2)
-                torques[comp2.ref] += torque2
+                torques[comp2.ref] -= r2.cross(force2)
 
         return torques
 

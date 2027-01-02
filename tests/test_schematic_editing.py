@@ -12,6 +12,8 @@ from kicad_tools.schema import Schematic
 from kicad_tools.schema.library import LibrarySymbol
 from kicad_tools.schema.symbol import SymbolInstance, SymbolPin, SymbolProperty
 from kicad_tools.schema.wire import Junction, Wire
+from kicad_tools.sexp import parse_string
+from tests._sch_field_visibility import FIELD_VISIBILITY_CASES
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -64,8 +66,20 @@ def _write_schematic(tmp_path: Path, content: str = SCHEMATIC_WITH_LIB) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# SymbolProperty.to_sexp round-trip
+# SymbolProperty parsing and round-trip
 # ---------------------------------------------------------------------------
+
+
+class TestSymbolPropertyFromSexp:
+    @pytest.mark.parametrize("style, visible", FIELD_VISIBILITY_CASES)
+    def test_property_visibility(self, style, visible):
+        prop = parse_string(f'(property "Value" "10k" (at 0 0 0) {style})')
+        assert SymbolProperty.from_sexp(prop).visible is visible
+
+    def test_hide_as_text_is_visible(self):
+        # The writer builds unquoted atoms for the property's name and value.
+        prop = SymbolProperty("hide", "hide").to_sexp()
+        assert SymbolProperty.from_sexp(prop).visible is True
 
 
 class TestSymbolPropertyToSexp:

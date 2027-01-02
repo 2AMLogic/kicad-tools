@@ -53,6 +53,7 @@ from kicad_tools.cli.format_options import (
 from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
 from kicad_tools.core.geometry import point_to_segment_distance as _core_point_to_segment_distance
 from kicad_tools.core.geometry import rotated_rect_bbox_dims as _core_rotated_rect_bbox_dims
+from kicad_tools.core.layers import get_copper_layers
 from kicad_tools.core.sexp_file import load_pcb, save_pcb, verify_pcb_write
 from kicad_tools.router.quantize import (
     OffAngleSegmentError,
@@ -786,47 +787,6 @@ def find_zones_for_net(sexp: SExp, net_name: str) -> list[str]:
                 layers.append(zone_layer)
 
     return layers
-
-
-# Ordered list of KiCad copper layer names (front to back).
-# KiCad numbers inner layers 1..30 as In1.Cu .. In30.Cu.
-_COPPER_LAYER_ORDER = ["F.Cu"] + [f"In{i}.Cu" for i in range(1, 31)] + ["B.Cu"]
-
-
-def get_copper_layers(sexp: SExp) -> list[str]:
-    """Return the ordered list of copper layers defined in the PCB.
-
-    Parses the ``(layers ...)`` block and returns only copper layers
-    (signal / power type) sorted in physical stackup order
-    (F.Cu first, B.Cu last).
-
-    Args:
-        sexp: PCB S-expression root
-
-    Returns:
-        Ordered list of copper layer names, e.g. ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
-    """
-    layers_node = sexp.find_child("layers")
-    if layers_node is None:
-        return ["F.Cu", "B.Cu"]
-
-    copper_names: list[str] = []
-    for child in layers_node.iter_children():
-        if len(child.values) < 1:
-            continue
-        name = child.get_string(0)
-        layer_type = child.get_string(1) or ""
-        if name and layer_type in ("signal", "power"):
-            copper_names.append(name)
-
-    if not copper_names:
-        return ["F.Cu", "B.Cu"]
-
-    # Sort into physical stackup order using the canonical ordering
-    order_map = {name: idx for idx, name in enumerate(_COPPER_LAYER_ORDER)}
-    copper_names.sort(key=lambda n: order_map.get(n, 999))
-
-    return copper_names
 
 
 def _is_ground_net(net_name: str) -> bool:

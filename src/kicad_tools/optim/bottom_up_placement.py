@@ -49,7 +49,6 @@ from kicad_tools.optim.components import (
     ClusterType,
     Component,
     FunctionalCluster,
-    Pin,
 )
 from kicad_tools.optim.geometry import Polygon
 
@@ -571,25 +570,10 @@ def place_hierarchical_from_pcb(
             if ref_prefix in _FIXED_PREFIXES:
                 is_fixed = True
 
-        comp = Component(
-            ref=fp.reference,
-            x=fp.position[0],
-            y=fp.position[1],
-            rotation=fp.rotation,
-            width=max(width, 1.0),
-            height=max(height, 1.0),
-            fixed=is_fixed,
-            pins=[
-                Pin(
-                    number=p.number,
-                    x=fp.position[0] + p.position[0],
-                    y=fp.position[1] + p.position[1],
-                    net=p.net_number,
-                    net_name=p.net_name,
-                )
-                for p in fp.pads
-            ],
+        components.append(
+            Component.from_footprint(
+                fp, width=max(width, 1.0), height=max(height, 1.0), fixed=is_fixed
+            )
         )
-        components.append(comp)
 
     return place_hierarchical(components, board, config)

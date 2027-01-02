@@ -63,15 +63,16 @@ from kicad_tools.recovery import StrategyType
 from kicad_tools.router.core import Autorouter
 from kicad_tools.router.layers import Layer, LayerStack
 from kicad_tools.router.rules import DesignRules
+from kicad_tools.sexp import parse_string
 
 # ---------------------------------------------------------------------------
 # Minimal PCB stand-in.
 #
 # ``StrategyApplicator`` and ``StrategyGenerator`` iterate ``pcb.footprints``
-# looking for ``reference`` and ``position`` attributes and a
-# ``pcb.graphic_items`` list for board-bounds detection.  A trivial pair of
-# dataclass-ish stand-ins is enough; see the ``MockPCB`` pattern in
-# ``tests/test_placement_feedback.py``.
+# looking for ``reference`` and ``position`` attributes, and the applicator
+# measures board bounds from the ``pcb._sexp`` tree with the shared outline
+# reader (issue #12165).  A trivial pair of dataclass-ish stand-ins is enough;
+# see the ``MockPCB`` pattern in ``tests/test_placement_feedback.py``.
 # ---------------------------------------------------------------------------
 
 
@@ -89,19 +90,22 @@ class _StubFootprint:
 
 
 class _StubEdgeCut:
-    """Edge-cut graphic item used by ``_get_board_bounds``."""
+    """One straight Edge.Cuts line of the board outline."""
 
     def __init__(self, start: tuple[float, float], end: tuple[float, float]):
-        # ``_get_board_bounds`` matches ``"Edge"`` in ``str(item.layer)``.
         self.layer = "Edge.Cuts"
         self.start = start
         self.end = end
 
 
 class _StubPCB:
-    """PCB stand-in: ``footprints`` + ``graphic_items`` are all that
-    ``StrategyApplicator`` / ``StrategyGenerator`` read on this code path.
+    """PCB stand-in: ``footprints``, the ``_sexp`` outline tree and
+    ``board_origin`` are all that ``StrategyApplicator`` /
+    ``StrategyGenerator`` read on this code path.
     """
+
+    # The outline is drawn from the sheet origin, as on an uncentred board.
+    board_origin = (0.0, 0.0)
 
     def __init__(
         self,
@@ -110,6 +114,12 @@ class _StubPCB:
     ):
         self.footprints = list(footprints)
         self.graphic_items = list(edge_cuts)
+        lines = "".join(
+            f"(gr_line (start {cut.start[0]} {cut.start[1]})"
+            f' (end {cut.end[0]} {cut.end[1]}) (layer "{cut.layer}"))'
+            for cut in edge_cuts
+        )
+        self._sexp = parse_string(f"(kicad_pcb {lines})")
         # The remaining fields are touched only by the broader CLI path,
         # not by ``PlacementFeedbackLoop`` -- leave them empty.
         self.segments: list = []

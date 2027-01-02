@@ -42,7 +42,7 @@ Scope (mirrors ``kct sch tidy`` / issue #4596 so lint and remediation
 agree):
 
 * only ``Reference`` and ``Value`` fields are linted;
-* hidden fields (``(effects ... hide)``) are skipped;
+* fields hidden on the property or in its ``effects`` are skipped;
 * power/virtual symbols (Reference starting with ``#``) are skipped
   entirely -- neither their fields nor their bodies participate;
 * symbols whose ``lib_id`` cannot be resolved from the embedded
@@ -84,6 +84,7 @@ from kicad_tools.schema.field_geometry import (
     field_offset_mm,
     placed_body_bbox,
 )
+from kicad_tools.schema.pcb import _sexp_text_hidden
 from kicad_tools.sexp import SExp
 
 from ..violations import DRCResults, DRCViolation
@@ -163,21 +164,6 @@ def field_text_bbox(
 def _bboxes_overlap(a: BBox, b: BBox) -> bool:
     """Strict axis-aligned intersection (touching edges do NOT overlap)."""
     return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
-
-
-def _is_hidden(prop_sexp: SExp) -> bool:
-    """Check whether a property is hidden.
-
-    Handles both the KiCad 8+ ``(effects ... (hide yes))`` list form and
-    the older bare-atom ``(effects ... hide)`` form (same logic as
-    ``kct sch tidy``).
-    """
-    effects = prop_sexp.find_child("effects")
-    if effects is None:
-        return False
-    if effects.find_child("hide") is not None:
-        return True
-    return any(c.is_atom and c.value == "hide" for c in effects.children)
 
 
 def _font_height_mm(prop_sexp: SExp) -> float:
@@ -418,7 +404,7 @@ def _lint_sheet(
             field_name = prop_sexp.get_string(0) or ""
             if field_name not in LINT_FIELDS:
                 continue
-            if _is_hidden(prop_sexp):
+            if _sexp_text_hidden(prop_sexp, prefix=2):
                 continue
             at_node = prop_sexp.find_child("at")
             if at_node is None:

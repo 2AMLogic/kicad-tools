@@ -54,6 +54,7 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from kicad_tools.core.board_outline import board_outline_bounds
 from kicad_tools.core.package_publication import publication_lock
 from kicad_tools.pcb.models3d import _find_matching_paren, _skip_string
 from kicad_tools.pcb.reinforcement_sidecar import (
@@ -63,6 +64,7 @@ from kicad_tools.pcb.reinforcement_sidecar import (
     sidecar_path,
 )
 from kicad_tools.schema.pcb import FOOTPRINT_TAGS
+from kicad_tools.sexp import parse_string
 
 __all__ = [
     "DEFAULT_FRAME_MARGIN_MM",
@@ -491,35 +493,12 @@ class CenterReport:
 
 
 def edge_cuts_bbox(text: str) -> tuple[float, float, float, float] | None:
-    """Bounding box of all top-level Edge.Cuts graphics in raw PCB text.
+    """Board outline bounds of raw PCB text, or ``None`` without an outline.
 
-    Arc extents are approximated by their start/mid/end points (same
-    approximation as ``PCB._edge_cuts_bbox_sexp``).
+    The shared :func:`~kicad_tools.core.board_outline.board_outline_bounds`,
+    so a malformed or unsupported Edge.Cuts graphic raises ``ValueError``.
     """
-    xs: list[float] = []
-    ys: list[float] = []
-    root_open, root_close = _find_root(text)
-    for tag, s, e in _iter_child_blocks(text, root_open, root_close):
-        if tag not in ("gr_rect", "gr_line", "gr_arc", "gr_circle", "gr_poly", "gr_curve"):
-            continue
-        on_edge = False
-        for ctag, cs, ce in _iter_child_blocks(text, s, e):
-            if ctag == "layer":
-                atoms = [text[a:b] for a, b in _iter_atoms(text, cs, ce)]
-                on_edge = bool(atoms) and atoms[0].strip('"') == "Edge.Cuts"
-                break
-        if not on_edge:
-            continue
-        edits: list[tuple[int, int, str]] = []
-        _collect_item_edits(text, s, e, 0, 0, edits)
-        # Reuse the coordinate discovery: each coord node contributed an
-        # (unchanged) X edit then Y edit, in atom order.
-        for i in range(0, len(edits) - 1, 2):
-            xs.append(float(edits[i][2]))
-            ys.append(float(edits[i + 1][2]))
-    if not xs:
-        return None
-    return (min(xs), min(ys), max(xs), max(ys))
+    return board_outline_bounds(parse_string(text))
 
 
 def center_pcb_text(
@@ -607,11 +586,17 @@ def center_pcb_text(
     cur_cx = (min_x + max_x) / 2
     cur_cy = (min_y + max_y) / 2
 
-    # Snap the delta ONCE to the grid, in exact integer nanometres; every
-    # coordinate then shifts by this identical delta (true rigid translation).
     grid_nm = round(grid * _NM_PER_MM)
-    dx_nm = round(round((target_cx - cur_cx) * _NM_PER_MM / grid_nm)) * grid_nm
-    dy_nm = round(round((target_cy - cur_cy) * _NM_PER_MM / grid_nm)) * grid_nm
+
+    def snap_delta(delta_mm: float) -> int:
+        # An outline center can be on a half nanometre. Count those units
+        # before dividing so a residual +/-0.5 step is exact and Python's
+        # ties-to-even rounding gives zero on the next run.
+        twice_delta_nm = round(2 * delta_mm * _NM_PER_MM)
+        return round(twice_delta_nm / (2 * grid_nm)) * grid_nm
+
+    dx_nm = snap_delta(target_cx - cur_cx)
+    dy_nm = snap_delta(target_cy - cur_cy)
 
     report = CenterReport(
         paper_before=cur_name,

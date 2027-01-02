@@ -1539,6 +1539,23 @@ class TestStackupAwareFallback:
         layers = get_copper_layers(sexp)
         assert layers == ["F.Cu", "B.Cu"]
 
+    @pytest.mark.parametrize("inner_type", ["power", "mixed", "jumper"])
+    def test_inner_layer_of_any_copper_type_is_inferred_for_gnd(
+        self, tmp_path: Path, inner_type: str
+    ):
+        """Issue #12155: a ``mixed`` In1.Cu was skipped, so GND was sent to In2.Cu."""
+        declared = '(1 "In1.Cu" signal)'
+        assert STITCH_OUTER_ZONE_PCB.count(declared) == 1
+        pcb_file = tmp_path / "typed_inner.kicad_pcb"
+        pcb_file.write_text(STITCH_OUTER_ZONE_PCB.replace(declared, f'(1 "In1.Cu" {inner_type})'))
+
+        assert get_copper_layers(load_pcb(pcb_file)) == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+
+        result = run_stitch(
+            pcb_path=pcb_file, net_names=["GND", "+3.3V"], target_layer=None, dry_run=True
+        )
+        assert result.detected_layers == {"GND": "In1.Cu", "+3.3V": "In2.Cu"}
+
     def test_is_ground_net(self):
         """Should identify ground net names."""
         assert _is_ground_net("GND")

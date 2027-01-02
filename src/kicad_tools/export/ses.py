@@ -536,7 +536,7 @@ class SESToKiCadImporter:
                 f"board's {len(copper_layers)} copper layers"
             )
         # The DSN exporter only ever writes full-span ``Via[0-(n-1)]`` names, but
-        # its layer list (signal/power layers named in KICAD_TO_DSN_LAYER) can be
+        # its layer list (the copper layers named in KICAD_TO_DSN_LAYER) can be
         # shorter than the board's copper, so the index is not comparable to
         # ``copper_layers``.  Only full-span ranges are recoverable; treat them
         # as F.Cu-B.Cu and skip anything else rather than invent a blind/buried via.

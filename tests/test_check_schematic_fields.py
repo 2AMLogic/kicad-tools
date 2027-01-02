@@ -23,6 +23,7 @@ from kicad_tools.validate.rules.schematic_fields import (
     check_schematic_fields,
     field_text_bbox,
 )
+from tests._sch_field_visibility import FIELD_VISIBILITY_CASES
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -84,17 +85,12 @@ def _symbol(
     value: str = "10k",
     rotation: float = 0,
     mirror: str = "",
-    ref_hidden: bool = False,
+    ref_style: str = "(effects (font (size 1.27 1.27)))",
     value_at: tuple[float, float] | None = None,
     value_hidden: bool = True,
-    ref_justify: str = "",
 ) -> str:
     """Render one placed-symbol s-expression."""
     mirror_line = f"\t\t(mirror {mirror})\n" if mirror else ""
-    ref_effects = "(effects (font (size 1.27 1.27))"
-    if ref_justify:
-        ref_effects += f" (justify {ref_justify})"
-    ref_effects += " hide)" if ref_hidden else ")"
     if value_at is None:
         value_at = at
     value_effects = "(effects (font (size 1.27 1.27))"
@@ -110,7 +106,7 @@ def _symbol(
         f'\t\t(uuid "uuid-{ref}")\n'
         f'\t\t(property "Reference" "{ref}"\n'
         f"\t\t\t(at {ref_at[0]} {ref_at[1]} 0)\n"
-        f"\t\t\t{ref_effects}\n"
+        f"\t\t\t{ref_style}\n"
         "\t\t)\n"
         f'\t\t(property "Value" "{value}"\n'
         f"\t\t\t(at {value_at[0]} {value_at[1]} 0)\n"
@@ -265,7 +261,7 @@ class TestFieldOverlap:
     def test_field_over_another_body_flagged(self, tmp_path: Path) -> None:
         # R2's Reference text sits directly on R1's body.  R1's own fields
         # are hidden to isolate the collision.
-        body = _symbol("R1", (100, 100), (100, 100), ref_hidden=True) + _symbol(
+        body = _symbol("R1", (100, 100), (100, 100), ref_style="(effects hide)") + _symbol(
             "R2", (110, 100), (100, 100)
         )
         sch = _write_sch(tmp_path, body)
@@ -319,10 +315,14 @@ class TestFieldOverlap:
 
 
 class TestSkipContracts:
-    def test_hidden_field_skipped(self, tmp_path: Path) -> None:
-        body = _symbol("R1", (100, 100), (140, 60), ref_hidden=True)
-        sch = _write_sch(tmp_path, body)
-        assert not check_schematic_fields(sch).violations
+    @pytest.mark.parametrize("ref_style, visible", FIELD_VISIBILITY_CASES)
+    def test_hidden_field_skipped(self, tmp_path: Path, ref_style: str, visible: bool) -> None:
+        # R1's Reference is far from its own body and directly over R2's body.
+        body = _symbol("R1", (100, 100), (140, 60), ref_style=ref_style)
+        body += _symbol("R2", (140, 60), (140, 55))
+        results = check_schematic_fields(_write_sch(tmp_path, body))
+        expected = [RULE_FIELD_OFFSET, RULE_FIELD_OVERLAP] if visible else []
+        assert [v.rule_id for v in results.violations] == expected
 
     def test_power_symbol_skipped(self, tmp_path: Path) -> None:
         body = _symbol("#PWR01", (100, 100), (160, 40), lib_id="power:GND", value="GND")

@@ -704,11 +704,14 @@ connector slot with solid board beyond it, the usual result of snapping a
 drafting line to a hole. Two drawings do count: a line broken only around a
 hole, and a divider ending on the notch wall of an L-shaped board. Each
 crosses all the material on its line, so it carries the same risk as a
-solid edge-to-edge line. Only top-level Edge.Cuts graphics count as slot or
-cutout geometry; a slot drawn inside a footprint does not.
+solid edge-to-edge line. The exporter measures the full sweep of outline
+arcs. It uses only top-level Edge.Cuts shapes for the board bounds, slots
+and cutouts, so a slot drawn inside a footprint does not count.
 
-If a panel's scores do not fit these rules, name the layer yourself. The
-layer is then plotted whether or not detection finds it:
+If the exporter cannot measure the outline, it warns and skips automatic
+detection of untagged lines. Tagged scores still count.
+
+To include a score layer regardless of detection, name it explicitly.
 
 ```bash
 kct export panel.kicad_pcb --vscore-layer User.2      # repeatable

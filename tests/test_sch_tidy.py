@@ -30,6 +30,7 @@ from kicad_tools.schema.field_geometry import (
 )
 from kicad_tools.schema.library import LibrarySymbol
 from kicad_tools.sexp.parser import SExp, parse_string
+from tests._sch_field_visibility import FIELD_VISIBILITY_CASES
 
 REAL_FIXTURE = (
     Path(__file__).parent.parent / "boards" / "00-simple-led" / "output" / "simple_led.kicad_sch"
@@ -83,18 +84,17 @@ def _resistor_instance(
     mirror: str = "",
     ref_at: tuple[float, float, float] | None = None,
     val_at: tuple[float, float, float] | None = None,
-    hide_ref: bool = False,
+    ref_style: str = "(effects (font (size 1.27 1.27)))",
 ) -> str:
     """Build a placed Device:R symbol instance sexp string."""
     rx, ry, ra = ref_at if ref_at else (x + 30, y + 30, 0)
     vx, vy, va = val_at if val_at else (x - 30, y - 30, 0)
     mirror_str = f" (mirror {mirror})" if mirror else ""
-    hide_str = " hide" if hide_ref else ""
     return f"""\
   (symbol (lib_id "Device:R") (at {x} {y} {rot}){mirror_str} (unit 1)
     (in_bom yes) (on_board yes) (dnp no)
     (uuid "{uuid}")
-    (property "Reference" "{ref}" (at {rx} {ry} {ra}) (effects (font (size 1.27 1.27)){hide_str}))
+    (property "Reference" "{ref}" (at {rx} {ry} {ra}) {ref_style})
     (property "Value" "10k" (at {vx} {vy} {va}) (effects (font (size 1.27 1.27))))
     (property "Footprint" "Resistor_SMD:R_0402_1005Metric" (at {x} {y} 0) (effects (font (size 1.27 1.27)) hide))
     (pin "1" (uuid "{uuid}-p1"))
@@ -474,15 +474,20 @@ class TestTidyCore:
         x, y, _ = _field_at(sch, "#PWR01", "Value")
         assert field_offset_mm((x, y), _symbol_bbox(sch, "#PWR01")) <= 3.0
 
-    def test_hidden_field_not_moved(self):
+    @pytest.mark.parametrize("ref_style, visible", FIELD_VISIBILITY_CASES)
+    def test_hidden_field_not_moved(self, ref_style, visible):
         content = _schematic(
-            _resistor_instance("R1", "11111111-0000-0000-0000-000000000001", 50, 50, hide_ref=True)
+            _resistor_instance(
+                "R1", "11111111-0000-0000-0000-000000000001", 50, 50, ref_style=ref_style
+            )
         )
         sch = _load(content)
         result = tidy_fields(sch)
-        assert result.fields_changed == 1  # only Value
-        assert result.symbols[0].changes[0].field == "Value"
-        assert _field_at(sch, "R1", "Reference")[:2] == (80.0, 80.0)
+        expected = ["Reference", "Value"] if visible else ["Value"]
+        assert result.fields_changed == len(expected)
+        assert [c.field for c in result.symbols[0].changes] == expected
+        moved = _field_at(sch, "R1", "Reference")[:2] != (80.0, 80.0)
+        assert moved is visible
 
     def test_unresolvable_lib_id_warns_and_skips(self):
         sch = _load(UNRESOLVED_FIXTURE)

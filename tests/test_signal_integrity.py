@@ -315,6 +315,7 @@ class TestSIScore:
             def __init__(self, reference, position, pads):
                 self.reference = reference
                 self.position = position
+                self.rotation = 0.0
                 self.pads = [MockPad(name, px, py) for name, px, py in pads]
 
         class MockPCB:

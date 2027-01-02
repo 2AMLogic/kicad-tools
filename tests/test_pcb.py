@@ -3812,25 +3812,74 @@ class TestStripTraces:
         assert len(pcb.segments) == 1
         assert pcb.segments[0].net_number == gnd_num
 
-    def test_strip_exclude_power_various_names(self):
-        """Power heuristic catches common power net names."""
+    @staticmethod
+    def _names_kept_on_in1(names: list[str], **strip_kwargs) -> set[str]:
+        """Strip In1.Cu with power nets excluded; return the nets that kept their trace.
+
+        Each name in *names* gets one In1.Cu trace, next to an ``AUDIO`` signal
+        trace that every default must remove.
+        """
         pcb = PCB.create(width=100, height=100)
-        power_names = ["GND", "+3V3", "+5V", "VCC", "VDD", "VBUS"]
-        for i, name in enumerate(power_names):
+        for i, name in enumerate([*names, "AUDIO"]):
             pcb.add_trace(
-                start=(10, 10 + i * 10),
-                end=(50, 10 + i * 10),
-                width=0.25,
-                layer="In1.Cu",
-                net=name,
+                start=(10, 10 + i), end=(50, 10 + i), width=0.25, layer="In1.Cu", net=name
             )
-        pcb.add_trace(start=(10, 80), end=(50, 80), width=0.25, layer="In1.Cu", net="AUDIO")
 
-        stats = pcb.strip_traces(layers=["In1.Cu"], exclude_power=True)
+        stats = pcb.strip_traces(layers=["In1.Cu"], exclude_power=True, **strip_kwargs)
 
-        # Only AUDIO should be removed
-        assert stats["segments"] == 1
-        assert len(pcb.segments) == len(power_names)
+        kept = {pcb.nets[seg.net_number].name for seg in pcb.segments}
+        assert "AUDIO" not in kept
+        assert stats["segments"] == len(names) + 1 - len(kept)
+        return kept
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "GND",
+            "+3V3",
+            "+5V",
+            "VCC",
+            "VDD",
+            "VBUS",
+            # Supply and ground names the old private regex deleted (issue #12154).
+            "VM",
+            "VIN",
+            "VOUT",
+            "VBAT",
+            "VSYS",
+            "AVDD",
+            "AGND",
+            "PGND",
+            "DGND",
+            "3V3",
+            "5V",
+            "P3V3",
+            "-12V",
+            "/GND",
+            "/+3V3",
+            # Kept only because classify_from_name is part of the default.
+            "V5",
+            "V12",
+            "VCC-IO",
+        ],
+    )
+    def test_strip_exclude_power_various_names(self, name):
+        """The default keeps every common power and ground net name."""
+        assert self._names_kept_on_in1([name]) == {name}
+
+    def test_strip_exclude_power_still_strips_signals(self):
+        """Signals that merely look rail-ish are not protected (issue #12154)."""
+        assert self._names_kept_on_in1(["SDA", "VSYNC", "USB_D+", "GND"]) == {"GND"}
+
+    @pytest.mark.parametrize("name", ["GND-ISO", "VSS_A", "+3V3-A", "+5V/USB", "+5V{slash}USB"])
+    def test_strip_exclude_power_keeps_previously_protected_spellings(self, name):
+        """Rails the old regex kept by prefix are still kept (issue #12154).
+
+        The shared rail-name rules read a hyphen or a label's ``/`` as a word
+        separator and give ``VSS`` qualifiers, so dropping the private regex
+        does not newly delete these traces.
+        """
+        assert self._names_kept_on_in1([name]) == {name}
 
     def test_strip_custom_power_pattern(self):
         """Custom power_pattern overrides built-in heuristic."""
@@ -3853,6 +3902,14 @@ class TestStripTraces:
         assert stats["segments"] == 1
         assert len(pcb.segments) == 1
         assert pcb.segments[0].net_number == pwr_num
+
+    def test_strip_custom_power_pattern_replaces_default(self):
+        """A caller's power_pattern replaces the default instead of adding to it."""
+        pattern = re.compile(r"^PWR_", re.IGNORECASE)
+
+        kept = self._names_kept_on_in1(["PWR_RAIL", "GND", "VM", "+5V"], power_pattern=pattern)
+
+        assert kept == {"PWR_RAIL"}
 
     # ------------------------------------------------------------------
     # Via behavior with layer filtering
