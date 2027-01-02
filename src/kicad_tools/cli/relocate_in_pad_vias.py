@@ -520,11 +520,9 @@ def _first_offpad_signal_candidate(
             if not _alternative_contained(region, via, (nx, ny), stub_width):
                 continue
             if search_alternatives and any(
-                is_smd_pad(other_pad)
-                and _dist_point_to_aabb(nx, ny, pad_absolute_bbox(other_pad, fp))
-                < via.drill / 2.0 + min_clearance - 1e-6
-                for fp in pcb.footprints
-                for other_pad in fp.pads
+                _dist_point_to_aabb(nx, ny, other_bbox) < via.drill / 2.0 + min_clearance - 1e-6
+                for entries in pads_by_net.values()
+                for _fp, _pad, other_bbox in entries
             ):
                 # Same-net pads still physically overlap a drilled hole. A
                 # fallback must not merely transfer via-in-pad to another pad.
@@ -586,7 +584,7 @@ def _collect_smd_pads_by_net(
         for pad in fp.pads:
             if not is_smd_pad(pad):
                 continue
-            bbox = pad_absolute_bbox(pad, fp)
+            bbox = pad_absolute_bbox(pad, fp, include_custom_copper=True)
             pads_by_net.setdefault(pad.net_number, []).append((fp, pad, bbox))
     return pads_by_net
 

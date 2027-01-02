@@ -1982,6 +1982,30 @@ def _via_in_pad_count(pcb: PCB, mfr: str = "jlcpcb") -> int:
 class TestRelocateInPadVias:
     """Phase-1 signal in-pad via relocation (issue #4359)."""
 
+    def test_custom_tab_drill_moves_only_in_pad(self, tmp_path: Path):
+        """The escape from (111, 110) must clear the tab ending at sheet x=112."""
+        from kicad_tools.cli.relocate_in_pad_vias import relocate_pad_edge_vias
+        from tests.test_check_custom_pad_copper_rules import _board
+
+        path = _board(tmp_path, rotation=0, side="F", via_local=(2.8625, 0))
+        pcb = PCB.load(path)
+        x, y = pcb.vias[0].position
+        pcb.add_trace((x, y), (x + 5, y), width=0.2, layer="F.Cu", net="SIG")
+        rules = get_mfr_design_rules("jlcpcb", 2, 1.0)
+
+        edge = relocate_pad_edge_vias(pcb, rules)
+        assert not (edge.moved or edge.skipped or edge.unresolvable)
+        assert pcb.vias[0].position == (x, y)
+
+        (move,) = relocate_in_pad_vias(pcb, rules).moved
+        assert move.pad_ref == "Q1-2"
+        assert move.stub_layers == ["F.Cu"]
+        pcb.save(path)
+        repaired = PCB.load(path)
+        via = repaired.vias[0]
+        assert via.position[0] - via.drill / 2 >= x + 1 + rules.min_clearance_mm - 1e-6
+        assert ViaInPadRule(report_pad_edge=True).check(repaired, rules).violations == []
+
     def test_signal_via_moved_off_pad(self, tmp_path: Path):
         """In-pad signal via is slid outside the pad with drill-edge clearance."""
         p = _write(tmp_path, _PCB_SIGNAL_IN_PAD)
@@ -3636,6 +3660,21 @@ def test_alternative_does_not_transfer_overlap_to_same_net_pad(tmp_path):
     assert len(result.moved) == 1
     assert result.moved[0].new_x < 10
     assert result.moved[0].new_y == pytest.approx(10)
+
+
+@pytest.mark.parametrize("net", [0, 1], ids=["unassigned", "same-net"])
+def test_alternative_avoids_custom_tab_beyond_anchor(tmp_path, net):
+    # The first alternative at (10, 10.8266) lands on the tab, 1 mm from its anchor.
+    extra = f"""(footprint "Test:Tab" (layer "B.Cu") (at 9 10.83)
+      (pad "1" smd custom (at 0 0) (size .2 .2) (layers "B.Cu") (net {net})
+        (options (clearance outline) (anchor rect))
+        (primitives (gr_poly (pts (xy 0 -.1) (xy 1.1 -.1) (xy 1.1 .1) (xy 0 .1))
+          (width 0) (fill yes)))))"""
+    pcb = PCB.load(_blocked_slide_board(tmp_path, extra))
+    rules = get_mfr_design_rules("jlcpcb", 4, 1.0)
+    (move,) = relocate_in_pad_vias(pcb, rules, search_alternatives=True).moved
+    assert move.new_x < 10
+    assert move.new_y == pytest.approx(10)
 
 
 @pytest.mark.parametrize("drill", ["oval .2 1.6", ".2 (offset 0 -.7)"])
