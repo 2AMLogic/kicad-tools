@@ -1582,19 +1582,7 @@ class TestReview3SeriesPathAndVoltageMap:
                 )
             )
         elif circuit == "sink":
-            fps.append(
-                _fp_multi_pad(
-                    nets,
-                    fp_name="Package_TO_SOT_SMD:SOT-23",
-                    ref="Q1",
-                    value="2N7002",
-                    pads=[
-                        ("1", "+3.3V", "G", "input"),
-                        ("2", "GND", "S", "passive"),
-                        ("3", "DRAIN", "D", "passive"),
-                    ],
-                )
-            )
+            fps.append(_mosfet(nets, "DRAIN", gate="+3.3V"))
         rc, out, _ = self._run(
             tmp_path,
             capsys,
@@ -1653,17 +1641,7 @@ class TestAdditionalTopologiesAndConfigValidation:
                 net1="DRAIN",
                 net2="MID1",
             ),
-            _fp_multi_pad(
-                nets,
-                fp_name="Package_TO_SOT_SMD:SOT-23",
-                ref="Q1",
-                value="2N7002",
-                pads=[
-                    ("1", "GPIO_LED", "G", "input"),
-                    ("2", "GND", "S", "passive"),
-                    ("3", "DRAIN", "D", "passive"),
-                ],
-            ),
+            _mosfet(nets, "DRAIN", gate="GPIO_LED"),
             _fp_multi_pad(
                 nets,
                 fp_name="Package_QFP:LQFP-32",
@@ -1846,6 +1824,127 @@ def _branch(nets, resistor_end, led_end, mid_terminal, *, resistance="1k3"):
             pads=[("1", "MID", mid_terminal, "passive"), ("2", led_end, other_terminal, "passive")],
         ),
     ]
+
+
+def _mosfet(nets, drain, *, source="GND", gate="+3V3", value="2N7002"):
+    return _fp_multi_pad(
+        nets,
+        fp_name="Package_TO_SOT_SMD:SOT-23",
+        ref="Q1",
+        value=value,
+        pads=[
+            ("1", gate, "G", "input"),
+            ("2", source, "S", "passive"),
+            ("3", drain, "D", "passive"),
+        ],
+    )
+
+
+@pytest.mark.parametrize("high_side", [True, False])
+@pytest.mark.parametrize(
+    ("supply", "drain", "volts", "status"),
+    [
+        ("+12V", "12V_LED_K", 12.0, "warning"),
+        ("+12V", "+12V_SW", 12.0, "warning"),
+        ("+12V", "12V_RTN", 12.0, "warning"),
+        ("+5V", "5V_LED_N", 5.0, "warning"),
+        ("+3V3", "5V_LED_K", 3.3, "ok"),
+    ],
+)
+def test_rail_named_drain_uses_transistor_sink(tmp_path, high_side, supply, drain, volts, status):
+    nets = list(dict.fromkeys([supply, "MID", drain, "+3V3", "GND"]))
+    ends = (supply, drain, "A") if high_side else (drain, supply, "K")
+    _, pcb = _load_pcb(tmp_path, nets, [*_branch(nets, *ends), _mosfet(nets, drain)])
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert (ev.status, ev.supply_net, ev.supply_voltage_v) == (status, supply, volts)
+    assert "sunk by Q1" in ev.supply_source
+    assert ev.current_ma == pytest.approx((volts - 2.0) / 1.3)
+
+
+def test_rail_named_drain_with_mapped_junction_and_return(tmp_path):
+    # The apparent 12 V at the far end of R1 must not rule out the measured
+    # junction on the cathode before the sink is traced.
+    nets = ["+12V", "MID", "12V_LED_K", "+3V3", "RETURN"]
+    parts = _branch(nets, "12V_LED_K", "+12V", "K")
+    parts.append(_mosfet(nets, "12V_LED_K", source="RETURN"))
+    _, pcb = _load_pcb(tmp_path, nets, parts)
+    config = LedDriveCurrentConfig(
+        net_voltages={"MID": 10.0, "RETURN": 0.0}, junction_nets=frozenset({"MID"})
+    )
+    (ev,) = evaluate_led_drive_currents(pcb, config)
+    assert ev.status == "warning"
+    assert ev.current_ma == pytest.approx(10 / 1.3)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        LedDriveCurrentConfig(net_voltages={"5V_LED_K": 1.0}),
+        LedDriveCurrentConfig(net_voltage_ranges={"5V_LED_K": (1.0, 2.0)}),
+    ],
+)
+def test_voltage_map_takes_priority_over_rail_named_drain(tmp_path, config):
+    nets = ["+5V", "MID", "5V_LED_K", "+3V3", "GND"]
+    parts = _branch(nets, "+5V", "5V_LED_K", "A")
+    _, pcb = _load_pcb(tmp_path, nets, [*parts, _mosfet(nets, "5V_LED_K")])
+    (ev,) = evaluate_led_drive_currents(pcb, config)
+    assert ev.supply_voltage_v == 4.0
+    assert ev.current_ma == pytest.approx(2 / 1.3)
+
+
+def test_rail_named_drain_without_grounded_source_remains_a_supply(tmp_path):
+    nets = ["+5V_OUT", "MID", "GND", "+5V"]
+    parts = _branch(nets, "+5V_OUT", "GND", "A")
+    parts.append(_mosfet(nets, "+5V_OUT", source="+5V", gate="GND", value="BSS84"))
+    _, pcb = _load_pcb(tmp_path, nets, parts)
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert (ev.supply_net, ev.supply_voltage_v) == ("+5V_OUT", 5.0)
+    assert ev.current_ma == pytest.approx(3 / 1.3)
+
+
+@pytest.mark.parametrize(
+    ("source", "pin_type"),
+    [(True, "output"), (False, "output"), (True, "open_emitter"), (False, "open_collector")],
+)
+def test_rail_named_gpio_uses_ic_drive(tmp_path, source, pin_type):
+    signal = "5V_LED" if source else "3V3_LED"
+    nets = ["+3V3", "GND", signal, "MID"]
+    ends = (signal, "GND", "A") if source else ("+3V3", signal, "A")
+    driver = _fp_multi_pad(
+        nets,
+        fp_name="Package_QFP:LQFP",
+        ref="U1",
+        value="MCU",
+        pads=[
+            ("1", signal, "PA0", pin_type),
+            ("2", "+3V3", "VDDIO", "power_in"),
+            ("3", "GND", "VSS", "power_in"),
+        ],
+    )
+    _, pcb = _load_pcb(tmp_path, nets, [*_branch(nets, *ends), driver])
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert (ev.status, ev.supply_voltage_v) == ("ok", 3.3)
+    assert ("via GPIO" if source else "sunk by U1") in ev.supply_source
+    assert ev.current_ma == pytest.approx(1.0)
+
+
+def test_rail_named_regulator_output_remains_a_supply(tmp_path):
+    nets = ["+12V", "+5V_OUT", "MID", "GND"]
+    regulator = _fp_multi_pad(
+        nets,
+        fp_name="Package_TO_SOT_SMD:SOT-223",
+        ref="U1",
+        value="LDO",
+        pads=[
+            ("1", "GND", "GND", "power_in"),
+            ("2", "+5V_OUT", "VOUT", "power_out"),
+            ("3", "+12V", "VIN", "power_in"),
+        ],
+    )
+    _, pcb = _load_pcb(tmp_path, nets, [*_branch(nets, "+5V_OUT", "GND", "A"), regulator])
+    (ev,) = evaluate_led_drive_currents(pcb)
+    assert (ev.supply_net, ev.supply_voltage_v) == ("+5V_OUT", 5.0)
+    assert ev.current_ma == pytest.approx(3 / 1.3)
 
 
 @pytest.mark.parametrize("high_side", [True, False])

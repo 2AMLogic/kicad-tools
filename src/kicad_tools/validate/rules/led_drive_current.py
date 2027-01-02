@@ -525,20 +525,7 @@ def _resolve_effective_override(
     return LedOverride(bright=bright, target_ma=target_ma, tolerance=tolerance, vf=vf)
 
 
-def _resolve_net_voltage(
-    net_name: str,
-    net_voltages: Mapping[str, float],
-) -> tuple[float | None, str | None]:
-    mapped = net_voltages.get(net_name)
-    if mapped is not None:
-        return mapped, f"voltage map ('{net_name}')"
-    if _is_ground_net(net_name):
-        return 0.0, f"ground ('{net_name}')"
-    inferred = rail_voltage_from_name(net_name)
-    if inferred is not None:
-        return inferred, f"net '{net_name}'"
-    return None, None
-
+VoltageLookup = Callable[[str], tuple[float | None, str | None]]
 
 _NAME_WORD_SEPARATOR_RE = re.compile(r"_|-|/|\{slash\}")
 
@@ -546,19 +533,21 @@ _NAME_WORD_SEPARATOR_RE = re.compile(r"_|-|/|\{slash\}")
 def _voltage_ends_name(net_name: str) -> bool:
     """True for ``+3V3`` or ``VDD_3V3``, False for ``3V3_LED`` or ``+5V_OUT``.
 
-    A name that goes on after its voltage may be a supply (``+5V_OUT``) or the
-    LED side of a series resistor fed by that supply (``3V3_LED``). Only the
-    parts on the net can tell which.
+    A name that goes on after its voltage may be a supply (``+5V_OUT``), a
+    resistor junction (``3V3_LED``) or a switched return (``12V_LED_K``).
+    Only the parts on the net can tell which.
     """
     last_word = _NAME_WORD_SEPARATOR_RE.split(net_name.strip())[-1]
     return rail_voltage_from_name(last_word) is not None
 
 
-def _net_voltage_bounds(net_name: str, config: LedDriveCurrentConfig) -> tuple[float, float] | None:
+def _net_voltage_bounds(
+    net_name: str, config: LedDriveCurrentConfig, voltage: VoltageLookup
+) -> tuple[float, float] | None:
     if net_name in config.net_voltage_ranges:
         return config.net_voltage_ranges[net_name]
-    voltage, _ = _resolve_net_voltage(net_name, config.net_voltages)
-    return (voltage, voltage) if voltage is not None else None
+    value, _ = voltage(net_name)
+    return (value, value) if value is not None else None
 
 
 def _copper_pad_nets(fp: Footprint) -> tuple[list[str], list[str], bool]:
@@ -584,9 +573,6 @@ def _copper_pad_nets(fp: Footprint) -> tuple[list[str], list[str], bool]:
             seen_nets.add(net_name)
             nets.append(net_name)
     return pad_nums, nets, has_unconnected
-
-
-VoltageLookup = Callable[[str], tuple[float | None, str | None]]
 
 
 def _has_ground_connection(fp: Footprint, voltage: VoltageLookup) -> bool:
@@ -677,6 +663,20 @@ def _can_drive(fp: Footprint, net: str, *, sink: bool) -> bool:
     return False
 
 
+def _has_signal_driver(
+    net: str, net_index: dict[str, list[Footprint]], fixed_voltage: VoltageLookup
+) -> bool:
+    """A GPIO or low-side switch can drive a net named after its supply."""
+    for fp in net_index.get(net, ()):
+        if not (_can_drive(fp, net, sink=False) or _can_drive(fp, net, sink=True)):
+            continue
+        # A drain can also feed a switched supply. Only a grounded source
+        # (or emitter) identifies a low-side switch.
+        if _is_ic_footprint(fp) or _has_ground_connection(fp, fixed_voltage):
+            return True
+    return False
+
+
 def _has_forward_control(
     fp: Footprint, net_index: dict[str, list[Footprint]], voltage: VoltageLookup
 ) -> bool:
@@ -723,12 +723,29 @@ def _evaluate_single_led(
     """Branch on a voltage range only when this LED's drive path reads it."""
 
     def evaluate(corner: dict[str, float]) -> LedEvaluation:
-        def voltage(net: str) -> tuple[float | None, str | None]:
+        def fixed_voltage(net: str) -> tuple[float | None, str | None]:
+            # Checking a switch's ground return must not recurse into driver lookup.
             if net in corner:
                 return corner[net], f"voltage map ('{net}')"
             if net in config.net_voltage_ranges:
                 raise _UnresolvedRange(net)
-            return _resolve_net_voltage(net, config.net_voltages)
+            if net in config.net_voltages:
+                return config.net_voltages[net], f"voltage map ('{net}')"
+            if _is_ground_net(net):
+                return 0.0, f"ground ('{net}')"
+            return None, None
+
+        def voltage(net: str) -> tuple[float | None, str | None]:
+            value, source = fixed_voltage(net)
+            if value is not None:
+                return value, source
+            inferred = rail_voltage_from_name(net)
+            if inferred is None or (
+                not _voltage_ends_name(net) and _has_signal_driver(net, net_index, fixed_voltage)
+            ):
+                # Leave driven endpoints to the GPIO and transistor checks.
+                return None, None
+            return inferred, f"net '{net}'"
 
         try:
             return _evaluate_single_led_at(led_fp, net_index, config, voltage)
@@ -840,7 +857,7 @@ def _evaluate_single_led_at(
                     if mapped:
                         # A measured junction needs a plausible drive path through the
                         # resistor. A pull-up to an input alone cannot provide one.
-                        far = _net_voltage_bounds(far_net, config)
+                        far = _net_voltage_bounds(far_net, config, voltage)
                         if far is None and not any(
                             _can_drive(fp, far_net, sink=anode != net_name)
                             for fp in net_index.get(far_net, ())
@@ -849,7 +866,7 @@ def _evaluate_single_led_at(
                         # A mapped supply or return can also feed an independent
                         # load. Current through a series resistor must flow toward
                         # the anode or away from the cathode at this junction.
-                        near = _net_voltage_bounds(net_name, config)
+                        near = _net_voltage_bounds(net_name, config, voltage)
                         if (
                             near is not None
                             and far is not None
@@ -863,7 +880,7 @@ def _evaluate_single_led_at(
                         # The net may still be the supply itself. A resistor from
                         # a supply to ground is a bleeder: it cannot feed the
                         # anode, or drain the cathode on a negative supply.
-                        far = _net_voltage_bounds(far_net, config)
+                        far = _net_voltage_bounds(far_net, config, voltage)
                         if far is not None and (
                             (net_name == anode and far[1] <= 0.0 < stated_v)
                             or (net_name == cathode and stated_v < 0.0 <= far[0])
