@@ -312,6 +312,8 @@ def read_readiness(board_dir: Path, *, layout: ReadinessLayout | None = None) ->
             if not readiness_input_hash_matches(name, target.read_bytes(), expected):
                 raise ValueError(f"Evidence is stale: {name} changed")
         external = data.get("external_inputs")
+        recorded = {(root / name).resolve() for name in inputs}
+        boundary = root
         if external is not None:
             declared = data.get("project_root")
             if not isinstance(external, dict) or not isinstance(declared, str):
@@ -328,6 +330,8 @@ def read_readiness(board_dir: Path, *, layout: ReadinessLayout | None = None) ->
                     raise ValueError("external input path leaves project root")
                 if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
                     raise ValueError(f"Evidence is stale: {name} changed")
+                recorded.add(target)
+            boundary = project_root
         output = board_dir / "output"
         required = (
             {
@@ -367,22 +371,10 @@ def read_readiness(board_dir: Path, *, layout: ReadinessLayout | None = None) ->
                 required.add(rotations.resolve().relative_to(root).as_posix())
         # Issue #10107: every sheet reachable from a hashed schematic shapes the
         # released BOM and drawings, so a child edit must not read as ready.
-        from kicad_tools.report.utils import walk_schematic_hierarchy
-
         if layout is not None and data["status"] == "ready":
             layout.checked_schematic_root(data)
         else:
-            for name in list(inputs):
-                if not name.endswith(".kicad_sch") or not (root / name).is_file():
-                    continue
-                walked = walk_schematic_hierarchy(
-                    (root / name).resolve(), lambda sheet: sheet.is_relative_to(root)
-                )
-                required.update(
-                    sheet.resolve().relative_to(root).as_posix()
-                    for sheet in walked.sheets
-                    if sheet.resolve().is_relative_to(root)
-                )
+            _require_recorded_sheets(recorded, boundary, ready=data["status"] == "ready")
         if not required.issubset(inputs):
             raise ValueError("Evidence omits current project or rule files")
         if "manufacturer" in data and (
@@ -416,6 +408,28 @@ def read_readiness(board_dir: Path, *, layout: ReadinessLayout | None = None) ->
         return {**unknown, "blockers": ["Readiness report or checked files are missing."]}
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return {**unknown, "blockers": [f"Readiness needs verification: {exc}"]}
+
+
+def _require_recorded_sheets(recorded: set[Path], boundary: Path, *, ready: bool) -> None:
+    """Refuse a receipt that does not cover every sheet its schematics reach.
+
+    *recorded* holds the receipt's hash-checked files, board-local and external
+    alike; *boundary* is the directory it may collect from (Issue #12162).  A
+    sheet that is missing or outside *boundary* cannot have been covered, so it
+    refutes ``ready``; a blocked receipt keeps its own, more specific blockers.
+    """
+    from kicad_tools.report.utils import walk_schematic_hierarchy
+
+    for schematic in sorted(path for path in recorded if path.suffix == ".kicad_sch"):
+        walked = walk_schematic_hierarchy(schematic, lambda sheet: sheet.is_relative_to(boundary))
+        unavailable = walked.missing + walked.outside
+        if ready and unavailable:
+            raise ValueError(f"Schematic hierarchy is incomplete at {unavailable[0]}")
+        for sheet in walked.sheets:
+            if sheet not in recorded:
+                raise ValueError(
+                    f"Evidence omits schematic sheet {sheet.relative_to(boundary).as_posix()}"
+                )
 
 
 def _bound_known_issues(data: dict, inputs: dict, root: Path, output_prefix: Path) -> list[dict]:

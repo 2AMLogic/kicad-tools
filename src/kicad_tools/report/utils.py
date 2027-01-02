@@ -158,13 +158,19 @@ class SchematicHierarchy:
 def walk_schematic_hierarchy(
     schematic: Path, contains: Callable[[Path], bool] | None = None
 ) -> SchematicHierarchy:
-    """Follow ``(property "Sheetfile" ...)`` / ``(file ...)`` references.
+    """Follow sheet-file property / ``(file ...)`` references.
 
     The single sheet walker shared by ``kct readiness`` and the manufacturing
     exporter (Issue #8752).  Containment stays the caller's choice: sheets for
     which *contains* is false are reported in ``outside`` and not read
     (readiness raises on them; the exporter skips them).  Cycles terminate.
+
+    Which property names a sub-sheet file is decided by
+    :func:`~kicad_tools.core.sheet_properties.subsheet_file_names`, so both the
+    KiCad 6 and KiCad 7+ spellings are followed (Issue #12162).
     """
+    from kicad_tools.core.sheet_properties import subsheet_file_names
+
     found: dict[Path, None] = {}
     outside: list[Path] = []
     missing: list[Path] = []
@@ -183,7 +189,7 @@ def walk_schematic_hierarchy(
             continue
         found[sheet] = None
         text = sheet.read_text(errors="replace")
-        for name in re.findall(r'\(property\s+"Sheet(?:file|name)"\s+"([^"\n]+\.kicad_sch)"', text):
+        for name in subsheet_file_names(text):
             pending.append((sheet.parent / name).resolve())
         for name in re.findall(r'\(file\s+"([^"\n]+\.kicad_sch)"\)', text):
             pending.append((sheet.parent / name).resolve())
