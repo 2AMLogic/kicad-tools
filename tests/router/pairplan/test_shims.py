@@ -8,7 +8,7 @@ of the other.
 from __future__ import annotations
 
 from kicad_tools.geometry import copper
-from kicad_tools.router.lattice import coupled, gateway, obstacles, pathfinder
+from kicad_tools.router.lattice import coupled, obstacles, pathfinder
 from kicad_tools.router.pairplan import chain, tie
 from kicad_tools.router.pairplan import gateway as pp_gateway
 
@@ -26,18 +26,7 @@ def test_coupled_reexports_chain_and_tie() -> None:
         assert getattr(coupled, name) is getattr(tie, name), name
 
 
-def test_lattice_gateway_is_an_alias() -> None:
-    for name in (
-        "HEADINGS",
-        "Gateway",
-        "GatewaySite",
-        "enumerate_gateways",
-        "propose_gateway_sites",
-        "rank_gateway_combos",
-        "handedness_consistent",
-        "gateway_side",
-    ):
-        assert getattr(gateway, name) is getattr(pp_gateway, name), name
+def test_pathfinder_uses_the_pairplan_gateway_anchor() -> None:
     assert pathfinder._gateway_anchor is pp_gateway.gateway_anchor_point
 
 

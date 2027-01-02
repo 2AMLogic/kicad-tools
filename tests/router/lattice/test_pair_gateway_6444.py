@@ -21,7 +21,11 @@ from __future__ import annotations
 import time
 
 from kicad_tools.router.lattice.coupled import CoupledConnection
-from kicad_tools.router.lattice.gateway import (
+from kicad_tools.router.lattice.geometry import seg_seg_dist
+from kicad_tools.router.lattice.obstacles import KeepoutArea, LatticeKeepoutMask
+from kicad_tools.router.lattice.pathfinder import GATEWAY_RETRY_REASONS, LatticePathfinder
+from kicad_tools.router.layers import Layer, LayerStack
+from kicad_tools.router.pairplan.gateway import (
     Gateway,
     GatewaySite,
     enumerate_gateways,
@@ -29,10 +33,6 @@ from kicad_tools.router.lattice.gateway import (
     propose_gateway_sites,
     rank_gateway_combos,
 )
-from kicad_tools.router.lattice.geometry import seg_seg_dist
-from kicad_tools.router.lattice.obstacles import KeepoutArea, LatticeKeepoutMask
-from kicad_tools.router.lattice.pathfinder import GATEWAY_RETRY_REASONS, LatticePathfinder
-from kicad_tools.router.layers import Layer, LayerStack
 from kicad_tools.router.primitives import Pad
 from kicad_tools.router.rules import DesignRules, NetClassRouting
 
@@ -557,8 +557,8 @@ def test_gateway_via_limit_counts_other_chain_segments(monkeypatch) -> None:
 
 
 def test_setback_plus_attach_dogleg_stays_under_tightest_protocol_budget() -> None:
-    from kicad_tools.router.lattice.gateway import MAX_GATEWAY_SETBACK_MM
     from kicad_tools.router.pair_protocols import PROTOCOL_DEFAULTS
+    from kicad_tools.router.pairplan.gateway import MAX_GATEWAY_SETBACK_MM
 
     budgets = [
         row.max_uncoupled_per_terminal_mm.value

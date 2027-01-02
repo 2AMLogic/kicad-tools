@@ -10,11 +10,11 @@ via, and the unchanged pair agent then routes the coupled run between the
 via pairs on the gateway layer.
 
 This module is the engine-agnostic half -- pure geometry, no engine, no
-obstacle model.  Issue #6837 (slice 2c-i) moved it here unchanged from
-``router/lattice/gateway.py``, which now only re-exports it.  It proposes candidate via sites, ranks the legal ones, caps them, and
-orders the end-A x end-B combinations.  Legality (via clearance, exact fan
-verification, keepouts, via-in-pad eligibility) is supplied by the engine as
-a callback, so the search never trusts geometry it has not verified.
+obstacle model.  Issue #6837 (slice 2c-i) moved it here unchanged from the
+lattice package.  It proposes candidate via sites, ranks the legal ones, caps
+them, and orders the end-A x end-B combinations.  Legality (via clearance,
+exact fan verification, keepouts, via-in-pad eligibility) is supplied by the
+engine as a callback, so the search never trusts geometry it has not verified.
 
 Candidate families, per end, per gateway layer:
 
