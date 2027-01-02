@@ -281,6 +281,19 @@ class TestObstacleGridBuilder:
 
         assert grid.num_layers == 4
 
+    def test_uses_state_layers_for_inner_zone(self, simple_pcb_state):
+        simple_pcb_state.layers = ["F.Cu", "B.Cu", *(f"In{i}.Cu" for i in range(1, 7))]
+        simple_pcb_state.zones.append(
+            ZoneState(net="GND", net_id=2, layer="In5.Cu", priority=0, bounds=(3, 3, 7, 7))
+        )
+
+        grid = ObstacleGridBuilder(simple_pcb_state, DesignRules()).build()
+        assert grid.num_layers == 8
+        gx, gy = grid.world_to_grid(5, 5)
+        index = grid.layer_to_index(Layer.IN5_CU.value)
+        assert grid.cell_at(index, gy, gx).blocked
+        assert not grid.cell_at(0, gy, gx).blocked
+
     def test_pad_state_to_pad_conversion(self, simple_pcb_state):
         """Test PadState to Pad conversion."""
         rules = DesignRules()
@@ -303,7 +316,10 @@ class TestObstacleGridBuilder:
         assert builder._layer_from_string("F.Cu") == Layer.F_CU
         assert builder._layer_from_string("B.Cu") == Layer.B_CU
         assert builder._layer_from_string("In1.Cu") == Layer.IN1_CU
+        assert builder._layer_from_string("*.Cu") == Layer.F_CU  # Through-hole pad
         assert builder._layer_from_string("Unknown") == Layer.F_CU  # Default
+        with pytest.raises(ValueError, match="In31.Cu"):
+            builder._layer_from_string("In31.Cu")
 
     def test_build_with_existing_traces(self, simple_pcb_state):
         """Test that existing traces are added to grid."""
@@ -523,6 +539,12 @@ class TestInterpreterAStarSetup:
         stack = interp._get_layer_stack()
         assert stack.num_layers == 4
 
+    def test_layer_count_cannot_add_undeclared_layers(self, tmp_path):
+        board = tmp_path / "two-layer.kicad_pcb"
+        board.write_text('(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)))')
+        interp = CommandInterpreter(str(board), config=InterpreterConfig(layer_count=4))
+        assert interp._get_layer_stack() == LayerStack.two_layer()
+
     def test_routing_grid_lazy_init(self, simple_pcb_state, tmp_path):
         """Test routing grid is lazily initialized."""
         pcb_file = tmp_path / "test.kicad_pcb"
@@ -653,6 +675,89 @@ class TestInterpreterPadConversion:
 
 class TestAStarRoutingExecution:
     """Tests for A* routing execution."""
+
+    @pytest.mark.parametrize(
+        ("count", "obstacle"),
+        [(2, "B.Cu"), (4, "In2.Cu"), (8, "In5.Cu"), (32, "In30.Cu")],
+    )
+    def test_route_over_existing_copper_on_another_layer(self, tmp_path, count, obstacle):
+        """The track crossing SIG belongs only to its declared layer (issue #12301)."""
+        inner = [f"In{i}.Cu" for i in range(1, count - 1)]
+        # KiCad 10 numbers B.Cu before the inner layers.
+        rows = " ".join(f'({2 * i} "{name}" signal)' for i, name in enumerate(inner, start=2))
+        board = tmp_path / "crossing.kicad_pcb"
+        board.write_text(f"""(kicad_pcb (version 20260206)
+          (layers (0 "F.Cu" signal) (2 "B.Cu" signal) {rows} (25 "Edge.Cuts" user))
+          (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts"))
+          (footprint "Test:Pair" (layer "F.Cu") (at 10 10)
+            (property "Reference" "J1" (at 0 0) (layer "F.SilkS"))
+            (pad "1" smd rect (at -4 0) (size 1 1) (layers "F.Cu") (net "SIG"))
+            (pad "2" smd rect (at 4 0) (size 1 1) (layers "F.Cu") (net "SIG")))
+          (segment (start 10 5) (end 10 15) (width 0.2) (layer "{obstacle}") (net "OTHER")))
+        """)
+        interp = CommandInterpreter(str(board))
+        result = interp.execute(RouteNetCommand(net="SIG"))
+        assert result.success, result.message
+        assert interp.state.nets["SIG"].traces
+
+        grid = interp._get_routing_grid()
+        assert [layer.name for layer in grid.layer_stack.layers] == ["F.Cu", *inner, "B.Cu"]
+        gx, gy = grid.world_to_grid(10, 6)
+        index = grid.layer_to_index(Layer.from_kicad_name(obstacle).value)
+        cell = grid.cell_at(index, gy, gx)
+        assert cell.blocked and cell.net == interp.state.nets["OTHER"].net_id
+        assert not grid.cell_at(0, gy, gx).blocked
+
+    @staticmethod
+    def _poured_board(tmp_path, pour_net="GND", tracks=""):
+        """SIG runs from F.Cu to B.Cu on a board whose only pours are on In1/In2."""
+        zones = " ".join(
+            f'''(zone (net "{pour_net}") (layer "{layer}") (hatch edge 0.5)
+              (connect_pads (clearance 0.2)) (min_thickness 0.2)
+              (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+              (polygon (pts (xy 0 0) (xy 20 0) (xy 20 20) (xy 0 20))))'''
+            for layer in ("In1.Cu", "In2.Cu")
+        )
+        board = tmp_path / "poured.kicad_pcb"
+        board.write_text(f"""(kicad_pcb (version 20260206)
+          (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal)
+            (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+          (gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts"))
+          (footprint "Test:Top" (layer "F.Cu") (at 6 10)
+            (property "Reference" "J1" (at 0 0) (layer "F.SilkS"))
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "SIG")))
+          (footprint "Test:Bottom" (layer "B.Cu") (at 14 10)
+            (property "Reference" "J2" (at 0 0) (layer "B.SilkS"))
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu") (net "SIG")))
+          {tracks} {zones})
+        """)
+        return board
+
+    @pytest.mark.parametrize("config", [None, InterpreterConfig(layer_count=4)])
+    @pytest.mark.parametrize("pour_net", ["GND", "SIG"])
+    def test_via_crosses_inner_pours(self, tmp_path, config, pour_net):
+        interp = CommandInterpreter(str(self._poured_board(tmp_path, pour_net)), config=config)
+        result = interp.execute(RouteNetCommand(net="SIG"))
+        assert result.success, result.message
+        assert interp.state.vias
+        # Tracks stay out of the pours.
+        assert {trace.layer for trace in interp.state.traces} <= {"F.Cu", "B.Cu"}
+
+    @pytest.mark.parametrize("config", [None, InterpreterConfig(layer_count=4)])
+    @pytest.mark.parametrize("layer", ["In1.Cu", "In2.Cu"])
+    def test_foreign_track_on_poured_layer_blocks_via(self, tmp_path, config, layer):
+        """Tracks 0.5 mm apart leave no room for a 0.6 mm via anywhere but x > 16."""
+        tracks = " ".join(
+            f"(segment (start {i / 2} 0) (end {i / 2} 20) (width 0.2)"
+            f' (layer "{layer}") (net "OTHER"))'
+            for i in range(33)
+        )
+        interp = CommandInterpreter(str(self._poured_board(tmp_path, tracks=tracks)), config=config)
+        result = interp.execute(RouteNetCommand(net="SIG"))
+        assert result.success, result.message
+        # Track edge at 16.1, plus 0.2 clearance and the 0.3 via radius.
+        assert interp.state.vias
+        assert all(via.x >= 16.6 - 1e-6 for via in interp.state.vias)
 
     def test_route_net_not_found(self, simple_pcb_state, tmp_path):
         """Test routing non-existent net."""
