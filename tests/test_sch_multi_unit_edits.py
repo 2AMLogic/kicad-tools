@@ -157,6 +157,71 @@ def test_pull_resistor_routes_around_outb(sheet, inb_sheet, blocked, contact, wi
     _assert_inb_connectivity(sheet)
 
 
+def test_pull_resistor_checks_where_offset_resistor_pins_land(sheet, inb_sheet):
+    # Both resistor pins sit 1.27 mm right of the symbol origin, so the column at
+    # x=97.79 puts pin 1 on the OUTB wire below the target.
+    text = sheet.read_text()
+    for pin in ("3.81 270", "-3.81 90"):
+        assert text.count(f"(at 0 {pin})") == 1
+        text = text.replace(f"(at 0 {pin})", f"(at 1.27 {pin})")
+    sheet.write_text(text)
+    sch = Schematic.load(sheet)
+    sch.add_label("INPUT", (99.06, 55.88))
+    sch.add_wire((100.33, 59.69), (105.41, 59.69))
+    sch.add_label("INPUT", (105.41, 59.69))
+    sch.add_wire((99.06, 64.77), (99.06, 59.69))
+    sch.add_label("OUTB", (99.06, 64.77))
+    sch.save()
+
+    assert _pull_down_inb(sheet) == 0
+    _assert_inb_connectivity(sheet, "INPUT")
+
+
+def test_pull_resistor_refuses_when_every_power_contact_is_occupied(sheet, inb_sheet, capsys):
+    # The signal path is clear at x=97.79, but the OUTB wire runs under the power
+    # pin there and in every column further left.
+    inb_sheet.add_label("INPUT", (99.06, 55.88))
+    inb_sheet.add_wire((99.06, 59.69), (105.41, 59.69))
+    inb_sheet.add_label("INPUT", (105.41, 59.69))
+    inb_sheet.add_wire((93.98, 67.31), (97.79, 67.31))
+    inb_sheet.add_label("OUTB", (93.98, 67.31))
+    inb_sheet.save()
+    before = sheet.read_bytes()
+
+    assert _pull_down_inb(sheet, "--backup") == 1
+    assert "Cannot find a clear wire path" in capsys.readouterr().err
+    assert sheet.read_bytes() == before
+    assert not list(sheet.parent.glob("*.backup-*"))
+
+
+@pytest.mark.parametrize("blocked", [False, True], ids=["straight", "rerouted"])
+@pytest.mark.parametrize("contact", ["label", "wire", "pin"])
+def test_pull_resistor_moves_power_contact_off_other_nets(sheet, inb_sheet, blocked, contact):
+    column = 99.06
+    if blocked:
+        # Block only the straight column, so the first detour is x=97.79.
+        inb_sheet.add_label("OTHER", (99.06, 57.15))
+        column = 97.79
+    power_pin = (column, 67.31)
+    if contact == "pin":
+        inb_sheet.add_symbol("Device:R", "R9", "1k", "", position=(column, 71.12))
+    elif contact == "wire":
+        inb_sheet.add_wire((column, 72.39), power_pin)
+        inb_sheet.add_label("OUTB", (column, 72.39))
+    else:
+        inb_sheet.add_label("OUTB", power_pin)
+    inb_sheet.save()
+
+    assert _pull_down_inb(sheet, "--reference", "R1") == 0
+    netlist = build_netlist_from_schematic(sheet, include_symbol_pins=True)
+    power = netlist.get_net_by_pin("R1", "2")
+    assert power is not None
+    assert {n.reference for n in power.nodes} == {"R1", "#PWR01"}
+    signal = netlist.get_net_by_pin("U1", "5")
+    assert signal is not None
+    assert sorted((n.reference, n.pin) for n in signal.nodes) == [("R1", "1"), ("U1", "5")]
+
+
 def test_pull_resistor_can_turn_right_when_the_left_bend_is_occupied(sheet, inb_sheet):
     # Block only the straight column, leaving room to turn before pin 8.
     inb_sheet.add_label("OUTB", (99.06, 57.15))
