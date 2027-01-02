@@ -771,12 +771,12 @@ def strictest_net_class_clearance(
     """KiCad's ``Default`` class if it declares one, else the strictest.
 
     The one implementation of "which declared class is the board-wide base",
-    shared by ``cli/route_cmd.py:_board_base_clearance`` (#4875).  ``Default``
-    is KiCad's board-wide class so it wins when present; on a board that
-    declares only named classes the *largest* declared clearance would
-    under-constrain the other classes, so the smallest is taken as the
-    board-wide base and the per-class widening is left to
-    :meth:`ClearanceResolver._net_class_term`.
+    applied to both the ``.kicad_pro`` netclass list and the board's own
+    declared classes (#4875).  ``Default`` is KiCad's board-wide class so it
+    wins when present; on a board that declares only named classes the
+    *largest* declared clearance would under-constrain the other classes, so
+    the smallest is taken as the board-wide base and the per-class widening is
+    left to :meth:`ClearanceResolver._net_class_term`.
     """
     candidates: list[tuple[str, float]] = []
     for name, obj in classes.items():
