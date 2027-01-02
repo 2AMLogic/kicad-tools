@@ -551,11 +551,11 @@ class TestPlacementOptimizer:
         assert force1.magnitude() == 0.0
         assert force2.magnitude() == 0.0
 
-    def test_compute_boundary_force(self, simple_optimizer):
-        # Point near edge should feel repulsion from edge
-        point = Vector2D(5.0, 50.0)  # Near left edge
-        force = simple_optimizer.compute_boundary_force(point)
-        # Force should push toward center (positive x)
+    def test_left_board_edge_pushes_component_inward(self, simple_optimizer):
+        simple_optimizer.add_component(Component(ref="U1", x=5.0, y=50.0, width=4.0, height=4.0))
+
+        force = simple_optimizer.compute_forces()["U1"]
+
         assert force.x > 0
 
     def test_compute_forces(self, optimizer_with_components):
