@@ -90,6 +90,25 @@ def _junction_at(
     return any(_points_equal(point, jp, tolerance) for jp in junction_points)
 
 
+def _point_on_orthogonal_segment_interior(point: Point, seg_start: Point, seg_end: Point) -> bool:
+    """Return True if *point* is strictly inside a horizontal or vertical segment.
+
+    The comparison is exact, so callers pass already-rounded coordinates and
+    handle endpoints themselves.  Diagonal and zero-length segments have no
+    interior here.  :func:`_point_on_segment_interior` is the tolerant,
+    any-orientation check used for wire-to-wire geometry.
+    """
+    px, py = point
+    x1, y1 = seg_start
+    x2, y2 = seg_end
+
+    if x1 == x2 == px:  # Vertical segment
+        return min(y1, y2) < py < max(y1, y2)
+    if y1 == y2 == py:  # Horizontal segment
+        return min(x1, x2) < px < max(x1, x2)
+    return False
+
+
 def _point_on_segment_interior(
     point: Point, seg_start: Point, seg_end: Point, tolerance: float = POINT_TOLERANCE
 ) -> bool:
