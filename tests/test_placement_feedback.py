@@ -9,6 +9,10 @@ Tests cover:
 - PlacementAdjustment dataclass
 """
 
+from pathlib import Path
+
+import pytest
+
 from kicad_tools.recovery import (
     Action,
     ApplicationResult,
@@ -23,6 +27,8 @@ from kicad_tools.router import (
     PlacementFeedbackResult,
     detect_pf_stagnation,
 )
+from kicad_tools.schema.pcb import PCB
+from kicad_tools.sexp import parse_string
 
 
 class MockFootprint:
@@ -46,6 +52,9 @@ class MockGraphicItem:
 class MockPCB:
     """Mock PCB for testing."""
 
+    # Outline lines are drawn from the sheet origin, as on an uncentred board.
+    board_origin = (0.0, 0.0)
+
     def __init__(self):
         self.footprints = []
         self.graphic_items = []
@@ -54,6 +63,16 @@ class MockPCB:
         self.zones = []
         self.layers = {}
         self.nets = {}
+
+    @property
+    def _sexp(self):
+        """The board tree ``StrategyApplicator`` measures the outline from."""
+        lines = "".join(
+            f"(gr_line (start {item.start[0]} {item.start[1]})"
+            f' (end {item.end[0]} {item.end[1]}) (layer "{item.layer}"))'
+            for item in self.graphic_items
+        )
+        return parse_string(f"(kicad_pcb {lines})")
 
 
 class TestApplicationResult:
@@ -347,6 +366,144 @@ class TestStrategyApplicator:
         # Verify original PCB is not modified
         assert pcb.footprints[0].position == (10.0, 20.0)
         assert pcb.footprints[1].position == (30.0, 40.0)
+
+
+# --------------------------------------------------------------------------- #
+# Board bounds come from the shared outline reader (issue #12165)              #
+# --------------------------------------------------------------------------- #
+
+_EDGE = '(stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts")'
+
+# Every outline bounds the same 40 x 40 mm board with its corner at sheet
+# (100, 80), so one pair of moves probes them all.  The board sits away from
+# the sheet origin on purpose: bounds must come back in the board-relative
+# frame ``fp.position`` uses (issue #4468).
+_OUTLINES = {
+    "rect": f"(gr_rect (start 100 80) (end 140 120) {_EDGE})",
+    "lines": "".join(
+        f"(gr_line (start {start}) (end {end}) {_EDGE})"
+        for start, end in (
+            ("100 80", "140 80"),
+            ("140 80", "140 120"),
+            ("140 120", "100 120"),
+            ("100 120", "100 80"),
+        )
+    ),
+    "polygon": f"(gr_poly (pts (xy 100 80) (xy 140 80) (xy 140 120) (xy 100 120)) {_EDGE})",
+    "circle": f"(gr_circle (center 120 100) (end 140 100) {_EDGE})",
+    # Straight top and bottom joined by arcs that bulge out to x = 100 and
+    # x = 140; the arc endpoints alone span only x = 110 .. 130.
+    "arcs": (
+        f"(gr_line (start 110 80) (end 130 80) {_EDGE})"
+        f"(gr_arc (start 130 80) (mid 140 100) (end 130 120) {_EDGE})"
+        f"(gr_line (start 130 120) (end 110 120) {_EDGE})"
+        f"(gr_arc (start 110 120) (mid 100 100) (end 110 80) {_EDGE})"
+    ),
+    # KiCad treats Edge.Cuts graphics inside a footprint as board outline.
+    "footprint": (
+        '(footprint "BOARD_OUTLINE" (layer "F.Cu") (at 120 100) (attr board_only)'
+        f" (fp_rect (start -20 -20) (end 20 20) {_EDGE}))"
+    ),
+}
+
+
+def _load_board(tmp_path: Path, outline: str, parts: dict[str, tuple[float, float]]) -> PCB:
+    """Load a real board: ``outline`` plus one footprint per sheet position."""
+    footprints = "".join(
+        f'(footprint "R_0603" (layer "F.Cu") (at {x} {y}) (property "Reference" "{ref}"))'
+        for ref, (x, y) in parts.items()
+    )
+    path = tmp_path / "board.kicad_pcb"
+    path.write_text(
+        '(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6))'
+        ' (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))'
+        f' (net 0 "") {outline} {footprints})'
+    )
+    return PCB.load(str(path))
+
+
+def _move(ref: str, x: float, y: float) -> ResolutionStrategy:
+    return ResolutionStrategy(
+        type=StrategyType.MOVE_COMPONENT,
+        difficulty=Difficulty.EASY,
+        confidence=1.0,
+        actions=[Action(type="move", target=ref, params={"x": x, "y": y})],
+    )
+
+
+def _box(bounds: Rectangle) -> tuple[float, float, float, float]:
+    return bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y
+
+
+class TestBoardBoundsOutlineShapes:
+    """The move check measures every outline shape the way ``kct route`` does.
+
+    Before issue #12165 the applicator scanned ``start``/``end`` of each
+    graphic item itself.  That put a polygon board at negative coordinates, cut
+    a round board to its lower half, dropped the bulge of an arc and missed an
+    outline drawn inside a footprint -- refusing valid moves and allowing a
+    part off the board.  U1 sits at board-relative (4, 18); both moves below
+    are shorter than ``MAX_MOVE_DISTANCE``, so only the bounds decide them.
+    """
+
+    @pytest.fixture(params=list(_OUTLINES))
+    def pcb(self, request, tmp_path: Path) -> PCB:
+        pcb = _load_board(tmp_path, _OUTLINES[request.param], {"U1": (104.0, 98.0)})
+        assert pcb.board_origin == pytest.approx((100.0, 80.0))
+        u1 = next(fp for fp in pcb.footprints if fp.reference == "U1")
+        assert tuple(u1.position) == pytest.approx((4.0, 18.0))
+        return pcb
+
+    def test_bounds_span_the_outline_in_the_board_frame(self, pcb: PCB):
+        bounds = StrategyApplicator()._get_board_bounds(pcb)
+        assert bounds is not None
+        assert _box(bounds) == pytest.approx((0.0, 0.0, 40.0, 40.0))
+
+    def test_a_move_inside_the_board_is_allowed(self, pcb: PCB):
+        assert StrategyApplicator().is_safe_to_apply(_move("U1", 6.0, 22.0), pcb) is True
+
+    def test_a_move_off_the_board_is_refused(self, pcb: PCB):
+        assert StrategyApplicator().is_safe_to_apply(_move("U1", -4.0, 18.0), pcb) is False
+
+
+class TestBoardBoundsWithoutOutline:
+    """No outline: the bounds stay the area around the parts plus 10 mm."""
+
+    _PARTS = {"U1": (104.0, 98.0), "U2": (130.0, 110.0)}
+
+    def test_bounds_are_the_part_area_plus_margin(self, tmp_path: Path):
+        pcb = _load_board(tmp_path, "", self._PARTS)
+        assert pcb.board_origin == (0.0, 0.0)
+
+        bounds = StrategyApplicator()._get_board_bounds(pcb)
+        assert bounds is not None
+        assert _box(bounds) == pytest.approx((94.0, 88.0, 140.0, 120.0))
+
+    def test_moves_are_checked_against_the_part_area(self, tmp_path: Path):
+        pcb = _load_board(tmp_path, "", self._PARTS)
+        applicator = StrategyApplicator()
+
+        assert applicator.is_safe_to_apply(_move("U1", 96.0, 98.0), pcb) is True
+        # 9.5 mm is under MAX_MOVE_DISTANCE; it lands inside the 1 mm edge margin.
+        assert applicator.is_safe_to_apply(_move("U1", 94.5, 98.0), pcb) is False
+
+    def test_no_outline_and_no_parts_has_no_bounds(self, tmp_path: Path):
+        pcb = _load_board(tmp_path, "", {})
+        assert StrategyApplicator()._get_board_bounds(pcb) is None
+
+
+def test_an_unreadable_outline_is_reported_not_guessed(tmp_path: Path):
+    """Text on Edge.Cuts is not an outline the shared reader can measure.
+
+    ``kct route`` stops on such a board when it loads it.  A caller that gets
+    this far is told why rather than handed the part-area fallback, which is
+    only for boards that have no outline at all.
+    """
+    outline = _OUTLINES["rect"] + '(gr_text "X" (at 120 100) (layer "Edge.Cuts"))'
+    pcb = _load_board(tmp_path, outline, {"U1": (104.0, 98.0)})
+
+    with pytest.raises(ValueError, match="Unsupported Edge.Cuts geometry: gr_text"):
+        StrategyApplicator()._get_board_bounds(pcb)
 
 
 class TestPlacementAdjustment:
