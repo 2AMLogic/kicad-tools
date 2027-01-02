@@ -7,8 +7,11 @@ leading to over-etching and reliability issues.
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from collections.abc import Iterable, Sequence
+from itertools import chain, combinations
+from typing import TYPE_CHECKING, Any
 
+from ...validate.spatial import nearby_segment_pairs
 from ..mistakes import Mistake, MistakeCategory
 
 if TYPE_CHECKING:
@@ -32,6 +35,33 @@ MIN_CORNER_ANGLE_DEG = 1.0
 # ill-conditioned near zero, so a nominal 1 deg corner reads below 1 deg on
 # every host (issue #10690).
 ANGLE_FLOAT_EPS_DEG = 1e-3
+
+# Two endpoints are one junction when they are closer than this on each axis
+# (mm, strict).  It is also the margin of the junction pair search, which is
+# only complete while it is no smaller than the tolerance the match uses.
+_JUNCTION_TOL = 0.01
+
+# Below this many segments a net-and-layer group compares every pair: building
+# a spatial index for a handful of tracks costs more than the comparisons it
+# saves (issue #12071).
+_PAIR_SEARCH_MIN_SEGMENTS = 16
+
+
+def _junction_candidates(segments: Sequence[Any]) -> Iterable[tuple[Any, Any]]:
+    """Segment pairs of one group that can share an endpoint, in all-pairs order.
+
+    Every pair ``AcidTrapCheck._find_junction`` would join is included, once,
+    in the order an exhaustive ``(i, j)`` walk visits it; the rest are pairs
+    whose endpoint extents are more than the junction tolerance apart, which
+    no endpoint match can span (issue #12071).  A group with a non-finite
+    coordinate keeps the exhaustive walk, so malformed input is compared the
+    way it always was instead of being handed to the spatial index.
+    """
+    if len(segments) < _PAIR_SEARCH_MIN_SEGMENTS or not all(
+        map(math.isfinite, chain.from_iterable(chain(seg.start, seg.end) for seg in segments))
+    ):
+        return combinations(segments, 2)
+    return ((segments[i], segments[j]) for i, j in nearby_segment_pairs(segments, _JUNCTION_TOL))
 
 
 def is_acute_corner_angle(angle: float) -> bool:
@@ -103,45 +133,44 @@ class AcidTrapCheck:
         # Check angles at segment junctions
         for (net_num, layer), segments in segments_by_net_layer.items():
             # Find connected segment pairs (sharing an endpoint)
-            for i, seg1 in enumerate(segments):
-                for seg2 in segments[i + 1 :]:
-                    junction = self._find_junction(seg1, seg2)
-                    if junction is None:
-                        continue
+            for seg1, seg2 in _junction_candidates(segments):
+                junction = self._find_junction(seg1, seg2)
+                if junction is None:
+                    continue
 
-                    angle = self._calculate_angle(seg1, seg2, junction)
-                    if angle is not None and is_acute_corner_angle(angle):
-                        net = pcb.get_net(net_num)
-                        net_name = net.name if net else f"Net {net_num}"
+                angle = self._calculate_angle(seg1, seg2, junction)
+                if angle is not None and is_acute_corner_angle(angle):
+                    net = pcb.get_net(net_num)
+                    net_name = net.name if net else f"Net {net_num}"
 
-                        mistakes.append(
-                            Mistake(
-                                category=MistakeCategory.MANUFACTURABILITY,
-                                severity="warning",
-                                title="Acute angle in trace (acid trap)",
-                                components=[net_name, layer],
-                                location=junction,
-                                explanation=(
-                                    f"Trace on {net_name} ({layer}) has a {angle:.1f}° angle. "
-                                    f"Angles less than 90° can trap etchant during PCB "
-                                    f"manufacturing, causing over-etching at the vertex. "
-                                    f"This can weaken the trace and cause reliability issues."
-                                ),
-                                fix_suggestion=(
-                                    "Reroute the trace to use 45° or 90° angles instead. "
-                                    "If the acute angle is unavoidable, add a teardrop "
-                                    "at the junction to eliminate the sharp corner."
-                                ),
-                                learn_more_url="docs/mistakes/acid-traps.md",
-                                measurements={"angle_deg": round(angle, 1)},
-                            )
+                    mistakes.append(
+                        Mistake(
+                            category=MistakeCategory.MANUFACTURABILITY,
+                            severity="warning",
+                            title="Acute angle in trace (acid trap)",
+                            components=[net_name, layer],
+                            location=junction,
+                            explanation=(
+                                f"Trace on {net_name} ({layer}) has a {angle:.1f}° angle. "
+                                f"Angles less than 90° can trap etchant during PCB "
+                                f"manufacturing, causing over-etching at the vertex. "
+                                f"This can weaken the trace and cause reliability issues."
+                            ),
+                            fix_suggestion=(
+                                "Reroute the trace to use 45° or 90° angles instead. "
+                                "If the acute angle is unavoidable, add a teardrop "
+                                "at the junction to eliminate the sharp corner."
+                            ),
+                            learn_more_url="docs/mistakes/acid-traps.md",
+                            measurements={"angle_deg": round(angle, 1)},
                         )
+                    )
 
         return mistakes
 
     def _find_junction(self, seg1, seg2) -> tuple[float, float] | None:
         """Find the junction point between two segments if they connect."""
-        tolerance = 0.01  # 0.01mm tolerance
+        tolerance = _JUNCTION_TOL
 
         # Pick the CLOSEST endpoint pair within tolerance, not the first: a
         # near-zero-length segment makes start~start match before the true
