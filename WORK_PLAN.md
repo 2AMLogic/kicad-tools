@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2027-01-02T09:43:23Z (snapshot; compare against live labels)_
+_Generated: 2027-01-02T10:35:01Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -26,6 +26,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 - **#12111**: Remove the old via-sliding code from kct fix-drc: it skips hole-to-hole findings and moves unrelated vias *(held)*
 - **#12137**: Use one parser for voltages in net names: kct analyze electrical-rating fails capacitors on EN_12V, kct check skips LEDs on +3V3_A
+- **#12375**: Main verification CI is red
 
 ## Ready
 
@@ -46,33 +47,30 @@ Issues currently being built (`loom:building`).
 - **#12137**: Use one parser for voltages in net names: kct analyze electrical-rating fails capacitors on EN_12V, kct check skips LEDs on +3V3_A
 - **#12203**: Remove two clearance filters that let kct pcb move-via --check short a buried via to a through via
 - **#12297**: Use the shared segment distance in copper connectivity and inspection
-- **#12315**: Use one clamped segment projection for via warnings and reroute obstacles
-- **#12327**: Collect schematic anchors once in sch cleanup-wires
-- **#12328**: Remove unused _get_port_letter from datasheet pin layout
 - **#12330**: Skip discarded component and property checks in kct sync analysis
-- **#12334**: Remove the uncalled PlacementOptimizer.compute_boundary_force(): its test covers a force model that placement never runs
-- **#12339**: Remove the uncalled PCBEditor.add_silkscreen_text(): its B.SilkS text is not mirrored, unlike kct pcb add-board-info
 - **#12340**: Use the shared Edge.Cuts reader for board metrics and pour-slot laminate geometry
-- **#12345**: Remove the deprecated router/lattice/gateway.py alias, due to go with the now-closed #6448
-- **#12347**: refactor(router): remove test-only _get_shortest_mst_edge_distance
-- **#12348**: Remove the uncalled count_rotation_corrections(), superseded by the CPL row review count
 - **#12349**: Share pre-edit waiver snapshots between pcb prune and fix-drc
+- **#12350**: refactor: remove test-only _board_base_clearance wrapper from route_cmd
 - **#12351**: Use one stroked-fill fragment search for copper connectivity and the Board 06 pour audit
+- **#12375**: Main verification CI is red
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
+- **#12246**: fix: read voltages in net names with one parser for analyze electrical-rating and the kct check LED rule
 - **#12305**: refactor(geometry): use the shared segment distance in copper connectivity and inspection
-- **#12352**: refactor: remove uncalled PCBEditor.add_silkscreen_text()
-- **#12353**: refactor(sch): collect anchors once per cleanup-wires scan
-- **#12354**: refactor(export): remove the uncalled count_rotation_corrections()
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
 - **#12022**: chore(loom): resync installed Loom to v0.20.217 *(held: champion merge-risk hold)*
+- **#12359**: refactor(cli): share the pre-edit waiver snapshot between pcb prune and fix-drc — closes #12349
+- **#12363**: refactor(analysis): read laminate contours through the shared Edge.Cuts reader — closes #12340
+- **#12365**: refactor(connectivity): share one stroked-fill fragment search — closes #12351
+- **#12368**: perf: walk the schematic BOM once in kct sync analysis — closes #12330
+- **#12369**: refactor: remove test-only _board_base_clearance wrapper from route_cmd — closes #12350
 
 ## Proposed
 
@@ -82,7 +80,8 @@ Issues carrying `loom:curated`.
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#12333**: Remove carry_record(), left uncalled when reinforce sidecar publication became staged *(curated)*
+- **#12350**: refactor: remove test-only _board_base_clearance wrapper from route_cmd *(curated)*
+- **#12375**: Main verification CI is red *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -142,7 +141,6 @@ Issues carrying `loom:curated`.
 - **#12329**: Remove the uncalled LCSCAvailabilityChecker.check_items(), a second copy of the check_bom() availability loop *(hermit)* *(held)*
 - **#12331**: Remove the uncalled route_all_tuned() and router/tuning.py: trials keep earlier trials' copper, so tuning adds vias *(hermit)* *(held)*
 - **#12332**: Remove the route-auto via_resolution strategy: the orchestrator never has a routing grid, so it only falls back to global *(hermit)* *(held)*
-- **#12333**: Remove carry_record(), left uncalled when reinforce sidecar publication became staged *(hermit)*
 - **#12335**: Remove three uncalled C++ placement cost wrappers (compute_*_cpp) left beside BatchCostEvaluatorWrapper *(hermit)* *(held)*
 - **#12336**: Remove the uncalled Schematic.snap_all_to_grid(): it leaves labels behind, disconnecting nets *(hermit)* *(held)*
 - **#12337**: Remove the never-fed KiCad-group diff-pair source: KiCad rejects the diff_pair_template block its parser reads *(hermit)* *(held)*
@@ -152,8 +150,14 @@ Issues carrying `loom:curated`.
 - **#12343**: Remove the coupled-router import from match-group tuning by sharing the segment prefilter *(hermit)* *(held)*
 - **#12344**: Remove the unwired block-aware placement vector: at 90 degrees it turns block members opposite to their pads *(hermit)* *(held)*
 - **#12346**: Remove the uncalled cpwg_geometry_for_impedance(): asked for 90 ohm at 0.2 mm width, it returns 72.7 ohm geometry *(hermit)* *(held)*
-- **#12350**: refactor: remove test-only _board_base_clearance wrapper from route_cmd *(hermit)*
 - **#12355**: Pass one strict board analysis through the CI net-status gate *(hermit)*
+- **#12366**: Share explicit pour layer selection across routing and plane-split checks *(hermit)*
+- **#12367**: Remove the never-raised GridSafetyError: catching it does nothing, because kct route prints its own refusal instead *(hermit)*
+- **#12370**: Remove the uncalled PlacementSIAnalyzer.get_impedance_for_net() and get_width_for_impedance(): the first ignores the net and answers 136 ohm for a net that does not exist *(hermit)*
+- **#12371**: Replace the stitch via-clearance forwarding function with a compatibility import *(hermit)*
+- **#12372**: Remove the uncalled TransmissionLine.differential_microstrip(): on an inner layer it reports 122 ohm where the stripline model gives 94 ohm *(hermit)*
+- **#12373**: Use the shared grouping-constraint loader in kct constraints check: its private copy passes a misspelled constraint type as 'No constraint conflicts' *(hermit)*
+- **#12374**: Remove the uncalled PlacementOptimizer.compute_torques(): it reports zero torque on a part the optimizer is turning *(hermit)*
 
 ## Epics
 
@@ -167,14 +171,14 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 1 |
-| Important | 2 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 15 |
+| In Progress (`loom:building`) | 9 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 4 |
-| Approved PRs awaiting merge | 1 |
-| Curated | 5 |
-| Architect / Hermit proposals | 68 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 6 |
+| Curated | 6 |
+| Architect / Hermit proposals | 73 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
 
