@@ -765,3 +765,32 @@ def test_placement_optimize_reports_unusable_supply_pad(
     assert rc == 1 and not result["success"]
     assert any("C1" in error and "U1.1" in error for error in result["constraint_violations"])
     assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("angle", [0, 20, 110, 323.2, 341.87])
+def test_snap_measures_to_the_pin_of_an_off_axis_ic(tmp_path, monkeypatch, angle):
+    """The snap works in 90-degree steps, but the IC stays at its own angle (#12128)."""
+    from kicad_tools.cli import optimize_placement_cmd
+    from kicad_tools.schema.pcb import PCB
+    from tests.test_placement_decoupling import _silk_board
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(_silk_board().replace("(at 15.0 15.0 0)", f"(at 15.0 15.0 {angle})"))
+    pin = SupplyPin("U1", "1")
+    group = DecouplingGroup("+3V3", (DecouplingCap("C1", "1", "2"),), (pin,), (("C1", pin),))
+    moves = []
+    snap = optimize_placement_cmd.snap_decoupling
+
+    def record(*args, **kwargs):
+        vector, made = snap(*args, **kwargs)
+        moves.extend(made)
+        return vector, made
+
+    monkeypatch.setattr(optimize_placement_cmd, "snap_decoupling", record)
+    assert optimize_placement_cmd.snap_and_check_designated_caps(board, [group], set(), 6.0) == []
+
+    saved = PCB.load(str(board))
+    assert saved.get_footprint("U1").rotation == pytest.approx(angle)
+    distance = math.dist(saved.get_pad_position("C1", "1"), saved.get_pad_position("U1", "1"))
+    (move,) = moves
+    assert move.after_mm == pytest.approx(distance, abs=1e-3)

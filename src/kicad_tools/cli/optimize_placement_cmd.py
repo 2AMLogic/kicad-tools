@@ -521,6 +521,46 @@ def designated_decoupling_groups(source: Path, pcb: PCB, *, quiet: bool) -> list
     return groups
 
 
+def _keep_off_axis_pads(
+    pcb_path: str, components: Sequence[ComponentDef], movable: Collection[str]
+) -> list[ComponentDef]:
+    """Model the footprints the snap leaves alone at their angle on the board.
+
+    A placement vector holds rotation in 90-degree steps, but only the snapped
+    caps are written back: an IC the optimizer left at 342 degrees stays there.
+    Turning its local pads by the remainder puts each decoded pad where the
+    board has it, so the snap measures to the same pin as the check after it
+    (issue #12128).
+    """
+    from kicad_tools.core.geometry import rotate_pad_offset
+    from kicad_tools.schema.pcb import PCB
+
+    angles = {fp.reference: fp.rotation for fp in PCB.load(pcb_path).footprints}
+    out: list[ComponentDef] = []
+    for comp in components:
+        angle = angles.get(comp.reference, 0.0)
+        rest = angle - 90.0 * round(angle / 90.0)  # the step ``encode`` picks
+        if comp.reference in movable or abs(rest) < 1e-9:
+            out.append(comp)
+            continue
+        cos, sin = abs(math.cos(math.radians(rest))), abs(math.sin(math.radians(rest)))
+        pads = []
+        for pad in comp.pads:
+            x, y = rotate_pad_offset(pad.local_x, pad.local_y, rest)
+            pads.append(
+                dataclasses.replace(
+                    pad,
+                    local_x=x,
+                    local_y=y,
+                    # Pads are axis-aligned boxes here: use the enclosing one.
+                    size_x=pad.size_x * cos + pad.size_y * sin,
+                    size_y=pad.size_x * sin + pad.size_y * cos,
+                )
+            )
+        out.append(dataclasses.replace(comp, pads=tuple(pads)))
+    return out
+
+
 def snap_and_check_designated_caps(
     candidate: Path, groups: Sequence[DecouplingGroup], fixed_refs: set[str], radius_mm: float
 ) -> list[str]:
@@ -531,6 +571,7 @@ def snap_and_check_designated_caps(
     if movable:
         path = str(candidate)
         components, nets, board, rules, origin = _read_board_data(path)
+        components = _keep_off_axis_pads(path, components, movable)
         vector, moves = snap_decoupling(
             _read_current_vector(path, components),
             path,
