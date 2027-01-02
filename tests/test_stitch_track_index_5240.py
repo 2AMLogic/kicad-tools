@@ -34,8 +34,7 @@ from kicad_tools.cli.stitch_cmd import (
     FilledPolygon,
     PadInfo,
     TrackSegment,
-    _check_dogleg_path_clearance,
-    _check_multileg_path_clearance,
+    _check_stub_path_clearance,
     calculate_dogleg_via_position,
     calculate_extended_escape_position,
     calculate_via_position,
@@ -357,8 +356,8 @@ def test_check_dogleg_path_clearance_matches_linear(pool, force_linear):
 
     def _run(index):
         return [
-            _check_dogleg_path_clearance(
-                px, py, ix, iy, vx, vy, 0.1, pool, vias, pads, 0.2, fills, index
+            _check_stub_path_clearance(
+                [(px, py), (ix, iy), (vx, vy)], 0.1, pool, vias, pads, 0.2, fills, index
             )
             for px, py, ix, iy, vx, vy in samples
         ]
@@ -389,7 +388,7 @@ def test_check_multileg_path_clearance_matches_linear(pool):
 
     def _run(index):
         return [
-            _check_multileg_path_clearance(pts, 0.1, pool, vias, pads, 0.2, index)
+            _check_stub_path_clearance(pts, 0.1, pool, vias, pads, 0.2, other_net_track_index=index)
             for pts in samples
         ]
 
