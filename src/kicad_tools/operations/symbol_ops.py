@@ -238,6 +238,7 @@ def replace_symbol_lib_id(
                 pins=base_sym.pins,
                 graphics=base_sym.graphics,
                 units=base_sym.units,
+                power=base_sym.power,
             )
             sch.embed_lib_symbol(base_embed)
             changes.append(f"lib_symbols: embedded base symbol '{base_sym.name}'")
@@ -252,6 +253,7 @@ def replace_symbol_lib_id(
             graphics=new_lib_sym.graphics,
             units=new_lib_sym.units,
             extends=new_lib_sym.extends,
+            power=new_lib_sym.power,
         )
 
         sch.replace_lib_symbol(old_lib_id, renamed_sym)

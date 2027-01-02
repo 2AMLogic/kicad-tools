@@ -13,7 +13,7 @@ than ``Schematic`` objects so that both ``kicad_tools.schema`` and
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 
 from .parser import SExp
 
@@ -23,6 +23,11 @@ from .parser import SExp
 POWER_LIB_PREFIXES = ("power:", "kicad_tools_pwr:")
 
 LibSymbolLookup = Callable[[str], "SExp | None"]
+
+
+def is_power_flag(lib_id: str) -> bool:
+    """Identify a PWR_FLAG driver by symbol name, independent of library and Value."""
+    return lib_id.rsplit(":", 1)[-1] == "PWR_FLAG"
 
 
 def direct_child(node: SExp, name: str) -> SExp | None:
@@ -35,6 +40,28 @@ def has_power_flag(lib_sym: SExp) -> bool:
     return direct_child(lib_sym, "power") is not None
 
 
+def _definition_chain(lookup: LibSymbolLookup, key: str, max_depth: int = 10) -> Iterator[SExp]:
+    """Yield the ``lib_symbols`` entry *key*, then each definition it extends."""
+    name = key
+    definition = lookup(name)
+    for _ in range(max_depth):
+        if definition is None:
+            return
+        yield definition
+        ext = direct_child(definition, "extends")
+        base = ext.get_string(0) if ext is not None else None
+        if not base:
+            return
+        # ``extends`` names the base without a library prefix; the base is
+        # embedded under the derived symbol's library (or, rarely, bare).
+        lib_prefix = name.split(":", 1)[0] + ":" if ":" in name else ""
+        name = f"{lib_prefix}{base}"
+        definition = lookup(name)
+        if definition is None and lib_prefix:
+            name = base
+            definition = lookup(name)
+
+
 def is_power_lib_symbol(lookup: LibSymbolLookup, key: str, *, max_depth: int = 10) -> bool:
     """True when the embedded ``lib_symbols`` entry *key* is a power symbol.
 
@@ -44,26 +71,27 @@ def is_power_lib_symbol(lookup: LibSymbolLookup, key: str, *, max_depth: int = 1
     Returns ``False`` when *key* has no embedded definition; callers fall
     back to the ``#`` reference convention for that case.
     """
-    name = key
-    definition = lookup(name)
-    for _ in range(max_depth):
-        if definition is None:
-            return False
-        if has_power_flag(definition):
-            return True
-        ext = direct_child(definition, "extends")
-        base = ext.get_string(0) if ext is not None else None
-        if not base:
-            return False
-        # ``extends`` names the base without a library prefix; the base is
-        # embedded under the derived symbol's library (or, rarely, bare).
-        lib_prefix = name.split(":", 1)[0] + ":" if ":" in name else ""
-        name = f"{lib_prefix}{base}"
-        definition = lookup(name)
-        if definition is None and lib_prefix:
-            name = base
-            definition = lookup(name)
+    return any(has_power_flag(node) for node in _definition_chain(lookup, key, max_depth))
+
+
+def is_local_power(lookup: LibSymbolLookup, key: str) -> bool:
+    """True when the definition is ``(power local)``: its name stays on the sheet."""
+    for definition in _definition_chain(lookup, key):
+        if (power := direct_child(definition, "power")) is not None:
+            return power.get_string(0) == "local"
     return False
+
+
+def names_net(lookup: LibSymbolLookup, key: str) -> bool | None:
+    """Whether power symbol *key* names its net, or None without a pin definition.
+
+    KiCad 10.0.9 names a net only from a ``power_in`` pin. With any other pin
+    type (a driver flag has ``power_out``) the symbol connects but adds no name.
+    """
+    for definition in _definition_chain(lookup, key):
+        if pins := definition.find_all("pin"):
+            return any(pin.get_string(0) == "power_in" for pin in pins)
+    return None
 
 
 def lib_symbol_key(placed: SExp | None, lib_id: str) -> str:

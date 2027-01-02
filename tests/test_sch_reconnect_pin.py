@@ -24,7 +24,7 @@ from kicad_tools.schema import LibraryManager, Schematic
 # Minimal schematic: C1 (Device:C) at (100, 80), pin 2 connected via a
 # stub wire to a GNDA power symbol.  Pin 2 of Device:C is at (0, -3.81)
 # rotation 90 in library coords, which at instance rotation 0 puts pin 2
-# at approximately (100, 83.81) snapped to (100, 83.82).
+# at (100, 83.81). KiCad leaves a wire starting at 83.82 disconnected.
 #
 # The stub wire goes from pin position to (100, 88.9) where the GNDA
 # power symbol sits.
@@ -48,14 +48,14 @@ SCHEMATIC_POWER_STUB = """\
         (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
       )
     )
-    (symbol "power:GNDA"
+    (symbol "power:GNDA" (power)
       (property "Reference" "#PWR" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (property "Value" "GNDA" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (symbol "power:GNDA_1_1"
         (pin power_in line (at 0 0 0) (length 0) (name "GNDA" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
       )
     )
-    (symbol "power:GNDD"
+    (symbol "power:GNDD" (power)
       (property "Reference" "#PWR" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (property "Value" "GNDD" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (symbol "power:GNDD_1_1"
@@ -90,7 +90,7 @@ SCHEMATIC_POWER_STUB = """\
       )
     )
   )
-  (wire (pts (xy 100 83.82) (xy 100 88.9))
+  (wire (pts (xy 100 83.81) (xy 100 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-stub-1")
   )
@@ -118,6 +118,60 @@ def _make_lib_manager(sch: Schematic) -> LibraryManager:
 # ---- Tests ----
 
 
+def test_reconnect_does_not_cross_a_gap_to_a_nearby_wire(tmp_path):
+    content = SCHEMATIC_POWER_STUB.replace("(xy 100 83.81)", "(xy 100 83.82)")
+    sch = _load_from_string(content, tmp_path)
+    _, pos, stub = plan_reconnect(sch, _make_lib_manager(sch), "C1", "2", "SIG")
+    assert pos == (100, 83.81)
+    assert stub is not None and not stub.wires
+    execute_reconnect(sch, pos, stub, "SIG")
+    assert [wire.start for wire in sch.wires] == [(100, 83.82)]
+    assert sch.get_symbol("#PWR01").value == "GNDA"
+    assert sch.global_labels[0].position == pos
+
+
+def test_reconnect_uses_the_actual_off_grid_pin_offset(tmp_path):
+    content = SCHEMATIC_POWER_STUB.replace("(at 0 -3.81 90)", "(at 0 -3.82 90)")
+    sch = _load_from_string(content.replace("(xy 100 83.81)", "(xy 100 83.82)"), tmp_path)
+    _, pos, stub = plan_reconnect(sch, _make_lib_manager(sch), "C1", "2", "SIG")
+    assert pos == (100, 83.82)
+    assert stub is not None and stub.names == [("global", "GNDA")]
+
+
+def test_reconnect_keeps_the_wire_of_a_one_grid_step_stub(tmp_path):
+    sch = _load_from_string(SCHEMATIC_POWER_STUB.replace("88.9", "85.08"), tmp_path)
+    planned, pos, stub = plan_reconnect(sch, _make_lib_manager(sch), "C1", "2", "SIG")
+    assert pos is not None and stub is not None
+    assert [action.kind for action in planned] == ["remove_symbol", "add_label"]
+    execute_reconnect(sch, pos, stub, "SIG")
+    assert [(wire.start, wire.end) for wire in sch.wires] == [(pos, (100, 85.08))]
+    assert sch.global_labels[0].position == (100, 85.08)
+
+
+def test_reconnect_keeps_labels_off_the_traced_endpoints(tmp_path):
+    sch = _load_from_string(SCHEMATIC_POWER_STUB, tmp_path)
+    sch.add_label("LOCAL", (100.0001, 88.9))
+    sch.add_global_label("OTHER", (101.27, 83.81))
+    _, pos, stub = plan_reconnect(sch, _make_lib_manager(sch), "C1", "2", "SIG")
+    assert pos is not None and stub is not None
+    execute_reconnect(sch, pos, stub, "SIG")
+    assert [label.text for label in sch.labels] == ["LOCAL"]
+    assert {label.text for label in sch.global_labels} == {"OTHER", "SIG"}
+
+
+def test_reconnect_refuses_to_bridge_another_wire_at_either_end(tmp_path, capsys):
+    sch = _load_from_string(SCHEMATIC_POWER_STUB, tmp_path)
+    # A label on either end of the stub would join a crossing wire.
+    for y in (83.81, 88.9):
+        sch.add_wire((95, y), (105, y))
+    sch.save()
+    before = sch.path.read_bytes()
+    argv = [str(sch.path), "--ref", "C1", "--pin", "2", "--to-net", "SIG"]
+    assert reconnect_main(argv) == 1
+    assert "another wire" in capsys.readouterr().err
+    assert sch.path.read_bytes() == before
+
+
 class TestPowerToPowerReconnect:
     """Power-to-power reconnection (e.g., GNDA -> GNDD)."""
 
@@ -128,7 +182,7 @@ class TestPowerToPowerReconnect:
 
         assert pos is not None
         assert stub is not None
-        assert any(a.kind == "remove_wire" for a in planned)
+        assert not any(a.kind == "remove_wire" for a in planned), "the stub wire is reused"
         assert any(a.kind == "remove_symbol" and "GNDA" in a.description for a in planned)
         assert any(a.kind == "add_power" and "GNDD" in a.description for a in planned)
 
@@ -212,7 +266,7 @@ class TestNoExistingConnection:
         (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
       )
     )
-    (symbol "power:GNDD"
+    (symbol "power:GNDD" (power)
       (property "Reference" "#PWR" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (property "Value" "GNDD" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (symbol "power:GNDD_1_1"
@@ -373,14 +427,14 @@ class TestSharedBusPreservation:
         (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
       )
     )
-    (symbol "power:GNDA"
+    (symbol "power:GNDA" (power)
       (property "Reference" "#PWR" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (property "Value" "GNDA" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (symbol "power:GNDA_1_1"
         (pin power_in line (at 0 0 0) (length 0) (name "GNDA" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
       )
     )
-    (symbol "power:GNDD"
+    (symbol "power:GNDD" (power)
       (property "Reference" "#PWR" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (property "Value" "GNDD" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (symbol "power:GNDD_1_1"
@@ -429,7 +483,7 @@ class TestSharedBusPreservation:
       )
     )
   )
-  (wire (pts (xy 100 83.82) (xy 100 88.9))
+  (wire (pts (xy 100 83.81) (xy 100 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-1")
   )
@@ -441,7 +495,7 @@ class TestSharedBusPreservation:
     (stroke (width 0) (type default))
     (uuid "wire-2b")
   )
-  (wire (pts (xy 110 83.82) (xy 110 88.9))
+  (wire (pts (xy 110 83.81) (xy 110 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-3")
   )
@@ -462,22 +516,19 @@ class TestSharedBusPreservation:
         _, pos, stub = plan_reconnect(sch, lm, "C1", "2", "GNDD")
         assert pos is not None and stub is not None
 
-        # With 3+ wires meeting at junction point (105, 88.9), this is
-        # not a simple stub -- wires should be preserved.
         assert stub.is_stub is False
+        assert stub.others == ["C2 pin 2"]
 
         execute_reconnect(sch, pos, stub, "GNDD")
 
-        # GNDA removed
-        gnda_after = [s for s in sch.symbols if s.lib_id == "power:GNDA"]
-        assert len(gnda_after) == 0
-
-        # GNDD placed
-        gndd_after = [s for s in sch.symbols if s.lib_id == "power:GNDD"]
-        assert len(gndd_after) == 1
-
-        # Wires should still exist (not removed in shared bus mode)
-        assert len(sch.wires) >= 4, "Shared bus wires should be preserved"
+        # Only C1's own two wires go. C2 stays wired to GNDA.
+        power = {s.value: s.position for s in sch.symbols if s.lib_id.startswith("power:")}
+        assert power == {"GNDA": (105, 93.98), "GNDD": pos}
+        assert [(w.start, w.end) for w in sch.wires] == [
+            ((105, 88.9), (110, 88.9)),
+            ((110, 83.81), (110, 88.9)),
+            ((105, 88.9), (105, 93.98)),
+        ]
 
 
 class TestLibraryEmbedding:
@@ -501,7 +552,7 @@ class TestLibraryEmbedding:
         (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
       )
     )
-    (symbol "power:GNDA"
+    (symbol "power:GNDA" (power)
       (property "Reference" "#PWR" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (property "Value" "GNDA" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (symbol "power:GNDA_1_1"
@@ -536,7 +587,7 @@ class TestLibraryEmbedding:
       )
     )
   )
-  (wire (pts (xy 100 83.82) (xy 100 88.9))
+  (wire (pts (xy 100 83.81) (xy 100 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-stub-1")
   )
@@ -564,7 +615,7 @@ class TestLibraryEmbedding:
 
 
 class TestMultiWireStub:
-    """Multiple wires in the stub chain are all removed."""
+    """Every wire in the stub chain is reused for the new net."""
 
     SCHEMATIC_MULTI_WIRE = """\
 (kicad_sch
@@ -584,14 +635,14 @@ class TestMultiWireStub:
         (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
       )
     )
-    (symbol "power:GNDA"
+    (symbol "power:GNDA" (power)
       (property "Reference" "#PWR" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (property "Value" "GNDA" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (symbol "power:GNDA_1_1"
         (pin power_in line (at 0 0 0) (length 0) (name "GNDA" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
       )
     )
-    (symbol "power:GNDD"
+    (symbol "power:GNDD" (power)
       (property "Reference" "#PWR" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (property "Value" "GNDD" (at 0 0 0) (effects (font (size 1.27 1.27))))
       (symbol "power:GNDD_1_1"
@@ -626,7 +677,7 @@ class TestMultiWireStub:
       )
     )
   )
-  (wire (pts (xy 100 83.82) (xy 100 88.9))
+  (wire (pts (xy 100 83.81) (xy 100 88.9))
     (stroke (width 0) (type default))
     (uuid "wire-1")
   )
@@ -640,7 +691,7 @@ class TestMultiWireStub:
 )
 """
 
-    def test_multi_wire_all_removed(self, tmp_path: Path):
+    def test_multi_wire_stub_is_reused(self, tmp_path: Path):
         sch = _load_from_string(self.SCHEMATIC_MULTI_WIRE, tmp_path)
         lm = _make_lib_manager(sch)
 
@@ -653,11 +704,14 @@ class TestMultiWireStub:
 
         execute_reconnect(sch, pos, stub, "GNDD")
 
-        # Old wires removed, new wire added
+        assert [(w.start, w.end) for w in sch.wires] == [
+            ((100, 83.81), (100, 88.9)),
+            ((100, 88.9), (100, 93.98)),
+        ]
         gnda_symbols = [s for s in sch.symbols if s.lib_id == "power:GNDA"]
         assert len(gnda_symbols) == 0
         gndd_symbols = [s for s in sch.symbols if s.lib_id == "power:GNDD"]
-        assert len(gndd_symbols) == 1
+        assert [s.position for s in gndd_symbols] == [(100, 93.98)]
 
 
 class TestCLIIntegration:
@@ -704,5 +758,6 @@ class TestHelpers:
     def test_make_power_lib_sym(self):
         sym = _make_power_lib_sym("GNDD")
         assert sym.name == "power:GNDD"
+        assert sym.to_sexp_node().find_child("power") is not None
         assert len(sym.pins) == 1
         assert sym.pins[0].type == "power_in"

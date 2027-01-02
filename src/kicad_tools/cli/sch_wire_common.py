@@ -181,10 +181,13 @@ class ResolvedPins:
     positions: dict[str, tuple[float, float]]
 
 
-def resolve_symbol_pins(symbol: SymbolInstance, lib_manager: LibraryManager) -> ResolvedPins | None:
+def resolve_symbol_pins(
+    symbol: SymbolInstance, lib_manager: LibraryManager, *, snap_to_grid: bool = True
+) -> ResolvedPins | None:
     """Resolve a placed unit's pins, including pins shared by all units.
 
     A missing library definition returns None. A known unit can have no pins.
+    Disable grid snapping for edits that need the exact library pin offset.
     """
     lib_sym = lib_manager.get_symbol(symbol.lib_id)
     if lib_sym is None and ":" in symbol.lib_id:
@@ -196,6 +199,7 @@ def resolve_symbol_pins(symbol: SymbolInstance, lib_manager: LibraryManager) -> 
         instance_pos=symbol.position,
         instance_rot=symbol.rotation,
         mirror=symbol.mirror,
+        snap_to_grid=snap_to_grid,
         unit=symbol.unit,
     )
     return ResolvedPins(lib_sym, positions)
@@ -206,12 +210,14 @@ def resolve_placed_pin(
     lib_manager: LibraryManager,
     reference: str,
     pin_number: str,
+    *,
+    snap_to_grid: bool = True,
 ) -> tuple[SymbolInstance, tuple[float, float]] | None:
     """Return the first placed unit that has this pin, and the pin's sheet position."""
     for symbol in schematic.symbols:
         if symbol.reference != reference:
             continue
-        pins = resolve_symbol_pins(symbol, lib_manager)
+        pins = resolve_symbol_pins(symbol, lib_manager, snap_to_grid=snap_to_grid)
         if pins is not None and pin_number in pins.positions:
             return symbol, pins.positions[pin_number]
     return None
@@ -222,9 +228,13 @@ def resolve_pin_position(
     lib_manager: LibraryManager,
     reference: str,
     pin_number: str,
+    *,
+    snap_to_grid: bool = True,
 ) -> tuple[float, float] | None:
     """Return the sheet position from the first placed unit that has this pin."""
-    placed = resolve_placed_pin(schematic, lib_manager, reference, pin_number)
+    placed = resolve_placed_pin(
+        schematic, lib_manager, reference, pin_number, snap_to_grid=snap_to_grid
+    )
     return placed[1] if placed is not None else None
 
 

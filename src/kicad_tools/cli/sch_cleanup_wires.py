@@ -236,7 +236,7 @@ def _collect_strong_anchors(
             # Fallback to symbol center when library data is unavailable
             anchors.append((sym.position[0], sym.position[1]))
         # Power symbols always connect via their position
-        if sym.lib_id.startswith("power:"):
+        if schematic.is_power_symbol(sym):
             anchors.append((sym.position[0], sym.position[1]))
 
     return anchors
