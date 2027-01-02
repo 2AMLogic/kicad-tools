@@ -41,6 +41,7 @@ from kicad_tools.erc.cross_sheet import (
     reattribute_symbol_violations,
     reattribute_wire_dangling_violations,
 )
+from kicad_tools.explain.checks.decoupling import _capacitance_farads
 from kicad_tools.schema import Schematic
 from kicad_tools.schema.hierarchy import HierarchyNode, build_hierarchy
 from kicad_tools.schematic.blocks.interface.debug import DebugHeader
@@ -1292,48 +1293,6 @@ def _is_nrst_pin(pin_name: str) -> bool:
     # Strip KiCad active-low markup: ~{NRST} -> NRST
     cleaned = re.sub(r"~\{([^}]+)\}", r"\1", pin_name)
     return cleaned.upper() == "NRST"
-
-
-def _parse_capacitance(value: str) -> float | None:
-    """Parse a capacitor value string to farads.
-
-    Handles common notations like ``100n``, ``100nF``, ``1u``, ``0.1uF``.
-    Returns ``None`` if the value cannot be parsed.
-    """
-    multipliers = {
-        "p": 1e-12,
-        "n": 1e-9,
-        "u": 1e-6,
-        "\u00b5": 1e-6,  # µ
-        "m": 1e-3,
-    }
-
-    value = value.strip()
-    if not value:
-        return None
-
-    # Remove farad unit suffix
-    for unit in ["F", "f"]:
-        value = value.rstrip(unit)
-
-    value = value.strip()
-    if not value:
-        return None
-
-    # Check for multiplier suffix
-    multiplier = 1.0
-    if value and value[-1] in multipliers:
-        multiplier = multipliers[value[-1]]
-        value = value[:-1]
-
-    value = value.strip()
-    if not value:
-        return None
-
-    try:
-        return float(value) * multiplier
-    except ValueError:
-        return None
 
 
 def _is_i2c_net(net_name: str) -> bool:
@@ -2607,7 +2566,7 @@ def check_nrst_filter_cap(
                 # Capacitor connects NRST to GND -- check value range
                 val_str = cap_values.get(cap_ref, "")
                 if val_str:
-                    farads = _parse_capacitance(val_str)
+                    farads = _capacitance_farads(val_str)
                     if farads is not None and (farads < 10e-9 or farads > 1e-6):
                         out_of_range_cap = (
                             f"NRST filter capacitor {cap_ref} ({val_str}) on "
@@ -2903,38 +2862,9 @@ def _classify_passive(lib_id: str) -> str | None:
 _BYPASS_CAP_THRESHOLD_FARADS = 1e-6  # 1uF -- caps >= this are bypass/decoupling
 
 
-def _parse_capacitance_farads(value: str) -> float | None:
-    """Parse a capacitance value string to Farads.
-
-    Returns None if the value cannot be parsed.
-    """
-    if not value:
-        return None
-    value = value.strip().upper()
-    # Normalize unicode micro
-    value = value.replace("\u039c", "U").replace("\u00b5", "U").replace("\u03bc", "U")
-    multipliers = {
-        "F": 1.0,
-        "MF": 1e-3,
-        "UF": 1e-6,
-        "NF": 1e-9,
-        "PF": 1e-12,
-    }
-    m = re.match(r"^([\d.]+)\s*([A-Z]+)?$", value)
-    if m:
-        try:
-            number = float(m.group(1))
-        except ValueError:
-            return None
-        unit = m.group(2) or "F"
-        if unit in multipliers:
-            return number * multipliers[unit]
-    return None
-
-
 def _is_bypass_cap(value: str) -> bool:
     """Return True if *value* represents a bypass/decoupling cap (>= 1uF)."""
-    farads = _parse_capacitance_farads(value)
+    farads = _capacitance_farads(value)
     if farads is None:
         return False
     return farads >= _BYPASS_CAP_THRESHOLD_FARADS

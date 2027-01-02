@@ -10,9 +10,9 @@ from kicad_tools.cli.sch_validate import (
     _ChannelFilterSignature,
     _find_matched_pairs,
     _is_bypass_cap,
-    _parse_capacitance_farads,
     check_matched_channel_symmetry,
 )
+from kicad_tools.explain.checks.decoupling import _capacitance_farads
 from tests._sch_sexp_builders import (
     make_lib_symbol as _make_lib_symbol,
 )
@@ -627,25 +627,25 @@ class TestCheckMatchedChannelSymmetry:
 
 
 class TestCapacitanceParsing:
-    """Test _parse_capacitance_farads and _is_bypass_cap."""
+    """The symmetry rule reads values with the shared parser (Issue #12094)."""
 
     def test_parse_100nf(self):
-        assert _parse_capacitance_farads("100nF") == pytest.approx(100e-9)
+        assert _capacitance_farads("100nF") == pytest.approx(100e-9)
 
     def test_parse_10uf(self):
-        assert _parse_capacitance_farads("10uF") == pytest.approx(10e-6)
+        assert _capacitance_farads("10uF") == pytest.approx(10e-6)
 
     def test_parse_1uf(self):
-        assert _parse_capacitance_farads("1uF") == pytest.approx(1e-6)
+        assert _capacitance_farads("1uF") == pytest.approx(1e-6)
 
     def test_parse_22pf(self):
-        assert _parse_capacitance_farads("22pF") == pytest.approx(22e-12)
+        assert _capacitance_farads("22pF") == pytest.approx(22e-12)
 
     def test_parse_empty(self):
-        assert _parse_capacitance_farads("") is None
+        assert _capacitance_farads("") is None
 
     def test_parse_garbage(self):
-        assert _parse_capacitance_farads("hello") is None
+        assert _capacitance_farads("hello") is None
 
     def test_is_bypass_10uf(self):
         assert _is_bypass_cap("10uF") is True
@@ -662,3 +662,69 @@ class TestCapacitanceParsing:
     def test_is_not_bypass_unknown(self):
         # Unknown value -- cannot determine, so not treated as bypass
         assert _is_bypass_cap("C") is False
+
+    @pytest.mark.parametrize("value", ["10u", "10uF 25V", "10μF", "4u7", "1u", "1F", "0.47F"])
+    def test_is_bypass_whatever_the_spelling(self, value: str):
+        assert _is_bypass_cap(value) is True
+
+    @pytest.mark.parametrize("value", ["100n", ".1uF", "100nF 50V", "0u47"])
+    def test_is_not_bypass_whatever_the_spelling(self, value: str):
+        assert _is_bypass_cap(value) is False
+
+    def test_bare_number_is_not_bypass(self):
+        # No unit, so not read as 0.1 F: it stays a filter cap.
+        assert _is_bypass_cap("0.1") is False
+
+
+def _shunt_cap_pair_issues(tmp_path: Path, value_p: str, value_n: str) -> list:
+    """Symmetry findings for one shunt cap to GND on each of SIG_P and SIG_N."""
+    cap_pins = [("1", "~", "passive"), ("2", "~", "passive")]
+    components = [
+        {
+            "ref": "U1",
+            "lib_id": "IC:PHY",
+            "pins": [("1", "SP", "bidirectional"), ("2", "SN", "bidirectional")],
+            "pin_nets": {"1": "SIG_P", "2": "SIG_N"},
+        },
+        {
+            "ref": "C1",
+            "lib_id": "Device:C",
+            "pins": cap_pins,
+            "pin_nets": {"1": "SIG_P", "2": "GND"},
+            "value": value_p,
+        },
+        {
+            "ref": "C2",
+            "lib_id": "Device:C",
+            "pins": cap_pins,
+            "pin_nets": {"1": "SIG_N", "2": "GND"},
+            "value": value_n,
+        },
+    ]
+    sch_path = tmp_path / "cap_pair.kicad_sch"
+    sch_path.write_text(_build_schematic(components))
+    issues = check_matched_channel_symmetry(str(sch_path))
+    return [i for i in issues if i.category == "matched_channel_symmetry"]
+
+
+class TestCapSpellingDoesNotChangeTheVerdict:
+    """The same circuit gives the same finding however values are written (Issue #12094)."""
+
+    @pytest.mark.parametrize(
+        ("value_p", "value_n"),
+        [("100nF", "10uF"), ("100n", "10u"), ("0u1", "10μF"), (".1uF", "10uF 25V")],
+    )
+    def test_filter_cap_against_bypass_cap_is_an_error(
+        self, tmp_path: Path, value_p: str, value_n: str
+    ):
+        issues = _shunt_cap_pair_issues(tmp_path, value_p, value_n)
+        assert [i.severity for i in issues] == ["error"]
+        assert "shunt caps: 1 vs 0" in issues[0].message
+        assert "bypass caps: 0 vs 1" in issues[0].message
+
+    @pytest.mark.parametrize(
+        ("value_p", "value_n"),
+        [("10uF", "10u"), ("10uF", "10uF 25V"), ("10uF", "10μF"), ("100nF", "100n")],
+    )
+    def test_equal_caps_give_no_finding(self, tmp_path: Path, value_p: str, value_n: str):
+        assert _shunt_cap_pair_issues(tmp_path, value_p, value_n) == []

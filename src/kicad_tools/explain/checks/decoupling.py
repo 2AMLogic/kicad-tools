@@ -36,12 +36,15 @@ _NON_IC_REFERENCE_PREFIXES = NON_IC_REFERENCE_PREFIXES
 # 470nF, 2.2uF, 22uF ...). 10nF keeps load/compensation caps (22pF, 75pF C0G)
 # from counting.
 _MIN_DECOUPLING_FARADS = 10e-9
-_CAP_VALUE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([pnuµμm])?(\d*)", re.IGNORECASE)
-_CAP_MULTIPLIERS = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3}
+# A number, then a unit letter: an SI prefix, or ``F`` for plain farads (``fF``
+# is femtofarads, so it is left unparsed). The letter is required, so a bare
+# ``0.1`` is not a capacitance.
+_CAP_VALUE_RE = re.compile(r"^\s*(\d+(?:\.\d*)?|\.\d+)\s*([pnuµμm]|f(?!f))?(\d*)", re.IGNORECASE)
+_CAP_MULTIPLIERS = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "f": 1.0}
 
 
 def _capacitance_farads(value: str) -> float | None:
-    """Parse ``100nF``, ``2.2uF``, ``4u7``, ``22u 25V`` to farads (None if unparseable)."""
+    """Parse ``100nF``, ``.1uF``, ``4u7``, ``22u 25V``, ``1F`` to farads (None if unparseable)."""
     match = _CAP_VALUE_RE.match(value or "")
     if not match or not match.group(2):
         return None

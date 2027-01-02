@@ -19,7 +19,7 @@ from kicad_tools.explain.checks.connectivity import (
     LedSeriesResistorCheck,
     PullUpResistorCheck,
 )
-from kicad_tools.explain.checks.decoupling import MissingDecouplingCapCheck
+from kicad_tools.explain.checks.decoupling import MissingDecouplingCapCheck, _capacitance_farads
 from kicad_tools.explain.mistakes import (
     CheckIncomplete,
     MistakeCategory,
@@ -88,6 +88,38 @@ _IC_WITH_CAP = (
   )
 """
 )
+
+
+@pytest.mark.parametrize(
+    ("value", "farads"),
+    [
+        ("100nF", 100e-9),
+        ("100n", 100e-9),
+        ("0.1uF", 100e-9),
+        (".1uF", 100e-9),
+        ("10.uF", 10e-6),
+        ("10 uF", 10e-6),
+        ("10UF", 10e-6),
+        ("10µF", 10e-6),  # U+00B5 micro sign
+        ("10μF", 10e-6),  # U+03BC Greek mu
+        ("4u7", 4.7e-6),
+        ("22u 25V", 22e-6),
+        ("22pF", 22e-12),
+        ("1mF", 1e-3),
+        ("1F", 1.0),
+        ("0.47F", 0.47),
+        ("1F5", 1.5),
+    ],
+)
+def test_capacitance_farads_reads_common_spellings(value: str, farads: float) -> None:
+    """One parser serves explain, placement and ``kct sch validate`` (Issue #12094)."""
+    assert _capacitance_farads(value) == pytest.approx(farads)
+
+
+@pytest.mark.parametrize("value", ["", "abc", "C", "10k", "0.1", "104", "100fF", "4.7u5"])
+def test_capacitance_farads_rejects_what_is_not_a_capacitance(value: str) -> None:
+    """A bare number is not farads, and ``fF`` is not plain farads (Issue #12094)."""
+    assert _capacitance_farads(value) is None
 
 
 def test_missing_decoupling_cap_flags_ic_with_no_cap(tmp_path: Path) -> None:
