@@ -1010,6 +1010,55 @@ class TestPcbStrip:
         stripped_pcb = PCB.load(output_file)
         assert len(stripped_pcb.segments) == 0  # both stripped
 
+    @staticmethod
+    def _strip_vm_board(tmp_path, **overrides) -> set[str]:
+        """Run ``pcb strip --layers In1.Cu`` on a VM + SIG_A board; return the nets kept."""
+        from argparse import Namespace
+
+        from kicad_tools.cli.commands.pcb import run_pcb_command
+        from kicad_tools.schema.pcb import PCB
+
+        pcb = PCB.create(width=100, height=100)
+        pcb.add_trace(start=(10, 10), end=(50, 10), width=0.25, layer="In1.Cu", net="VM")
+        pcb.add_trace(start=(10, 20), end=(50, 20), width=0.25, layer="In1.Cu", net="SIG_A")
+        input_file = tmp_path / "vm_board.kicad_pcb"
+        pcb.save(input_file)
+
+        output_file = tmp_path / "stripped.kicad_pcb"
+        args = Namespace(
+            pcb=str(input_file),
+            pcb_command="strip",
+            output=str(output_file),
+            nets=None,
+            layers="In1.Cu",
+            include_power=False,
+            power_pattern=None,
+            remove_orphan_vias=False,
+            keep_zones=True,
+            format="text",
+            dry_run=False,
+        )
+        for key, value in overrides.items():
+            setattr(args, key, value)
+
+        assert run_pcb_command(args) == 0
+        stripped = PCB.load(output_file)
+        return {stripped.nets[seg.net_number].name for seg in stripped.segments}
+
+    def test_strip_layers_keeps_motor_supply_cli(self, tmp_path, capsys):
+        """--layers keeps ``VM`` while reporting power nets excluded (issue #12154)."""
+        assert self._strip_vm_board(tmp_path) == {"VM"}
+        assert "Exclude power nets: True" in capsys.readouterr().out
+
+    def test_strip_nets_power_rail_needs_include_power_cli(self, tmp_path):
+        """``--nets VM --layers`` removes nothing until --include-power is given."""
+        assert self._strip_vm_board(tmp_path, nets="VM") == {"VM", "SIG_A"}
+        assert self._strip_vm_board(tmp_path, nets="VM", include_power=True) == {"SIG_A"}
+
+    def test_strip_power_pattern_replaces_default_cli(self, tmp_path):
+        """--power-pattern replaces the default: ``VM`` is no longer kept."""
+        assert self._strip_vm_board(tmp_path, power_pattern="^SIG_") == {"SIG_A"}
+
     def test_strip_json_output_includes_layers(self, tmp_path, capsys):
         """Test JSON output includes layer filter info."""
         from argparse import Namespace
