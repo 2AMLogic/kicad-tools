@@ -20,6 +20,8 @@ from __future__ import annotations
 import dataclasses
 import math
 
+import pytest
+
 from kicad_tools.drc.relocate_drill_clearance import (
     _find_target,
     _violating_pairs,
@@ -257,6 +259,23 @@ def test_dense_field_never_introduces_a_new_violation() -> None:
             rules.min_hole_to_hole_mm,
         )
         assert reason is None, f"moved via {m.uuid[:8]} is not clearance-safe: {reason}"
+
+
+@pytest.mark.parametrize(("local_y", "layers"), [(0, ["F.Cu"]), (1, [])])
+def test_custom_tab_stub_requires_actual_contact(tmp_path, local_y, layers):
+    """Both drills are in the 30° bounding box, but the second clears copper by 0.40 mm."""
+    from kicad_tools.cli.relocate_in_pad_vias import _collect_smd_pads_by_net
+    from kicad_tools.drc.relocate_drill_clearance import _try_relocate
+    from kicad_tools.validate.rules.via_pad_geometry import via_inside_pad
+    from tests.test_check_custom_pad_copper_rules import _board
+
+    pcb = PCB.load(_board(tmp_path, rotation=30, side="F", via_local=(2.8625, local_y)))
+    via = pcb.vias[0]
+    pads = _collect_smd_pads_by_net(pcb)
+    assert via_inside_pad(via, pads[via.net_number][0][2])  # Legacy rectangle test
+    move = _try_relocate(pcb, via, pads, [], 0.127, 0.5, dry_run=True)
+    assert move is not None
+    assert move.stub_layers == layers
 
 
 def test_drill_relocation_rejects_crossing_stub():

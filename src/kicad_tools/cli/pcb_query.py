@@ -200,9 +200,7 @@ def cmd_nets(pcb: PCB, args):
     island_map: dict[int, list[list[str]]] = {}
     if check_connectivity:
         analyzer = NetStatusAnalyzer(pcb)
-        # Build a lookup from net_number -> islands for quick access
-        # We need to re-run island detection per net since NetStatusAnalyzer
-        # only exposes connected/unconnected classification, not raw islands.
+        # Keep islands in first-pad order for both text and JSON output.
         for net in nets:
             pad_infos = analyzer._get_net_pads_with_positions(net.number)
             if len(pad_infos) < 2:
@@ -212,8 +210,7 @@ def cmd_nets(pcb: PCB, args):
                 else:
                     island_map[net.number] = []
             else:
-                graph = analyzer._build_connectivity_graph(net.number, pad_infos)
-                islands = analyzer._find_islands(graph, [p.connectivity_id for p in pad_infos])
+                islands = analyzer._pad_islands(net.number, pad_infos)
                 display_names = {p.connectivity_id: p.full_name for p in pad_infos}
                 island_map[net.number] = [
                     [display_names[node] for node in island] for island in islands

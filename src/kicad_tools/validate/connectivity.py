@@ -1071,34 +1071,22 @@ class ConnectivityValidator:
                     pads.append(self._pad_id(fi, pi))
         return sorted(pads)
 
-    def _build_connectivity_graph(
-        self,
-        net_number: int,
-    ) -> dict[str, set[str]]:
-        """Pad adjacency graph for one net from the shared copper-contact graph.
+    def _wired_pad_names(self, net_number: int) -> set[str]:
+        """Logical pins with a physical pad connected to another pad on this net.
 
-        Pads in one copper component are mutually adjacent.  Sets
-        ``_last_zone_connected_pads`` to the pads whose component holds fill
-        copper.  Core-only installs use :meth:`_build_connectivity_graph_legacy`.
+        Count distinct, numbered lands before projecting to names. Two lands
+        of the same pin can wire each other, even if another occurrence floats.
         """
-        if not _has_shapely():  # pragma: no cover - exercised only on core-only installs
-            return self._build_connectivity_graph_legacy(net_number)
-        contact = self._contact_graph(net_number)
-        graph: dict[str, set[str]] = defaultdict(set)
-        zone_pads: set[str] = set()
-        for members in contact.components():
-            items = [contact.items[i] for i in members]
-            nodes = [
-                self._pad_ids[it.key]
-                for it in items
-                if it.kind == "pad" and it.key in self._pad_ids
-            ]
-            for node in nodes:
-                graph[node].update(other for other in nodes if other != node)
-            if any(it.kind == "fill" for it in items):
-                zone_pads.update(nodes)
-        self._last_zone_connected_pads = zone_pads
-        return graph
+        if not _has_shapely():
+            graph = self._build_connectivity_graph_legacy(net_number)
+            return {self._pad_display(node) for node, neighbors in graph.items() if neighbors}
+
+        wired: set[str] = set()
+        for pads in self._contact_graph(net_number).pad_components():
+            nodes = {self._pad_ids[pad.key] for pad in pads if pad.key in self._pad_ids}
+            if len(nodes) >= 2:
+                wired.update(self._pad_display(node) for node in nodes)
+        return wired
 
     def _build_connectivity_graph_legacy(
         self,

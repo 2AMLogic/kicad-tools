@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -381,6 +382,108 @@ def test_pull_resistor_keeps_input_at_target_pin(sheet, inb_sheet, blocked, wire
 def test_force_keeps_straight_wire_despite_endpoint_label(sheet, inb_sheet):
     inb_sheet.add_label("OUTB", (99.06, 59.69))
     inb_sheet.save()
+    assert _pull_down_inb(sheet, "--force") == 0
+    assert ((99.06, 55.88), (99.06, 59.69)) in {
+        (w.start, w.end) for w in Schematic.load(sheet).wires
+    }
+
+
+# KiCad 10.0.9 connects a sheet pin on its sheet's outline, not at a saved
+# position off it, so the sheet is drawn with SP on its right edge.
+SHEET_PIN = """\
+  (sheet (at {left} {top}) (size 12.7 5.08) (uuid "00000000-0000-4000-8000-0000000000aa")
+    (property "Sheetname" "sub" (at {left} {top} 0))
+    (property "Sheetfile" "sub.kicad_sch" (at {left} {top} 0))
+    (pin "SP" bidirectional (at {x} {y} 0) (uuid "00000000-0000-4000-8000-0000000000ab"))))
+"""
+
+
+def _add_sheet_pin(sheet, inb_sheet, pin, blocked=False):
+    """Save *inb_sheet* with sheet pin SP at *pin* and return the saved bytes.
+
+    *blocked* adds the wire that blocks the straight path down from INB.
+    """
+    if blocked:
+        inb_sheet.add_wire((97.79, 57.15), (100.33, 57.15))
+    inb_sheet.save()
+    x, y = pin
+    text = sheet.read_text().rstrip()
+    assert text.endswith(")")
+    sheet.write_text(
+        text[:-1] + SHEET_PIN.format(left=round(x - 12.7, 2), top=round(y - 2.54, 2), x=x, y=y)
+    )
+    return sheet.read_bytes()
+
+
+def _touches(sheet, point):
+    """Whether a saved wire, a pin of new resistor R1 or the power symbol is on *point*."""
+    sch = Schematic.load(sheet)
+    ((x, y),) = [sym.position for sym in sch.symbols if sym.reference == "R1"]
+    pins = [(x, y - 3.81), (x, y + 3.81)]
+    pins += [sym.position for sym in sch.symbols if sym.lib_id == "power:GND"]
+    return any(wire.contains_point(point) for wire in sch.wires) or any(
+        math.dist(pin, point) < 0.1 for pin in pins
+    )
+
+
+@pytest.mark.parametrize(
+    ("blocked", "pin"),
+    [
+        pytest.param(False, (99.06, 58.42), id="along_straight_wire"),
+        pytest.param(False, (99.06, 59.69), id="straight_signal_pin"),
+        pytest.param(True, (96.52, 59.69), id="rerouted_signal_pin"),
+        pytest.param(False, (99.06, 67.31), id="straight_power_pin"),
+        pytest.param(True, (96.52, 67.31), id="rerouted_power_pin"),
+    ],
+)
+def test_pull_resistor_moves_off_a_sheet_pin(sheet, inb_sheet, blocked, pin):
+    # Touching SP would join the child sheet's net to INB or to ground (#12130).
+    _add_sheet_pin(sheet, inb_sheet, pin, blocked)
+
+    assert _pull_down_inb(sheet) == 0
+    assert not _touches(sheet, pin)
+
+
+@pytest.mark.parametrize("pin", [(96.52, 55.88), (97.79, 55.88)], ids=["bend", "first_leg"])
+def test_pull_resistor_refuses_when_every_route_touches_a_sheet_pin(sheet, inb_sheet, pin, capsys):
+    # The blocker rules out the three closest columns. Every further route to
+    # the left touches SP, and routes to the right would touch shared pin 8.
+    before = _add_sheet_pin(sheet, inb_sheet, pin, blocked=True)
+
+    assert _pull_down_inb(sheet, "--backup") == 1
+    assert "Cannot find a clear wire path" in capsys.readouterr().err
+    assert sheet.read_bytes() == before
+    assert not list(sheet.parent.glob("*.backup-*"))
+
+
+def test_pull_resistor_names_the_sheet_pin_on_its_straight_path(sheet, inb_sheet, capsys):
+    # The wire crosses every candidate column, so the straight path is reported.
+    inb_sheet.add_wire((92.71, 57.15), (105.41, 57.15))
+    _add_sheet_pin(sheet, inb_sheet, (99.06, 58.42))
+
+    assert _pull_down_inb(sheet) == 1
+    assert "Wire path touches sheet pin 'SP' at (99.06,58.42)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("blocked", "first_wire_end"),
+    [
+        pytest.param(False, (99.06, 59.69), id="straight"),
+        pytest.param(True, (96.52, 55.88), id="rerouted"),
+    ],
+)
+def test_pull_resistor_keeps_sheet_pin_at_target_pin(sheet, inb_sheet, blocked, first_wire_end):
+    # SP already shares INB's net, so the new wire may start on it.
+    _add_sheet_pin(sheet, inb_sheet, (99.06, 55.88), blocked)
+
+    assert _pull_down_inb(sheet) == 0
+    wires = {(w.start, w.end) for w in Schematic.load(sheet).wires}
+    assert ((99.06, 55.88), first_wire_end) in wires
+
+
+def test_force_keeps_straight_wire_despite_sheet_pin(sheet, inb_sheet):
+    _add_sheet_pin(sheet, inb_sheet, (99.06, 59.69))
+
     assert _pull_down_inb(sheet, "--force") == 0
     assert ((99.06, 55.88), (99.06, 59.69)) in {
         (w.start, w.end) for w in Schematic.load(sheet).wires

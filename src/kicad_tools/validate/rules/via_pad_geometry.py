@@ -36,47 +36,27 @@ if TYPE_CHECKING:
 def pad_absolute_bbox(
     pad: Pad,
     footprint: Footprint,
+    *,
+    include_custom_copper: bool = False,
 ) -> tuple[float, float, float, float]:
-    """Return the axis-aligned bounding box for ``pad`` in board coords.
+    """Return (min_x, min_y, max_x, max_y) in board coordinates, in mm.
 
-    Mirrors the transformation used by the clearance rule: rotates the
-    pad center about the footprint origin and, for cardinal rotations,
-    swaps width/height (otherwise uses the rotated rectangle's AABB).
-
-    Returns:
-        (min_x, min_y, max_x, max_y) tuple in mm.
+    By default the box is centered on the pad anchor, which callers use to
+    locate holes. Via checks and repairs opt into the full custom SMD copper
+    bounds for candidate selection. An unsupported outline retains the
+    nominal box.
     """
-    from kicad_tools.core.geometry import rotate_pad_offset
+    from .clearance import CopperElement, _transform_pad_dimensions, _transform_pad_position
 
-    # cos/sin magnitudes for the (orientation-independent) AABB below; the
-    # signed center rotation goes through the shared KiCad-convention helper.
-    total_rotation = getattr(pad, "rotation", footprint.rotation) % 360
-    angle_rad = math.radians(total_rotation)
-    cos_a = math.cos(angle_rad)
-    sin_a = math.sin(angle_rad)
+    x, y = _transform_pad_position(pad, footprint)
+    if include_custom_copper and getattr(pad, "shape", None) == "custom" and is_smd_pad(pad):
+        from kicad_tools.geometry.copper import custom_pad_board_outline
 
-    local_x, local_y = pad.position
-    rotated_x, rotated_y = rotate_pad_offset(local_x, local_y, footprint.rotation)
-    abs_x = footprint.position[0] + rotated_x
-    abs_y = footprint.position[1] + rotated_y
+        if custom_pad_board_outline(pad, (x, y)) is not None:
+            return CopperElement.from_pad(pad, footprint).bounds()
 
-    width, height = pad.size
-
-    # For cardinal rotations, swap dimensions.
-    if abs(total_rotation - 90) < 0.001 or abs(total_rotation - 270) < 0.001:
-        bbox_w, bbox_h = height, width
-    elif abs(total_rotation) < 0.001 or abs(total_rotation - 180) < 0.001:
-        bbox_w, bbox_h = width, height
-    else:
-        # Axis-aligned bounding box of the rotated rectangle.
-        abs_cos = abs(cos_a)
-        abs_sin = abs(sin_a)
-        bbox_w = width * abs_cos + height * abs_sin
-        bbox_h = width * abs_sin + height * abs_cos
-
-    half_w = bbox_w / 2
-    half_h = bbox_h / 2
-    return (abs_x - half_w, abs_y - half_h, abs_x + half_w, abs_y + half_h)
+    width, height = _transform_pad_dimensions(pad, footprint)
+    return (x - width / 2, y - height / 2, x + width / 2, y + height / 2)
 
 
 def is_smd_pad(pad: Pad) -> bool:

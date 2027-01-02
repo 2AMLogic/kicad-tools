@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from kicad_tools.core.sexp_file import save_pcb
-from kicad_tools.schema.pcb import _find_all_footprints
+from kicad_tools.schema.pcb import _find_all_footprints, _iter_text_hide_directives
 from kicad_tools.sexp.builders import gr_text_node
 from kicad_tools.sexp.parser import SExp, parse_file
 
@@ -100,6 +100,12 @@ class SilkscreenGenerator:
         KiCad 8+). If the text is on a silkscreen layer and hidden, it is
         unhidden.
 
+        Visibility is the schema's reading of the ``hide`` tokens, the last one
+        winning: a reference that is already visible -- with no token, or with
+        an explicit ``(hide no)`` -- is neither edited nor counted.  Unhiding
+        removes exactly the tokens that reading recognised, so a reference
+        whose text is ``"hide"`` keeps its value (Issue #12098).
+
         Returns:
             SilkscreenResult with the count of references unhidden.
         """
@@ -113,11 +119,18 @@ class SilkscreenGenerator:
             if not self._is_silkscreen(ref_text):
                 continue
 
-            if self._is_hidden(ref_text):
-                self._unhide(ref_text)
-                ref_name = self._extract_ref_name(fp_node)
-                result.refs_unhidden += 1
-                result.messages.append(f"Unhid reference {ref_name}")
+            # ``fp_text reference "R1"`` and ``property "Reference" "R1"`` both
+            # lead with two positional atoms that are never flags.
+            directives = list(_iter_text_hide_directives(ref_text, prefix=2))
+            if not directives or not directives[-1][2]:
+                continue
+
+            # Reverse order keeps the remaining indices valid within each parent.
+            for parent, index, _hidden in reversed(directives):
+                del parent.children[index]
+            ref_name = self._extract_ref_name(fp_node)
+            result.refs_unhidden += 1
+            result.messages.append(f"Unhid reference {ref_name}")
 
         return result
 
@@ -390,59 +403,6 @@ class SilkscreenGenerator:
             return False
         layer_name = layer_node.get_first_atom()
         return str(layer_name) in SILKSCREEN_LAYERS if layer_name is not None else False
-
-    @staticmethod
-    def _is_hidden(text_node: SExp) -> bool:
-        """Return True if a text node is hidden.
-
-        KiCad uses several conventions:
-        - ``(hide yes)`` sub-node on the text or property node
-        - A bare ``hide`` atom inside the ``effects`` node
-        - A ``(hide)`` sub-node inside ``effects``
-        """
-        # Check for (hide yes) directly on text node
-        hide_node = text_node.find("hide")
-        if hide_node is not None:
-            atom = hide_node.get_first_atom()
-            if atom is not None and str(atom) == "yes":
-                return True
-            if atom is None:
-                return True
-        # Bare "hide" atom among direct children
-        for child in text_node.children:
-            if child.is_atom and str(child.value) == "hide":
-                return True
-        # Inside (effects ...) node
-        effects = text_node.find("effects")
-        if effects is not None:
-            for child in effects.children:
-                if child.is_atom and str(child.value) == "hide":
-                    return True
-            hide_in_effects = effects.find("hide")
-            if hide_in_effects is not None:
-                return True
-        return False
-
-    @staticmethod
-    def _unhide(text_node: SExp) -> None:
-        """Remove all hide directives from a text node."""
-        # Remove (hide yes) or (hide) from the text node
-        hide_node = text_node.find("hide")
-        if hide_node is not None:
-            text_node.remove(hide_node)
-        # Remove bare "hide" atoms from direct children
-        text_node.children = [
-            c for c in text_node.children if not (c.is_atom and str(c.value) == "hide")
-        ]
-        # Remove from effects node
-        effects = text_node.find("effects")
-        if effects is not None:
-            effects.children = [
-                c for c in effects.children if not (c.is_atom and str(c.value) == "hide")
-            ]
-            hide_in_effects = effects.find("hide")
-            if hide_in_effects is not None:
-                effects.remove(hide_in_effects)
 
     def _get_marking_position(self) -> tuple[float, float]:
         """Determine a suitable position for board markings.

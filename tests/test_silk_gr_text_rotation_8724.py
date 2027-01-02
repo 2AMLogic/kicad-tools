@@ -29,10 +29,11 @@ _TEMPLATE = """(kicad_pcb (version 20240108) (generator "test") (generator_versi
 """
 
 
-def _load(tmp_path: Path, angle: float, origin: float = 0.0) -> PCB:
+def _load(tmp_path: Path, angle: float, origin: float = 0.0, text_x: float = 21.5) -> PCB:
     # Pad at (origin+20, origin+20); 4-char text 1.5 mm to its right.  Upright
     # the box is ~2.95 wide x 1.15 tall (overlaps the pad); at 90/270 it is
     # 1.15 wide x 2.95 tall, so its near edge (~0.92 mm) clears the pad edge.
+    # ``text_x`` moves the text's centre (board-relative) for the edge rule.
     o = origin
     path = tmp_path / f"b_{int(angle)}_{int(o)}.kicad_pcb"
     path.write_text(
@@ -43,7 +44,7 @@ def _load(tmp_path: Path, angle: float, origin: float = 0.0) -> PCB:
             y1=o + 40,
             px=o + 20,
             py=o + 20,
-            tx=o + 21.5,
+            tx=o + text_x,
             ty=o + 20,
             angle=angle,
         )
@@ -85,9 +86,19 @@ def test_gr_text_bbox_extents_follow_rotation(tmp_path, angle):
         assert (w, h) == pytest.approx((long_, short))
 
 
+@pytest.mark.parametrize("origin", [0.0, 100.0])
 @pytest.mark.parametrize("angle", [0, 90])
-def test_edge_iterator_follows_rotation(tmp_path, angle):
-    pcb = _load(tmp_path, angle)
-    geom = next(e[0] for e in silk._iter_board_frame_texts(pcb) if e[1] == "ABCD")
-    minx, miny, maxx, maxy = geom.bounds
-    assert ((maxx - minx) > (maxy - miny)) is (angle == 0)
+def test_edge_rule_follows_rotation(tmp_path, angle, origin):
+    """Centred 1 mm left of the board, ABCD reaches back over the edge only upright.
+
+    At 0 degrees its long side spans the left edge (a crossing, distance 0);
+    turned to 90 the 1.15 mm wide box ends 0.425 mm short of the board, so the
+    text is wholly off it and is reported as ``outside`` with no distance.
+    """
+    pcb = _load(tmp_path, angle, origin, text_x=-1.0)
+    rules = get_profile("jlcpcb-tier1").get_design_rules(layers=2)
+    found = silk.check_silk_edge_clearance(pcb, rules).violations
+    assert [(v.items, v.actual_value) for v in found] == [
+        (("ABCD", "Edge.Cuts"), 0.0 if angle == 0 else None)
+    ]
+    assert ("lies outside the board outline" in found[0].message) is (angle == 90)

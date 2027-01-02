@@ -105,6 +105,7 @@ def test_analyze_dry_run_prints_analysis_and_never_routes(tmp_path, capsys, extr
     assert rc == 0
     out = capsys.readouterr().out
     assert "COMPLEXITY ANALYSIS" in out
+    assert "Board: 50.0mm x 35.0mm" in out
     assert "ROUTABILITY ANALYSIS" in out
     assert not output.exists()
     assert stale.read_text() == "USER FILE"

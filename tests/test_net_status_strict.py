@@ -211,6 +211,15 @@ def test_default_path_keeps_truly_disconnected_net_open(tmp_path: Path):
     assert net_status.unconnected_count >= 1
 
 
+def test_pads_missing_from_contact_model_remain_singletons(monkeypatch):
+    # The contact model omits pads for which it has no copper outline.
+    monkeypatch.setattr("kicad_tools.validate.copper_contact.pad_copper_outline", lambda *_: None)
+    status = _analyze(_pad_seg_board(seg_end_x=110), strict=True).get_net("SIG")
+    assert status is not None
+    assert [[p.full_name for p in group] for group in status.islands] == [["R1.1"], ["R2.1"]]
+    assert status.padless_components == 1  # The track is now stranded.
+
+
 def test_strict_flag_is_recorded(tmp_path: Path):
     analyzer = _analyzer(_pad_seg_board(seg_end_x=109.9), tmp_path, strict=True)
     assert analyzer.strict is True

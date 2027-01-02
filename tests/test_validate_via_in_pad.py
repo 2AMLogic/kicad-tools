@@ -463,6 +463,24 @@ def test_drill_overlap_uses_absolute_pad_angle():
     assert [v.items[0] for v in result.violations] == ["Via@10/10.55:F.Cu-B.Cu:d0.2/s0.6"]
 
 
+def test_custom_pad_bounds_preserve_anchor_and_refused_outline(tmp_path):
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.rules.via_pad_geometry import pad_absolute_bbox
+    from tests.test_check_custom_pad_copper_rules import GR_RECT_PRIMITIVE, _board
+
+    for primitive in (None, GR_RECT_PRIMITIVE):
+        pcb = PCB.load(_board(tmp_path, rotation=0, side="F", primitive=primitive))
+        fp = pcb.footprints[0]
+        pad = fp.pads[1]
+        nominal = pad_absolute_bbox(pad, fp)
+        assert nominal == pytest.approx((17.3875, 19.55, 18.8875, 20.45))
+        bounds = pad_absolute_bbox(pad, fp, include_custom_copper=True)
+        if primitive is None:
+            assert bounds == pytest.approx((*nominal[:2], 22.0, nominal[3]))
+        else:
+            assert bounds == nominal
+
+
 class TestPhysicalHoleCensus:
     """Final manufacturing eligibility must agree with the router's census."""
 
@@ -605,6 +623,16 @@ def _by_rule(results, rule_id):
 
 
 class TestViaAtPadEdge:
+    def test_custom_tab_edge_warning_is_opt_in(self, tmp_path):
+        from kicad_tools.schema.pcb import PCB
+        from tests.test_check_custom_pad_copper_rules import _board
+
+        pcb = PCB.load(_board(tmp_path, rotation=0, side="F", via_local=(4.0625, 0)))
+        assert ViaInPadRule().check(pcb, _EdgeRules()).violations == []
+        (warning,) = _EDGE.check(pcb, _EdgeRules()).violations
+        assert warning.rule_id == "via_at_pad_edge"
+        assert warning.items == ("Via@112.2/110:F.Cu-B.Cu:d0.3/s0.6", "Q1-2")
+
     def test_off_by_default_for_direct_callers(self):
         """Board finalizers treat every ViaInPadRule() result as an in-pad drill."""
         assert ViaInPadRule().check(_edge_board(10.65), _EdgeRules()).violations == []

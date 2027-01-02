@@ -34,6 +34,12 @@ def _bbox(center, angle=0.0, justify=()):
     return geom.bounds
 
 
+def _traversal_bbox(pcb, label):
+    """Bounds of the one box the shared silk traversal builds for ``label``."""
+    (element,) = [e for e in silk._iter_silk_sources(pcb) if e.kind == "text" and e.label == label]
+    return element.geom.bounds
+
+
 def test_default_uses_centred_glyph_run():
     assert _bbox((10, 20)) == _bbox((10, 20), justify=())
     minx, miny, maxx, maxy = _bbox((10, 20))
@@ -108,17 +114,18 @@ def test_mirror_leaves_vertical_tokens_alone():
 
 
 def test_rotated_footprint_text_box_uses_text_rotation(tmp_path):
-    """Rotated justified fp_text is rotated at every call site (not shifted along x)."""
+    """Rotated justified fp_text is rotated about its anchor (not shifted along x)."""
     board = _BOARD.replace(
         '(fp_text user "{text}" (at {fx} 0)', '(fp_text user "{text}" (at {fx} 0 90)'
     )
     path = tmp_path / "rot.kicad_pcb"
     path.write_text(board.format(text=TEXT, x=0, fx=0, justify=" (justify right)"))
     pcb = PCB.load(str(path))
-    a = [e[0] for e in silk._iter_board_frame_texts(pcb) if e[1] == "Q1 (user)"]
-    b = [e[1] for e in silk._iter_silk_elements(pcb) if e[2] == "Q1 (user)"]
-    assert a and b
-    assert a[0].bounds == pytest.approx(b[0].bounds)
+    # Anchor (19, 30).  At 90 degrees the run points toward -y, so a
+    # right-justified run ends at the anchor and its ink lies on +y of it.
+    assert _traversal_bbox(pcb, "Q1 (user)") == pytest.approx(
+        (19 - HEIGHT / 2, 30 + SHIFT - RIGHT, 19 + HEIGHT / 2, 30 + SHIFT - LEFT)
+    )
 
 
 _BOARD = """(kicad_pcb (version 20240108) (generator "test") (generator_version "9.0")
@@ -299,11 +306,11 @@ def test_call_sites_apply_keep_upright(tmp_path):
     pcb = _upright_pcb(tmp_path)
     fp = next(f for f in pcb.footprints if f.reference == "Q1")
     assert fp.texts[-1].keep_upright
-    a = [e[0] for e in silk._iter_board_frame_texts(pcb) if e[1] == "Q1 (user)"][0]
-    b = [e[1] for e in silk._iter_silk_elements(pcb) if e[2] == "Q1 (user)"][0]
-    assert a.bounds == pytest.approx(b.bounds)
-    # footprint at x=19, left-justified, drawn turned => ink on +x of anchor.
-    assert (a.bounds[0] + a.bounds[2]) / 2 > 19 + 1.0
+    # Anchor (19, 30), stored at 180 and drawn turned to 0: the left-justified
+    # run starts at the anchor, so its ink is on +x of it.
+    assert _traversal_bbox(pcb, "Q1 (user)") == pytest.approx(
+        (19 + SHIFT + LEFT, 30 - HEIGHT / 2, 19 + SHIFT + RIGHT, 30 + HEIGHT / 2)
+    )
 
 
 def test_pin1_marker_call_site_applies_rotation_and_justify(tmp_path):
@@ -312,6 +319,6 @@ def test_pin1_marker_call_site_applies_rotation_and_justify(tmp_path):
 
     pcb = _upright_pcb(tmp_path, 270)  # drawn at 90: differs from 0 and from stored
     fp = next(f for f in pcb.footprints if f.reference == "Q1")
-    expected = [e[0] for e in silk._iter_board_frame_texts(pcb) if e[1] == "Q1 (user)"][0]
+    expected = _traversal_bbox(pcb, "Q1 (user)")
     geoms = list(Pin1MarkerRule()._silk_geometries(fp, []))
-    assert any(g.bounds == pytest.approx(expected.bounds) for g in geoms)
+    assert any(g.bounds == pytest.approx(expected) for g in geoms)

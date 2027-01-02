@@ -317,7 +317,6 @@ src/kicad_tools/export/assembly.py	assignment	Incompatible types in assignment (
 src/kicad_tools/export/assembly.py	assignment	Incompatible types in assignment (expression has type "Path | None", variable has type "Path")
 src/kicad_tools/export/bom_enrich.py	assignment	Incompatible types in assignment (expression has type "PackageMismatch | None", variable has type "ValueMismatch | None")
 src/kicad_tools/export/bom_enrich.py	assignment	Incompatible types in assignment (expression has type "ValueMismatch | PackageMismatch | None", variable has type "ValueMismatch | None")
-src/kicad_tools/export/bom_formats.py	misc	Key expression in dictionary comprehension has incompatible type "str"; expected type "tuple[Any, ...]"
 src/kicad_tools/export/dsn.py	arg-type	Argument "drill" to "ViaInfo" has incompatible type "float | None"; expected "float"
 src/kicad_tools/export/dsn.py	union-attr	Item "None" of "SExp | None" has no attribute "children"
 src/kicad_tools/export/dsn.py	union-attr	Item "None" of "SExp | None" has no attribute "children"
@@ -1269,7 +1268,6 @@ src/kicad_tools/validate/rules/silkscreen.py	assignment	Incompatible types in as
 src/kicad_tools/validate/rules/silkscreen.py	assignment	Incompatible types in assignment (expression has type "FootprintGraphic", variable has type "BoardGraphic")
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "end"
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "get_all_pin_positions"
-src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "global_labels"
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "no_connects"
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "start"
 src/kicad_tools/validate/sch_orphan_label.py	attr-defined	"object" has no attribute "start"

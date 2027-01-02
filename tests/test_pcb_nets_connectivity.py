@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from kicad_tools.analysis.net_status import NetStatusAnalyzer
 from kicad_tools.cli.pcb_query import main as pcb_query_main
 
 # PCB with fully connected nets (all pads linked by traces)
@@ -181,6 +182,41 @@ def zero_pad_net_pcb(tmp_path: Path) -> Path:
     pcb_file = tmp_path / "zero_pad.kicad_pcb"
     pcb_file.write_text(ZERO_PAD_NET_PCB)
     return pcb_file
+
+
+def test_strict_islands_keep_query_and_status_order(tmp_path: Path, monkeypatch, capsys):
+    """A singleton precedes two equally large islands in board order (#12091)."""
+    path = tmp_path / "tied.kicad_pcb"
+    pads = "\n".join(
+        f'(pad "{i + 1}" smd rect (at {2 * i} 0) (size 1 1) (layers "F.Cu") (net 1 "SIG"))'
+        for i in range(11)
+    )
+    path.write_text(f"""(kicad_pcb (version 20240108) (generator "test")
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+      (net 0 "") (net 1 "SIG")
+      (footprint "Test" (layer "F.Cu") (at 0 0) (property "Reference" "J1")
+        {pads})
+      (segment (start 2 0) (end 10 0) (width 0.25) (layer "F.Cu") (net 1))
+      (segment (start 12 0) (end 20 0) (width 0.25) (layer "F.Cu") (net 1))
+      (via (at 17 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1)))""")
+
+    def fail_search(*args, **kwargs):
+        pytest.fail("Strict connectivity already has copper components")
+
+    monkeypatch.setattr(NetStatusAnalyzer, "_find_islands", fail_search)
+    lone = ["J1.1"]
+    first = ["J1.2", "J1.3", "J1.4", "J1.5", "J1.6"]
+    # Physical ID __pad:0:10 sorts before __pad:0:6, regardless of display name.
+    second = ["J1.11", "J1.7", "J1.8", "J1.9", "J1.10"]
+
+    pcb_query_main([str(path), "nets", "--check-connectivity", "--format", "json"])
+    assert json.loads(capsys.readouterr().out)[0]["islands"] == [lone, first, second]
+
+    status = NetStatusAnalyzer(path).analyze().get_net("SIG")
+    assert status is not None
+    assert [[p.full_name for p in group] for group in status.islands] == [first, second, lone]
+    assert [p.full_name for p in status.connected_pads] == first
+    assert status.island_vias == [[], [(17, 0)], []]
 
 
 class TestCheckConnectivityJSON:

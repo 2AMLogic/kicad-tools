@@ -15,6 +15,7 @@ from kicad_tools.validate.mask_copper_geometry import (  # noqa: E402
 )
 from kicad_tools.validate.rules.factory_clearance import check_silk_pad_clearance  # noqa: E402
 from kicad_tools.validate.rules.silkscreen import check_all_silkscreen  # noqa: E402
+from tests._silk_hide_cases import HIDE_TOKEN_CASES, read_text_item  # noqa: E402
 
 _HEAD = """(kicad_pcb (version 20240108) (generator "test") (generator_version "9.0")
   (general (thickness 1.6))
@@ -209,67 +210,11 @@ def test_quoted_hide_text_content_is_not_treated_as_hidden(tmp_path, kind):
     assert finding.severity == "error"
 
 
-@pytest.mark.parametrize(
-    "sexp_str,expected",
-    [
-        (
-            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") hide (effects (font (size 1 1))))',
-            True,
-        ),
-        (
-            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1))))',
-            True,
-        ),
-        (
-            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (hide no) (effects (font (size 1 1))))',
-            False,
-        ),
-        (
-            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1)) (hide no)))',
-            False,
-        ),
-        (
-            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1)) (hide no)))',
-            False,
-        ),
-        (
-            '(property "Reference" "R1" (at 0 0) (layer "F.SilkS") (hide no) (effects (font (size 1 1)) (hide yes)))',
-            True,
-        ),
-        ('(property "Note" "hide" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1))))', False),
-        ('(fp_text user "ABC" (at 0 0) (layer "F.SilkS") hide (effects (font (size 1 1))))', True),
-        (
-            '(fp_text user "ABC" (at 0 0) (layer "F.SilkS") (hide yes) (effects (font (size 1 1))))',
-            True,
-        ),
-        (
-            '(fp_text user "ABC" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1)) (hide no)))',
-            False,
-        ),
-        (
-            '(fp_text user "ABC" (at 0 0) (layer "F.SilkS") hide (effects (font (size 1 1)) (hide no)))',
-            False,
-        ),
-        ('(fp_text user "hide" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1))))', False),
-        (
-            '(gr_text "ABC" (at 10 10) (layer "F.SilkS") (effects (font (size 1 1)) (hide no)))',
-            False,
-        ),
-        ('(gr_text "hide" (at 10 10) (layer "F.SilkS") (effects (font (size 1 1))))', False),
-    ],
-)
+@pytest.mark.parametrize("sexp_str,expected", HIDE_TOKEN_CASES)
 def test_schema_text_hide_parsing_matches_kicad_tokens(sexp_str, expected):
-    from kicad_tools.schema.pcb import FootprintText, GraphicText
     from kicad_tools.sexp.parser import parse_string
 
-    node = parse_string(sexp_str)
-    if node.name == "property":
-        parsed = FootprintText._from_property_sexp(node, node.get_string(0) or "field")
-    elif node.name == "fp_text":
-        parsed = FootprintText.from_sexp(node)
-    else:
-        parsed = GraphicText.from_sexp(node)
-    assert parsed.hidden is expected
+    assert read_text_item(parse_string(sexp_str)).hidden is expected
 
 
 def test_text_is_measured_against_the_pads_of_its_own_side(tmp_path):
