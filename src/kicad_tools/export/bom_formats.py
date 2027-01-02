@@ -34,6 +34,35 @@ class BOMExportConfig:
     include_mfr: bool = True
 
 
+def _part_number(item: BOMItem, *fallbacks: str) -> str:
+    """The manufacturer part number an export row prints for ``item``.
+
+    ``BOMItem.mpn`` is the field the schematic, board and spec-overlay
+    readers fill. ``mfr_part`` is the name this module read before issue
+    #12110; it stays as a fallback for callers passing their own item
+    objects, followed by any format-specific ``fallbacks``. A blank or
+    whitespace-only field counts as missing, as it does in the readers.
+    """
+    for name in ("mpn", "mfr_part", *fallbacks):
+        text = (getattr(item, name, "") or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _group_by(items: list[BOMItem], key: Callable[[BOMItem], tuple]) -> dict[tuple, list[BOMItem]]:
+    """Collect ``items`` into rows, one per distinct ``key(item)``.
+
+    A row prints a single value per column for all of its designators. Only
+    a field that is part of ``key`` is the same for every member; any other
+    column is taken from the row's first item.
+    """
+    groups: dict[tuple, list[BOMItem]] = {}
+    for item in items:
+        groups.setdefault(key(item), []).append(item)
+    return groups
+
+
 class BOMFormatter(ABC):
     """Abstract base class for BOM formatters."""
 
@@ -190,11 +219,15 @@ class PCBWayBOMFormatter(BOMFormatter):
         - Mfr. Part #: Manufacturer part number
         - Description/Value: Component value/description
         - Package/Footprint: Package size/footprint name
+
+        Rows group parts sharing a value, footprint and manufacturer part
+        number, so parts that differ only in part number keep their own
+        row and their own "Mfr. Part #" (issue #12110).
         """
         filtered = self.filter_items(items)
 
         if self.config.group_by_value:
-            grouped = self._group_items(filtered)
+            grouped = _group_by(filtered, self._group_key)
         else:
             # One row per item: the reference must be part of the key or
             # parts sharing (value, footprint) collide and every designator
@@ -210,20 +243,13 @@ class PCBWayBOMFormatter(BOMFormatter):
             designators = ",".join(sorted(item.reference for item in group_items))
             qty = len(group_items)
             manufacturer = getattr(group_items[0], "manufacturer", "")
-            mfr_part = getattr(group_items[0], "mfr_part", "")
+            mfr_part = _part_number(group_items[0])
             writer.writerow([idx, designators, qty, manufacturer, mfr_part, value, footprint])
 
         return output.getvalue()
 
-    def _group_items(self, items: list[BOMItem]) -> dict[tuple, list[BOMItem]]:
-        """Group items by value and footprint."""
-        groups: dict[tuple, list[BOMItem]] = {}
-        for item in items:
-            key = (item.value, item.footprint)
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(item)
-        return groups
+    def _group_key(self, item: BOMItem) -> tuple:
+        return (item.value, item.footprint, _part_number(item))
 
 
 class SeeedBOMFormatter(BOMFormatter):
@@ -244,13 +270,17 @@ class SeeedBOMFormatter(BOMFormatter):
         - Part/Designator: Reference designator(s)
         - Manufacturer Part Number/Seeed SKU: MPN or Seeed OPL SKU
         - Quantity: Number of components
+
+        Rows group parts by the part number printed for them, whatever
+        their value text. Parts with no part number fall back to one row
+        per value, and never join a row that has one (issue #12110).
         """
         filtered = self.filter_items(items)
 
         if self.config.group_by_value:
-            grouped = self._group_items(filtered)
+            grouped = _group_by(filtered, self._group_key)
         else:
-            grouped = {item.reference: [item] for item in filtered}
+            grouped = {(item.reference,): [item] for item in filtered}
 
         output = io.StringIO()
         writer = csv.writer(output, lineterminator="\n")
@@ -258,23 +288,21 @@ class SeeedBOMFormatter(BOMFormatter):
 
         for _key, group_items in sorted(grouped.items()):
             designators = ",".join(sorted(item.reference for item in group_items))
-            mpn = getattr(group_items[0], "mfr_part", "") or getattr(
-                group_items[0], "seeed_sku", ""
-            )
             qty = len(group_items)
-            writer.writerow([designators, mpn, qty])
+            writer.writerow([designators, self._identifier(group_items[0]), qty])
 
         return output.getvalue()
 
-    def _group_items(self, items: list[BOMItem]) -> dict[str, list[BOMItem]]:
-        """Group items by MPN."""
-        groups: dict[str, list[BOMItem]] = {}
-        for item in items:
-            mpn = getattr(item, "mfr_part", "") or item.value
-            if mpn not in groups:
-                groups[mpn] = []
-            groups[mpn].append(item)
-        return groups
+    @staticmethod
+    def _identifier(item: BOMItem) -> str:
+        """The MPN, or failing that the Seeed OPL SKU, printed for ``item``."""
+        return _part_number(item, "seeed_sku")
+
+    def _group_key(self, item: BOMItem) -> tuple:
+        part = self._identifier(item)
+        # The flag keeps a value standing in for a missing part number apart
+        # from a real part number spelled the same way.
+        return (part or item.value, bool(part))
 
 
 class GenericBOMFormatter(BOMFormatter):
@@ -293,23 +321,26 @@ class GenericBOMFormatter(BOMFormatter):
         return headers
 
     def format(self, items: list[BOMItem]) -> str:
-        """Format BOM with all available fields."""
+        """Format BOM with all available fields.
+
+        Rows group parts sharing a value and footprint -- and, when the MPN
+        column is written (``include_mfr``), a manufacturer part number, so
+        parts that differ only in part number keep their own row and their
+        own MPN (issue #12110).
+        """
         filtered = self.filter_items(items)
 
         if self.config.group_by_value:
-            grouped = self._group_items(filtered)
+            grouped = _group_by(filtered, self._group_key)
         else:
-            grouped = {item.reference: [item] for item in filtered}
+            grouped = {(item.reference,): [item] for item in filtered}
 
         output = io.StringIO()
         writer = csv.writer(output, lineterminator="\n")
         writer.writerow(self.get_headers())
 
-        for key, group_items in sorted(grouped.items()):
-            if isinstance(key, str):
-                refs = key
-            else:
-                refs = ",".join(sorted(item.reference for item in group_items))
+        for _key, group_items in sorted(grouped.items()):
+            refs = ",".join(sorted(item.reference for item in group_items))
 
             item = group_items[0]
             row = [refs, item.value, item.footprint, len(group_items)]
@@ -320,7 +351,7 @@ class GenericBOMFormatter(BOMFormatter):
                 row.extend(
                     [
                         getattr(item, "manufacturer", ""),
-                        getattr(item, "mfr_part", ""),
+                        _part_number(item),
                     ]
                 )
 
@@ -328,15 +359,10 @@ class GenericBOMFormatter(BOMFormatter):
 
         return output.getvalue()
 
-    def _group_items(self, items: list[BOMItem]) -> dict[tuple, list[BOMItem]]:
-        """Group items by value and footprint."""
-        groups: dict[tuple, list[BOMItem]] = {}
-        for item in items:
-            key = (item.value, item.footprint)
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(item)
-        return groups
+    def _group_key(self, item: BOMItem) -> tuple:
+        if self.config.include_mfr:
+            return (item.value, item.footprint, _part_number(item))
+        return (item.value, item.footprint)
 
 
 # Registry of available formatters
