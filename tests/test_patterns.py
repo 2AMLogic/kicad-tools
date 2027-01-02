@@ -8,6 +8,8 @@ Includes tests for:
 - Constraint patterns (SPI, UART, Ethernet, Analog, Protection)
 """
 
+from pathlib import Path
+
 import pytest
 
 from kicad_tools.intent import InterfaceCategory
@@ -57,6 +59,7 @@ from kicad_tools.patterns import (
     list_components,
 )
 from kicad_tools.patterns.adaptation import _format_capacitance
+from kicad_tools.patterns.base import PCBPattern
 
 
 class TestValidationViolation:
@@ -620,13 +623,43 @@ class TestLDOPattern:
         assert "10uF" in input_cap.rationale
         assert "10uF" in output_cap_1.rationale
 
-    def test_ldo_validate_no_component_map(self) -> None:
-        """Test LDOPattern.validate() without component map."""
-        pattern = LDOPattern()
-        violations = pattern.validate("dummy.kicad_pcb")
 
-        assert len(violations) == 1
-        assert "component mapping" in violations[0].message.lower()
+@pytest.mark.parametrize(
+    "pattern_cls",
+    [USBPattern, I2CPattern, LDOPattern, BuckPattern, CrystalPattern, OscillatorPattern],
+)
+@pytest.mark.parametrize("pcb_path", ["dummy.kicad_pcb", Path("dummy.kicad_pcb")])
+class TestPlacementPatternValidate:
+    """Tests for the component-map check shared by the placement patterns."""
+
+    def test_empty_component_map(self, pattern_cls: type[PCBPattern], pcb_path: Path | str) -> None:
+        """An empty component map yields exactly one critical violation."""
+        pattern = pattern_cls()
+        violations = pattern.validate(pcb_path=pcb_path)
+
+        assert violations == [
+            PatternViolation(
+                rule=None,
+                component="",
+                message="No component mapping set. Call set_component_map() first.",
+                severity=PlacementPriority.CRITICAL,
+            )
+        ]
+        # Each call returns a fresh result that callers may mutate
+        again = pattern.validate(pcb_path=pcb_path)
+        assert again is not violations
+        assert again[0] is not violations[0]
+
+    def test_nonempty_component_map(
+        self, pattern_cls: type[PCBPattern], pcb_path: Path | str
+    ) -> None:
+        """Any nonempty component map passes, even with an unrelated role."""
+        pattern = pattern_cls()
+        pattern.set_component_map({"unrelated_role": "X1"})
+        violations = pattern.validate(pcb_path=pcb_path)
+
+        assert violations == []
+        assert pattern.validate(pcb_path=pcb_path) is not violations
 
 
 class TestBuckPattern:

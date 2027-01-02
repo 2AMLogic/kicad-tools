@@ -30,12 +30,28 @@ from .schema import (
     PatternSpec,
     PatternViolation,
     Placement,
+    PlacementPriority,
     PlacementRule,
     RoutingConstraint,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
+
+
+def _check_component_map(component_map: Mapping[str, str]) -> list[PatternViolation]:
+    """Return one critical violation if the component map is empty, else an empty list."""
+    if component_map:
+        return []
+    return [
+        PatternViolation(
+            rule=None,
+            component="",
+            message="No component mapping set. Call set_component_map() first.",
+            severity=PlacementPriority.CRITICAL,
+        )
+    ]
 
 
 class PCBPattern(ABC):

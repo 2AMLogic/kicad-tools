@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from kicad_tools.intent import Constraint, InterfaceCategory
 
-from .base import PCBPattern
+from .base import PCBPattern, _check_component_map
 from .constraints import (
     ConstraintPlacementRule,
     ConstraintPriority,
@@ -233,27 +233,15 @@ class USBPattern(PCBPattern):
         return placements
 
     def validate(self, pcb_path: Path | str) -> list[PatternViolation]:
-        """Validate USB pattern implementation in a PCB.
+        """Check that a component map has been set; the PCB file is not read.
 
         Args:
-            pcb_path: Path to the KiCad PCB file
+            pcb_path: Path to the KiCad PCB file (currently unused)
 
         Returns:
-            List of pattern violations found
+            One critical violation if the component map is empty, else an empty list
         """
-        violations = []
-
-        if not self.component_map:
-            violations.append(
-                PatternViolation(
-                    rule=None,
-                    component="",
-                    message="No component mapping set. Call set_component_map() first.",
-                    severity=PlacementPriority.CRITICAL,
-                )
-            )
-
-        return violations
+        return _check_component_map(self.component_map)
 
 
 class I2CPattern(PCBPattern):
@@ -375,27 +363,15 @@ class I2CPattern(PCBPattern):
         return placements
 
     def validate(self, pcb_path: Path | str) -> list[PatternViolation]:
-        """Validate I2C pattern implementation in a PCB.
+        """Check that a component map has been set; the PCB file is not read.
 
         Args:
-            pcb_path: Path to the KiCad PCB file
+            pcb_path: Path to the KiCad PCB file (currently unused)
 
         Returns:
-            List of pattern violations found
+            One critical violation if the component map is empty, else an empty list
         """
-        violations = []
-
-        if not self.component_map:
-            violations.append(
-                PatternViolation(
-                    rule=None,
-                    component="",
-                    message="No component mapping set. Call set_component_map() first.",
-                    severity=PlacementPriority.CRITICAL,
-                )
-            )
-
-        return violations
+        return _check_component_map(self.component_map)
 
 
 # =============================================================================
