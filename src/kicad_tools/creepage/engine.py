@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kicad_tools._shapely import has_shapely, require_shapely
+from kicad_tools.core._net_key import _norm_net_key
 from kicad_tools.creepage.standards import (
     DEFAULT_DIMENSION_X_MM,
     DEFAULT_INSULATION,
@@ -91,16 +92,6 @@ _ZERO_DV_EPS = 1e-6
 # Board thickness assumed for cross-face bore/edge paths (#9704) when the
 # board declares no stackup strata.  1.6 mm is the default 2-layer FR4 board.
 _DEFAULT_BOARD_THICKNESS_MM = 1.6
-
-
-def _norm_net_key(name: str) -> str:
-    """Normalise a net name for voltage-map lookup (drop one leading ``/``).
-
-    KiCad emits hierarchical net names with a leading ``/`` (``/AC_LINE``);
-    hand-authored voltage maps may or may not include it.  Stripping a single
-    leading slash on both sides makes the lookup robust to either convention.
-    """
-    return name[1:] if name.startswith("/") else name
 
 
 # Reserved voltage-map key (#4371): the board-edge / earth reference potential.

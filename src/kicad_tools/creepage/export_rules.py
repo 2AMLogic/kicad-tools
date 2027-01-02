@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Iterable, Mapping, Sequence
 
+from kicad_tools.core._net_key import _norm_net_key
 from kicad_tools.placement.hv_domains import (
     as_domain_interval,
     build_required_by_domain_pair,
@@ -83,16 +84,6 @@ DRU_VERSION_HEADER = "(version 1)"
 # A required creepage within this tolerance (mm) of the DRU floor adds nothing
 # over the board-wide clearance rule, so no pairwise rule is emitted for it.
 _FLOOR_TOLERANCE = 1e-6
-
-
-def _norm_net_key(name: str) -> str:
-    """Normalise a net name for domain lookup (drop one leading ``/``).
-
-    Mirrors the census (:func:`kicad_tools.creepage.engine._norm_net_key`) and
-    the router (:func:`kicad_tools.router.pairwise_clearance._norm_net_key`) so
-    all three key the same nets regardless of the leading hierarchical slash.
-    """
-    return name[1:] if name.startswith("/") else name
 
 
 def _volt_token(volts: float) -> str:
