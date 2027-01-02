@@ -204,9 +204,11 @@ def _effective_via_geometry(
     board's net-class via constraints (Issue #4247) raised to its project's
     minimum via diameter and hole size (Issue #12172) -- the engine's own
     :func:`~kicad_tools.router.route_auto.board_size_rules`, so the preview
-    cannot drift from what a real run writes.  Returns ``(None, None)``
-    for any field that can be neither overridden nor derived (e.g. the board
-    file is unreadable during a dry-run preview).
+    cannot drift from what a real run writes.  A derived diameter is also
+    raised to keep the project's annular ring around the drill (Issue #12242),
+    an explicit drill included.  A field that can be neither overridden nor
+    derived stays ``None`` (e.g. the board file is unreadable during a dry-run
+    preview).
     """
     eff_drill = via_drill
     eff_diameter = via_diameter
@@ -215,11 +217,11 @@ def _effective_via_geometry(
     try:
         from kicad_tools.router.route_auto import board_size_rules
 
-        pcb_rules, _ = board_size_rules(pcb_path)
+        pcb_rules, minimums = board_size_rules(pcb_path)
         if eff_drill is None:
             eff_drill = pcb_rules.min_via_drill
         if eff_diameter is None:
-            eff_diameter = pcb_rules.min_via_diameter
+            eff_diameter = max(pcb_rules.min_via_diameter, minimums.via_diameter_floor(eff_drill))
     except Exception:
         # Dry-run preview must never fail on a missing/unreadable board file;
         # fall back to reporting only the explicit overrides (possibly None).

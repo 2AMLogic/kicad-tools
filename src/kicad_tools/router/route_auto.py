@@ -65,6 +65,11 @@ def board_size_rules(
     them, so a project that declares nothing above the built-in defaults
     keeps the sizes it had.
 
+    The hole and the diameter are then coupled through the project's
+    ``min_via_annular_width`` (Issue #12242): the diameter is raised to leave
+    that much copper per side around the drill, so a raised hole minimum can
+    no longer produce a via with a ring too thin to pass DRC, or none at all.
+
     Returns ``(pcb_rules, project_minimums)``.  ``kct route-auto --dry-run``
     reads the same pair, so its preview is the via a real run writes.
     """
@@ -77,6 +82,9 @@ def board_size_rules(
     pcb_rules.min_track_width = max(pcb_rules.min_track_width, minimums.track_width or 0.0)
     pcb_rules.min_via_diameter = max(pcb_rules.min_via_diameter, minimums.via_diameter or 0.0)
     pcb_rules.min_via_drill = max(pcb_rules.min_via_drill, minimums.via_drill or 0.0)
+    pcb_rules.min_via_diameter = max(
+        pcb_rules.min_via_diameter, minimums.via_diameter_floor(pcb_rules.min_via_drill)
+    )
     return pcb_rules, minimums
 
 
@@ -303,8 +311,10 @@ def route_net_auto(
         via_diameter: Optional via pad diameter override in mm (Issue #4247).
                 When given, overrides the via diameter derived from the board's
                 net-class via constraints.  When None, the board-derived value
-                is used, raised to the project's ``min_via_diameter``.  An
-                override below a project minimum is honoured with a warning.
+                is used, raised to the project's ``min_via_diameter`` and to
+                the drill plus twice its ``min_via_annular_width`` (Issue
+                #12242), so the via keeps its copper ring.  An override below
+                a project minimum, ring included, is honoured with a warning.
         diagnose_unrouted_budget: Issue #6001.  When a positive number of
                 seconds and the net ends partial or failed, classify each
                 connection it left unrouted as ``congested`` / ``blocked`` /
@@ -499,6 +509,29 @@ def route_net_auto(
                 "KiCad DRC rejects vias below it (Issue #12172)"
             )
 
+    # Issue #12242: the drill and the diameter are one via, so the ring
+    # minimum couples them.  The diameter is a floor like the drill, so the
+    # derived one rises to ``drill + 2 * ring``; an explicit ``--via-diameter``
+    # still wins, as it does against the project's other minimums, and says so.
+    ring = project_minimums.via_ring_floor()
+    ring_diameter = project_minimums.via_diameter_floor(design_rules.via_drill)
+    if design_rules.via_diameter < ring_diameter - 1e-9:
+        drill = design_rules.via_drill
+        if via_diameter is None:
+            clearance_warnings.append(
+                f"via diameter raised from {design_rules.via_diameter:g}mm to "
+                f"{ring_diameter:g}mm: the {drill:g}mm drill leaves less than the "
+                f"{ring:g}mm ring minimum per side (min_via_annular_width, Issue #12242)"
+            )
+            design_rules.via_diameter = ring_diameter
+        else:
+            clearance_warnings.append(
+                f"--via-diameter {via_diameter:g}mm leaves "
+                f"{max((via_diameter - drill) / 2, 0.0):g}mm of copper per side around the "
+                f"{drill:g}mm drill, below the {ring:g}mm min_via_annular_width; "
+                "KiCad DRC rejects it (Issue #12242)"
+            )
+
     # Issue #12172: the router's name-inferred net classes carry library sizes
     # (0.15-0.5mm wide, 0.6mm or 0.8mm via) and the search reads a net's class
     # before these rules, so without floors the sizes resolved above were
@@ -654,6 +687,47 @@ def route_net_auto(
                 "alternative_strategies": [],
             }
 
+    # Issue #4165: decide whether the produced copper is persistable.  A fully
+    # successful route always persists; a PARTIAL route (multi-pad net with
+    # stranded pads) persists only when the caller opts in via ``allow_partial``
+    # so incomplete copper is not written silently.
+    should_persist = result.success or (getattr(result, "partial", False) and allow_partial)
+
+    # Issue #12242: whatever strategy sized them, vias with less ring than the
+    # project allows are not written.  ``design_rules`` carries the ring-
+    # consistent diameter, so this only catches a strategy that took its via
+    # size from elsewhere (the hierarchical fallback's default class map).
+    # An explicit ``--via-diameter`` is the designer's call, warned about above.
+    if should_persist and via_diameter is None:
+        emitted = [
+            (float(getattr(via, "diameter", 0.6)), float(getattr(via, "drill", 0.3)))
+            for via in getattr(result, "vias", []) or []
+        ]
+        thin = [
+            pair
+            for pair in emitted
+            if pair[0] + 1e-9 < project_minimums.via_diameter_floor(pair[1])
+        ]
+        if thin:
+            diameter, drill = thin[0]
+            return {
+                "success": False,
+                "net_name": net_name,
+                "strategy_used": getattr(result.strategy_used, "name", str(result.strategy_used)),
+                "metrics": {},
+                "repair_actions": [],
+                "warnings": list(clearance_warnings),
+                "performance": {},
+                "error_message": (
+                    f"routing net '{net_name}' produced {len(thin)} via(s) at "
+                    f"{diameter:g}mm around a {drill:g}mm drill, which leaves "
+                    f"{max((diameter - drill) / 2, 0.0):g}mm of copper per side where the "
+                    f"project requires {ring:g}mm (min_via_annular_width); refusing to "
+                    "write them (Issue #12242). Pass an explicit --via-diameter to override."
+                ),
+                "alternative_strategies": [],
+            }
+
     # Convert to dict with net_name included
     result_dict = result.to_dict()
     result_dict["net_name"] = net_name
@@ -714,12 +788,6 @@ def route_net_auto(
             layer_stack=detect_layer_stack(pcb_text),
             budget_s=float(diagnose_unrouted_budget),
         )
-
-    # Issue #4165: decide whether the produced copper is persistable.  A fully
-    # successful route always persists; a PARTIAL route (multi-pad net with
-    # stranded pads) persists only when the caller opts in via ``allow_partial``
-    # so incomplete copper is not written silently.
-    should_persist = result.success or (getattr(result, "partial", False) and allow_partial)
 
     # Save output if requested and routing succeeded.
     #
