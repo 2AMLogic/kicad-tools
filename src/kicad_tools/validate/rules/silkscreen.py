@@ -42,6 +42,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kicad_tools._shapely import require_shapely
+from kicad_tools.geometry.courtyard import _fp_transform
 
 from ..violations import DRCResults, DRCViolation
 from .base import DRC_TOLERANCE
@@ -821,23 +822,6 @@ def _line_rect_contact(
     outline = LineString(ring)
     touching = [p for p in ends if outline.distance(Point(p)) <= epsilon]
     return touching[0] if len(touching) == 1 else None
-
-
-def _fp_transform(footprint: Footprint) -> _Transform:
-    """Return a ``(x, y) -> (X, Y)`` local->board transform for a footprint."""
-    fp_x, fp_y = footprint.position
-    fp_rotation = math.radians(-footprint.rotation)
-    cos_rot = math.cos(fp_rotation)
-    sin_rot = math.sin(fp_rotation)
-
-    def transform(point: tuple[float, float]) -> tuple[float, float]:
-        lx, ly = point
-        return (
-            fp_x + (lx * cos_rot - ly * sin_rot),
-            fp_y + (lx * sin_rot + ly * cos_rot),
-        )
-
-    return transform
 
 
 def _footprint_text_drawn_angle(angle: float, keep_upright: bool) -> float:
