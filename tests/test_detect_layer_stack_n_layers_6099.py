@@ -320,17 +320,63 @@ def test_router_routes_through_the_only_open_inner_layer(
     assert {s.layer.kicad_name for s in crossing} == {deepest}
 
 
-def test_kct_route_keeps_signals_off_both_layers_of_one_ground_zone(tmp_path: Path) -> None:
+@pytest.mark.parametrize("layers", ['(layer "In1.Cu")', '(layers "In1.Cu" "In2.Cu")'])
+@pytest.mark.parametrize("net", ["+12", "12", "-5"])
+def test_quoted_numeric_net_name_is_a_plane(net: str, layers: str) -> None:
+    """KiCad 10 writes ``(net "+12")``; the quoted text is a name, not an ID."""
+    zone = f'(zone (net "{net}") {layers} (hatch edge 0.5))'
+    stack = detect_layer_stack(_layer_table(8, extra=zone))
+    expected = [name for name in ("In1.Cu", "In2.Cu") if name in layers]
+    assert [(layer.name, layer.plane_net) for layer in stack.plane_layers] == [
+        (name, net) for name in expected
+    ]
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "# option 1) primary plane",
+        "# option (1 primary plane",
+        '# 5" primary plane',
+        "; option 1) primary plane",
+        '# (zone (net "DATA") (layer "In2.Cu"))',
+    ],
+)
+@pytest.mark.parametrize("where", ["before", "head", "inside"])
+def test_zone_comments_do_not_change_planes(comment: str, where: str) -> None:
+    parts = {"before": "", "head": "", "inside": ""} | {where: f"\n{comment}\n"}
+    zones = (
+        f"{parts['before']}({parts['head']}zone {parts['inside']}"
+        '(net "GND") (layer "In1.Cu") (hatch edge 0.5))\n' + _zone("In3.Cu", "+3V3")
+    )
+    plain = _zone("In1.Cu", "GND") + _zone("In3.Cu", "+3V3")
+    assert detect_layer_stack(_layer_table(8, extra=zones)) == detect_layer_stack(
+        _layer_table(8, extra=plain)
+    )
+
+
+@pytest.mark.parametrize(
+    "zone_head",
+    [
+        '(net 2) (net_name "GND") (layers "In1.Cu" "In2.Cu")',
+        '(net "+12") (layer "In1.Cu")',
+        '(net "+12") (layers "In1.Cu" "In2.Cu")',
+        '\n# option 1) primary plane\n(net 2) (net_name "GND") (layer "In1.Cu")',
+    ],
+    ids=["multilayer", "numeric-name", "numeric-name-multilayer", "comment"],
+)
+def test_kct_route_keeps_signals_off_inner_planes(tmp_path: Path, zone_head: str) -> None:
     """A wall on F.Cu forces the signal to change layers to cross the board (#12157)."""
     from kicad_tools.cli import main as kct_main
     from kicad_tools.schema.pcb import PCB
 
-    ground = (
-        '(zone (net 2) (net_name "GND") (layers "In1.Cu" "In2.Cu") (hatch edge 0.5) '
+    net = "+12" if "+12" in zone_head else "GND"
+    plane = (
+        f"(zone {zone_head} (hatch edge 0.5) "
         "(polygon (pts (xy 101 101) (xy 129 101) (xy 129 115) (xy 101 115))))"
     )
-    board = _board(_wall(layers='"F.Cu"', vias="allowed") + ground)
-    board = board.replace('(net 1 "/SIG")\n', '(net 1 "/SIG")\n  (net 2 "GND")\n')
+    board = _board(_wall(layers='"F.Cu"', vias="allowed") + plane)
+    board = board.replace('(net 1 "/SIG")\n', f'(net 1 "/SIG")\n  (net 2 "{net}")\n')
     src = tmp_path / "board.kicad_pcb"
     src.write_text(_with_copper(board, 4))
     out = tmp_path / "out.kicad_pcb"
@@ -345,6 +391,7 @@ def test_kct_route_keeps_signals_off_both_layers_of_one_ground_zone(tmp_path: Pa
             "--clearance",
             "0.15",
             "--no-auto-layers",
+            "--no-auto-pour",
             "--no-cache",
             "--no-chain-complete",
         ]

@@ -4506,6 +4506,21 @@ class TestKiCad10NetNumberRecovery:
         assert via.net_name == "VCC"
         assert via.net_number == 2
 
+    def test_quoted_numeric_name_resolves_alike_on_all_copper(self, tmp_path):
+        """A net named "+12" is a name on pads, tracks, vias and zones (#12157)."""
+        text = KICAD10_NAMEONLY_PCB.replace('"VCC"', '"+12"').replace('(net "GND")', '(net "+12")')
+        text = text.rstrip()[:-1] + (
+            '  (via (at 100 100) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "+12"))\n'
+            '  (zone (net "+12") (layer "B.Cu") (hatch edge 0.5))\n)\n'
+        )
+        pcb_path = tmp_path / "numeric_name.kicad_pcb"
+        pcb_path.write_text(text)
+        pcb = PCB.load(pcb_path)
+
+        copper = [*pcb.footprints[0].pads, *pcb.segments, *pcb.vias, *pcb.zones]
+        assert len(copper) == 5
+        assert {(item.net_number, item.net_name) for item in copper} == {(2, "+12")}
+
     def test_empty_net_stays_zero(self, tmp_path):
         """Pad with (net "") or (net 0 "") stays at net_number=0."""
         pcb_content = """\

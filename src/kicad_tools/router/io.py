@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 
 from kicad_tools.core.geometry import rotate_pad_offset
 from kicad_tools.geometry.copper import pad_chamfered_outline as _pad_chamfered_outline
-from kicad_tools.sexp.scan import iter_unquoted
+from kicad_tools.sexp.scan import iter_list_spans, iter_unquoted
 
 logger = logging.getLogger(__name__)
 
@@ -4673,18 +4673,11 @@ def _zone_nets_by_layer(pcb_text: str, copper_names: list[str]) -> dict[str, str
     from kicad_tools.schema.pcb import Zone
     from kicad_tools.sexp import parse_string
 
-    from .auto_pour import _find_zone_span
-
     # Parse each zone in isolation so a net cannot pick up a later zone's
     # layer. Zone handles both legacy net_name and KiCad 10 name-only nets.
     ground_nets = ("GND", "GNDA", "GNDD")
     zone_layers: dict[str, str] = {}
-    for match in iter_unquoted(pcb_text, r"\(\s*zone\s"):
-        start = match.start()
-        end = _find_zone_span(pcb_text, start)
-        if end is None:
-            logger.warning("Ignoring unterminated zone at offset %d", start)
-            continue
+    for start, end in iter_list_spans(pcb_text, "zone"):
         zone = Zone.from_sexp(parse_string(pcb_text[start:end]))
         if zone.keepout is not None or not zone.net_name:
             continue

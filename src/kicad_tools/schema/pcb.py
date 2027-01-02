@@ -1232,6 +1232,16 @@ def _write_pad_optional_through(sexp_node: SExp, tag: str, value: object) -> Non
         _set_float_at(node, 0, float(value))  # type: ignore[arg-type]
 
 
+def _net_number_atom(net: SExp) -> int | None:
+    """Return the leading net number of a ``(net ...)`` node, if it has one.
+
+    Only a bare integer is a number. KiCad 10 writes names alone, so a quoted
+    ``"12"`` or ``"+12"`` is a name (#8550, #12157).
+    """
+    value = net.get_value(0)
+    return value if isinstance(value, int) else None
+
+
 @dataclass
 class Pad:
     """Component pad."""
@@ -1441,9 +1451,7 @@ class Pad:
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
-            # Only a bare integer atom is a net number; quoted "12" is a name (#8550).
-            first_val = net.get_value(0)
-            first_int = first_val if isinstance(first_val, int) else None
+            first_int = _net_number_atom(net)
             if first_int is not None:
                 # Traditional format: (net N "name")
                 pad.net_number = first_int
@@ -2646,7 +2654,7 @@ class Segment:
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
-            first_int = net.get_int(0)
+            first_int = _net_number_atom(net)
             if first_int is not None:
                 # Traditional format: (net N "name") or (net N)
                 seg.net_number = first_int
@@ -2936,7 +2944,7 @@ class Via:
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
-            first_int = net.get_int(0)
+            first_int = _net_number_atom(net)
             if first_int is not None:
                 # Traditional format: (net N "name") or (net N)
                 via.net_number = first_int
@@ -3247,7 +3255,7 @@ class Zone:
         # Basic properties — handles both (net N "name") and (net "name") formats.
         # KiCad 9 may emit (net "name") without a numeric net number.
         if net := index.get("net"):
-            first_int = net.get_int(0)
+            first_int = _net_number_atom(net)
             if first_int is not None:
                 zone.net_number = first_int
             else:
