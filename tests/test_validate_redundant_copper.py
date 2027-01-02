@@ -13,6 +13,7 @@ import pytest
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string
 from kicad_tools.validate.checker import DRCChecker
+from kicad_tools.validate.rules import redundant_copper
 from kicad_tools.validate.rules.physical_gap import (
     FabGapPolicy,
     GapBand,
@@ -998,6 +999,86 @@ def test_track_held_by_copper_alone_still_cuts_a_tight_jog():
     (finding,) = _stair_findings(_run([*_swclk_jog(), held]))
     assert "uses 4 segments (3 bends) from (0.00, 0.00) to (0.15, 0.84)" in finding.message
     assert "(0.00, 0.00) -> (0.15, 0.15) -> (0.15, 0.84)" in finding.message
+
+
+def _junction_stops(segs) -> set:
+    edges, node_edges = RedundantCopperRule._endpoint_graph(segs)
+    return RedundantCopperRule._junction_edges(edges, node_edges, segs)[2]
+
+
+def _jog_vertices(*indices) -> set:
+    return {redundant_copper._q(_SWCLK_JOG[i]) for i in indices}
+
+
+@pytest.mark.parametrize(
+    ("dropped", "held"),
+    [
+        pytest.param(_Seg((0, 0.7), (0, 0)), _jog_vertices(3), id="exact-duplicate"),
+        pytest.param(_Seg((0.05, 0.85), (0.05, 0.85)), _jog_vertices(1, 2, 3, 4), id="zero-length"),
+    ],
+)
+def test_segment_the_endpoint_graph_dropped_still_cuts_a_tight_jog(dropped, held):
+    """Control: endpoint-joined means an edge of the graph, by identity.
+
+    The endpoint graph keeps one of two exact duplicates and no zero-length
+    segment, so the dropped one is joined to the run by copper alone.  It
+    stops every jog vertex it touches without ending on that vertex's own
+    pieces, exactly as it did before the run was labelled once (Issue #12173).
+    """
+    assert _junction_stops(_swclk_jog()) == set()
+    assert _junction_stops([*_swclk_jog(), dropped]) == held
+
+
+def test_endpoint_joins_are_read_afresh_from_each_graph():
+    """A repair's edit is seen on the next walk: no label outlives its graph.
+
+    The held track of the control above stops its jog vertex until a bridge
+    joins its far end to the end of the run (Issue #12173).
+    """
+    segs = [*_swclk_jog(), _Seg((0.25, 0.95), (0.25, 0.8625))]
+    assert _junction_stops(segs) == _jog_vertices(4)
+    segs.append(_Seg((0.25, 0.95), _SWCLK_JOG[-1]))
+    assert _junction_stops(segs) == set()
+
+
+def test_junction_check_walks_a_long_straight_run_once(monkeypatch):
+    """256 end-to-end 0.05 mm pieces are one component: no copper is measured.
+
+    Each of the 255 inner vertices lies within a track width of some 250
+    pieces of its own run.  The junction check used to measure the gap to
+    every one of them (64,262 gaps) and then search the graph from that
+    vertex to learn they were endpoint-joined (255 searches).  The graph is
+    now walked once and the run's own pieces are passed over unmeasured
+    (Issue #12173).
+    """
+    run = [_Seg((i * 0.05, 0.0), ((i + 1) * 0.05, 0.0)) for i in range(256)]
+    edges, node_edges = RedundantCopperRule._endpoint_graph(run)
+    gaps = []
+    walks = []
+    real_gap = redundant_copper.copper_gap
+    real_components = RedundantCopperRule._endpoint_components
+
+    def copper_gap(a, b):
+        gaps.append((a, b))
+        return real_gap(a, b)
+
+    def endpoint_components(split, nodes):
+        walks.append(real_components(split, nodes))
+        return walks[-1]
+
+    monkeypatch.setattr(redundant_copper, "copper_gap", copper_gap)
+    monkeypatch.setattr(
+        RedundantCopperRule, "_endpoint_components", staticmethod(endpoint_components)
+    )
+
+    split, _nodes, stops = RedundantCopperRule._junction_edges(edges, node_edges, run)
+
+    assert len(split) == 256
+    assert stops == set()
+    assert gaps == []
+    (joined_to,) = walks
+    assert len({id(joined) for joined in joined_to.values()}) == 1
+    assert joined_to[0] == {id(seg) for seg in run}
 
 
 # Board 03 [JOY_X F.Cu]: the chain leaves a trunk a tap joins at 45 degrees,
