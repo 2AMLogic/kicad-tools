@@ -18500,8 +18500,12 @@ class Autorouter:
         if not ripped:
             return "no blocker ripped before the probe failed; freed corridor not measured"
 
+        from kicad_tools.core.geometry import (
+            point_to_segment_distance,
+            segment_to_segment_distance,
+        )
+
         from .clearance_resolver import CopperKind
-        from .plane_via_sites import _segment_point_distance, _segment_segment_distance
 
         resolver = self.rules.clearance_resolver(self.net_class_map)
 
@@ -18562,7 +18566,7 @@ class Autorouter:
                     limit = victim_width / 2 + gap + o.width / 2 - 1e-6
                     if any(
                         f.layer == o.layer
-                        and _segment_segment_distance(
+                        and segment_to_segment_distance(
                             f.x1, f.y1, f.x2, f.y2, o.x1, o.y1, o.x2, o.y2
                         )
                         < limit
@@ -18577,7 +18581,7 @@ class Autorouter:
                     limit = victim_width / 2 + gap + v.diameter / 2 - 1e-6
                     if any(
                         lo <= f.layer.stack_order <= hi
-                        and _segment_point_distance(f.x1, f.y1, f.x2, f.y2, v.x, v.y) < limit
+                        and point_to_segment_distance(v.x, v.y, f.x1, f.y1, f.x2, f.y2) < limit
                         for f in ripped_segs
                     ):
                         hit = True
@@ -18637,8 +18641,12 @@ class Autorouter:
            abut its own copper), and copper placed since the last rip
            (reported as re-occupation instead).
         """
+        from kicad_tools.core.geometry import (
+            point_to_segment_distance,
+            segment_to_segment_distance,
+        )
+
         from .grid import pad_segment_edge_clearance
-        from .plane_via_sites import _segment_point_distance, _segment_segment_distance
 
         def _name(n: int) -> str:
             return self.net_names.get(n, f"Net_{n}")
@@ -18749,7 +18757,7 @@ class Autorouter:
             if not _near(ex1, ey1, ex2, ey2, 0.0):
                 continue
             for s in index.candidates(ex1, ey1, ex2, ey2, 0.0):
-                gap = _segment_segment_distance(s.x1, s.y1, s.x2, s.y2, ex1, ey1, ex2, ey2)
+                gap = segment_to_segment_distance(s.x1, s.y1, s.x2, s.y2, ex1, ey1, ex2, ey2)
                 _note(gap - s.width / 2, "measured gap to the board edge")
 
         seen: set[int] = set()
@@ -18767,7 +18775,7 @@ class Autorouter:
                     if s.layer != o.layer:
                         continue
                     gap = (
-                        _segment_segment_distance(s.x1, s.y1, s.x2, s.y2, o.x1, o.y1, o.x2, o.y2)
+                        segment_to_segment_distance(s.x1, s.y1, s.x2, s.y2, o.x1, o.y1, o.x2, o.y2)
                         - (s.width + o.width) / 2
                     )
                     _note(gap, f"measured gap to {_name(route.net)} copper")
@@ -18778,7 +18786,7 @@ class Autorouter:
                 for s in index.candidates(v.x, v.y, v.x, v.y, v.diameter / 2):
                     if not lo <= s.layer.stack_order <= hi:
                         continue
-                    gap = _segment_point_distance(s.x1, s.y1, s.x2, s.y2, v.x, v.y) - (
+                    gap = point_to_segment_distance(v.x, v.y, s.x1, s.y1, s.x2, s.y2) - (
                         s.width / 2 + v.diameter / 2
                     )
                     _note(gap, f"measured gap to {_name(route.net)} via")
