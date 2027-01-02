@@ -20,8 +20,6 @@ from kicad_tools.core.project_file import (
     add_netclass_definition,
     add_netclass_pattern,
     add_netclass_patterns,
-    clear_netclass_definitions,
-    clear_netclass_patterns,
     create_netclass_definition,
     get_net_settings,
     get_netclass_definitions,
@@ -190,42 +188,6 @@ class TestAddNetclass:
 
         patterns = get_netclass_patterns(data)
         assert len(patterns) == 3
-
-
-class TestClearNetclass:
-    """Tests for clearing netclass definitions and patterns."""
-
-    def test_clear_netclass_definitions_keeps_default(self):
-        """Test clearing netclass definitions keeps Default."""
-        data = {}
-        add_netclass_definition(data, "Power", track_width=0.5)
-        add_netclass_definition(data, "Clock", track_width=0.2)
-
-        clear_netclass_definitions(data, keep_default=True)
-
-        classes = get_netclass_definitions(data)
-        assert len(classes) == 1
-        assert classes[0]["name"] == "Default"
-
-    def test_clear_netclass_definitions_removes_all(self):
-        """Test clearing all netclass definitions."""
-        data = {}
-        add_netclass_definition(data, "Power", track_width=0.5)
-
-        clear_netclass_definitions(data, keep_default=False)
-
-        classes = get_netclass_definitions(data)
-        assert len(classes) == 0
-
-    def test_clear_netclass_patterns(self):
-        """Test clearing all netclass patterns."""
-        data = {}
-        add_netclass_patterns(data, "Power", ["VCC*", "+*V"])
-
-        clear_netclass_patterns(data)
-
-        patterns = get_netclass_patterns(data)
-        assert len(patterns) == 0
 
 
 class TestDesignTypeTemplates:
@@ -451,11 +413,7 @@ class TestDefaultNetclassClearanceIsNotTheStockTemplateValue:
         data = {"net_settings": {"meta": {"version": 3}}}
         get_netclass_definitions(data)
         assert self._default_clearance(data) == DEFAULT_NETCLASS_CLEARANCE_MM
-        # 4. clear_netclass_definitions restoring a Default that is not there
-        data = {"net_settings": {"classes": [{"name": "Power", "clearance": 0.4}]}}
-        clear_netclass_definitions(data, keep_default=True)
-        assert self._default_clearance(data) == DEFAULT_NETCLASS_CLEARANCE_MM
-        # 5. the template itself
+        # 4. the template itself
         assert default_netclass_definition()["clearance"] == DEFAULT_NETCLASS_CLEARANCE_MM
 
     def test_a_caller_that_knows_the_route_target_can_state_it(self):
@@ -485,7 +443,7 @@ class TestDefaultNetclassClearanceIsNotTheStockTemplateValue:
                 ]
             }
         }
-        clear_netclass_definitions(data, keep_default=True)
+        get_net_settings(data, clearance_mm=0.1016)
         assert self._default_clearance(data) == 0.25
 
     def test_the_manufacturer_rewrite_path_still_wins(self):

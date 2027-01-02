@@ -550,49 +550,6 @@ def add_netclass_patterns(
     return [add_netclass_pattern(data, netclass, p) for p in patterns]
 
 
-def clear_netclass_definitions(
-    data: dict[str, Any], keep_default: bool = True, clearance_mm: float | None = None
-) -> None:
-    """
-    Clear all netclass definitions from project data.
-
-    Args:
-        data: Project data dictionary
-        keep_default: If True, keep the Default netclass
-        clearance_mm: Clearance in mm for the ``Default`` netclass, when the
-            project carried none and one has to be synthesized.  ``None`` uses
-            :data:`DEFAULT_NETCLASS_CLEARANCE_MM`.  An *existing* ``Default``
-            is preserved verbatim -- its clearance is the board's own
-            statement, not this function's to rewrite.
-    """
-    net_settings = get_net_settings(data, clearance_mm)
-    if keep_default:
-        # Keep only the Default class
-        classes = net_settings.get("classes", [])
-        default_class = None
-        for cls in classes:
-            if cls.get("name") == "Default":
-                default_class = cls
-                break
-        if default_class:
-            net_settings["classes"] = [default_class]
-        else:
-            net_settings["classes"] = [default_netclass_definition(clearance_mm)]
-    else:
-        net_settings["classes"] = []
-
-
-def clear_netclass_patterns(data: dict[str, Any]) -> None:
-    """
-    Clear all netclass patterns from project data.
-
-    Args:
-        data: Project data dictionary
-    """
-    net_settings = get_net_settings(data)
-    net_settings["netclass_patterns"] = []
-
-
 def create_minimal_project(filename: str, clearance_mm: float | None = None) -> dict[str, Any]:
     """
     Create a minimal but valid KiCad project structure.
