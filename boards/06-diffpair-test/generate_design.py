@@ -472,7 +472,7 @@ def _pour_connected_pairs(elements: list, fills: list):
     """Physical edges; fill records correspond to the first elements."""
     from shapely.strtree import STRtree
 
-    from kicad_tools.validate.connectivity import ConnectivityValidator
+    from kicad_tools.validate.copper_contact import _adjacent_fill_pairs
 
     geoms = [elem[0] for elem in elements]
     if geoms:
@@ -488,7 +488,7 @@ def _pour_connected_pairs(elements: list, fills: list):
         if inflation > 0:
             zones.setdefault(zone_id, []).append(i)
     for indices in zones.values():
-        for a, b in ConnectivityValidator._adjacent_fill_pairs(
+        for a, b in _adjacent_fill_pairs(
             [fills[i][0] for i in indices],
             [next(iter(fills[i][1])) for i in indices],
             2 * fills[indices[0]][3],

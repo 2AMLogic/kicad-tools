@@ -1448,7 +1448,9 @@ class NetStatusAnalyzer:
             #    ``tests/test_fill_fragment_bonding_5362.py``.
             inflation = zone.fill_inflation()
             if inflation > 0.0:
-                for i, j in self._adjacent_fill_pairs(regions, fill_layers, 2.0 * inflation):
+                from kicad_tools.validate.copper_contact import _adjacent_fill_pairs
+
+                for i, j in _adjacent_fill_pairs(regions, fill_layers, 2.0 * inflation):
                     _union(i, j)
 
             # 2. A single via whose copper penetrates more than one fragment
@@ -1573,37 +1575,6 @@ class NetStatusAnalyzer:
                 if bonded:
                     groups.append(bonded)
         return groups
-
-    @staticmethod
-    def _adjacent_fill_pairs(
-        regions: list[Any | None],
-        fill_layers: list[str],
-        reach: float,
-    ) -> list[tuple[int, int]]:
-        """Index pairs of same-layer fill fragments within ``reach`` of each other.
-
-        ``reach`` is the summed stroke half-width the two stored outlines are
-        inflated by to recover real copper (Issue #5362).  Uses an ``STRtree``
-        ``dwithin`` query so a zone fractured into hundreds of
-        ``filled_polygon`` entries costs O(n log n) rather than O(n^2)
-        pairwise ``distance`` calls.
-        """
-        from shapely.strtree import STRtree  # type: ignore[import-untyped]
-
-        indices = [i for i, region in enumerate(regions) if region is not None]
-        if len(indices) < 2:
-            return []
-        tree = STRtree([regions[i] for i in indices])
-        pairs: list[tuple[int, int]] = []
-        for position, i in enumerate(indices):
-            for candidate in tree.query(regions[i], predicate="dwithin", distance=reach):
-                other = int(candidate)
-                if other <= position:
-                    continue
-                j = indices[other]
-                if fill_layers[i] == fill_layers[j]:
-                    pairs.append((i, j))
-        return pairs
 
     def _merge_chains_via_vias(
         self,
@@ -1830,7 +1801,7 @@ class NetStatusAnalyzer:
             # degenerate/unbuildable copper shape) never touches anything,
             # matching ``_geoms_touch`` -- exclude it before building the tree
             # since ``STRtree`` does not accept ``None`` geometries.
-            from shapely.strtree import STRtree
+            from shapely.strtree import STRtree  # type: ignore[import-untyped]
 
             layer_indices: dict[Any, list[int]] = defaultdict(list)
             for idx, seg in enumerate(segments):

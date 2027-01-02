@@ -1819,38 +1819,6 @@ class ConnectivityValidator:
             )
         return outer
 
-    @staticmethod
-    def _adjacent_fill_pairs(
-        regions: list[Any],
-        fill_layers: list[str],
-        reach: float,
-    ) -> list[tuple[int, int]]:
-        """Position pairs of same-layer fill solids within ``reach`` of each other.
-
-        ``reach`` is the summed stroke half-width the two stored outlines are
-        inflated by to recover real copper (Issue #5362).  Uses an ``STRtree``
-        ``dwithin`` query so a zone fractured into hundreds of
-        ``filled_polygon`` entries costs O(n log n) rather than O(n^2)
-        pairwise ``distance`` calls.  Returns *positions within the inputs*,
-        not board-level indices.
-        """
-        from shapely.strtree import STRtree  # type: ignore[import-untyped]
-
-        indices = [i for i, region in enumerate(regions) if region is not None]
-        if len(indices) < 2:
-            return []
-        tree = STRtree([regions[i] for i in indices])
-        pairs: list[tuple[int, int]] = []
-        for position, i in enumerate(indices):
-            for candidate in tree.query(regions[i], predicate="dwithin", distance=reach):
-                other = int(candidate)
-                if other <= position:
-                    continue
-                j = indices[other]
-                if fill_layers[i] == fill_layers[j]:
-                    pairs.append((i, j))
-        return pairs
-
     def _connect_pour_pads_by_declared_net(
         self,
         pad_positions: dict[str, tuple[float, float]],
