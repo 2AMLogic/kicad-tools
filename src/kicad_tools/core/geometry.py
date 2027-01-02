@@ -1,8 +1,8 @@
 """Consolidated vector geometry primitives shared across the codebase.
 
 Provides efficient, pure-Python implementations of core geometric operations:
-point-to-segment distance, segment-to-segment distance, and segment
-intersection testing.
+point-to-segment distance, segment-to-segment distance, segment
+intersection testing, and the axis-aligned bounds of a rotated rectangle.
 
 All functions operate on raw coordinate scalars (floats or ints) for maximum
 performance on hot paths.  Module-specific wrappers that accept higher-level
@@ -393,3 +393,55 @@ def rotate_pad_offset(
     rotated_x = local_x * cos_a - local_y * sin_a
     rotated_y = local_x * sin_a + local_y * cos_a
     return rotated_x, rotated_y
+
+
+# ---------------------------------------------------------------------------
+# Rotated rectangle bounds
+# ---------------------------------------------------------------------------
+
+#: A rotation this close (in degrees) to 0, 90, 180 or 270 is treated as that
+#: cardinal angle, so its box keeps or swaps the two dimensions exactly.
+CARDINAL_ROTATION_TOLERANCE_DEG = 0.001
+
+
+def rotated_rect_bbox_dims(width: float, height: float, rotation_deg: float) -> tuple[float, float]:
+    """Full ``(width, height)`` of the axis-aligned box around a rotated rectangle.
+
+    Shared by the clearance checker (and through it ``pad_absolute_bbox``
+    and the via-in-pad rule), the zone-fill antipads and ``kct stitch``
+    (issue #12171).  Each used to carry its own copy, and stitch's same-net
+    pad scan fed its copy the footprint angle instead of the pad's own.
+
+    ``rotation_deg`` is the rectangle's orientation in the frame the box is
+    wanted in.  For a KiCad pad that is the pad's own ``(at x y ANGLE)``,
+    which is already board-absolute (issue #3902) -- not the footprint angle.
+
+    A rotation within :data:`CARDINAL_ROTATION_TOLERANCE_DEG` of 0/90/180/270
+    (taken ``% 360``) returns the dimensions unchanged or swapped, with no
+    trigonometric rounding.  Any other angle returns the box that encloses
+    the turned rectangle, which is larger than the rectangle itself.
+
+    The trigonometry is evaluated on ``rotation_deg`` as passed.  A caller
+    that wants the angle reduced first passes ``angle % 360`` itself: the
+    checker and the zone fill do, stitch passes the file's angle.  Reducing
+    it here instead would change the last bits of stitch's result for a
+    negative angle.
+
+    Args:
+        width: Rectangle size along its own X axis.
+        height: Rectangle size along its own Y axis.
+        rotation_deg: Rotation in degrees; the sign does not matter.
+
+    Returns:
+        ``(box_width, box_height)``.  Halve them for half extents.
+    """
+    rot = rotation_deg % 360
+    tol = CARDINAL_ROTATION_TOLERANCE_DEG
+    if abs(rot - 90) < tol or abs(rot - 270) < tol:
+        return height, width
+    if abs(rot) < tol or abs(rot - 180) < tol:
+        return width, height
+    rad = math.radians(rotation_deg)
+    cos_a = abs(math.cos(rad))
+    sin_a = abs(math.sin(rad))
+    return width * cos_a + height * sin_a, width * sin_a + height * cos_a

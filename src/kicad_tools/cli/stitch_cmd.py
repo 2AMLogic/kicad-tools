@@ -52,6 +52,7 @@ from kicad_tools.cli.format_options import (
 )
 from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
 from kicad_tools.core.geometry import point_to_segment_distance as _core_point_to_segment_distance
+from kicad_tools.core.geometry import rotated_rect_bbox_dims as _core_rotated_rect_bbox_dims
 from kicad_tools.core.sexp_file import load_pcb, save_pcb, verify_pcb_write
 from kicad_tools.router.quantize import (
     OffAngleSegmentError,
@@ -1189,26 +1190,21 @@ def _iter_smd_pad_bbox_records(
             width = size_node.get_float(0) or 0.0
             height = size_node.get_float(1) or 0.0
 
-            # Mirror the bbox computation used by
-            # ``via_in_pad._pad_absolute_bbox``: cardinal rotations
-            # swap dimensions; other rotations conservatively use the
-            # AABB of the rotated rectangle.
-            total_rotation = fp_rotation_deg % 360
-            if abs(total_rotation - 90) < 0.001 or abs(total_rotation - 270) < 0.001:
-                bbox_w, bbox_h = height, width
-            elif abs(total_rotation) < 0.001 or abs(total_rotation - 180) < 0.001:
-                bbox_w, bbox_h = width, height
-            else:
-                abs_cos = abs(cos_r)
-                abs_sin = abs(sin_r)
-                bbox_w = width * abs_cos + height * abs_sin
-                bbox_h = width * abs_sin + height * abs_cos
-
-            half_w = bbox_w / 2
-            half_h = bbox_h / 2
-            # Non-cardinal rotations make the AABB conservative, so the
-            # via/track union check uses its unknown-radius fallback (#9424).
+            # The footprint angle only moves the pad's centre (above).  The
+            # copper is turned by the pad's own ``(at x y ANGLE)``, which
+            # KiCad stores board-absolute with the footprint rotation
+            # already folded in (issue #3902) and omits when it is zero.
+            # Sizing the box from the footprint angle instead put a
+            # 0.4 x 1.6 pad written at 90 degrees in a 0-degree footprint
+            # on its side and let a drill into it (issue #12171).  This is
+            # the box ``via_pad_geometry.pad_absolute_bbox`` gives the
+            # via-in-pad rule: cardinal angles swap the dimensions, any
+            # other angle uses the box around the turned rectangle.
             pad_angle = pad_at.get_float(2) or 0.0
+            half_w, half_h = _rotated_rect_half_extents(width, height, pad_angle)
+            # A non-cardinal pad angle makes that box conservative, so the
+            # via/track union check uses its unknown-radius fallback
+            # (#9424).  A non-cardinal footprint keeps the same fallback.
             rratio_node = pad.find_child("roundrect_rratio")
             rratio = rratio_node.get_float(0) if rratio_node else None
             corner = pad_union_corner_radius(pad.get_string(2), width, height, pad_angle, rratio)
@@ -1252,10 +1248,12 @@ def find_smd_pad_bboxes_on_nets(
 
     Returns:
         List of ``(net_num, min_x, min_y, max_x, max_y)`` tuples in board
-        coordinates (mm).  Bbox is the AABB of the rotated rectangle
-        matching ``via_in_pad._pad_absolute_bbox`` for cardinal rotations
-        (and the conservative AABB-of-rotated-rect for non-cardinal
-        angles). With ``with_corner_radius=True`` the sixth element is the
+        coordinates (mm). The centre is the pad position turned by the
+        footprint angle; the box is turned by the pad's own board-absolute
+        angle (zero when the file omits it), matching
+        ``via_pad_geometry.pad_absolute_bbox``: exact for cardinal angles
+        and the conservative AABB-of-rotated-rect otherwise (issue
+        #12171). With ``with_corner_radius=True`` the sixth element is the
         pad copper's corner radius, or ``None`` when unknown.
     """
     return [
@@ -1299,11 +1297,13 @@ def find_all_pad_bboxes(
     historically omitted entirely, letting a diagonal cross the
     neighbouring pad's copper (board-04 U2.8 -> across U2.9).
 
-    Bbox computation mirrors :func:`find_smd_pad_bboxes_on_nets`
-    (cardinal rotations swap dimensions; other rotations use the
-    conservative AABB of the rotated rect).  Unlike that helper this
-    includes through-hole pads too -- a stitch trace must clear their
-    annular copper just the same.
+    Each box comes from the same rotated-rectangle calculation as
+    :func:`find_smd_pad_bboxes_on_nets` (cardinal rotations swap
+    dimensions; other rotations use the conservative AABB of the rotated
+    rect), but as the union over the footprint angle and the pad's own
+    angle described below, where that helper uses the pad's angle alone.
+    Unlike that helper this includes through-hole pads too -- a stitch
+    trace must clear their annular copper just the same.
 
     Args:
         sexp: PCB S-expression.
@@ -1442,19 +1442,13 @@ def _rotated_rect_half_extents(
     width: float, height: float, rotation_deg: float
 ) -> tuple[float, float]:
     """Half extents of the AABB of a ``width`` x ``height`` rect rotated by
-    ``rotation_deg`` (cardinal angles swap or keep the dimensions exactly)."""
-    total_rotation = rotation_deg % 360
-    if abs(total_rotation - 90) < 0.001 or abs(total_rotation - 270) < 0.001:
-        return height / 2, width / 2
-    if abs(total_rotation) < 0.001 or abs(total_rotation - 180) < 0.001:
-        return width / 2, height / 2
-    rad = math.radians(rotation_deg)
-    abs_cos = abs(math.cos(rad))
-    abs_sin = abs(math.sin(rad))
-    return (
-        (width * abs_cos + height * abs_sin) / 2,
-        (width * abs_sin + height * abs_cos) / 2,
-    )
+    ``rotation_deg`` (cardinal angles swap or keep the dimensions exactly).
+
+    Half of :func:`kicad_tools.core.geometry.rotated_rect_bbox_dims`, the
+    calculation shared with the clearance checker and the zone fill.
+    """
+    box_w, box_h = _core_rotated_rect_bbox_dims(width, height, rotation_deg)
+    return box_w / 2, box_h / 2
 
 
 def _segment_to_rect_distance(
