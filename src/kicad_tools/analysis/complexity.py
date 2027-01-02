@@ -18,6 +18,7 @@ Example:
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
 from enum import Enum
@@ -25,6 +26,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB
+
+logger = logging.getLogger(__name__)
 
 
 class ComplexityRating(Enum):
@@ -545,27 +548,13 @@ class ComplexityAnalyzer:
     # ---- Helper Methods ----
 
     def _get_board_size(self, board: PCB) -> tuple[float, float]:
-        """Get board dimensions from edge cuts."""
-        # Try to find edge cuts using the PCB's public API
-        edge_coords: list[tuple[float, float]] = []
-
-        for line in board.graphic_lines:
-            if line.layer == "Edge.Cuts":
-                edge_coords.append(line.start)
-                edge_coords.append(line.end)
-
-        for arc in board.graphic_arcs:
-            if arc.layer == "Edge.Cuts":
-                edge_coords.append(arc.start)
-                edge_coords.append(arc.mid)
-                edge_coords.append(arc.end)
-
-        if edge_coords:
-            xs = [c[0] for c in edge_coords]
-            ys = [c[1] for c in edge_coords]
-            return (max(xs) - min(xs), max(ys) - min(ys))
-
-        return (100.0, 100.0)  # Default
+        """Estimate complexity even when the outline is missing or malformed."""
+        try:
+            size = board.board_size
+        except ValueError as exc:
+            logger.warning("Cannot measure board outline, assuming 100 x 100 mm: %s", exc)
+            size = (0.0, 0.0)
+        return (100.0, 100.0) if size == (0.0, 0.0) else size
 
     def _build_density_grid(
         self,

@@ -2393,33 +2393,9 @@ class ManufacturingAudit:
         return min_annular if min_annular != float("inf") else 0.15  # Default - JLCPCB min
 
     def _get_board_size(self, pcb: PCB) -> tuple[float, float]:
-        """Get board dimensions (width, height) in mm."""
-        if hasattr(pcb, "edge_cuts_bbox"):
-            bbox = pcb.edge_cuts_bbox
-            if bbox:
-                return (bbox[2] - bbox[0], bbox[3] - bbox[1])
-
-        # Fallback: calculate from edge cuts
-        min_x = min_y = float("inf")
-        max_x = max_y = float("-inf")
-
-        for item in pcb.graphic_items:
-            if item.layer == "Edge.Cuts":
-                if hasattr(item, "start"):
-                    min_x = min(min_x, item.start[0])
-                    min_y = min(min_y, item.start[1])
-                    max_x = max(max_x, item.start[0])
-                    max_y = max(max_y, item.start[1])
-                if hasattr(item, "end"):
-                    min_x = min(min_x, item.end[0])
-                    min_y = min(min_y, item.end[1])
-                    max_x = max(max_x, item.end[0])
-                    max_y = max(max_y, item.end[1])
-
-        if min_x != float("inf"):
-            return (max_x - min_x, max_y - min_y)
-
-        return (100.0, 100.0)  # Default
+        """Default only for missing outlines. Malformed geometry must fail compatibility."""
+        size = pcb.board_size
+        return (100.0, 100.0) if size == (0.0, 0.0) else size
 
     def _get_board_area(self, pcb: PCB) -> float:
         """Get board area in sq mm."""
