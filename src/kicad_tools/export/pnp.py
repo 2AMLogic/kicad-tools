@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING
 
 from kicad_tools.exceptions import ConfigurationError
 
+from ..schema.bom import purchasing_field
+
 if TYPE_CHECKING:
     from ..schema.pcb import Footprint
     from .rotation_overrides import RotationOverrides
@@ -35,18 +37,15 @@ class PlacementData:
     lcsc: str = ""  # LCSC part number, when known (issue #9322)
 
 
-# Footprint property names that carry the LCSC number; mirrors the PCB-side
-# BOM extraction in ``schema.bom`` so the CPL and BOM agree on the part.
-_LCSC_PROPERTY_NAMES = ("lcsc", "lcsc_pn", "lcsc part", "jlc", "jlcpcb")
-
-
 def footprint_lcsc(fp: object) -> str:
-    """LCSC part number from a footprint's properties, ``""`` when absent."""
+    """LCSC part number from a footprint's properties, ``""`` when absent.
+
+    Selection is the PCB BOM reader's (``schema.bom.purchasing_field``: the
+    last populated alias in property order wins), so the CPL and BOM name the
+    same part (issue #12135).
+    """
     props = getattr(fp, "properties", None) or {}
-    for name, value in props.items():
-        if str(name).lower() in _LCSC_PROPERTY_NAMES and str(value).strip():
-            return str(value).strip()
-    return ""
+    return purchasing_field({str(k): str(v) for k, v in props.items()}, "LCSC").strip()
 
 
 @dataclass

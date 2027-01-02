@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -599,6 +600,57 @@ def test_proposed_bom_supplies_the_catalog_part_like_the_export(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# Issue #12135: the footprint fallback names the same part as the BOM
+# --------------------------------------------------------------------------
+
+# The issue's footprint: two purchasing aliases, the later one is the BOM's part.
+_ALIAS_PROPS = (("JLCPCB", "C99999999"), ("LCSC", "C51118"))
+
+
+def _alias_board(root: Path, name: str, aliases: Sequence[tuple[str, str]]) -> Path:
+    """One SOT-23-5 carrying an LCSC number under several property aliases."""
+    props = "".join(f'(property "{key}" "{value}") ' for key, value in aliases)
+    text = _footprint("U1", STOCK, 10.0, 10.0, 0.0, SOT_PADS, lcsc="")
+    return _board(root, name, [text.replace('(property "LCSC" "")', props)])
+
+
+def _export_with_bom(pcb: Path, out: Path) -> Path:
+    """The issue's ``--bom-source pcb --no-auto-lcsc`` export, BOM included."""
+    config = AssemblyConfig(include_gerbers=False, auto_lcsc=False, bom_source="pcb")
+    result = AssemblyPackage(pcb, None, "jlcpcb", config).export(out)
+    assert result.success, result.errors
+    return out
+
+
+def _cpl_angle(package: Path, reference: str) -> float:
+    with (package / "cpl_jlcpcb.csv").open(newline="") as stream:
+        row = next(r for r in csv.DictReader(stream) if r["Designator"] == reference)
+    return float(row["Rotation"])
+
+
+@pytest.mark.parametrize(
+    "aliases, part, angle",
+    [
+        # The later LCSC alias is the BOM's part: the shipped 270° catalog entry.
+        (_ALIAS_PROPS, "C51118", 270.0),
+        # Reversed, the JLCPCB alias wins and misses the catalog: the 180° default.
+        (_ALIAS_PROPS[::-1], "C99999999", 180.0),
+    ],
+    ids=["lcsc-last", "jlcpcb-last"],
+)
+def test_conflicting_lcsc_aliases_keep_an_unchanged_board_unchanged(tmp_path, aliases, part, angle):
+    pcb = _alias_board(tmp_path, "board", aliases)
+    previous = _export_with_bom(pcb, tmp_path / "previous")
+    assert _cpl_angle(previous, "U1") == angle
+
+    comparison = compare_cpl_rotations(pcb, previous)
+
+    assert comparison.previous_bom == previous / "bom_jlcpcb.csv"
+    assert (comparison.part_replaced, comparison.unknown_part, comparison.same_part) == ([], [], [])
+    assert (comparison.retained, comparison.unchanged) == (1, 1)
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -626,6 +678,16 @@ def test_cli_exit_0_when_nothing_drifts(tmp_path, capsys):
     narrow = _device_board(tmp_path, "narrow", width=0.6)
 
     code = cpl_compare_main([str(narrow), "--previous", str(previous)])
+
+    assert code == 0
+    assert "Review needed" not in capsys.readouterr().out
+
+
+def test_cli_unchanged_board_with_conflicting_lcsc_aliases_exits_0(tmp_path, capsys):
+    pcb = _alias_board(tmp_path, "board", _ALIAS_PROPS)
+    previous = _export_with_bom(pcb, tmp_path / "previous")
+
+    code = cpl_compare_main([str(pcb), "--previous", str(previous)])
 
     assert code == 0
     assert "Review needed" not in capsys.readouterr().out
