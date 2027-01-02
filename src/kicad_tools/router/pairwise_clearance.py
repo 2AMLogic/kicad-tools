@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
+from kicad_tools.core._net_key import _norm_net_key
 from kicad_tools.core.geometry import segment_to_segment_distance
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -253,18 +254,6 @@ def _attach_zone_exempts(
     layer: object | None = None,
 ) -> bool:
     return any(zone.exempts(x, y, net_a, net_b, layer) for zone in zones)
-
-
-def _norm_net_key(name: str) -> str:
-    """Normalise a net name for pairwise lookup (drop one leading ``/``).
-
-    KiCad emits hierarchical net names with a leading ``/`` (``/AC_LINE``);
-    hand-authored voltage maps may or may not include it.  Stripping a single
-    leading slash on both sides makes the lookup robust to either convention --
-    identical to the creepage census' ``_norm_net_key`` (#4371) so the router
-    and the census key the same nets.
-    """
-    return name[1:] if name.startswith("/") else name
 
 
 @dataclass(frozen=True)
