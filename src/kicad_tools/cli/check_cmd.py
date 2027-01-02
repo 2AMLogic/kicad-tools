@@ -4368,16 +4368,18 @@ def run_selected_checks(
     def _sch_fields_check() -> DRCResults:
         if sch_path is None:
             return DRCResults()
-        from kicad_tools.validate.rules.schematic_fields import check_schematic_fields
-        from kicad_tools.validate.rules.schematic_wire_symbol import (
-            check_schematic_wire_symbol,
+        from kicad_tools.validate.rules.schematic_fields import (
+            _fields_rule,
+            _run_sheet_rules,
         )
+        from kicad_tools.validate.rules.schematic_wire_symbol import _WIRE_RULE
 
         # Issue #7996: the wire-through-symbol cosmetic rule rides in the
-        # same category, so --only/--skip sch_fields selects both.
-        results = check_schematic_fields(sch_path, threshold_mm=sch_field_threshold)
-        results.merge(check_schematic_wire_symbol(sch_path))
-        return results
+        # same category, so --only/--skip sch_fields selects both.  Issue
+        # #12100: one runner takes both, so each sheet is parsed and its
+        # symbols placed once; the result is the field findings followed by
+        # the wire findings, as when the two checks ran back to back.
+        return _run_sheet_rules(sch_path, (_fields_rule(sch_field_threshold), _WIRE_RULE))
 
     # Issue #10141: bypass-cap distance to the schematic-designated pin.  A
     # closure so the resolved schematic path reaches the checker method; it
