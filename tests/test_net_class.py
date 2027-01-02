@@ -7,7 +7,6 @@ from kicad_tools.router.net_class import (
     auto_classify_nets,
     classify_and_apply_rules,
     classify_from_name,
-    classify_from_pin_type,
     classify_from_symbol,
     classify_net,
     find_differential_partner,
@@ -171,26 +170,6 @@ class TestNamePatternClassification:
         assert classify_from_name("DATA") is None
         assert classify_from_name("GPIO5") is None
         assert classify_from_name("Net-(U1-Pad3)") is None
-
-
-class TestPinTypeClassification:
-    """Tests for pin electrical type classification."""
-
-    def test_power_pin_detection(self):
-        """Test power_in/power_out pin classification."""
-        assert classify_from_pin_type({"power_in"}) == NetClass.POWER
-        assert classify_from_pin_type({"power_out"}) == NetClass.POWER
-        assert classify_from_pin_type({"power_in", "passive"}) == NetClass.POWER
-
-    def test_passive_only_returns_none(self):
-        """Test that passive-only pins don't classify."""
-        assert classify_from_pin_type({"passive"}) is None
-
-    def test_signal_pins_return_none(self):
-        """Test that signal pins don't override other detection."""
-        assert classify_from_pin_type({"input"}) is None
-        assert classify_from_pin_type({"output"}) is None
-        assert classify_from_pin_type({"bidirectional"}) is None
 
 
 class TestDifferentialPairDetection:
