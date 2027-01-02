@@ -10,6 +10,7 @@ import pytest
 
 from kicad_tools.cli.net_status_cmd import main
 from kicad_tools.cli.route_lint_gate import _is_kicad_lock
+from kicad_tools.router.bundle_crossings import _is_signal_net
 
 REPO = Path(__file__).resolve().parent.parent
 BOARD05 = REPO / "boards/05-bldc-motor-controller/output/bldc_controller.kicad_pcb"
@@ -93,3 +94,14 @@ def test_analysis_is_read_only():
         if not _is_kicad_lock(Path(line[3:].strip('"')).name)
     ]
     assert changes == []
+
+
+@pytest.mark.parametrize("name", ["GND_SENSE", "GND-SENSE", "VDD-EN", "SPI_CLK"])
+def test_derived_signal_is_routable(name):
+    """A hyphen separates words like ``_`` does (Issue #12104)."""
+    assert _is_signal_net(name)
+
+
+@pytest.mark.parametrize("name", ["GND", "GND-USB", "VDD-USB", "VSS_1", "+3V3"])
+def test_rail_is_not_a_routable_signal(name):
+    assert not _is_signal_net(name)

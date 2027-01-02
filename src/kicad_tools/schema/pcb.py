@@ -9285,8 +9285,8 @@ class PCB:
                            power-net test used when *exclude_power* is
                            ``True``.  The default is the shared rail-name
                            rules in ``router/net_class.py``: a net is kept
-                           when ``is_power_rail_name``,
-                           ``is_ground_rail_name`` or ``classify_from_name``
+                           when ``is_supply_rail_name`` or
+                           ``classify_from_name``
                            (``POWER`` / ``GROUND``) recognises it.
             remove_orphan_vias: If True, remove vias that no longer connect
                                 to any remaining segment on either of their
@@ -9442,17 +9442,15 @@ class PCB:
             from ..router.net_class import (
                 NetClass,
                 classify_from_name,
-                is_ground_rail_name,
-                is_power_rail_name,
+                is_supply_rail_name,
             )
 
             def _is_power_net(name: str) -> bool:
                 if power_pattern is not None:
                     return power_pattern.search(name) is not None
-                return (
-                    is_power_rail_name(name)
-                    or is_ground_rail_name(name)
-                    or classify_from_name(name) in (NetClass.POWER, NetClass.GROUND)
+                return is_supply_rail_name(name) or classify_from_name(name) in (
+                    NetClass.POWER,
+                    NetClass.GROUND,
                 )
 
             for net_num, net in self._nets.items():

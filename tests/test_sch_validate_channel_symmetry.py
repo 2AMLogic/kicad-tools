@@ -295,6 +295,39 @@ class TestCheckMatchedChannelSymmetry:
         ]
         assert symmetry_issues == []
 
+    @pytest.mark.parametrize("gnd_net", ["VSSA", "GNDPWR"])
+    def test_shunt_to_ground_spelling_is_still_a_shunt(self, tmp_path: Path, gnd_net: str):
+        """A cap to ``VSSA`` is a shunt like a cap to ``GND``, not a series part.
+
+        Ground rails are recognised by the shared classifier (issue #12104).
+        """
+        cap_pins = [("1", "~", "passive"), ("2", "~", "passive")]
+        components = [
+            {
+                "ref": "U1",
+                "lib_id": "IC:DAC",
+                "pins": [("1", "OUTL", "output"), ("2", "OUTR", "output")],
+                "pin_nets": {"1": "AUDIO_L", "2": "AUDIO_R"},
+            },
+            {
+                "ref": "C1",
+                "lib_id": "Device:C",
+                "pins": cap_pins,
+                "pin_nets": {"1": "AUDIO_L", "2": "GND"},
+            },
+            {
+                "ref": "C2",
+                "lib_id": "Device:C",
+                "pins": cap_pins,
+                "pin_nets": {"1": "AUDIO_R", "2": gnd_net},
+            },
+        ]
+        sch_path = tmp_path / "shunt_spelling.kicad_sch"
+        sch_path.write_text(_build_schematic(components))
+
+        issues = check_matched_channel_symmetry(str(sch_path))
+        assert [i for i in issues if i.category == "matched_channel_symmetry"] == []
+
     def test_no_passives_no_false_positive(self, tmp_path: Path):
         """Matched nets with no passive components should not trigger."""
         components = [
