@@ -304,31 +304,31 @@ def _energy_slope(optimizer: PlacementOptimizer, ref: str) -> float:
     return (above - below) / math.radians(2 * step)
 
 
+def _spring_torque(optimizer: PlacementOptimizer, ref: str) -> float:
+    """The springs' share of the total torque on ``ref``."""
+    _, with_springs = optimizer.compute_forces_and_torques()
+    springs = optimizer.springs
+    optimizer.springs = []
+    _, without_springs = optimizer.compute_forces_and_torques()
+    optimizer.springs = springs
+    return with_springs[ref] - without_springs[ref]
+
+
 class TestTorqueDirection:
-    @pytest.mark.parametrize("rotation", [20.0, 110.0, 250.0])
-    def test_spring_torque_is_the_negative_energy_slope(self, rotation):
-        optimizer = _spring_pair(rotation)
-        slope = _energy_slope(optimizer, "U1")
-
-        assert abs(slope) > 1.0
-        assert optimizer.compute_torques()["U1"] == pytest.approx(-slope, rel=1e-6)
-
     @pytest.mark.parametrize("rotation", [20.0, 110.0, 250.0])
     def test_spring_adds_the_negative_energy_slope_to_the_total_torque(self, rotation):
         optimizer = _spring_pair(rotation)
         slope = _energy_slope(optimizer, "U1")
-        _, with_spring = optimizer.compute_forces_and_torques()
-        optimizer.springs.clear()
-        _, without_spring = optimizer.compute_forces_and_torques()
 
-        assert with_spring["U1"] - without_spring["U1"] == pytest.approx(-slope, rel=1e-6)
+        assert abs(slope) > 1.0
+        assert _spring_torque(optimizer, "U1") == pytest.approx(-slope, rel=1e-6)
 
     def test_following_the_spring_torque_shortens_the_wire(self):
         optimizer = _spring_pair(20.0)
         part = optimizer._component_map["U1"]
         before = optimizer.total_wire_length()
 
-        _turn(part, part.rotation + math.copysign(1.0, optimizer.compute_torques()["U1"]))
+        _turn(part, part.rotation + math.copysign(1.0, _spring_torque(optimizer, "U1")))
 
         assert optimizer.total_wire_length() < before
 

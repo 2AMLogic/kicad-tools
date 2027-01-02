@@ -1914,56 +1914,6 @@ class PlacementOptimizer:
         forces, _ = self.compute_forces_and_torques()
         return forces
 
-    def compute_torques(self) -> dict[str, float]:
-        """
-        Compute torques on all components.
-
-        Spring forces applied at pin positions create torque around component center.
-        A positive torque increases ``Component.rotation``, the KiCad footprint
-        angle, which runs opposite to the r x F lever-arm torque (see
-        ``compute_forces_and_torques``).
-        """
-        torques: dict[str, float] = {comp.ref: 0.0 for comp in self.components}
-
-        for spring in self.springs:
-            comp1 = self._component_map.get(spring.comp1_ref)
-            comp2 = self._component_map.get(spring.comp2_ref)
-
-            if not comp1 or not comp2:
-                continue
-
-            pin1 = next((p for p in comp1.pins if p.number == spring.pin1_num), None)
-            pin2 = next((p for p in comp2.pins if p.number == spring.pin2_num), None)
-
-            if not pin1 or not pin2:
-                continue
-
-            # Spring force
-            p1 = Vector2D(pin1.x, pin1.y)
-            p2 = Vector2D(pin2.x, pin2.y)
-            delta = p2 - p1
-            distance = delta.magnitude()
-
-            if distance < 1e-10:
-                continue
-
-            extension = distance - spring.rest_length
-            force_mag = spring.stiffness * extension
-            direction = delta.normalized()
-
-            # Torque on rotation = -(r x F) (2D cross product gives scalar)
-            if not comp1.fixed:
-                r1 = p1 - comp1.position()
-                force1 = direction * force_mag
-                torques[comp1.ref] -= r1.cross(force1)
-
-            if not comp2.fixed:
-                r2 = p2 - comp2.position()
-                force2 = -direction * force_mag
-                torques[comp2.ref] -= r2.cross(force2)
-
-        return torques
-
     def compute_energy(self) -> float:
         """
         Compute total system energy (kinetic + potential).
