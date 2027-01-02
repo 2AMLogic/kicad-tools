@@ -212,35 +212,6 @@ def _restrict_to_creation_mode(path: Path, wanted: int) -> None:
     path.chmod(wanted & (path.stat().st_mode & 0o7777))
 
 
-def carry_record(seed: Path, dest: Path, detach: bool = False) -> None:
-    """Give ``dest`` the inventory ``seed`` held.
-
-    When they are the same file this is a no-op, except with ``detach`` (the
-    board was a symlink that a save has replaced) and ``dest`` is itself a
-    symlink into the original board's inventory: it is then replaced by an
-    independent copy so edits cannot reach the original board's wire list.
-    A new file keeps the seed's permissions only as far as the creation mask
-    allows.
-    """
-    if dest == seed:
-        if detach and dest.is_symlink() and dest.is_file():
-            data = dest.read_bytes()
-            mode = dest.stat().st_mode & 0o7777
-            dest.unlink()
-            dest.write_bytes(data)
-            _restrict_to_creation_mode(dest, mode)
-        return
-    if not seed.is_file():
-        return
-    if dest.is_symlink():
-        dest.unlink()
-    elif dest.exists():
-        return  # an inventory already paired with the saved board wins
-    mode = seed.stat().st_mode & 0o7777
-    dest.write_bytes(seed.read_bytes())
-    _restrict_to_creation_mode(dest, mode)
-
-
 @dataclass(frozen=True)
 class PreparedRecordUpdate:
     """In-memory reinforcement sidecar update ready to stage and publish."""
