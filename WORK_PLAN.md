@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2027-01-02T17:35:34Z (snapshot; compare against live labels)_
+_Generated: 2027-01-02T20:29:01Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,7 +25,6 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#12111**: Remove the old via-sliding code from kct fix-drc: it skips hole-to-hole findings and moves unrelated vias *(held)*
-- **#12432**: Main verification CI is red
 
 ## Ready
 
@@ -43,25 +42,21 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#12429**: Share the PCB track and via net-reference builder across schema and S-expression writes
-- **#12430**: Remove the uncalled escape_endpoint_copper_extent(): it still reports copper for a stub that is on another net or never touches the pad
-- **#12432**: Main verification CI is red
-- **#12434**: Remove the uncalled classify_from_pin_type(): it returns POWER for the ground and switch-node cases classify_net() handles
+- **#12439**: Remove the uncalled LibraryManager.get_pin_positions(): for an LM358 it puts pins 1 and 7, both outputs, at the same point
+- **#12440**: Remove the uncalled clear_netclass_definitions() and clear_netclass_patterns(): clearing classes leaves patterns and assignments naming them
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#12435**: refactor: remove the uncalled classify_from_pin_type()
-- **#12436**: refactor: share the PCB net-reference builder across schema and S-expression writes
-- **#12437**: refactor(router): remove uncalled escape_endpoint_copper_extent()
+- **#12445**: refactor(core): remove uncalled clear_netclass_definitions() and clear_netclass_patterns()
+- **#12446**: refactor(schema)!: remove uncalled LibraryManager.get_pin_positions()
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
 - **#12022**: chore(loom): resync installed Loom to v0.20.217 *(held: champion merge-risk hold)*
-- **#12433**: test: give three extended-tier tests time limits that fit a slow runner — closes #12432
 
 ## Proposed
 
@@ -71,7 +66,6 @@ Issues carrying `loom:curated`.
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#12432**: Main verification CI is red *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -154,10 +148,8 @@ Issues carrying `loom:curated`.
 - **#12415**: Remove the never-wired find_nets_in_foreign_budgets() spike helper: the softstart 10/10 target it was kept for was reached without it *(hermit)* *(held)*
 - **#12416**: Remove the uncalled PCBReasoningAgent.fix_shorts(): it deletes good GND traces, leaves the short and reports success *(hermit)* *(held)*
 - **#12421**: Remove the uncalled Autorouter.get_escape_statistics(): it reports 64 pins escaped when only 28 were *(hermit)* *(held)*
-- **#12429**: Share the PCB track and via net-reference builder across schema and S-expression writes *(hermit)*
-- **#12430**: Remove the uncalled escape_endpoint_copper_extent(): it still reports copper for a stub that is on another net or never touches the pad *(hermit)*
 - **#12431**: Remove the test-only PCBBlock.route_to_port(): on LDOBlock its GND stub runs straight through the EN pad *(hermit)* *(held)*
-- **#12434**: Remove the uncalled classify_from_pin_type(): it returns POWER for the ground and switch-node cases classify_net() handles *(hermit)*
+- **#12441**: Remove the uncalled RoutingGrid.create_expanded(): its grid routed 41 of 100 traces under clearance in a narrow channel *(hermit)* *(held)*
 
 ## Epics
 
@@ -171,14 +163,14 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 0 |
-| Important | 2 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 4 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 3 |
-| Approved PRs awaiting merge | 2 |
-| Curated | 5 |
-| Architect / Hermit proposals | 83 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 1 |
+| Curated | 4 |
+| Architect / Hermit proposals | 81 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
 
