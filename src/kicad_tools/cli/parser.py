@@ -4900,7 +4900,8 @@ def _add_route_auto_parser(subparsers) -> None:
         help=(
             "Via drill size in mm. Overrides the board-derived via drill "
             "(Issue #4247). When omitted, route-auto derives the drill from "
-            "the board's net-class via constraints."
+            "the board's net-class via constraints, raised to the project's "
+            "min_through_hole_diameter (Issue #12172)."
         ),
     )
     route_auto_parser.add_argument(
@@ -4911,7 +4912,8 @@ def _add_route_auto_parser(subparsers) -> None:
         help=(
             "Via pad diameter in mm. Overrides the board-derived via diameter "
             "(Issue #4247). When omitted, route-auto derives the diameter from "
-            "the board's net-class via constraints."
+            "the board's net-class via constraints, raised to the project's "
+            "min_via_diameter (Issue #12172)."
         ),
     )
     route_auto_parser.add_argument(

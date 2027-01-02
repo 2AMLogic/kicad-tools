@@ -6,7 +6,7 @@ This module provides:
 - load_pcb_for_routing: Load a KiCad PCB file and create an Autorouter
 - merge_routes_into_pcb: Merge routed traces into an existing PCB file
 - generate_netclass_setup: Generate KiCad 7+ compatible net class setup
-- parse_pcb_design_rules: Extract design rules from a KiCad PCB file
+- parse_pcb_design_rules: Read the design rules a KiCad PCB file itself declares
 - validate_grid_resolution: Check grid resolution vs clearance for DRC compliance
 - validate_routes: Post-route validation for clearance issues
 
@@ -26,7 +26,9 @@ Note on net class metadata:
 DRC Compliance (v0.5.1):
     For DRC-clean output, ensure:
     1. Grid resolution <= clearance / 2 (use validate_grid_resolution)
-    2. Via sizes meet PCB minimums (use parse_pcb_design_rules)
+    2. Via sizes meet the board's minimums (parse_pcb_design_rules for a
+       legacy board's own net classes; a KiCad 6+ board keeps them in its
+       project: clearance_resolver.read_project_size_minimums)
     3. Post-route validation (use validate_routes)
 """
 
@@ -86,7 +88,12 @@ from .geometry import (
 )
 from .layers import Layer, LayerDefinition, LayerStack, LayerType
 from .pad_geometry import pad_point_distance, pad_segment_distance
-from .rules import DEFAULT_NET_CLASS_MAP, DesignRules, NetClassRouting
+from .rules import (
+    DEFAULT_NET_CLASS_MAP,
+    DesignRules,
+    NetClassRouting,
+    raise_library_net_classes,
+)
 
 # Floating-point tolerance for clearance comparisons in validate_routes
 # (Issue #2465).  IEEE-754 rounding in radius/distance math can leave
@@ -256,10 +263,12 @@ class GridAdjustment:
 
 @dataclass
 class PCBDesignRules:
-    """Design rules extracted from a KiCad PCB file's setup section.
+    """Design rules a KiCad PCB file declares, with defaults for the rest.
 
-    These represent the board's actual constraints and should be used
-    to configure the router for DRC-compliant output.
+    Filled by :func:`parse_pcb_design_rules` from the board's legacy
+    ``(net_class …)`` blocks.  A KiCad 6+ board declares none, so these are
+    the defaults below until a caller raises them to the project's minimums
+    (:func:`kicad_tools.router.route_auto.board_size_rules`, Issue #12172).
     """
 
     # Track constraints
@@ -806,21 +815,24 @@ def count_shorting_violations(violations: list[ClearanceViolation]) -> int:
 
 
 def parse_pcb_design_rules(pcb_text: str) -> PCBDesignRules:
-    """Parse design rules from a KiCad PCB file's setup section.
+    """Read the design rules a ``.kicad_pcb`` file itself declares.
 
-    Extracts via/track minimums from the (setup ...) section of a KiCad PCB.
-    This allows the router to respect the board's actual constraints.
-
-    KiCad 7+ stores design rules in these locations:
-    - (setup (pad_to_mask_clearance X)) - pad mask clearance
-    - (setup (min_via_annular_width X)) - minimum via annular ring
-    - Net class definitions for track widths and clearances
+    A board file holds rules only as the legacy top-level ``(net_class …)``
+    blocks KiCad 5 wrote (:attr:`PCB.net_classes
+    <kicad_tools.schema.pcb.PCB.net_classes>`, which reads both the quoted
+    and the unquoted class name).  KiCad 6 and later keep net classes and the
+    board minimums in the ``.kicad_pro``, so a modern board returns the
+    built-in defaults here; its project minimums are read by
+    :func:`~kicad_tools.router.clearance_resolver.read_project_size_minimums`
+    and :func:`~kicad_tools.router.clearance_resolver.resolve_routing_clearances`
+    (Issue #12172).
 
     Args:
         pcb_text: Contents of a .kicad_pcb file
 
     Returns:
-        PCBDesignRules with extracted or default values.
+        PCBDesignRules with the declared values, defaults where none is
+        declared.
 
     Example:
         >>> pcb_text = Path("board.kicad_pcb").read_text()
@@ -828,137 +840,26 @@ def parse_pcb_design_rules(pcb_text: str) -> PCBDesignRules:
         >>> print(f"Min track: {rules.min_track_width}mm")
     """
     rules = PCBDesignRules()
+    if "(net_class" not in pcb_text:
+        return rules  # every KiCad 6+ board: nothing to read, skip the parse
 
-    # Track whether we've found values from the PCB (vs using defaults)
-    found_clearance = False
-    found_track_width = False
-    found_via_diameter = False
-    found_via_drill = False
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.sexp import parse_string
 
-    # Extract setup section (optional - may not exist or be empty)
-    setup_match = re.search(r"\(setup\s+(.*?)\n\s*\)", pcb_text, re.DOTALL)
-    if setup_match:
-        setup_text = setup_match.group(1)
-
-        # Parse pad_to_mask_clearance (often indicates minimum clearance)
-        mask_match = re.search(r"\(pad_to_mask_clearance\s+([\d.]+)\)", setup_text)
-        if mask_match:
-            mask_clearance = float(mask_match.group(1))
-            if mask_clearance > 0:
-                # Use as hint for clearance, but not definitive
-                pass
-
-        # Parse min_via_annular_width if present
-        via_ann_match = re.search(r"\(min_via_annular_width\s+([\d.]+)\)", setup_text)
-        if via_ann_match:
-            float(via_ann_match.group(1))
-            # Via diameter = drill + 2 * annular width
-            # We'll use this to calculate minimum via diameter
-            pass
-
-    # Look for net class definitions (KiCad 7+ format)
-    # Note: These can exist even without a setup section
-    # These are typically in the form: (net_class "Default" ...)
-    # with (clearance X), (trace_width X), (via_dia X), (via_drill X)
-    # Net class blocks can span multiple lines
-
-    # Find all net_class blocks using bracket matching
-    for nc_match in re.finditer(r'\(net_class\s+"([^"]+)"', pcb_text):
-        nc_match.group(1)
-        start_pos = nc_match.start()
-
-        # Find the matching closing paren for this net_class block
-        depth = 0
-        end_pos = start_pos
-        for i, char in enumerate(pcb_text[start_pos:], start_pos):
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-                if depth == 0:
-                    end_pos = i + 1
-                    break
-
-        nc_block = pcb_text[start_pos:end_pos]
-
-        # Extract values from the block
-        # Use min() only after we've found a value from this PCB
-        clearance_match = re.search(r"\(clearance\s+([\d.]+)\)", nc_block)
-        if clearance_match:
-            clearance = float(clearance_match.group(1))
-            if clearance > 0:
-                if found_clearance:
-                    rules.min_clearance = min(rules.min_clearance, clearance)
-                else:
-                    rules.min_clearance = clearance
-                    found_clearance = True
-
-        trace_match = re.search(r"\(trace_width\s+([\d.]+)\)", nc_block)
-        if trace_match:
-            trace_width = float(trace_match.group(1))
-            if trace_width > 0:
-                if found_track_width:
-                    rules.min_track_width = min(rules.min_track_width, trace_width)
-                else:
-                    rules.min_track_width = trace_width
-                    found_track_width = True
-
-        # Via geometry aggregation uses max(), NOT min() (Issue #4247).
-        # For clearance/trace_width (above) "tightest wins" is conservative:
-        # a smaller value is never a DRC violation.  For via geometry the
-        # opposite is true — a via SMALLER than a net class's stated minimum
-        # is a DRC violation, so taking the global min across net classes
-        # would let a single small-via class (e.g. an unused fine-pitch or
-        # differential-pair class) poison the derived via size for every net.
-        # Taking the max() guarantees the derived default is never smaller
-        # than any net class's stated minimum.
-        via_dia_match = re.search(r"\(via_dia\s+([\d.]+)\)", nc_block)
-        if via_dia_match:
-            via_dia = float(via_dia_match.group(1))
-            if via_dia > 0:
-                if found_via_diameter:
-                    rules.min_via_diameter = max(rules.min_via_diameter, via_dia)
-                else:
-                    rules.min_via_diameter = via_dia
-                    found_via_diameter = True
-
-        via_drill_match = re.search(r"\(via_drill\s+([\d.]+)\)", nc_block)
-        if via_drill_match:
-            via_drill = float(via_drill_match.group(1))
-            if via_drill > 0:
-                if found_via_drill:
-                    rules.min_via_drill = max(rules.min_via_drill, via_drill)
-                else:
-                    rules.min_via_drill = via_drill
-                    found_via_drill = True
-
-    # Also check for board-level constraints (KiCad 8 format)
-    # (design_settings (min_clearance X) (min_track_width X) ...)
-    design_match = re.search(r"\(design_settings\s+(.*?)\n\s*\)", pcb_text, re.DOTALL)
-    if design_match:
-        design_text = design_match.group(1)
-
-        min_clear_match = re.search(r"\(min_clearance\s+([\d.]+)\)", design_text)
-        if min_clear_match:
-            rules.min_clearance = float(min_clear_match.group(1))
-
-        min_track_match = re.search(r"\(min_track_width\s+([\d.]+)\)", design_text)
-        if min_track_match:
-            rules.min_track_width = float(min_track_match.group(1))
-
-        min_via_match = re.search(r"\(min_via_diameter\s+([\d.]+)\)", design_text)
-        if min_via_match:
-            rules.min_via_diameter = float(min_via_match.group(1))
-
-        min_drill_match = re.search(r"\(min_via_drill\s+([\d.]+)\)", design_text)
-        if min_drill_match:
-            rules.min_via_drill = float(min_drill_match.group(1))
-
-        # Parse minimum drill-to-drill clearance (KiCad 8+: min_drill)
-        min_drill_clearance_match = re.search(r"\(min_drill\s+([\d.]+)\)", design_text)
-        if min_drill_clearance_match:
-            rules.min_drill_clearance = float(min_drill_clearance_match.group(1))
-
+    classes = list(PCB(parse_string(pcb_text)).net_classes.values())
+    # Clearance and track width take the smallest class value: tighter is
+    # never a violation.  Via geometry takes the largest (Issue #4247): a via
+    # below any class's stated size is one, so a single small-via class must
+    # not shrink the derived via for every net.
+    for rule, token, pick in (
+        ("min_clearance", "clearance", min),
+        ("min_track_width", "trace_width", min),
+        ("min_via_diameter", "via_dia", max),
+        ("min_via_drill", "via_drill", max),
+    ):
+        declared = [value for cls in classes if (value := getattr(cls, token)) and value > 0]
+        if declared:
+            setattr(rules, rule, pick(declared))
     return rules
 
 
@@ -6260,17 +6161,16 @@ def load_pcb_for_routing(
         # in-process callers that build DesignRules directly get the floor too
         # -- and it is exactly the value the routing cache keys on.
         _width_floor = getattr(rules, "min_trace_width_floor", None)
-    if _width_floor and _width_floor > 0:
-        for _cls_key, _cls in list(net_class_map.items()):
-            _width = getattr(_cls, "trace_width", None)
-            if _width is not None and _width < _width_floor:
-                net_class_map[_cls_key] = replace(_cls, trace_width=_width_floor)
-                logger.debug(
-                    "net class %s trace_width %.4gmm raised to fab minimum %.4gmm",
-                    getattr(_cls, "name", _cls_key),
-                    _width,
-                    _width_floor,
-                )
+    # Issue #12172: the same for the via.  Every library class carries its own
+    # ``via_size`` (0.6mm; ``Power`` 0.8mm) and the search reads the class
+    # before ``rules.via_diameter``, so a larger requested via -- ``kct route
+    # --via-diameter 0.8``, a project ``min_via_diameter`` under ``kct
+    # route-auto`` -- was never written.
+    net_class_map = raise_library_net_classes(
+        net_class_map,
+        min_trace_width=_width_floor,
+        min_via_diameter=getattr(rules, "min_via_diameter_floor", None),
+    )
 
     # Issue #10189: honour non-``Default`` project netclass ``track_width``
     # declarations over the router's name-classified defaults. An explicit
