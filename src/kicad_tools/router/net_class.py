@@ -646,28 +646,6 @@ def classify_from_symbol(lib_id: str) -> NetClass | None:
     return None
 
 
-def classify_from_pin_type(pin_types: set[str]) -> NetClass | None:
-    """Classify net based on connected pin electrical types.
-
-    Args:
-        pin_types: Set of pin types connected to this net
-                   (e.g., {"power_in", "passive"})
-
-    Returns:
-        NetClass based on pin type analysis
-    """
-    # Power pins indicate power net
-    if "power_in" in pin_types or "power_out" in pin_types:
-        return NetClass.POWER
-
-    # If all pins are passive (resistors, capacitors), don't classify
-    # as this could be any signal type
-    if pin_types == {"passive"}:
-        return None
-
-    return None
-
-
 def classify_from_name(net_name: str) -> NetClass | None:
     """Classify net based on name pattern matching.
 
