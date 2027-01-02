@@ -105,6 +105,14 @@ def test_indexed_build_matches_brute_force(seed: int) -> None:
         assert zone.covers(x, y) is _reference_covers(points, expected, x, y), (x, y)
 
 
+@pytest.mark.parametrize("offset, connected", [(0.001, True), (0.0011, False), (0.009, False)])
+def test_no_connect_tolerance_for_wire_and_pin_lookups(offset, connected):
+    # The flag can reach a wire end or a pin directly. Both use 0.001 mm per axis.
+    zone = _NoConnectZone.build([(0, 0)], [(offset, offset, 2.54, 0)], [])
+    assert zone.covers(2.54, 0) is connected
+    assert zone.covers(-offset, -offset) is connected
+
+
 def test_non_finite_coordinates_match_brute_force() -> None:
     nan, inf = float("nan"), float("inf")
     wires = [
