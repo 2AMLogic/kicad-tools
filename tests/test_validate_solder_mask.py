@@ -111,6 +111,14 @@ class TestSolderMaskClearance:
             (20241229, 0.10, 0.02, 0, 0),
             (20221018, 0.02, 0, None, 2),
             (20241229, 0.02, 0, None, 0),
+            # KiCad uses the last of repeated footprint declarations.
+            (20241229, 0.02, (0.10, 0.02), None, 2),
+            (20241229, 0.02, (0.02, 0.10), None, 0),
+            (20241229, 0.02, (0.02, 0.10), 0.02, 2),
+            (20241229, 0.02, (0.10, 0.02), 0.10, 0),
+            (20221018, 0.02, (0.10, 0), None, 2),
+            (20241229, 0.02, (0.10, 0), None, 0),
+            (20221018, 0.10, (0, 0.02), None, 2),
         ],
     )
     def test_strict_mask_margin_precedence(
@@ -120,7 +128,8 @@ class TestSolderMaskClearance:
         from kicad_tools.cli import check_cmd
 
         def margin(value):
-            return "" if value is None else f"(solder_mask_margin {value})"
+            values = value if isinstance(value, tuple) else (value,)
+            return " ".join(f"(solder_mask_margin {v})" for v in values if v is not None)
 
         path = tmp_path / "board.kicad_pcb"
         path.write_text(
@@ -149,7 +158,11 @@ class TestSolderMaskClearance:
         assert warning["actual_value"] == pytest.approx(0.02)
         assert warning["required_value"] == pytest.approx(0.05)
 
-    @pytest.mark.parametrize("invalid", ["unreadable", "nan"])
+    @pytest.mark.parametrize(
+        "invalid",
+        ["unreadable", "nan", "", "0.10 bad", "0.10 0.10", "(value 0.10)", "9" * 310],
+        ids=["text", "nan", "empty", "trailing-text", "two-values", "nested", "overflow"],
+    )
     def test_unreadable_footprint_margin_uses_live_setup(self, invalid):
         text = f"""(kicad_pcb (setup (pad_to_mask_clearance 0.10))
   (footprint "Test" (layer "F.Cu") (at 10 10)

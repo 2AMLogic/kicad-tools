@@ -8,7 +8,6 @@ This module implements validation rules for:
 
 from __future__ import annotations
 
-import math
 import re
 from typing import TYPE_CHECKING
 
@@ -100,16 +99,14 @@ class SolderMaskPadRules(DRCRule):
                 if not has_mask:
                     continue
 
-                effective_clearance, source = pad_mask_margin(
+                effective_clearance, _source = pad_mask_margin(
                     pad,
                     fp,
                     board_margin,
                     board_declared=setup is not None,
                     board_version=board_version,
                 )
-                if effective_clearance is None or (
-                    source == "footprint" and not math.isfinite(effective_clearance)
-                ):
+                if effective_clearance is None:
                     effective_clearance = board_margin
 
                 # Exempt zero only after resolving inheritance for this board format.
