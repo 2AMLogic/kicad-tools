@@ -11,7 +11,6 @@ from pathlib import Path
 
 from kicad_tools.cli.sch_reconnect_pin import (
     _is_power_net,
-    _make_power_lib_sym,
     execute_reconnect,
     plan_reconnect,
 )
@@ -19,6 +18,7 @@ from kicad_tools.cli.sch_reconnect_pin import (
     main as reconnect_main,
 )
 from kicad_tools.schema import LibraryManager, Schematic
+from kicad_tools.schema.library import make_power_symbol
 
 # ---------------------------------------------------------------------------
 # Minimal schematic: C1 (Device:C) at (100, 80), pin 2 connected via a
@@ -755,8 +755,8 @@ class TestHelpers:
         assert _is_power_net("VCC", sch) is True
         assert _is_power_net("SIG_GND", sch) is False
 
-    def test_make_power_lib_sym(self):
-        sym = _make_power_lib_sym("GNDD")
+    def test_make_power_symbol(self):
+        sym = make_power_symbol("GNDD")
         assert sym.name == "power:GNDD"
         assert sym.to_sexp_node().find_child("power") is not None
         assert len(sym.pins) == 1

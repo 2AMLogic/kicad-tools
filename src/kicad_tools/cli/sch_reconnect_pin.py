@@ -38,7 +38,7 @@ from kicad_tools.exceptions import FileNotFoundError as KiCadFileNotFoundError
 from kicad_tools.schema import LibraryManager, Schematic, SymbolInstance
 from kicad_tools.schema.instances import build_instance_path, find_project_name
 from kicad_tools.schema.label import PowerSymbol
-from kicad_tools.schema.library import LibrarySymbol
+from kicad_tools.schema.library import make_power_symbol
 from kicad_tools.sexp import SExp
 from kicad_tools.sexp.power import (
     POWER_LIB_PREFIXES,
@@ -502,30 +502,6 @@ def _is_plain_rail(schematic: Schematic, lib_id: str) -> bool:
     )
 
 
-def _make_power_lib_sym(name: str, lib_id: str | None = None) -> LibrarySymbol:
-    """Create a minimal power symbol library definition for embedding."""
-    from kicad_tools.schema.library import LibraryPin
-
-    return LibrarySymbol(
-        name=lib_id or f"power:{name}",
-        properties={
-            "Reference": "#PWR",
-            "Value": name,
-        },
-        pins=[
-            LibraryPin(
-                number="1",
-                name=name,
-                type="power_in",
-                position=(0, 0),
-                rotation=0,
-                length=0,
-            ),
-        ],
-        power="",
-    )
-
-
 def plan_reconnect(
     schematic: Schematic,
     lib_manager: LibraryManager,
@@ -625,7 +601,7 @@ def execute_reconnect(
     # Place new connection
     if is_power:
         if embed:
-            schematic.embed_lib_symbol(_make_power_lib_sym(to_net, lib_id))
+            schematic.embed_lib_symbol(make_power_symbol(to_net, lib_id))
         schematic.add_power(
             to_net,
             edit.place,

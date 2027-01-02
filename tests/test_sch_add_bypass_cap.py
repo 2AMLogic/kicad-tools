@@ -6,10 +6,12 @@ junction insertion, auto-reference, --dry-run, --backup, and error cases.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
+from kicad_tools.cli.runner import find_kicad_cli
 from kicad_tools.cli.sch_add_bypass_cap import (
     _compute_cap_offset,
     _effective_pin_rotation,
@@ -21,8 +23,10 @@ from kicad_tools.cli.sch_add_bypass_cap import (
 from kicad_tools.cli.sch_wire_common import (
     _auto_reference,
 )
+from kicad_tools.operations.netlist import export_netlist
 from kicad_tools.schema import Schematic
 from kicad_tools.schematic.grid import snap_to_grid
+from kicad_tools.sexp.power import has_power_flag
 
 # ---------------------------------------------------------------------------
 # Minimal schematic content for testing -- includes a symbol U1 with a
@@ -829,3 +833,83 @@ class TestInstancesBlock:
                 break
         assert cap_sym is not None
         assert cap_sym.project_name == "my-board"
+
+
+# ---------------------------------------------------------------------------
+# Ground definition (issue #12266)
+# ---------------------------------------------------------------------------
+
+
+def _write_native_sch(tmp_path: Path) -> Path:
+    """SCHEMATIC_WITH_IC in a form KiCad loads and connects.
+
+    KiCad wants unit names without the library prefix, and U1 must be on the
+    1.27 mm grid because the command snaps the pin position. A global label
+    names the net at U1 pin 4, and the authored GND definition is flagged.
+    """
+    content = re.sub(r'\(symbol "\w+:(\w+_\d+_\d+)"', r'(symbol "\1"', SCHEMATIC_WITH_IC)
+    for old, new in (
+        ('(lib_id "test:IC") (at 100 80 0)', '(lib_id "test:IC") (at 101.6 81.28 0)'),
+        ('(symbol "power:GND"\n', '(symbol "power:GND"\n      (power)\n'),
+        (
+            "  (sheet_instances",
+            '  (global_label "VDD" (shape input) (at 101.6 86.36 0)'
+            ' (effects (font (size 1.27 1.27))) (uuid "gl-vdd"))\n'
+            "  (sheet_instances",
+        ),
+    ):
+        assert content.count(old) == 1
+        content = content.replace(old, new)
+    return _write_sch(tmp_path, content)
+
+
+def _native_pin_nets(sch_path: Path, out: Path) -> dict[tuple[str, str], str]:
+    netlist = export_netlist(sch_path, out, fallback=False)
+    return {(n.reference, n.pin): net.name for net in netlist.nets for n in net.nodes}
+
+
+class TestGroundDefinition:
+    ARGS = ("--ref", "U1", "--pin", "4", "--ground-net")
+
+    def test_missing_definition_is_embedded_with_power_flag(self, tmp_path: Path):
+        sch_path = _write_native_sch(tmp_path)
+        assert Schematic.load(sch_path).get_lib_symbol("power:GND_NEW") is None
+
+        assert add_bypass_main([str(sch_path), *self.ARGS, "GND_NEW"]) == 0
+
+        definition = Schematic.load(sch_path).get_lib_symbol("power:GND_NEW")
+        assert definition is not None
+        assert has_power_flag(definition)
+
+    def test_authored_definition_is_reused_unchanged(self, tmp_path: Path):
+        sch_path = _write_native_sch(tmp_path)
+        before = Schematic.load(sch_path).get_lib_symbol("power:GND").to_string()
+
+        assert add_bypass_main([str(sch_path), *self.ARGS, "GND"]) == 0
+
+        sch = Schematic.load(sch_path)
+        definitions = [
+            node for node in sch.lib_symbols.find_all("symbol") if node.get_string(0) == "power:GND"
+        ]
+        assert [node.to_string() for node in definitions] == [before]
+
+    def test_dry_run_plans_the_embed_without_writing(self, tmp_path: Path, capsys):
+        sch_path = _write_native_sch(tmp_path)
+        before = sch_path.read_bytes()
+
+        assert add_bypass_main([str(sch_path), *self.ARGS, "GND_NEW", "--dry-run"]) == 0
+
+        assert "Embed library definition for power:GND_NEW" in capsys.readouterr().out
+        assert sch_path.read_bytes() == before
+
+    @pytest.mark.skipif(find_kicad_cli() is None, reason="kicad-cli not installed")
+    @pytest.mark.parametrize("ground_net", ["GND_NEW", "GND"])
+    def test_kicad_connects_both_capacitor_pins(self, tmp_path: Path, ground_net: str):
+        sch_path = _write_native_sch(tmp_path)
+        before = _native_pin_nets(sch_path, tmp_path / "before.net")
+        assert before[("U1", "4")] == "VDD"
+
+        assert add_bypass_main([str(sch_path), *self.ARGS, ground_net]) == 0
+
+        after = _native_pin_nets(sch_path, tmp_path / "after.net")
+        assert after == {**before, ("C6", "1"): "VDD", ("C6", "2"): ground_net}
