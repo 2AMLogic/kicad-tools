@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli.fix_vias_cmd import (
-    _closest_point_on_segment,
     find_all_vias,
     find_nearby_items,
     fix_same_layer_vias,
@@ -614,46 +613,6 @@ class TestCLI:
         assert entry_point([*argv, "-o", str(output_file)]) == 0
         saved = {via[6]: via[3:5] for via in find_all_vias(parse_file(output_file))}
         assert saved == {"ok": (0.2, 0.45), "small": (0.2, 0.45)}
-
-
-class TestClosestPointOnSegment:
-    """Tests for the _closest_point_on_segment helper."""
-
-    def test_point_projects_onto_segment(self):
-        """Point perpendicular to segment midpoint should return midpoint."""
-        cx, cy, dist = _closest_point_on_segment(0, 0, 10, 0, 5, 3)
-        assert abs(cx - 5.0) < 1e-6
-        assert abs(cy - 0.0) < 1e-6
-        assert abs(dist - 3.0) < 1e-6
-
-    def test_point_closest_to_start(self):
-        """Point beyond segment start should clamp to start."""
-        cx, cy, dist = _closest_point_on_segment(0, 0, 10, 0, -5, 0)
-        assert abs(cx - 0.0) < 1e-6
-        assert abs(cy - 0.0) < 1e-6
-        assert abs(dist - 5.0) < 1e-6
-
-    def test_point_closest_to_end(self):
-        """Point beyond segment end should clamp to end."""
-        cx, cy, dist = _closest_point_on_segment(0, 0, 10, 0, 15, 0)
-        assert abs(cx - 10.0) < 1e-6
-        assert abs(cy - 0.0) < 1e-6
-        assert abs(dist - 5.0) < 1e-6
-
-    def test_degenerate_segment(self):
-        """Zero-length segment should return the segment point."""
-        cx, cy, dist = _closest_point_on_segment(5, 5, 5, 5, 8, 9)
-        assert abs(cx - 5.0) < 1e-6
-        assert abs(cy - 5.0) < 1e-6
-        assert abs(dist - 5.0) < 1e-6
-
-    def test_diagonal_segment(self):
-        """Point near a diagonal segment."""
-        # Segment from (0,0) to (10,10), point at (0,10)
-        # Closest point should be (5,5)
-        cx, cy, dist = _closest_point_on_segment(0, 0, 10, 10, 0, 10)
-        assert abs(cx - 5.0) < 1e-6
-        assert abs(cy - 5.0) < 1e-6
 
 
 class TestFindNearbyItemsGeometry:

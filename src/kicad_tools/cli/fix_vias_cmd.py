@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
+from kicad_tools.core.geometry import closest_point_on_segment
 from kicad_tools.core.layers import get_copper_layers
 from kicad_tools.core.sexp_file import save_pcb
 from kicad_tools.manufacturers import DesignRules, get_all_manufacturer_names, get_profile
@@ -151,39 +152,6 @@ def get_mfr_design_rules(mfr: str, layers: int, copper: float) -> DesignRules | 
     except ValueError:
         return None
     return profile.get_design_rules(layers=layers, copper_oz=copper)
-
-
-def _closest_point_on_segment(
-    x1: float, y1: float, x2: float, y2: float, px: float, py: float
-) -> tuple[float, float, float]:
-    """Find the closest point on a line segment to a given point.
-
-    Args:
-        x1, y1: Segment start point.
-        x2, y2: Segment end point.
-        px, py: Query point.
-
-    Returns:
-        (closest_x, closest_y, distance) tuple.
-    """
-    dx = x2 - x1
-    dy = y2 - y1
-    seg_len_sq = dx * dx + dy * dy
-
-    if seg_len_sq < 1e-10:
-        # Segment is essentially a point
-        dist = math.sqrt((x1 - px) ** 2 + (y1 - py) ** 2)
-        return (x1, y1, dist)
-
-    # Project point onto line, clamped to segment
-    t = ((px - x1) * dx + (py - y1) * dy) / seg_len_sq
-    t = max(0.0, min(1.0, t))
-
-    cx = x1 + t * dx
-    cy = y1 + t * dy
-    dist = math.sqrt((cx - px) ** 2 + (cy - py) ** 2)
-
-    return (cx, cy, dist)
 
 
 def find_all_vias(
@@ -311,7 +279,8 @@ def find_nearby_items(
                 continue
 
             # Use closest point on segment instead of midpoint
-            cx, cy, dist = _closest_point_on_segment(sx, sy, ex, ey, x, y)
+            cx, cy = closest_point_on_segment(x, y, sx, sy, ex, ey)
+            dist = math.sqrt((cx - x) ** 2 + (cy - y) ** 2)
             if dist < radius:
                 width_node = seg_node.find("width")
                 trace_width = float(width_node.get_first_atom()) if width_node else 0.0

@@ -1,9 +1,9 @@
 """Consolidated vector geometry primitives shared across the codebase.
 
 Provides efficient, pure-Python implementations of core geometric operations:
-point-to-segment distance, segment-to-segment distance, segment
-intersection testing, arc length along a polyline, and the axis-aligned
-bounds of a rotated rectangle.
+point-to-segment distance, closest point on a segment, segment-to-segment
+distance, segment intersection testing, arc length along a polyline, and the
+axis-aligned bounds of a rotated rectangle.
 
 All functions operate on raw coordinate scalars (floats or ints) for maximum
 performance on hot paths.  Module-specific wrappers that accept higher-level
@@ -74,6 +74,38 @@ def point_to_segment_distance(
     ry = apy - t * dy
 
     return math.sqrt(rx * rx + ry * ry)
+
+
+def closest_point_on_segment(
+    px: float,
+    py: float,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+) -> tuple[float, float]:
+    """Return the point on a line segment closest to a given point.
+
+    A segment whose squared length is below ``1e-10`` is treated as its start
+    point.
+
+    Args:
+        px, py: Query point coordinates.
+        x1, y1: Segment start coordinates.
+        x2, y2: Segment end coordinates.
+
+    Returns:
+        ``(x, y)`` of the closest point, in the same frame as the inputs.
+    """
+    dx = x2 - x1
+    dy = y2 - y1
+    seg_len_sq = dx * dx + dy * dy
+
+    if seg_len_sq < 1e-10:
+        return (x1, y1)
+
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / seg_len_sq))
+    return (x1 + t * dx, y1 + t * dy)
 
 
 # ---------------------------------------------------------------------------
