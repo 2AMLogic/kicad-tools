@@ -36,7 +36,12 @@ from ..core.board_outline import (
     outline_polygon_points,
     outline_rect_points,
 )
-from ..core.layers import COPPER_LAYER_ORDER, is_declared_copper_layer, pad_copper_layers
+from ..core.layers import (
+    COPPER_LAYER_ORDER,
+    COPPER_LAYER_TYPES,
+    is_declared_copper_layer,
+    pad_copper_layers,
+)
 from ..core.outline_tessellation import (
     DEFAULT_MAX_ERROR_MM,
     DegenerateArcError,
@@ -5152,8 +5157,12 @@ class PCB:
 
     @property
     def copper_layers(self) -> list[Layer]:
-        """Copper layers only."""
-        return [layer for layer in self._layers.values() if layer.type in ("signal", "power")]
+        """Copper layers only: every signal, power, mixed and jumper layer.
+
+        Selected by type alone, so a board from before KiCad 6 keeps its
+        ``Top`` / ``VDD`` layers (#7708).
+        """
+        return [layer for layer in self._layers.values() if layer.type in COPPER_LAYER_TYPES]
 
     @property
     def nets(self) -> dict[int, Net]:

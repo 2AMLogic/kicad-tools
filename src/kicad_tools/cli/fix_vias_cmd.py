@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
+from kicad_tools.core.layers import get_copper_layers
 from kicad_tools.core.sexp_file import save_pcb
 from kicad_tools.manufacturers import get_all_manufacturer_names
 from kicad_tools.manufacturers.base import load_design_rules_from_yaml
@@ -341,24 +342,11 @@ def find_nearby_items(
 def get_board_outer_layers(doc: SExp) -> tuple[str, str]:
     """Determine the outermost copper layers from the PCB document.
 
-    Reads the top-level ``(layers ...)`` section and returns the first and
-    last copper (signal/power) layer names.  Falls back to ``("F.Cu", "B.Cu")``
-    if detection fails.
+    Returns the front-most and back-most copper layer of the board's
+    ``(layers ...)`` table (see :func:`kicad_tools.core.layers.get_copper_layers`).
+    Falls back to ``("F.Cu", "B.Cu")`` if fewer than two are declared.
     """
-    layers_section = doc.find("layers")
-    if not layers_section:
-        return ("F.Cu", "B.Cu")
-
-    copper_layers: list[str] = []
-    for child in layers_section.children:
-        if not child.children:
-            continue
-        atoms = child.get_atoms()
-        # Each layer entry looks like: (0 "F.Cu" signal)
-        if len(atoms) >= 2:
-            layer_type = str(atoms[-1]) if len(atoms) >= 3 else ""
-            if layer_type in ("signal", "power"):
-                copper_layers.append(str(atoms[0]))
+    copper_layers = get_copper_layers(doc)
 
     if len(copper_layers) >= 2:
         return (copper_layers[0], copper_layers[-1])
