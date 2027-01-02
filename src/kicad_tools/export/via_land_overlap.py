@@ -535,7 +535,9 @@ class _Preparation:
     Nothing is built before a measurement asks for it -- a face only one of
     them reaches is prepared for that one alone -- and nothing is kept from a
     step that raised: the next measurement repeats the step and reports its
-    own failure.
+    own failure. A member that could not be read raises nothing but leaves the
+    layer claims, and every face built on them, unsure, so :meth:`of` hands
+    none of it on: the next measurement reads the archive again.
     """
 
     def __init__(
@@ -545,6 +547,7 @@ class _Preparation:
         self.archive = archive
         self.use_aux_origin = use_aux_origin
         self._faces: dict[str, _Face] = {}
+        self._unread_member = False
 
     @classmethod
     def of(
@@ -557,13 +560,16 @@ class _Preparation:
         """``prepared`` when it was built for these very inputs, a new one otherwise.
 
         Geometry prepared for another board, archive or plot origin is never
-        measured against.
+        measured against, and neither is geometry prepared while a member of
+        the archive could not be read: the read may succeed this time, and the
+        member may claim a layer.
         """
         if (
             prepared is not None
             and prepared.board is board
             and prepared.archive is archive
             and prepared.use_aux_origin == use_aux_origin
+            and not prepared._unread_member
         ):
             return prepared
         return cls(board, archive, use_aux_origin)
@@ -571,7 +577,9 @@ class _Preparation:
     @cached_property
     def texts(self) -> dict[str, str]:
         """Text of every drill and Gerber member of the archive."""
-        return _member_texts(self.archive)
+        texts = _member_texts(self.archive)
+        self._unread_member = _UNREADABLE in texts.values()
+        return texts
 
     @cached_property
     def claims(self) -> dict[str, list[tuple[str, str | None]]]:
@@ -728,8 +736,8 @@ def measure_via_land_overlap(
         prepared: The plot and land geometry another land-overlap measurement
             of the same ``board``, ``archive`` and ``use_aux_origin`` prepared
             (Issue #12055), reused instead of being rebuilt. The result is the
-            same with or without it, and one prepared for other inputs is
-            ignored.
+            same with or without it, and one prepared for other inputs, or
+            with an archive member it could not read, is ignored.
 
     Returns:
         The ``via_land_overlap`` result to append to ``preflight_results``.

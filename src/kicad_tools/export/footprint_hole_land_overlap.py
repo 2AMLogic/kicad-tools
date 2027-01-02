@@ -617,8 +617,8 @@ def measure_footprint_hole_land_overlap(
         prepared: The plot and land geometry another land-overlap measurement
             of the same ``board``, ``archive`` and ``use_aux_origin`` prepared
             (Issue #12055), reused instead of being rebuilt. The result is the
-            same with or without it, and one prepared for other inputs is
-            ignored.
+            same with or without it, and one prepared for other inputs, or
+            with an archive member it could not read, is ignored.
 
     Returns:
         The ``footprint_hole_land_overlap`` result to append to ``preflight_results``.

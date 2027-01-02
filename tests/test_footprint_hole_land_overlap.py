@@ -1021,14 +1021,33 @@ def _independent(pcb, out, manifest):
     return entries
 
 
-def _run_mixed(tmp_path, monkeypatch, capsys, spoil=None, fail_parse=None):
+def _fail_first_read(monkeypatch, member):
+    """Make the first read of the archive member raise ``OSError``, that one time.
+
+    Returns one entry per read of the member, the failed one included.
+    """
+    reads: list[str] = []
+    read = zipfile.ZipFile.read
+
+    def flaky_read(self, name, *args, **kwargs):
+        if getattr(name, "filename", name) == member:
+            reads.append(member)
+            if len(reads) == 1:
+                raise OSError("transient")
+        return read(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", flaky_read)
+    return reads
+
+
+def _run_mixed(tmp_path, monkeypatch, capsys, spoil=None, fail_parse=None, items=MIXED):
     """Export the mixed board with ``--via-land-overlap``, counting the preparation.
 
     Returns the exported entries, the manifest's, what independent measurements
     of the shipped archive report, and the Gerber parses and land indexes the
     export itself made.
     """
-    pcb, fake_export = _export_fixture(tmp_path, CENTRE, items=MIXED, spoil=spoil, **MIXED_LAYERS)
+    pcb, fake_export = _export_fixture(tmp_path, CENTRE, items=items, spoil=spoil, **MIXED_LAYERS)
     parsed, indexed = _count_preparation(monkeypatch, fail_parse)
     out, exported = _run(
         pcb, monkeypatch, capsys, tmp_path / "manufacturing", fake_export, "--via-land-overlap"
@@ -1143,6 +1162,40 @@ class TestExportEntryPoint:
         }
         assert holes["data"]["coverage"] == COMPLETE
         assert (holes["data"]["distinct_holes"], holes["data"]["overlapping_holes"]) == (1, 1)
+        assert json.dumps(holes) == json.dumps(independent[1])
+        assert manifest == exported
+
+    @pytest.mark.parametrize(
+        ("items", "counts"),
+        [
+            # The via result parses all four plots, blind to the second front mask;
+            # the footprint result then parses the three it can use.
+            pytest.param(MIXED, (7, [2, 2, 2]), id="with-vias"),
+            pytest.param(MIXED[::2], (3, [2]), id="without-vias"),
+        ],
+    )
+    def test_a_preparation_with_an_unread_member_is_not_handed_on(
+        self, tmp_path, monkeypatch, capsys, items, counts
+    ):
+        """Issue #12055: a read that failed once never decides the footprint result.
+
+        The second front mask is named by its X2 attribute alone, so while it
+        cannot be read nothing says the front mask is duplicated. The footprint
+        result reads the archive again and finds both.
+        """
+        reads = _fail_first_read(monkeypatch, "variant-b/F_Mask.gts")
+        exported, manifest, independent, counted = _run_mixed(
+            tmp_path, monkeypatch, capsys, _two_front_masks, items=items
+        )
+
+        assert len(reads) == 4  # the failed read, the footprint result's, two independent ones
+        assert counted == counts
+        holes = exported[1]
+        assert holes["status"] == "WARN"
+        assert holes["data"]["coverage"] == {"status": "partial", "reasons": ["F.Mask:duplicate"]}
+        assert [(row["face"], row["reference"]) for row in holes["data"]["observations"]] == [
+            ("B", "U4")
+        ]
         assert json.dumps(holes) == json.dumps(independent[1])
         assert manifest == exported
 
