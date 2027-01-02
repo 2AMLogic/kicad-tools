@@ -295,8 +295,7 @@ class PlaceRouteOptimizer:
             router: Autorouter to populate
             pcb: PCB containing footprints to load
         """
-        import math
-
+        from kicad_tools.core.geometry import rotate_pad_offset
         from kicad_tools.router.layers import Layer
 
         for fp in pcb.footprints:
@@ -304,18 +303,10 @@ class PlaceRouteOptimizer:
             cx, cy = fp.position
             rotation = fp.rotation
 
-            # Transform pad positions.  KiCad applies the footprint orientation
-            # as a NEGATED angle vs standard CCW math (verified vs pcbnew 10.0.1,
-            # #3739).  Matches PCB.get_pad_position / core.geometry.rotate_pad_offset.
-            rot_rad = math.radians(-rotation)
-            cos_r, sin_r = math.cos(rot_rad), math.sin(rot_rad)
-
             pads = []
             for pad in fp.pads:
                 # Rotate pad position around component center
-                px, py = pad.position
-                rx = px * cos_r - py * sin_r
-                ry = px * sin_r + py * cos_r
+                rx, ry = rotate_pad_offset(pad.position[0], pad.position[1], rotation)
 
                 # Determine if through-hole
                 is_pth = pad.type == "thru_hole"

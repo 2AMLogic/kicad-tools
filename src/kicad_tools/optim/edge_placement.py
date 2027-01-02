@@ -524,14 +524,6 @@ def mating_face_direction(offset_deg: float, rotation_deg: float) -> Vector2D:
     itself).  A footprint rotation therefore *subtracts* from a local
     heading: a mouth pointing +Y (south) at rotation 0 points +X (east) at
     rotation 90.
-
-    Note that :meth:`Component.update_pin_positions` rotates the optimizer's
-    own cached pin offsets the other way; that pre-existing sign
-    inconsistency inside :mod:`kicad_tools.optim` is out of scope here.  The
-    mating-face frame deliberately follows KiCad, because the acceptance
-    criterion is the *exported board* -- the angle written back by
-    ``update_footprint_position`` has to put the real connector mouth
-    off-board.
     """
     theta = math.radians(offset_deg - rotation_deg)
     return Vector2D(math.cos(theta), math.sin(theta))

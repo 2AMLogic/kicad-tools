@@ -49,8 +49,11 @@ void build_component_states(
             rotation = comp.rotation;
         }
 
-        double cos_r = std::cos(rotation * DEG_TO_RAD);
-        double sin_r = std::sin(rotation * DEG_TO_RAD);
+        // Same transform as core.geometry.rotate_pad_offset: KiCad turns a
+        // footprint by the NEGATED angle relative to the standard
+        // counter-clockwise matrix (verified against pcbnew, issue #3739).
+        double cos_r = std::cos(-rotation * DEG_TO_RAD);
+        double sin_r = std::sin(-rotation * DEG_TO_RAD);
 
         ComponentState state;
         state.x = x;
@@ -61,9 +64,9 @@ void build_component_states(
         state.pin_positions.reserve(comp.pin_offsets.size());
 
         for (const auto& [ox, oy, pin_num] : comp.pin_offsets) {
-            double pin_x = x + ox * cos_r - oy * sin_r;
-            double pin_y = y + ox * sin_r + oy * cos_r;
-            state.pin_positions.emplace_back(pin_x, pin_y, pin_num);
+            double rotated_x = ox * cos_r - oy * sin_r;
+            double rotated_y = ox * sin_r + oy * cos_r;
+            state.pin_positions.emplace_back(x + rotated_x, y + rotated_y, pin_num);
         }
 
         comp_state.emplace(ref, std::move(state));
