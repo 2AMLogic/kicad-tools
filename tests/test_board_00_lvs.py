@@ -5,7 +5,7 @@ the committed board 00 artifacts and a deliberately mutated copy.  They
 are fast (sub-second) and hermetic -- they read files only, never spawn
 ``kicad-cli``, and never invoke the router.
 
-Why three tests:
+Coverage
 
 1. **Clean positive** -- guards against a regression that breaks LVS for
    the canonical hello-world board.
@@ -15,6 +15,7 @@ Why three tests:
    on to exit non-zero.
 3. **``_ref_of`` polymorphism** -- locks down the two reference dialects
    the codebase already has to handle.
+4. **Malformed copper** -- a non-finite track cannot hide a short.
 """
 
 from __future__ import annotations
@@ -27,7 +28,9 @@ from kicad_tools.lvs import (
     BoardNetlistMismatch,
     LVSResult,
     _ref_of,
+    compare_copper_netlist,
     compare_netlists,
+    write_lvs_report,
 )
 from kicad_tools.sexp import SExp, parse_file, parse_string
 
@@ -67,6 +70,30 @@ class TestCompareNetlistsCleanOnBoard00:
             f"LVS unexpectedly dirty on the committed board 00 artifacts: {result.mismatches}"
         )
         assert result.mismatches == ()
+
+
+@pytest.mark.parametrize("track_first", [True, False], ids=["first", "last"])
+def test_copper_lvs_rejects_nonfinite_track(
+    board00_artifacts: tuple[Path, Path], tmp_path: Path, track_first: bool
+) -> None:
+    """A NaN endpoint used to hide the LED_ANODE to VCC short in one track order."""
+    sch, pcb = board00_artifacts
+    board = parse_file(pcb)
+    track = parse_string(
+        '(segment (start 152 85.3) (end nan 85) (width 0.5) (layer "F.Cu") (net 1))'
+    )
+    if track_first:
+        board.insert_before("segment", track)
+    else:
+        board.append(track)
+    malformed = tmp_path / "malformed.kicad_pcb"
+    malformed.write_text(board.to_string())
+
+    with pytest.raises(ValueError, match="Copper segment coordinates must be finite"):
+        compare_copper_netlist(sch, malformed)
+    with pytest.raises(ValueError, match="Copper segment coordinates must be finite"):
+        write_lvs_report(sch, malformed, tmp_path)
+    assert not (tmp_path / "lvs.json").exists()
 
 
 def _swap_d1_pad_nets(pcb_path: Path, tmp_dest: Path) -> Path:

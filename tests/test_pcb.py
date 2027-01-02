@@ -69,6 +69,16 @@ def test_parse_pcb(minimal_pcb: Path):
     assert "B.Cu" in layer_names
 
 
+@pytest.mark.parametrize(
+    "start,end",
+    [("nan 0", "1 1"), ("0 -inf", "1 1"), ("0 0", "inf 1"), ("0 0", "1 nan")],
+)
+def test_pcb_rejects_nonfinite_segment_coordinates(start: str, end: str) -> None:
+    segment = f'(segment (start {start}) (end {end}) (width 0.25) (layer "F.Cu") (net 1))'
+    with pytest.raises(ValueError, match="Copper segment coordinates must be finite"):
+        PCB(parse_string(f"(kicad_pcb {segment})"))
+
+
 def test_pcb_nets(minimal_pcb: Path):
     """Parse PCB nets."""
     doc = load_pcb(str(minimal_pcb))

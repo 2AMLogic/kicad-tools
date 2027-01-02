@@ -2630,6 +2630,11 @@ class Segment:
             seg.start = (start.get_float(0) or 0.0, start.get_float(1) or 0.0)
         if end := sexp.find("end"):
             seg.end = (end.get_float(0) or 0.0, end.get_float(1) or 0.0)
+        # A NaN in an endpoint can make copper contact depend on track order.
+        if not all(math.isfinite(v) for v in (*seg.start, *seg.end)):
+            raise ValueError(
+                f"Copper {sexp.tag} coordinates must be finite (start={seg.start}, end={seg.end})"
+            )
         if width := sexp.find("width"):
             seg.width = width.get_float(0) or 0.0
         if layer := sexp.find("layer"):
