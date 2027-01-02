@@ -20,6 +20,87 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2027-01-02
 
+- **PR #12362**: refactor(router): remove unused shortest MST edge helper
+- **PR #12361**: refactor: remove the deprecated router/lattice/gateway.py alias
+- **PR #12356**: refactor(datasheet): remove unused _get_port_letter helper
+- **PR #12364**: refactor: remove uncalled carry_record() from reinforcement sidecar
+- **PR #12360**: refactor: share one clamped segment projection for via warnings and reroute obstacles
+- **PR #12354**: refactor(export): remove the uncalled count_rotation_corrections()
+- **PR #12357**: refactor(optim)!: remove unused point-based placement force helpers
+- **PR #12352**: refactor: remove uncalled PCBEditor.add_silkscreen_text()
+- **PR #12353**: refactor(sch): collect anchors once per cleanup-wires scan
+- **PR #12324**: fix(reason): use the board’s copper layers for A* routing
+- **PR #12185**: fix: cluster bypass capacitors with the IC the shared pairing gives them
+- **PR #12317**: fix: a closed solder-mask opening no longer blocks a pour stitch
+- **PR #12201**: fix(pcb): keep kct pcb add-fiducials sites off board cutouts
+- **PR #12325**: refactor(router): build horizontal and vertical RegionGraph edges in one loop
+- **PR #12313**: refactor(stitch): use one polyline clearance checker for dogleg and extended escape
+- **PR #12300**: refactor: remove orphaned S-expression list-name validator
+- **PR #12198**: fix(schematic): validate power nets on the netlist's connectivity
+- **PR #12307**: fix(sch): refuse a reconnect-pin label that joins crossing wires
+- **PR #12304**: refactor!: remove three uncalled StrategyApplicator helpers
+- **PR #12312**: refactor(drc): select clearance repair targets from resolved copper
+- **PR #12302**: refactor: share the decoded placement conversion between optimizer scoring and decoupling reports
+- **PR #12309**: refactor(cli): consolidate _wants_json copies in format_options
+- **PR #12311**: refactor: share polyline arc-length geometry between reinforcement and ampacity checks
+- **PR #12310**: refactor: remove uncalled RootCauseAnalyzer.analyze_placement_failure()
+- **PR #12314**: fix(sch): connect add-bypass-cap's capacitor to the requested ground net
+- **PR #12306**: fix(cli): share fix-vias profile resolution between resize and relocation
+- **PR #12303**: refactor(router): share the escape-route identity filter for revalidation
+- **PR #12299**: fix(placement): remove misleading PlacementFixer.verify_fixes()
+- **PR #12285**: fix(route-auto): keep a copper ring on vias when the hole minimum rises
+- **PR #12199**: fix(reason): read and edit boards through the shared PCB model
+- **PR #12121**: fix(sch): read rail names in kct sch validate with the shared classifier
+- **PR #12255**: perf(validate): skip unused via outlines in THT/SMD spacing
+- **PR #12271**: fix(drc): share DFM table binding so fix-drc uses check's via warning band
+- **PR #12148**: fix(sch): recognise power symbols from any library in kct sch commands
+- **PR #12211**: fix(stitch): size same-net pad boxes from the pad's own angle
+- **PR #12263**: fix(netlist): recover from empty KiCad exports before parsing
+- **PR #12258**: refactor(export): remove unused _plan_lines and _token_text helpers
+- **PR #12262**: refactor(route): remove the unused off-board preflight
+- **PR #12178**: fix(explain): check each differential pair independently in detect-mistakes
+- **PR #12265**: refactor: share the footprint transform between silkscreen and courtyard checks
+- **Issue #12347** (closed): refactor(router): remove test-only _get_shortest_mst_edge_distance
+- **Issue #12345** (closed): Remove the deprecated router/lattice/gateway.py alias, due to go with the now-closed #6448
+- **Issue #12328** (closed): Remove unused _get_port_letter from datasheet pin layout
+- **Issue #12333** (closed): Remove carry_record(), left uncalled when reinforce sidecar publication became staged
+- **Issue #12315** (closed): Use one clamped segment projection for via warnings and reroute obstacles
+- **Issue #12348** (closed): Remove the uncalled count_rotation_corrections(), superseded by the CPL row review count
+- **Issue #12334** (closed): Remove the uncalled PlacementOptimizer.compute_boundary_force(): its test covers a force model that placement never runs
+- **Issue #12339** (closed): Remove the uncalled PCBEditor.add_silkscreen_text(): its B.SilkS text is not mirrored, unlike kct pcb add-board-info
+- **Issue #12327** (closed): Collect schematic anchors once in sch cleanup-wires
+- **Issue #12318** (closed): Remove the uncalled ImpedanceRule.get_layer_impedances(): on a 2-layer board it reports impedances for In1.Cu and In2.Cu
+- **Issue #12301** (closed): kct reason: route_net fails with 'Layer value not in stack' on boards with inner-layer copper
+- **Issue #12128** (closed): Remove the private bypass-capacitor detector behind kct placement optimize --cluster: it gives one IC every capacitor on a rail
+- **Issue #12253** (closed): Share pad mask geometry so a closed opening cannot block a pour stitch
+- **Issue #12150** (closed): Share the fiducial site search so kct pcb add-fiducials stops placing marks inside board cutouts
+- **Issue #12279** (closed): Build horizontal and vertical RegionGraph edges from one path
+- **Issue #12283** (closed): Use one stitch clearance checker for dogleg and extended escape paths
+- **Issue #12278** (closed): Remove the orphaned S-expression list-name validator
+- **Issue #12164** (closed): Remove the second connectivity graph from Schematic.validate_power_nets: it reports 100 false power problems on our boards
+- **Issue #12291** (closed): kct sch reconnect-pin: label on a pin crossed by two wires joins those wires
+- **Issue #12284** (closed): Remove three uncalled StrategyApplicator helpers: calculate_spread_vector returns a different direction on every Python hash seed
+- **Issue #12277** (closed): Remove the geometry tuple from clearance repair target selection
+- **Issue #12280** (closed): Share the decoded placement conversion between optimizer scoring and decoupling reports
+- **Issue #12282** (closed): Consolidate five CLI _wants_json copies in format_options
+- **Issue #12286** (closed): Share polyline arc-length geometry between PCB reinforcement and ampacity checks
+- **Issue #12292** (closed): Remove the uncalled RootCauseAnalyzer.analyze_placement_failure(): it reports a copper pour as a keepout and a real keepout as a component
+- **Issue #12266** (closed): Share the fallback ground symbol so kct sch add-bypass-cap creates the requested net
+- **Issue #12294** (closed): Share fix-vias profile resolution so tier aliases stop enlarging compliant vias
+- **Issue #12296** (closed): Share the identity filter for escape routes in negotiated and two-phase revalidation
+- **Issue #12251** (closed): Remove the uncalled PlacementFixer.verify_fixes(): an empty fix list is reported as creating every existing conflict
+- **Issue #12242** (closed): fix(route-auto): a raised hole minimum can produce a via with no copper ring
+- **Issue #12151** (closed): Remove the private PCB parser behind kct reason: it crashes on boards that store nets by name, including 26 of our 47
+- **Issue #12104** (closed): Remove two power-rail name matchers from kct sch validate: they miss a GND pin on +1V8 and flag VSS on -5V
+- **Issue #12233** (closed): Skip unused copper outlines for tented fan-out vias in THT/SMD spacing
+- **Issue #12238** (closed): Share DFM table resolution so fix-drc uses the same via warning band as check
+- **Issue #12108** (closed): Replace 26 library-name checks for power symbols with the shared one: kct sch reconnect-pin can rename a whole net
+- **Issue #12171** (closed): Share rotated pad bounds so kct stitch --avoid-pad-overlap stops drilling into neighboring pads
+- **Issue #12228** (closed): Share native netlist export so kct netlist can recover from an empty KiCad output
+- **Issue #12209** (closed): Remove unused export helpers _plan_lines and _token_text
+- **Issue #12229** (closed): Remove the uncalled _offboard_preflight gate left behind in kct route by #5413
+- **Issue #12159** (closed): Remove the private differential-pair matcher from kct detect-mistakes: it misses three USB3 length errors on board 06
+- **Issue #12220** (closed): Share the footprint coordinate transform between silkscreen and courtyard checks
 - **PR #12129**: fix(optim): read shunt values with the shared resistance parser
 - **PR #12254**: fix(validate): require exposed copper before silkscreen_over_pad names a pad
 - **PR #12256**: fix(fix-drc): check every layer a via crosses in mask repairs
