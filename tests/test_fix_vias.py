@@ -117,6 +117,26 @@ class TestGetDesignRules:
         # 0.2 + 2*0.10 = 0.40 < 0.45, so effective_min_diameter = 0.45
         assert diameter == 0.45
 
+    def test_1_5oz_takes_the_2oz_preset(self):
+        """1.5 oz rounds half-up to the 2 oz preset, as relocation does (Issue #12294)."""
+        rules = get_design_rules("jlcpcb", 4, 1.5, None, None)
+        assert rules == (0.2, 0.45, 0.10, 0.15)
+        assert rules == get_design_rules("jlcpcb", 4, 2.0, None, None)
+
+    @pytest.mark.parametrize("mfr", ["jlcpcb-tier1", "jlcpcb_tier1", "jlcpcb_capabilityplus"])
+    def test_partial_sizes_with_tier_spellings(self, mfr):
+        """Each tier spelling fills in the unspecified size from the same profile."""
+        drill, diameter, annular, _ = get_design_rules(mfr, 4, 1.0, 0.3, None)
+        # 0.3 + 2*0.10 = 0.5 exceeds the 0.45 minimum via diameter
+        assert (drill, diameter, annular) == (0.3, 0.5, 0.10)
+        drill, diameter, annular, _ = get_design_rules(mfr, 4, 1.0, None, 0.8)
+        assert (drill, diameter, annular) == (0.2, 0.8, 0.10)
+
+    def test_unknown_manufacturer_warns_and_uses_generic_values(self, capsys):
+        """An unregistered name keeps the generic fallback."""
+        assert get_design_rules("no-such-fab", 4, 1.0, None, None) == (0.3, 0.6, 0.0, 0.2)
+        assert "No configuration found for manufacturer 'no-such-fab'" in capsys.readouterr().err
+
 
 class TestFindAllVias:
     """Tests for find_all_vias function."""
@@ -547,6 +567,53 @@ class TestCLI:
 
         assert drill == 0.2  # Drill meets min (0.2mm for 4-layer)
         assert diameter == 0.45  # Enlarged to min_via_diameter
+
+    @pytest.mark.parametrize("public", [False, True], ids=["standalone", "kct"])
+    @pytest.mark.parametrize("mfr", ["jlcpcb-tier1", "jlcpcb_tier1", "jlcpcb_capabilityplus"])
+    def test_4layer_tier_spellings_share_rules(self, tmp_path: Path, capsys, public, mfr):
+        """Every tier spelling keeps a compliant via and enlarges only the undersized one.
+
+        Aliases used to miss the YAML file name and fall back to generic
+        0.30/0.60 mm targets, enlarging compliant vias (Issue #12294).
+        """
+        import json
+
+        from kicad_tools.cli import main as kct_main
+
+        pcb_file = tmp_path / "tier.kicad_pcb"
+        pcb_file.write_text("""(kicad_pcb
+          (version 20240108)
+          (generator "test")
+          (general (thickness 1.6))
+          (layers
+            (0 "F.Cu" signal)
+            (1 "In1.Cu" signal)
+            (2 "In2.Cu" signal)
+            (31 "B.Cu" signal)
+          )
+          (setup (pad_to_mask_clearance 0))
+          (net 0 "")
+          (net 1 "GND")
+          (via (at 110 95) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net 1) (uuid "ok"))
+          (via (at 130 95) (size 0.40) (drill 0.15) (layers "F.Cu" "B.Cu") (net 1) (uuid "small"))
+        )
+        """)
+        output_file = tmp_path / "fixed.kicad_pcb"
+        argv = [str(pcb_file), "--mfr", mfr, "--format", "json"]
+        entry_point = kct_main if public else main
+        if public:
+            argv.insert(0, "fix-vias")
+
+        assert entry_point([*argv, "--dry-run"]) == 0
+        captured = capsys.readouterr()
+        assert "No configuration found" not in captured.err
+        report = json.loads(captured.out)
+        assert (report["target_drill_mm"], report["target_diameter_mm"]) == (0.2, 0.45)
+        assert [fix["uuid"] for fix in report["fixes"]] == ["small"]
+
+        assert entry_point([*argv, "-o", str(output_file)]) == 0
+        saved = {via[6]: via[3:5] for via in find_all_vias(parse_file(output_file))}
+        assert saved == {"ok": (0.2, 0.45), "small": (0.2, 0.45)}
 
 
 class TestClosestPointOnSegment:
