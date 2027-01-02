@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ..pcb.editor import PCBEditor
 from ..router.grid import RoutingGrid
-from ..router.layers import Layer, LayerStack
+from ..router.layers import Layer, LayerDefinition, LayerStack, LayerType
 from ..router.pathfinder import Router
 from ..router.primitives import Pad, Route, Segment
 from ..router.primitives import Via as RouterVia
@@ -51,6 +51,23 @@ class RoutingDiagnostic:
     suggestions: list[str] = field(default_factory=list)
 
 
+def _board_layer_stack(names: list[str]) -> LayerStack:
+    """Build the obstacle grid in physical order, independent of KiCad layer numbers."""
+    if not names or set(names) == {"F.Cu", "B.Cu"}:
+        return LayerStack.two_layer()
+
+    copper = sorted(map(Layer.from_kicad_name, names), key=lambda layer: layer.stack_order)
+    # The interpreter marks pours as keepouts. Inferring planes would make A*
+    # skip via blockage checks even for existing tracks on those layers.
+    return LayerStack(
+        name="Board copper",
+        layers=[
+            LayerDefinition(layer.kicad_name, i, LayerType.SIGNAL, is_outer=layer.is_outer)
+            for i, layer in enumerate(copper)
+        ],
+    )
+
+
 class ObstacleGridBuilder:
     """Builds a RoutingGrid from PCBState for A* routing.
 
@@ -63,7 +80,7 @@ class ObstacleGridBuilder:
     def __init__(self, state: PCBState, rules: DesignRules, layer_stack: LayerStack | None = None):
         self.state = state
         self.rules = rules
-        self.layer_stack = layer_stack or LayerStack.two_layer()
+        self.layer_stack = layer_stack or _board_layer_stack(state.layers)
 
     def build(self) -> RoutingGrid:
         """Build and return the routing grid."""
@@ -142,16 +159,10 @@ class ObstacleGridBuilder:
 
     @staticmethod
     def _layer_from_string(layer_str: str) -> Layer:
-        """Convert layer string to Layer enum."""
-        layer_map = {
-            "F.Cu": Layer.F_CU,
-            "B.Cu": Layer.B_CU,
-            "In1.Cu": Layer.IN1_CU,
-            "In2.Cu": Layer.IN2_CU,
-            "In3.Cu": Layer.IN3_CU,
-            "In4.Cu": Layer.IN4_CU,
-        }
-        return layer_map.get(layer_str, Layer.F_CU)
+        """Resolve named copper layers, retaining the default for wildcard pads."""
+        if layer_str in ("*.Cu", "F&B.Cu") or not layer_str.endswith(".Cu"):
+            return Layer.F_CU
+        return Layer.from_kicad_name(layer_str)
 
     def _add_trace_to_grid(self, grid: RoutingGrid, trace: TraceState) -> None:
         """Add an existing trace to the grid as an obstacle."""
@@ -219,7 +230,7 @@ class InterpreterConfig:
     use_astar: bool = True  # Use A* pathfinding instead of simple L-routing
     astar_weight: float = 1.0  # A* weight (1.0=optimal, >1.0=faster)
     use_negotiated: bool = False  # Use negotiated congestion routing
-    layer_count: int = 2  # Number of copper layers
+    layer_count: int = 2  # Fallback preset for boards without a copper layer table
 
     # Manufacturer identifier (Issue #2708)
     # Optional; when set (e.g., ``"jlcpcb-tier1"``), it is forwarded to the
@@ -305,12 +316,14 @@ class CommandInterpreter:
         return self._design_rules
 
     def _get_layer_stack(self) -> LayerStack:
-        """Get layer stack based on config."""
-        if self.config.layer_count == 2:
-            return LayerStack.two_layer()
-        elif self.config.layer_count == 4:
+        """Use the board's copper layers before falling back to a configured preset."""
+        if copper := self.pcb.copper_layers:
+            return _board_layer_stack([layer.name for layer in copper])
+        if len(self.state.layers) > 2:
+            return _board_layer_stack(self.state.layers)
+        if self.config.layer_count == 4:
             return LayerStack.four_layer_sig_gnd_pwr_sig()
-        elif self.config.layer_count >= 6:
+        if self.config.layer_count >= 6:
             return LayerStack.six_layer_sig_gnd_sig_sig_pwr_sig()
         return LayerStack.two_layer()
 
@@ -853,7 +866,7 @@ class CommandInterpreter:
             reason = "path_congested"
             suggestions.append("Path between pads is congested")
             suggestions.append("Try routing on a different layer")
-            if self.config.layer_count == 2:
+            if grid.num_layers == 2:
                 suggestions.append("Consider using a 4-layer board for more routing flexibility")
 
         # Check congestion between source and target
