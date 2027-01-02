@@ -6,12 +6,15 @@ The interpreter bridges the gap between:
 - Precise PCB modifications (add segment from A to B on layer L)
 
 It uses the existing kicad-tools infrastructure:
-- PCBEditor for modifications
+- PCBEditor for placement and zones
+- PCB, the shared board model, for adding and removing tracks and vias
 - Router for pathfinding (A* with obstacle avoidance)
 - DRC for verification
 """
 
+import math
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 from ..pcb.editor import PCBEditor
@@ -20,6 +23,7 @@ from ..router.layers import Layer, LayerStack
 from ..router.pathfinder import Router
 from ..router.primitives import Pad, Route, Segment
 from ..router.rules import DesignRules
+from ..schema.pcb import PCB
 from .commands import (
     AddViaCommand,
     Command,
@@ -223,6 +227,13 @@ class CommandInterpreter:
     ):
         self.pcb_path = Path(pcb_path)
         self.editor = PCBEditor(str(pcb_path))
+        if self.editor.doc is None:
+            raise FileNotFoundError(f"PCB file not found: {self.pcb_path}")
+        # Tracks and vias are added and removed through the shared PCB model.
+        # It refers to each net the way this board does, by number or (KiCad
+        # 10) by name, so copper keeps its net on a board with no net table.
+        # It edits the tree the editor saves.
+        self.pcb = PCB(self.editor.doc, self.pcb_path)
         self.config = config or InterpreterConfig()
         self.regions = regions or []
 
@@ -293,6 +304,29 @@ class CommandInterpreter:
         """Invalidate routing grid cache (after modifications)."""
         self._routing_grid = None
         self._router = None
+
+    def _to_board(self, x: float, y: float) -> tuple[float, float]:
+        """Convert a sheet position to the board-relative one ``PCB`` works in.
+
+        The state, the routing grid and every command use sheet coordinates.
+        """
+        ox, oy = self.pcb.board_origin
+        return (x - ox, y - oy)
+
+    def _add_track(
+        self, net: str, path: list[tuple[float, float]], width: float, layer: str
+    ) -> float:
+        """Add a track for ``net`` along a sheet-coordinate path; return its length in mm."""
+        points = [self._to_board(x, y) for x, y in path]
+        self.pcb.add_trace(
+            points[0], points[-1], width=width, layer=layer, net=net, waypoints=points[1:-1]
+        )
+        return sum(math.dist(a, b) for a, b in pairwise(path))
+
+    def _add_via(self, net: str, position: tuple[float, float], size: float, drill: float) -> None:
+        """Add a through via for ``net`` at a sheet position."""
+        x, y = self._to_board(*position)
+        self.pcb.add_via(x, y, size=size, drill=drill, net=net)
 
     def execute(self, command: Command) -> CommandResult:
         """Execute a command and return the result."""
@@ -581,27 +615,17 @@ class CommandInterpreter:
             if route and route.segments:
                 # Route found - add tracks to PCB
                 for seg in route.segments:
-                    path = [(seg.x1, seg.y1), (seg.x2, seg.y2)]
-                    tracks = self.editor.add_track(
+                    total_length += self._add_track(
                         cmd.net,
-                        path,
-                        width=trace_width,
-                        layer=seg.layer.kicad_name,
+                        [(seg.x1, seg.y1), (seg.x2, seg.y2)],
+                        trace_width,
+                        seg.layer.kicad_name,
                     )
-                    if tracks:
-                        for t in tracks:
-                            length = (
-                                (t.end.x - t.start.x) ** 2 + (t.end.y - t.start.y) ** 2
-                            ) ** 0.5
-                            total_length += length
 
                 # Add vias
                 for via in route.vias:
-                    self.editor.add_via(
-                        position=(via.x, via.y),
-                        net_name=cmd.net,
-                        size=self.config.via_size,
-                        drill=self.config.via_drill,
+                    self._add_via(
+                        cmd.net, (via.x, via.y), self.config.via_size, self.config.via_drill
                     )
                     vias_added += 1
 
@@ -654,21 +678,10 @@ class CommandInterpreter:
             if path:
                 # Add tracks
                 layer = cmd.prefer_layer or "F.Cu"
-                tracks = self.editor.add_track(
-                    cmd.net,
-                    path,
-                    width=trace_width,
-                    layer=layer,
-                )
-
-                if tracks:
-                    successful_routes += 1
-                    for t in tracks:
-                        length = ((t.end.x - t.start.x) ** 2 + (t.end.y - t.start.y) ** 2) ** 0.5
-                        total_length += length
-
-                    if via_used:
-                        vias_added += 1
+                total_length += self._add_track(cmd.net, path, trace_width, layer)
+                successful_routes += 1
+                if via_used:
+                    vias_added += 1
             else:
                 failed_routes.append(
                     RoutingDiagnostic(
@@ -1014,30 +1027,9 @@ class CommandInterpreter:
 
     def _delete_net_routing(self, net_name: str) -> int:
         """Delete all traces and vias for a net."""
-        if not self.editor.doc:
-            return 0
-
-        net_num = self.editor.get_net_number(net_name)
-        if net_num == 0:
-            return 0
-
-        deleted = 0
-        to_remove = []
-
-        for child in self.editor.doc.children:
-            # Skip atoms (non-list nodes)
-            if child.is_atom:
-                continue
-            if child.name in ("segment", "via"):
-                net_node = child.find("net")
-                if net_node and int(net_node.get_first_atom()) == net_num:
-                    to_remove.append(child)
-
-        for node in to_remove:
-            self.editor.doc.children.remove(node)
-            deleted += 1
-
-        return deleted
+        segments = [seg for seg in self.pcb.segments if seg.net_name == net_name]
+        vias = [via for via in self.pcb.vias if via.net_name == net_name]
+        return self.pcb.remove_segments(segments) + self.pcb.remove_vias(vias)
 
     def _delete_traces_near(
         self,
@@ -1047,51 +1039,16 @@ class CommandInterpreter:
         net: str | None = None,
         layer: str | None = None,
     ) -> int:
-        """Delete traces within radius of a point."""
-        if not self.editor.doc:
-            return 0
-
-        net_num = self.editor.get_net_number(net) if net else None
-        deleted = 0
-        to_remove = []
-
-        for child in self.editor.doc.children:
-            # Skip atoms
-            if child.is_atom:
-                continue
-            if child.name == "segment":
-                # Check net
-                if net_num:
-                    seg_net = child.find("net")
-                    if seg_net and int(seg_net.get_first_atom()) != net_num:
-                        continue
-
-                # Check layer
-                if layer:
-                    seg_layer = child.find("layer")
-                    if seg_layer and str(seg_layer.get_first_atom()) != layer:
-                        continue
-
-                # Check distance
-                start = child.find("start")
-                end = child.find("end")
-                if start and end:
-                    s_atoms = start.get_atoms()
-                    e_atoms = end.get_atoms()
-                    sx = float(s_atoms[0]) if s_atoms else 0
-                    sy = float(s_atoms[1]) if len(s_atoms) > 1 else 0
-                    ex = float(e_atoms[0]) if e_atoms else 0
-                    ey = float(e_atoms[1]) if len(e_atoms) > 1 else 0
-
-                    # Check if segment passes near point
-                    if self._point_near_segment(x, y, sx, sy, ex, ey, radius):
-                        to_remove.append(child)
-
-        for node in to_remove:
-            self.editor.doc.children.remove(node)
-            deleted += 1
-
-        return deleted
+        """Delete traces within radius of a sheet-coordinate point."""
+        px, py = self._to_board(x, y)
+        near = [
+            seg
+            for seg in self.pcb.segments
+            if (not net or seg.net_name == net)
+            and (not layer or seg.layer == layer)
+            and self._point_near_segment(px, py, *seg.start, *seg.end, radius)
+        ]
+        return self.pcb.remove_segments(near)
 
     def _point_near_segment(
         self,
@@ -1125,15 +1082,17 @@ class CommandInterpreter:
 
     def _execute_via(self, cmd: AddViaCommand) -> CommandResult:
         """Execute a via command."""
+        if cmd.net not in self.state.nets:
+            return CommandResult(
+                success=False,
+                command_type=CommandType.ADD_VIA,
+                message=f"Net {cmd.net} not found",
+            )
+
         size = cmd.size or self.config.via_size
         drill = cmd.drill or self.config.via_drill
 
-        self.editor.add_via(
-            position=cmd.position,
-            net_name=cmd.net,
-            size=size,
-            drill=drill,
-        )
+        self._add_via(cmd.net, cmd.position, size, drill)
 
         self.modifications.append(
             f"Added via for {cmd.net} at ({cmd.position[0]:.1f}, {cmd.position[1]:.1f})"

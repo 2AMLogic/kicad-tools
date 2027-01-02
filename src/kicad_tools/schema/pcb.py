@@ -5389,8 +5389,11 @@ class PCB:
             if child.is_atom or child.name != "segment":
                 continue
 
-            # Check UUID match
+            # Check UUID match.  Pre-KiCad-7 boards spell the id ``(tstamp
+            # ...)``, which ``Segment.from_sexp`` reads into ``uuid`` too.
             uuid_node = child.find("uuid")
+            if uuid_node is None:
+                uuid_node = child.find("tstamp")
             if uuid_node:
                 seg_uuid = uuid_node.get_string(0) or ""
                 if seg_uuid in uuids_to_remove:
@@ -5503,8 +5506,10 @@ class PCB:
             if child.is_atom or child.name != "via":
                 continue
 
-            # Check UUID match
+            # Check UUID match (``tstamp`` on pre-KiCad-7 boards, as above)
             uuid_node = child.find("uuid")
+            if uuid_node is None:
+                uuid_node = child.find("tstamp")
             if uuid_node:
                 via_uuid = uuid_node.get_string(0) or ""
                 if via_uuid in uuids_to_remove:
