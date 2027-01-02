@@ -479,7 +479,24 @@ class JLCOpenAPIClient:
         return parts
 
     def get_component_inventory(self, codes: list[str]) -> ComponentInventory:
-        """Preserve row coverage and original fetch time using the signed client."""
+        """Preserve row coverage and original fetch time using the signed client.
+
+        Rows are returned exactly as the server sent them, with no ``Part``
+        projection, so a missing or malformed ``stockCount`` stays
+        distinguishable from a verified zero.
+
+        Args:
+            codes: LCSC part numbers, sorted and de-duplicated in the request.
+                Blank entries are dropped; if none remain, no request is made
+                and the result has no rows and no observation time.
+
+        Raises:
+            JLCIncompleteResponseError: the response envelope succeeded but
+                ``data`` was not a list.
+            JLCAPIError (and subclasses): transport, auth, permission, IP
+                whitelist, or quota failures, exactly as for
+                :meth:`get_component_detail_by_codes`.
+        """
         cleaned = sorted({c.strip().upper() for c in codes if c and c.strip()})
         if not cleaned:
             return ComponentInventory((), None)
@@ -489,44 +506,6 @@ class JLCOpenAPIClient:
         if not isinstance(data, list):
             raise JLCIncompleteResponseError("Non-list component-detail payload")
         return ComponentInventory(tuple(data), observed)
-
-    def get_component_detail_raw(self, codes: list[str]) -> list[dict[str, Any]]:
-        """Return raw per-code response objects, with no ``Part`` projection.
-
-        Unlike :meth:`get_component_detail_by_codes`, this performs **no**
-        field coercion: ``stockCount`` is returned exactly as the server sent
-        it (absent, ``null``, a string, negative, or a genuine non-negative
-        int), so a caller that must distinguish verified-zero stock from
-        unknown/missing/malformed evidence has the raw material to do so
-        instead of silently observing ``Part.stock == 0`` for both.
-
-        Args:
-            codes: LCSC part numbers. Blank entries are dropped; an empty
-                result after cleaning returns ``[]`` without a request.
-
-        Returns:
-            The raw ``data`` list entries that are JSON objects (non-object
-            entries are dropped, not coerced). Codes with no match are simply
-            absent -- this method does not report per-code misses itself.
-
-        Raises:
-            JLCIncompleteResponseError: the response envelope succeeded but
-                ``data`` was not a list.
-            JLCAPIError (and subclasses): transport, auth, permission, IP
-                whitelist, or quota failures, exactly as for
-                :meth:`get_component_detail_by_codes`.
-        """
-        cleaned = [c.strip().upper() for c in codes if c and c.strip()]
-        if not cleaned:
-            return []
-
-        result = self._post_signed(COMPONENT_DETAIL_PATH, {"componentCodes": cleaned})
-        data = result.get("data")
-        if not isinstance(data, list):
-            raise JLCIncompleteResponseError(
-                "JLCPCB open-platform returned a non-list component-detail payload."
-            )
-        return [component for component in data if isinstance(component, dict)]
 
     def close(self) -> None:
         """Close the underlying HTTP session, if any."""
