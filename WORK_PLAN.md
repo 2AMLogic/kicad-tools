@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2027-01-02T10:35:01Z (snapshot; compare against live labels)_
+_Generated: 2027-01-02T17:35:34Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,15 +18,14 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#12203**: Remove two clearance filters that let kct pcb move-via --check short a buried via to a through via
+_None._
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
 - **#12111**: Remove the old via-sliding code from kct fix-drc: it skips hole-to-hole findings and moves unrelated vias *(held)*
-- **#12137**: Use one parser for voltages in net names: kct analyze electrical-rating fails capacitors on EN_12V, kct check skips LEDs on +3V3_A
-- **#12375**: Main verification CI is red
+- **#12432**: Main verification CI is red
 
 ## Ready
 
@@ -44,33 +43,25 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#12137**: Use one parser for voltages in net names: kct analyze electrical-rating fails capacitors on EN_12V, kct check skips LEDs on +3V3_A
-- **#12203**: Remove two clearance filters that let kct pcb move-via --check short a buried via to a through via
-- **#12297**: Use the shared segment distance in copper connectivity and inspection
-- **#12330**: Skip discarded component and property checks in kct sync analysis
-- **#12340**: Use the shared Edge.Cuts reader for board metrics and pour-slot laminate geometry
-- **#12349**: Share pre-edit waiver snapshots between pcb prune and fix-drc
-- **#12350**: refactor: remove test-only _board_base_clearance wrapper from route_cmd
-- **#12351**: Use one stroked-fill fragment search for copper connectivity and the Board 06 pour audit
-- **#12375**: Main verification CI is red
+- **#12429**: Share the PCB track and via net-reference builder across schema and S-expression writes
+- **#12430**: Remove the uncalled escape_endpoint_copper_extent(): it still reports copper for a stub that is on another net or never touches the pad
+- **#12432**: Main verification CI is red
+- **#12434**: Remove the uncalled classify_from_pin_type(): it returns POWER for the ground and switch-node cases classify_net() handles
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#12246**: fix: read voltages in net names with one parser for analyze electrical-rating and the kct check LED rule
-- **#12305**: refactor(geometry): use the shared segment distance in copper connectivity and inspection
+- **#12435**: refactor: remove the uncalled classify_from_pin_type()
+- **#12436**: refactor: share the PCB net-reference builder across schema and S-expression writes
+- **#12437**: refactor(router): remove uncalled escape_endpoint_copper_extent()
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
 - **#12022**: chore(loom): resync installed Loom to v0.20.217 *(held: champion merge-risk hold)*
-- **#12359**: refactor(cli): share the pre-edit waiver snapshot between pcb prune and fix-drc — closes #12349
-- **#12363**: refactor(analysis): read laminate contours through the shared Edge.Cuts reader — closes #12340
-- **#12365**: refactor(connectivity): share one stroked-fill fragment search — closes #12351
-- **#12368**: perf: walk the schematic BOM once in kct sync analysis — closes #12330
-- **#12369**: refactor: remove test-only _board_base_clearance wrapper from route_cmd — closes #12350
+- **#12433**: test: give three extended-tier tests time limits that fit a slow runner — closes #12432
 
 ## Proposed
 
@@ -80,8 +71,7 @@ Issues carrying `loom:curated`.
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#11450**: ci-image.yml cannot publish an image for a new KiCad pin before the bump PR merges (stage-2 base-digest check makes pin-bump PRs red until it exists) *(curated)* *(held)*
-- **#12350**: refactor: remove test-only _board_base_clearance wrapper from route_cmd *(curated)*
-- **#12375**: Main verification CI is red *(curated)*
+- **#12432**: Main verification CI is red *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -150,14 +140,24 @@ Issues carrying `loom:curated`.
 - **#12343**: Remove the coupled-router import from match-group tuning by sharing the segment prefilter *(hermit)* *(held)*
 - **#12344**: Remove the unwired block-aware placement vector: at 90 degrees it turns block members opposite to their pads *(hermit)* *(held)*
 - **#12346**: Remove the uncalled cpwg_geometry_for_impedance(): asked for 90 ohm at 0.2 mm width, it returns 72.7 ohm geometry *(hermit)* *(held)*
-- **#12355**: Pass one strict board analysis through the CI net-status gate *(hermit)*
-- **#12366**: Share explicit pour layer selection across routing and plane-split checks *(hermit)*
-- **#12367**: Remove the never-raised GridSafetyError: catching it does nothing, because kct route prints its own refusal instead *(hermit)*
-- **#12370**: Remove the uncalled PlacementSIAnalyzer.get_impedance_for_net() and get_width_for_impedance(): the first ignores the net and answers 136 ohm for a net that does not exist *(hermit)*
-- **#12371**: Replace the stitch via-clearance forwarding function with a compatibility import *(hermit)*
-- **#12372**: Remove the uncalled TransmissionLine.differential_microstrip(): on an inner layer it reports 122 ohm where the stripline model gives 94 ohm *(hermit)*
-- **#12373**: Use the shared grouping-constraint loader in kct constraints check: its private copy passes a misspelled constraint type as 'No constraint conflicts' *(hermit)*
-- **#12374**: Remove the uncalled PlacementOptimizer.compute_torques(): it reports zero torque on a part the optimizer is turning *(hermit)*
+- **#12355**: Pass one strict board analysis through the CI net-status gate *(hermit)* *(held)*
+- **#12367**: Remove the never-raised GridSafetyError: catching it does nothing, because kct route prints its own refusal instead *(hermit)* *(held)*
+- **#12370**: Remove the uncalled PlacementSIAnalyzer.get_impedance_for_net() and get_width_for_impedance(): the first ignores the net and answers 136 ohm for a net that does not exist *(hermit)* *(held)*
+- **#12372**: Remove the uncalled TransmissionLine.differential_microstrip(): on an inner layer it reports 122 ohm where the stripline model gives 94 ohm *(hermit)* *(held)*
+- **#12378**: Remove the uncalled PlacementFeedbackLoop.analyze_placement_impact(): it only copies strategy fields, yet refuses without a board it never reads *(hermit)* *(held)*
+- **#12380**: Remove the test-only schematic wire overlap wrapper and assert the bounds used by junction gating *(hermit)* *(held)*
+- **#12381**: Remove kct route --bus-mode and --bus-spacing: all three modes and every spacing produce identical copper *(hermit)* *(held)*
+- **#12384**: Remove the never-enabled detect_via_conflicts pass in merge_routes_into_pcb(): it deletes a via and leaves its net open *(hermit)* *(held)*
+- **#12395**: Remove the uncalled suggest_improvement(): it returns None but leaves other components moved *(hermit)* *(held)*
+- **#12399**: Remove the uncalled recommend_grid_for_board_size(): for a 200x120 mm board it recommends a grid coarser than the router's clearance / 2 rule *(hermit)* *(held)*
+- **#12402**: Remove the uncalled get_clusters() and validate_cluster_distances(): the latter flags a correctly placed bypass cap *(hermit)* *(held)*
+- **#12415**: Remove the never-wired find_nets_in_foreign_budgets() spike helper: the softstart 10/10 target it was kept for was reached without it *(hermit)* *(held)*
+- **#12416**: Remove the uncalled PCBReasoningAgent.fix_shorts(): it deletes good GND traces, leaves the short and reports success *(hermit)* *(held)*
+- **#12421**: Remove the uncalled Autorouter.get_escape_statistics(): it reports 64 pins escaped when only 28 were *(hermit)* *(held)*
+- **#12429**: Share the PCB track and via net-reference builder across schema and S-expression writes *(hermit)*
+- **#12430**: Remove the uncalled escape_endpoint_copper_extent(): it still reports copper for a stub that is on another net or never touches the pad *(hermit)*
+- **#12431**: Remove the test-only PCBBlock.route_to_port(): on LDOBlock its GND stub runs straight through the EN pad *(hermit)* *(held)*
+- **#12434**: Remove the uncalled classify_from_pin_type(): it returns POWER for the ground and switch-node cases classify_net() handles *(hermit)*
 
 ## Epics
 
@@ -170,15 +170,15 @@ Issues carrying `loom:curated`.
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 1 |
-| Very important | 1 |
-| Important | 3 |
+| Very important | 0 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 9 |
+| In Progress (`loom:building`) | 4 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 2 |
-| Approved PRs awaiting merge | 6 |
-| Curated | 6 |
-| Architect / Hermit proposals | 73 |
+| PRs awaiting review | 3 |
+| Approved PRs awaiting merge | 2 |
+| Curated | 5 |
+| Architect / Hermit proposals | 83 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
 

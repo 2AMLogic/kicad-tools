@@ -20,6 +20,69 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2027-01-02
 
+- **PR #12428**: refactor(validate): remove unused CopperContactGraph.terminal_components()
+- **PR #12425**: refactor(router): remove uncalled ViaConflictManager.find_all_via_conflicts()
+- **PR #12427**: refactor(router): remove the never-read Router clearance-radius cache
+- **PR #12424**: refactor(patterns): share the missing-component-map check across placement patterns
+- **PR #12426**: refactor(creepage): share one net key across census, rule export and router
+- **PR #12423**: refactor(cli): test the fix-annotation rename plan directly and drop the test-only predicate
+- **PR #12412**: refactor: share the IPC-2221 trace-width calculation across DRC, routing advice and rule export
+- **PR #12413**: fix(analysis): reject repeated JSON keys in fuse and resistor rating checks
+- **PR #12410**: refactor: share the legacy pad-island traversal
+- **PR #12409**: refactor(pcb): remove the unused _pad_copper_contains helper
+- **PR #12411**: refactor(router): share core segment distances in plane-via and relief checks
+- **PR #12407**: refactor: remove uncalled validation summary helpers
+- **PR #12408**: test: remove unused connectivity CLI test helper
+- **PR #12401**: refactor: replace the stitch via-clearance forwarding function with a compatibility alias
+- **PR #12393**: fix: use the shared grouping-constraint loader in kct constraints check
+- **PR #12390**: refactor(optim): share serial and threaded placement fitness calculation
+- **PR #12394**: refactor: share explicit pour layer selection across routing and plane-split checks
+- **PR #12387**: refactor(parts): remove uncalled JLCOpenAPIClient.get_component_detail_raw()
+- **PR #12391**: refactor(router): share the lattice and mesh via-in-pad tier check
+- **PR #12389**: refactor: remove unused PlacementOptimizer.compute_torques()
+- **PR #12392**: fix(placement): save JSON refinement commits and report the correct move count
+- **PR #12388**: refactor(pcb): reuse the 3D model number formatter in LCSC synthesis
+- **PR #12385**: perf(router): keep Python searches off CPython stack-chunk boundaries
+- **PR #12305**: refactor(geometry): use the shared segment distance in copper connectivity and inspection
+- **PR #12272**: fix(validate): check via pairs whose spans overlap without a common endpoint
+- **PR #12246**: fix: read voltages in net names with one parser for analyze electrical-rating and the kct check LED rule
+- **PR #12368**: perf: walk the schematic BOM once in kct sync analysis
+- **PR #12369**: refactor: remove test-only _board_base_clearance wrapper from route_cmd
+- **PR #12359**: refactor(cli): share the pre-edit waiver snapshot between pcb prune and fix-drc
+- **PR #12363**: refactor(analysis): read laminate contours through the shared Edge.Cuts reader
+- **PR #12365**: refactor(connectivity): share one stroked-fill fragment search
+- **Issue #12414** (closed): Remove the unused CopperContactGraph.terminal_components() query
+- **Issue #12422** (closed): Remove the uncalled ViaConflictManager.find_all_via_conflicts() batch wrapper
+- **Issue #12418** (closed): Remove the never-read Router._clearance_radii cache: it is filled on every Router construction and no search reads it
+- **Issue #12420** (closed): Share the missing-component-map check across six placement patterns
+- **Issue #12419** (closed): Share the single-leading-slash net key across creepage, rule export and pairwise clearance
+- **Issue #12417** (closed): Exercise the fix-annotation rename plan directly and remove the test-only reassignment predicate
+- **Issue #12398** (closed): Share the IPC-2221 trace-width calculation across DRC, routing advice, and rule export
+- **Issue #12404** (closed): Share one duplicate-key guard across analysis sidecar checkers: fuse_rating turns fail into pass on a repeated key
+- **Issue #12403** (closed): Use one pad-island traversal for legacy net status and connectivity validation
+- **Issue #12397** (closed): Remove the unused _pad_copper_contains helper from PCB reinforcement
+- **Issue #12396** (closed): Share scalar segment distances between plane-via reservation and relief diagnostics
+- **Issue #12406** (closed): Remove the uncalled format_validation_summary() and summarize_issues_by_type(), left behind when both board scripts stopped calling them
+- **Issue #12400** (closed): Remove the unused connectivity CLI test helper that always returns empty stdout
+- **Issue #12371** (closed): Replace the stitch via-clearance forwarding function with a compatibility import
+- **Issue #12373** (closed): Use the shared grouping-constraint loader in kct constraints check: its private copy passes a misspelled constraint type as 'No constraint conflicts'
+- **Issue #12405** (closed): Main verification CI is red
+- **Issue #12379** (closed): Share the serial and threaded evolutionary placement fitness calculation
+- **Issue #12366** (closed): Share explicit pour layer selection across routing and plane-split checks
+- **Issue #12382** (closed): Remove the uncalled JLCOpenAPIClient.get_component_detail_raw(), superseded by get_component_inventory()
+- **Issue #12377** (closed): Share the lattice and mesh via-in-pad tier check and correct its comparison with grid escape
+- **Issue #12374** (closed): Remove the uncalled PlacementOptimizer.compute_torques(): it reports zero torque on a part the optimizer is turning
+- **Issue #12383** (closed): Share one commit-and-save step between both kct placement refine front ends: --json reports committed: true and writes nothing
+- **Issue #12386** (closed): Reuse the 3D model number formatter in LCSC synthesis and test the emitted offset bytes
+- **Issue #12375** (closed): Main verification CI is red
+- **Issue #12297** (closed): Use the shared segment distance in copper connectivity and inspection
+- **Issue #12203** (closed): Remove two clearance filters that let kct pcb move-via --check short a buried via to a through via
+- **Issue #12137** (closed): Use one parser for voltages in net names: kct analyze electrical-rating fails capacitors on EN_12V, kct check skips LEDs on +3V3_A
+- **Issue #12330** (closed): Skip discarded component and property checks in kct sync analysis
+- **Issue #12350** (closed): refactor: remove test-only _board_base_clearance wrapper from route_cmd
+- **Issue #12349** (closed): Share pre-edit waiver snapshots between pcb prune and fix-drc
+- **Issue #12340** (closed): Use the shared Edge.Cuts reader for board metrics and pour-slot laminate geometry
+- **Issue #12351** (closed): Use one stroked-fill fragment search for copper connectivity and the Board 06 pour audit
 - **PR #12362**: refactor(router): remove unused shortest MST edge helper
 - **PR #12361**: refactor: remove the deprecated router/lattice/gateway.py alias
 - **PR #12356**: refactor(datasheet): remove unused _get_port_letter helper
