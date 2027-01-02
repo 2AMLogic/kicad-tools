@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2027-01-02T20:16:34Z (snapshot; compare against live labels)_
+_Generated: 2027-01-02T20:29:01Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -149,6 +149,7 @@ Issues carrying `loom:curated`.
 - **#12416**: Remove the uncalled PCBReasoningAgent.fix_shorts(): it deletes good GND traces, leaves the short and reports success *(hermit)* *(held)*
 - **#12421**: Remove the uncalled Autorouter.get_escape_statistics(): it reports 64 pins escaped when only 28 were *(hermit)* *(held)*
 - **#12431**: Remove the test-only PCBBlock.route_to_port(): on LDOBlock its GND stub runs straight through the EN pad *(hermit)* *(held)*
+- **#12441**: Remove the uncalled RoutingGrid.create_expanded(): its grid routed 41 of 100 traces under clearance in a narrow channel *(hermit)* *(held)*
 
 ## Epics
 
