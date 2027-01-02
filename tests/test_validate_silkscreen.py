@@ -72,6 +72,7 @@ from kicad_tools.validate.rules.silkscreen import (
     check_silk_edge_clearance,
     check_silk_over_copper,
     check_silk_overlap,
+    check_silkscreen_over_pads,
 )
 
 
@@ -157,6 +158,92 @@ def _thru_hole_pad(
         layers=["*.Cu", "*.Mask"],
         drill=0.8,
     )
+
+
+# ---------------------------------------------------------------------------
+# silkscreen_over_pad (legacy centroid rule)
+# ---------------------------------------------------------------------------
+
+
+class TestSilkscreenOverPadExposure:
+    """The legacy rule only names pads with exposed copper (Issue #12197)."""
+
+    FACES = pytest.mark.parametrize(
+        ("side", "silk"),
+        [("F", "F.SilkS"), ("F", "F.Silkscreen"), ("B", "B.SilkS"), ("B", "B.Silkscreen")],
+    )
+
+    @staticmethod
+    def _pad(number, *layers):
+        pad = _smd_pad(number=number, position=(0.0, 0.0))
+        pad.layers = list(layers)
+        return pad
+
+    @staticmethod
+    def _found(pads, side, silk, *, hidden=False, rules=None):
+        pcb = _empty_pcb()
+        text = _ref_text(position=(0.0, 0.0), layer=silk, hidden=hidden)
+        pcb._footprints.append(_make_footprint(layer=f"{side}.Cu", pads=pads, texts=[text]))
+        violations = check_silkscreen_over_pads(pcb, rules or _rules()).violations
+        return [(v.severity, v.layer, v.items) for v in violations]
+
+    @FACES
+    @pytest.mark.parametrize(
+        ("order", "named"),
+        [("w", None), ("wl", "pad 1"), ("lw", "pad 1")],
+        ids=["window", "window-land", "land-window"],
+    )
+    def test_stencil_window_never_hides_the_land(self, side, silk, order, named):
+        made = {
+            "w": self._pad("", f"{side}.Paste"),
+            "l": self._pad("1", f"{side}.Cu", f"{side}.Mask"),
+        }
+        pads = [made[key] for key in order]
+        expected = [("error", silk, ("U1", named))] if named else []
+        assert self._found(pads, side, silk) == expected
+        assert self._found(pads, side, silk, hidden=True) == []
+
+    @FACES
+    def test_copper_and_mask_must_share_the_footprint_face(self, side, silk):
+        other = "B" if side == "F" else "F"
+        for layers in (
+            (f"{side}.Cu",),
+            (f"{side}.Mask",),
+            (f"{side}.Cu", f"{other}.Mask"),
+            (f"{other}.Cu", f"{side}.Mask"),
+            (f"{other}.Cu", f"{other}.Mask"),
+        ):
+            assert self._found([self._pad("1", *layers)], side, silk) == [], layers
+
+    @FACES
+    @pytest.mark.parametrize(
+        "layers",
+        [("F&B.Cu", "F&B.Mask"), ("F&B.Cu", "*.Mask"), ("*.Cu", "*.Mask"), ()],
+        ids=["outer-selectors", "outer-copper", "wildcards", "undeclared"],
+    )
+    def test_selectors_and_undeclared_layers_stay_exposed(self, side, silk, layers):
+        found = self._found([self._pad("1", *layers)], side, silk)
+        assert found == [("error", silk, ("U1", "pad 1"))]
+
+    def test_silk_over_copper_reads_the_outer_copper_selector(self):
+        pcb = _empty_pcb()
+        pad = self._pad("1", "F&B.Cu", "*.Mask")
+        text = _ref_text(position=(0.0, 0.0))
+        pcb._footprints.append(_make_footprint(pads=[pad], texts=[text]))
+        assert [v.items[1] for v in check_silk_over_copper(pcb, _rules()).violations] == [
+            "U1 pad 1"
+        ]
+
+    def test_opposite_face_silk_is_ignored(self):
+        pads = [self._pad("1", "*.Cu", "*.Mask")]
+        assert self._found(pads, "F", "B.SilkS") == []
+        assert self._found(pads, "B", "F.SilkS") == []
+
+    def test_warning_profiles_are_unchanged(self):
+        rules = dataclasses.replace(_rules(), silk_exposed_copper_is_error=False)
+        pads = [self._pad("", "F.Paste"), self._pad("1", "F.Cu", "F.Mask")]
+        found = self._found(pads, "F", "F.SilkS", rules=rules)
+        assert found == [("warning", "F.SilkS", ("U1", "pad "))]
 
 
 # ---------------------------------------------------------------------------
