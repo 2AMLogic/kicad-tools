@@ -70,6 +70,7 @@ from kicad_tools.geometry.copper import (
     pad_copper_outline,
     pad_outline_is_exact,
     padstack_copper_outlines,
+    require_finite_track,
     segment_copper_polygon,
     segments_copper_touch,
 )
@@ -382,6 +383,8 @@ def _edge_contact(a: Any, b: Any) -> bool:
 def _straight_track_item(index: int, seg: Segment) -> CopperItem | None:
     from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
 
+    # In-memory edits can bypass the checks in the parser and add_trace().
+    require_finite_track(seg.start, seg.end)
     poly = segment_copper_polygon(seg.start, seg.end, seg.width)
     if poly is None:
         return None

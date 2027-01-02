@@ -58,6 +58,7 @@ from ..footprints.library_path import (
     parse_library_id,
     recorded_footprint_bytes,
 )
+from ..geometry.copper import require_finite_track
 
 if TYPE_CHECKING:
     from ..manufacturers import DesignRules
@@ -2630,11 +2631,7 @@ class Segment:
             seg.start = (start.get_float(0) or 0.0, start.get_float(1) or 0.0)
         if end := sexp.find("end"):
             seg.end = (end.get_float(0) or 0.0, end.get_float(1) or 0.0)
-        # A NaN in an endpoint can make copper contact depend on track order.
-        if not all(math.isfinite(v) for v in (*seg.start, *seg.end)):
-            raise ValueError(
-                f"Copper {sexp.tag} coordinates must be finite (start={seg.start}, end={seg.end})"
-            )
+        require_finite_track(seg.start, seg.end, kind=sexp.tag or "segment")
         if width := sexp.find("width"):
             seg.width = width.get_float(0) or 0.0
         if layer := sexp.find("layer"):
@@ -8336,7 +8333,9 @@ class PCB:
             excluded, so this may be shorter than the number of point-pairs).
 
         Raises:
-            ValueError: If pad references are invalid or positions cannot be determined
+            ValueError: If pad references are invalid, positions cannot be
+                determined, or a coordinate (waypoints included) is not finite.
+                The board is left unchanged.
 
         Example:
             >>> pcb = PCB.load("board.kicad_pcb")
@@ -8401,6 +8400,11 @@ class PCB:
         else:
             end_pos = (float(end[0]), float(end[1]))
 
+        # Build list of points: start -> waypoints -> end.  Checked before the
+        # net table, dedup keys or copper change.
+        points = [start_pos, *(waypoints or ()), end_pos]
+        require_finite_track(*points)
+
         # Get net number.  A str is a net name; an int is a net NUMBER
         # resolved through the net table (issue #9078) -- an int must never
         # reach ``add_net``, which would mint a phantom net named after the
@@ -8411,12 +8415,6 @@ class PCB:
             net_number, net_name = 0, ""
         else:
             net_number, net_name = self._resolve_copper_net_ref(net, "add_trace")
-
-        # Build list of points: start -> waypoints -> end
-        points = [start_pos]
-        if waypoints:
-            points.extend(waypoints)
-        points.append(end_pos)
 
         # Create segments between consecutive points.  Inputs are in
         # board-relative coordinates (see _detect_board_origin docstring);

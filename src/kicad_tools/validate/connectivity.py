@@ -43,6 +43,7 @@ from kicad_tools.core.geometry import point_in_polygon as _core_point_in_polygon
 from kicad_tools.geometry.copper import (
     PAD_FALLBACK_ERODE,
     pad_copper_outline,
+    require_finite_track,
     segments_copper_touch,
 )
 
@@ -1513,6 +1514,9 @@ class ConnectivityValidator:
         """
         if not segments:
             return graph
+
+        for seg in segments:
+            require_finite_track(seg.start, seg.end)
 
         # Per-point layer bridges (vias + multi-layer pads) used to gate
         # cross-layer chain hops.

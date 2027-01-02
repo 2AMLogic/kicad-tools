@@ -2198,6 +2198,27 @@ class TestTraceRoutingAPI:
         assert segments[2].start == (30.0, 50.0)
         assert segments[2].end == (50.0, 50.0)
 
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    @pytest.mark.parametrize("position", ["start", "end", "waypoint"])
+    def test_add_trace_rejects_nonfinite_before_changing_board(self, position, bad):
+        pcb = PCB.create(width=100, height=100)
+        pcb.add_trace((10.0, 10.0), (20.0, 10.0), net="Existing")
+        points = {"start": (10.0, 20.0), "waypoint": (20.0, 20.0), "end": (30.0, 20.0)}
+        good = dict(points)
+        points[position] = (points[position][0], bad)
+        before = pcb._sexp.to_string()
+
+        with pytest.raises(ValueError, match="Copper segment coordinates must be finite"):
+            pcb.add_trace(
+                points["start"], points["end"], waypoints=[points["waypoint"]], net="NEW_NET"
+            )
+
+        assert pcb._sexp.to_string() == before
+        assert len(pcb.segments) == 1
+        assert "NEW_NET" not in {net.name for net in pcb.nets.values()}
+        # No dedup key was left behind by the rejected call.
+        assert len(pcb.add_trace(good["start"], good["end"], waypoints=[good["waypoint"]])) == 2
+
     def test_add_trace_persists_on_save(self, tmp_path):
         """Test that added traces persist after save/reload."""
         pcb = PCB.create(width=100, height=100)

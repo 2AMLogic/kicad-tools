@@ -30,9 +30,13 @@ from kicad_tools.lvs import (
     _ref_of,
     compare_copper_netlist,
     compare_netlists,
+    compare_partitions,
     write_lvs_report,
 )
+from kicad_tools.lvs.board_lvs import _schematic_pin_to_net
+from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import SExp, parse_file, parse_string
+from kicad_tools.validate import ConnectivityValidator
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BOARD_DIR = REPO_ROOT / "boards" / "00-simple-led"
@@ -94,6 +98,32 @@ def test_copper_lvs_rejects_nonfinite_track(
     with pytest.raises(ValueError, match="Copper segment coordinates must be finite"):
         write_lvs_report(sch, malformed, tmp_path)
     assert not (tmp_path / "lvs.json").exists()
+
+
+@pytest.mark.parametrize("track_first", [True, False], ids=["first", "last"])
+def test_in_memory_nonfinite_track_cannot_hide_a_short(
+    board00_artifacts: tuple[Path, Path], track_first: bool
+) -> None:
+    """A track edited after loading gets the same check as a parsed one."""
+    sch, pcb_path = board00_artifacts
+    pcb = PCB.load(pcb_path)
+    (track,) = pcb.add_trace((16.0, 7.8), (16.0, 7.5), width=0.5, net=1)
+    if track_first:
+        pcb.segments.insert(0, pcb.segments.pop())
+    validator = ConnectivityValidator(pcb)
+
+    # Control: the finite track shorts LED_ANODE to VCC in either order.
+    groups, pins = validator.extract_pad_occurrences()
+    result = compare_partitions(_schematic_pin_to_net(sch), groups, pad_bindings=pins)
+    assert [m.kind for m in result.mismatches] == ["short"]
+    # The core-only extractor matches pad centres, so it does not model this
+    # short, but it must still accept the finite track and refuse the NaN one.
+    validator._extract_pad_occurrences_legacy()
+
+    track.end = (float("nan"), 7.5)
+    for extract in (validator.extract_pad_occurrences, validator._extract_pad_occurrences_legacy):
+        with pytest.raises(ValueError, match="Copper segment coordinates must be finite"):
+            extract()
 
 
 def _swap_d1_pad_nets(pcb_path: Path, tmp_dest: Path) -> Path:
